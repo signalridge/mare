@@ -227,7 +227,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `?` | `keymap-help` | `editor_empty`, `!completion_open`, `!paste_burst` | all key bindings (on an empty input) |
 | `editor` | `Alt+,` | `effort.down` |  | lower reasoning effort (the model's levels) |
 | `editor` | `Alt+.` | `effort.up` |  | raise reasoning effort (the model's levels) |
-| `editor` | `Alt+Enter` | `follow-up` | `working` | queue the input as a follow-up |
+| `editor` | `Alt+Enter` | `follow-up` | `working`, `kitty_keyboard` | queue the input as a follow-up |
 | `editor` | `Alt+M` | `model.cycle` |  | next favorite / recent model |
 | `editor` | `Alt+P` | `model.picker` |  | select model (keeps the input) |
 | `editor` | `Alt+S` | `select-mode` |  | select text in the live area with the mouse, release copies |
@@ -237,7 +237,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
-| `editor` | `Ctrl+Q` | `follow-up` |  | queue the input as a follow-up (Windows) |
+| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
 | `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |

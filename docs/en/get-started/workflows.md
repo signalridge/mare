@@ -149,7 +149,7 @@ You do not have to wait for a turn to end.
 | --- | --- |
 | Enter | Queue the message; it is sent when the turn finishes |
 | `Ctrl+S` | Steer: send the input into the running turn |
-| `Alt+Enter` | Queue it explicitly as a follow-up (`Ctrl+Q` on Windows) |
+| `Alt+Enter` | Queue it explicitly as a follow-up (`Ctrl+Q` on terminals without Kitty keyboard support, and on Windows while idle) |
 | Esc | Interrupt the turn |
 | `Ctrl+C` | Interrupt, or clear the input; twice to exit |
 

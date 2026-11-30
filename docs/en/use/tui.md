@@ -57,7 +57,7 @@ The bindings below are the defaults. Press `?` on an empty input, or run `/hotke
 | `Ctrl+O` | Toggle compact and expanded tool output and thinking. |
 | `Ctrl+T` | Open the transcript view. |
 | `Ctrl+S` | Send the input into the running turn (steer). |
-| `Alt+Enter` | Queue the input as a follow-up. On Windows the key is `Ctrl+Q`. |
+| `Alt+Enter` | Queue the input as a follow-up (terminals with Kitty keyboard support). Terminals without it (e.g. Apple Terminal) use `Ctrl+Q`; Windows also accepts `Ctrl+Q` while idle. |
 | `Ctrl+V` | Paste an image from the clipboard. On Windows the key is `Alt+V`. |
 | `Ctrl+B` | Move the running shell command to the background; with nothing running, cursor left. |
 | `Ctrl+L` | Redraw the screen. |

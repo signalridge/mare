@@ -15,9 +15,8 @@ return {
 			{ "editor", "<C-s>", "steer" },
 			-- Only bind Alt+Enter to follow-up when Kitty keyboard is active (so Shift+Enter
 			-- and Alt+Enter are distinct); otherwise Alt+Enter stays newline (Apple Terminal
-			-- encodes Shift+Enter as ESC+CR) and Ctrl+Q queues follow-ups on all platforms.
+			-- encodes Shift+Enter as ESC+CR). Ctrl+Q queues follow-ups as the distinct key.
 			{ "editor", "<M-CR>", "follow-up", { when = { "working", "kitty_keyboard" } } },
-			{ "editor", "<C-q>", "follow-up", { when = { "working" } } },
 			{ "editor", "<C-r>", "history-search" },
 			{ "editor", "<C-g>", "external-editor" },
 			{ "editor", mare.os == "windows" and "<M-v>" or "<C-v>", "paste-image" },
@@ -133,6 +132,13 @@ return {
 			{ "info", { "<End>" }, "info.bottom" },
 			{ "info", { "<Esc>" }, "info.close" },
 		}
+		-- Windows kept Ctrl+Q follow-up while idle; elsewhere it is the working-state follow-up
+		-- key that stays distinct from Alt+Enter.
+		if mare.os == "windows" then
+			table.insert(bindings, { "editor", "<C-q>", "follow-up" })
+		else
+			table.insert(bindings, { "editor", "<C-q>", "follow-up", { when = { "working" } } })
+		end
 		local handle = mare.keymap.set_many(bindings)
 		ctx:effect(function()
 			return function()

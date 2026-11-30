@@ -37,6 +37,17 @@
 ---@field priority? number
 ---@field owner? string
 
+---@class mare.KeymapReachableRow
+---@field context mare.KeyContext
+---@field key string
+---@field action string
+---@field declines boolean
+---@field desc? string
+---@field when? mare.KeyWhen|mare.KeyWhen[]
+---@field layer? "default"|"plugin"|"user"|"project"
+---@field priority? number
+---@field owner? string
+
 ---@class mare.KeymapHandle
 ---@field key? string
 ---@field entry? table
@@ -96,6 +107,11 @@ function mare.keymap.list(opts) end
 ---@param context? mare.KeyContext
 ---@return string[]
 function mare.keymap.hint(action, context) end
+--- Every binding reachable in `context`'s lookup chain after predicate-mask coverage, declining
+--- actions and printable fallbacks are resolved by the core keymap.
+---@param context mare.KeyContext
+---@return mare.KeymapReachableRow[]
+function mare.keymap.reachable(context) end
 --- Registered core and Lua actions (`core = true` for core actions).
 ---@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, declines?: boolean}[]
 function mare.keymap.actions() end

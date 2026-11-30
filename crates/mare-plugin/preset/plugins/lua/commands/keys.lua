@@ -96,39 +96,6 @@ function M.groups()
 		end
 	end
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
-	local list = mare.keymap.list()
-	local is_core = {}
-	for _, a in ipairs(mare.keymap.actions()) do
-		if a.core and not a.declines then
-			is_core[a.name] = true
-		end
-	end
-	local function when_mask(when)
-		local all, none = 0, 0
-		local bits = { editor_empty = 1, completion_open = 2, paste_burst = 4, working = 8, kitty_keyboard = 16 }
-		local items = type(when) == "string" and { when } or (type(when) == "table" and when or {})
-		for _, w in ipairs(items) do
-			if type(w) == "string" then
-				local neg, bare = w:match("^(!?)(.+)$")
-				local b = bits[bare]
-				if b then
-					if neg == "!" then
-						none = none | b
-					else
-						all = all | b
-					end
-				end
-			end
-		end
-		local mask = 0
-		for s = 0, 31 do
-			if (s & all) == all and (s & none) == 0 then
-				mask = mask | (1 << s)
-			end
-		end
-		return mask
-	end
-	local blocked = {}
 	local hinted_editor = {}
 	local function is_hinted_in_editor(action, key)
 		if type(action) ~= "string" or action:match("^fn:") then
@@ -144,32 +111,21 @@ function M.groups()
 		end
 		return set_keys[key] == true
 	end
-	local printable_done = false
+	-- Predicate masks, declining actions and printable fallbacks are resolved by the core keymap;
+	-- this module only formats the reachable bindings.
+	local reachable = mare.keymap.reachable("editor")
 	for _, ctx_name in ipairs({ "editor", "text", "global" }) do
-		for _, k in ipairs(list) do
+		for _, k in ipairs(reachable) do
 			if k.context == ctx_name then
-				local is_print = #k.key == 1 and not k.key:find("%s")
 				local ok_global = ctx_name ~= "global" or is_hinted_in_editor(k.action, k.key)
-				if ok_global and not (printable_done and is_print) then
-					local cov = blocked[k.key] or 0
-					local sm = when_mask(k.when)
-					if (sm & (~cov & 0xFFFFFFFF)) ~= 0 then
-						if k.context ~= "text" and k.action ~= "editor.submit" then
-							bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
-						end
-						if is_core[k.action] then
-							blocked[k.key] = cov | sm
-						end
-					end
+				if ok_global and ctx_name ~= "text" and k.action ~= "editor.submit" then
+					bound[#bound + 1] = { M.pretty(k.key), k.desc or k.action }
 				end
 			end
 		end
-		if ctx_name == "text" then
-			printable_done = true
-		end
 	end
 	local by_action, order = {}, {}
-	for _, k in ipairs(list) do
+	for _, k in ipairs(reachable) do
 		if k.context == "text" or k.action == "editor.submit" then
 			local g = by_action[k.action]
 			if not g then

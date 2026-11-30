@@ -138,13 +138,7 @@ local function when_overlaps(a_all, a_none, b_all, b_none)
 end
 
 local function state_mask(all, none)
-	local mask = 0
-	for s = 0, 15 do
-		if (s & all) == all and (s & none) == 0 then
-			mask = mask | (1 << s)
-		end
-	end
-	return mask
+	return km_host.when_mask(all, none)
 end
 
 local function err_level(level)
@@ -2138,6 +2132,30 @@ function mare.keymap.actions()
 	return out
 end
 
+local function entry_for_seq(key, seq)
+	for _, e in ipairs(maps[key] or {}) do
+		if e.seq == seq then
+			return e
+		end
+	end
+end
+
+-- Add the display fields only the Lua mirror knows (per-binding desc, when, owner, layer).
+local function decorate_reachable(rows)
+	for _, r in ipairs(rows) do
+		local m = entry_for_seq(r.key, r.seq)
+		if m then
+			r.desc = m.desc or (named(m.action) or {}).desc or core_desc(m.action) or m.action
+			r.when = m.when
+			r.layer = m.layer or layer_name(m.rank)
+			r.priority = m.priority or 0
+			r.owner = m.owner
+			r.rank = m.rank
+		end
+	end
+	return rows
+end
+
 --- list(opts?) -> bindings[] | snapshot:
 --- Without `opts.snapshot = true`, returns every reachable unmasked binding (optionally filtered
 --- to `opts.context`). With `opts.snapshot = true`, returns the full keymap snapshot
@@ -2156,34 +2174,22 @@ function mare.keymap.list(opts)
 	end
 	local filter_context = opts and opts.context or nil
 	local out = {}
-	for k, st in pairs(maps) do
-		local blocked = {}
-		for i = #st, 1, -1 do
-			local m = st[i]
-			local c = m.context
-			local cov = blocked[c] or 0
-			local sm = state_mask(m._all or 0, m._none or 0)
-			if m.action == false then
-				blocked[c] = cov | sm
-			elseif (sm & (~cov & 0xFFFF)) ~= 0 then
-				if not filter_context or c == filter_context then
-					out[#out + 1] = {
-						key = k,
-						context = c,
-						desc = m.desc or (named(m.action) or {}).desc or core_desc(m.action) or m.action,
-						action = m.action,
-						when = m.when,
-						layer = m.layer or layer_name(m.rank),
-						priority = m.priority or 0,
-						owner = m.owner,
-						_rank = m.rank or 1,
-						_seq = m.seq or 0,
-					}
-				end
-				local declines = fns[m.action] ~= nil or actions[m.action] ~= nil or core_declines(m.action)
-				if not declines then
-					blocked[c] = cov | sm
-				end
+	-- Reachability is resolved by the core keymap; this only formats each reachable entry.
+	for _, c in ipairs(all_contexts()) do
+		if not filter_context or c == filter_context then
+			for _, r in ipairs(decorate_reachable(km_host.reachable_own(c))) do
+				out[#out + 1] = {
+					key = r.key,
+					context = c,
+					desc = r.desc,
+					action = r.action,
+					when = r.when,
+					layer = r.layer,
+					priority = r.priority,
+					owner = r.owner,
+					_rank = r.rank or 1,
+					_seq = r.seq or 0,
+				}
 			end
 		end
 	end
@@ -2213,6 +2219,16 @@ end
 --- (default "editor"), ordered by source layer (project > user > plugin > default), priority, then binding order.
 function mare.keymap.hint(action, context)
 	return km_host.hint(action, context or "editor")
+end
+
+--- reachable(context) -> bindings[]: every binding reachable in `context`'s lookup chain after the
+--- core keymap resolves predicate masks, declining actions and printable fallbacks. Display code
+--- should use this instead of re-implementing the predicate coverage.
+function mare.keymap.reachable(context)
+	if type(context) ~= "string" then
+		error("mare.keymap.reachable: context must be a string", 2)
+	end
+	return decorate_reachable(km_host.reachable(context))
 end
 
 -- Register internal engine hooks on the per-VM registry-held `core.keymap` handle.
