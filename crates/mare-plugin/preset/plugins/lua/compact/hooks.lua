@@ -2,8 +2,6 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
-local budget_calc = require("compact.budget")
-
 local function make_model_admission(ctx, S, metrics, run_compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
 	return function(ev)
@@ -113,39 +111,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 	end
 end
 
-local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
-	local function length_cap_key(req, history, budget)
-		local sm = req.model
-		if cfg.summary_model then
-			local ok_r, resolved = pcall(ctx.llm.resolve, ctx.llm, cfg.summary_model)
-			if ok_r and resolved then
-				sm = resolved
-			end
-		end
-		local sb = sm and metrics.budgets(sm)
-		local summary_b = budget_calc.summary(cfg, sm, sb)
-		local msg_budget = budget and budget.message or nil
-		local keep_recent = msg_budget and math.min(cfg.keep_recent_tokens, math.floor(msg_budget * cfg.retain_ratio))
-			or cfg.keep_recent_tokens
-		local recent_user = msg_budget and math.min(cfg.recent_user_tokens, math.floor(msg_budget * cfg.retain_ratio))
-			or cfg.recent_user_tokens
-		local ok, key = pcall(function()
-			return mare.crypto.sha256(mare.json.encode({
-				history = history,
-				model = req.model and req.model.ref or nil,
-				summary_model = sm and sm.ref or nil,
-				out_cap = summary_b and summary_b.out_cap or nil,
-				input_budget = summary_b and summary_b.input_budget or nil,
-				keep_recent = keep_recent,
-				recent_user = recent_user,
-				system = req.system,
-				tools = req.tools,
-				stages = cfg.stages,
-			}))
-		end)
-		return ok and key or nil
-	end
-
+local function make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_length_cap)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	return function(req, history)
 		local msgs, model = req.messages, req.model
@@ -167,15 +133,10 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
 			end
-			local cap_key = S.length_cap_key and length_cap_key(req, history, budget) or nil
-			if S.length_cap_key and cap_key ~= S.length_cap_key then
-				S.length_cap_key = nil
-			end
 			if
 				limit
 				and used > limit
 				and not S.stalled
-				and not S.length_cap_key
 				and (not S.last_compacted or local_used > S.last_compacted)
 				and mare.task.clock() >= (S.retry_at or 0)
 			then
@@ -204,6 +165,12 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 						S.prepared = nil
 					end,
 				})
+				if S.length_cap_key then
+					if probe_length_cap and probe_length_cap(S.length_cap_key) then
+						return { messages = msgs, compacted = false }
+					end
+					S.length_cap_key = nil
+				end
 				local version = S.version
 				local called, res = pcall(run_compact, nil, { reason = "auto", cancel = req.cancel })
 				local after = ctx.agent:messages()
@@ -223,7 +190,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 					S.fail_backoff, S.retry_at, S.length_cap_key = nil, 0, nil
 					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
 				elseif res_kind == "length" then
-					S.length_cap_key = length_cap_key(req, history, budget)
+					S.length_cap_key = S.prepared.length_cap_record
 					S.fail_backoff, S.retry_at = nil, 0
 					local msg = type(res) == "table" and res.message or "summary hit the token cap and is incomplete"
 					ctx.bus:emit("host/notice", {
@@ -249,9 +216,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 	end
 end
 
-function M.create(ctx, cfg, S, metrics, compact, run_compact)
+function M.create(ctx, cfg, S, metrics, compact, run_compact, probe_length_cap)
 	local on_model_changing = make_model_admission(ctx, S, metrics, run_compact)
-	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact)
+	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_length_cap)
 
 	local function on_overflow(req)
 		local called, res = pcall(run_compact, nil, {

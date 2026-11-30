@@ -573,6 +573,141 @@ return function(D)
 		return system, tools
 	end
 
+	local function fingerprint_prepared_request(req, model, input_budget)
+		local ok, digest = pcall(function()
+			return mare.crypto.sha256(mare.json.encode({
+				model = model and model.ref or nil,
+				system = req.system,
+				tools = req.tools,
+				tool_choice = req.tool_choice,
+				max_tokens = req.max_tokens,
+				input_budget = input_budget,
+				messages = req.messages,
+			}))
+		end)
+		return ok and digest or nil
+	end
+
+	local function build_summary_request(
+		model,
+		prefix,
+		units,
+		instr,
+		system,
+		tools,
+		out_cap,
+		input_budget,
+		opts,
+		allow_fallback,
+		trimmed,
+		images_stripped
+	)
+		local msgs = {}
+		for _, m in ipairs(prefix) do
+			msgs[#msgs + 1] = images_stripped and strip_images(m) or m
+		end
+		for _, m in ipairs(flatten(units)) do
+			local msg_out = m
+			if trimmed then
+				msg_out = trim_result(msg_out)
+			end
+			if images_stripped then
+				msg_out = strip_images(msg_out)
+			end
+			msgs[#msgs + 1] = msg_out
+		end
+		local missing = missing_result(msgs)
+		if missing then
+			return nil, "summary request has a tool call without a result: " .. tostring(missing), "invalid_history"
+		end
+		msgs[#msgs + 1] = instr
+		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
+		local need = estimate(msgs) + extra
+		if need > input_budget then
+			return nil, "the summary request is longer than the window", "context_overflow", need, true
+		end
+		local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
+		local req = {
+			model = model,
+			system = system,
+			tools = tools,
+			tool_choice = "none",
+			max_tokens = out_cap,
+			no_fallback = allow_fallback or nil,
+			messages = msgs,
+		}
+		return req, input_limit, need
+	end
+
+	local function too_large_message(units, need, input_budget)
+		local last = units[1]
+		local last_m = last[1]
+		local t = last_m and msg_tokens(trim_result(last_m)) or need
+		return ("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
+			(last_m and id_of(last_m)) or ("(" .. ((last_m and last_m.role) or "unit") .. ")"),
+			t,
+			input_budget
+		)
+	end
+
+	local function resolve_preflight_request(
+		model,
+		prefix,
+		units,
+		instr,
+		system,
+		tools,
+		out_cap,
+		input_budget,
+		opts,
+		allow_fallback,
+		trimmed,
+		images_stripped,
+		dropped
+	)
+		while true do
+			local req, limit_or_err, need_or_kind, need_val, is_preflight = build_summary_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				allow_fallback,
+				trimmed,
+				images_stripped
+			)
+			if req then
+				return req, limit_or_err, need_or_kind, trimmed
+			end
+			if not is_preflight then
+				return nil, limit_or_err, need_or_kind
+			end
+			if allow_fallback and FALLBACK_KINDS[need_or_kind] then
+				return nil, limit_or_err, need_or_kind, true
+			end
+			local trimmable = false
+			if not trimmed then
+				for _, m in ipairs(flatten(units)) do
+					trimmable = trimmable or trim_result(m) ~= m
+				end
+			end
+			if trimmable then
+				trimmed = true
+			elseif #units > 1 then
+				local unit = table.remove(units, 1)
+				if dropped then
+					dropped[#dropped + 1] = unit
+				end
+			else
+				return nil, too_large_message(units, need_val, input_budget), "too_large"
+			end
+		end
+	end
+
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback, opts)
 		local b, berr = budgets(model)
 		if not b then
@@ -587,47 +722,43 @@ return function(D)
 		local system, tools = request_context(model)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
-		local live_overflow_step = 0
+		local live_overflow_step, live_drop_count = 0, 0
 		while true do
-			local msgs = {}
-			for _, m in ipairs(prefix) do
-				msgs[#msgs + 1] = images_stripped and strip_images(m) or m
-			end
-			for _, m in ipairs(flatten(units)) do
-				local msg_out = m
-				if trimmed then
-					msg_out = trim_result(msg_out)
+			local req, input_limit_or_err, need_or_kind, flag = resolve_preflight_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				allow_fallback,
+				trimmed,
+				images_stripped,
+				dropped
+			)
+			if not req then
+				if flag == true then
+					return nil, input_limit_or_err, need_or_kind, true
 				end
-				if images_stripped then
-					msg_out = strip_images(msg_out)
-				end
-				msgs[#msgs + 1] = msg_out
+				return nil, input_limit_or_err, need_or_kind
 			end
-			local missing = missing_result(msgs)
-			if missing then
-				return nil, "summary request has a tool call without a result: " .. tostring(missing), "invalid_history"
+			trimmed = flag
+			if S.prepared then
+				S.prepared.last_summary_attempt = {
+					fingerprint = fingerprint_prepared_request(req, model, input_budget),
+					model_ref = model.ref,
+					used_fallback = opts and opts._used_fallback or false,
+					primary_ref = opts and opts._primary_ref or model.ref,
+					without_tools = without_tools,
+					images_stripped = images_stripped,
+					trimmed = trimmed,
+					live_drop_count = live_drop_count,
+				}
 			end
-			msgs[#msgs + 1] = instr
-			local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
-			local need = estimate(msgs) + extra
-			local s, err, kind, worthy, image_unsupported
-			local preflight_overflow = false
-			if need > input_budget then
-				preflight_overflow = true
-				kind = "context_overflow"
-				err = "the summary request is longer than the window"
-			else
-				local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
-				s, err, kind, worthy, image_unsupported = request({
-					model = model,
-					system = system,
-					tools = tools,
-					tool_choice = "none",
-					max_tokens = out_cap,
-					no_fallback = allow_fallback or nil,
-					messages = msgs,
-				}, input_limit, instruction)
-			end
+			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction)
 			if s then
 				return s, dropped
 			end
@@ -655,31 +786,16 @@ return function(D)
 				end
 				if trimmable then
 					trimmed = true
-				elseif is_overflow and preflight_overflow and #units > 1 then
-					dropped[#dropped + 1] = table.remove(units, 1)
-				elseif
-					is_overflow
-					and not preflight_overflow
-					and #units > 1
-					and live_overflow_step < #LIVE_SHRINK_STEPS
-				then
+				elseif is_overflow and #units > 1 and live_overflow_step < #LIVE_SHRINK_STEPS then
 					live_overflow_step = live_overflow_step + 1
 					local keep = math.max(1, math.floor(#units * LIVE_SHRINK_STEPS[live_overflow_step]))
 					local drop_n = math.max(1, #units - keep)
 					for _ = 1, drop_n do
 						dropped[#dropped + 1] = table.remove(units, 1)
 					end
+					live_drop_count = live_drop_count + drop_n
 				elseif is_overflow and #units == 1 then
-					local last = units[1]
-					local last_m = last[1]
-					local t = last_m and msg_tokens(trim_result(last_m)) or need
-					return nil,
-						("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
-							(last_m and id_of(last_m)) or ("(" .. ((last_m and last_m.role) or "unit") .. ")"),
-							t,
-							input_budget
-						),
-						"too_large"
+					return nil, too_large_message(units, need_or_kind, input_budget), "too_large"
 				else
 					return nil, err, kind
 				end
@@ -702,7 +818,14 @@ return function(D)
 		local current = ctx.llm:current()
 		local primary = summary_model()
 		local can_fallback = current ~= nil and primary ~= nil and primary.ref ~= current.ref
-		local s, dropped, kind, handoff = summarize_with_model(primary, prefix, units, instruction, can_fallback, opts)
+		local primary_opts = opts
+		if opts or primary then
+			primary_opts = table.copy(opts or {})
+			primary_opts._used_fallback = false
+			primary_opts._primary_ref = primary and primary.ref or nil
+		end
+		local s, dropped, kind, handoff =
+			summarize_with_model(primary, prefix, units, instruction, can_fallback, primary_opts)
 		if s then
 			return s, dropped
 		end
@@ -715,7 +838,10 @@ return function(D)
 					current.ref
 				)
 			)
-			local s2, dropped2, kind2 = summarize_with_model(current, prefix, units, instruction, false, opts)
+			local fallback_opts = table.copy(opts or {})
+			fallback_opts._used_fallback = true
+			fallback_opts._primary_ref = primary.ref
+			local s2, dropped2, kind2 = summarize_with_model(current, prefix, units, instruction, false, fallback_opts)
 			if s2 then
 				return s2, dropped2
 			end
@@ -729,6 +855,90 @@ return function(D)
 		return nil, dropped, kind
 	end
 
+	local function resolve_probe_model(choices)
+		local current = ctx.llm:current()
+		local primary = summary_model()
+		if choices and choices.used_fallback then
+			if not primary or primary.ref ~= choices.primary_ref or not current or primary.ref == current.ref then
+				return nil
+			end
+			return current
+		end
+		return primary
+	end
+
+	local function fingerprint_probe_leg(prefix, units_in, instruction, opts, choices)
+		local model = resolve_probe_model(choices)
+		if not model then
+			return nil
+		end
+		local b = budgets(model)
+		if not b then
+			return nil
+		end
+		local summary_b = budget.summary(cfg, model, b)
+		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
+		local system, tools = request_context(model)
+		local instr = { role = "user", content = { { type = "text", text = instruction } } }
+		local units = {}
+		for i, u in ipairs(units_in) do
+			units[i] = u
+		end
+		local req, _, _, trimmed = resolve_preflight_request(
+			model,
+			prefix,
+			units,
+			instr,
+			system,
+			tools,
+			out_cap,
+			input_budget,
+			opts,
+			false,
+			false,
+			false,
+			nil
+		)
+		if not req then
+			return nil
+		end
+		if choices then
+			local images_stripped = choices.images_stripped == true
+			if choices.trimmed then
+				trimmed = true
+			end
+			if choices.without_tools then
+				tools = {}
+			end
+			if choices.live_drop_count and choices.live_drop_count > 0 then
+				if #units <= choices.live_drop_count then
+					return nil
+				end
+				for _ = 1, choices.live_drop_count do
+					table.remove(units, 1)
+				end
+			end
+			req = build_summary_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				false,
+				trimmed,
+				images_stripped
+			)
+			if not req then
+				return nil
+			end
+		end
+		return fingerprint_prepared_request(req, model, input_budget)
+	end
+
 	local function fits_budget(model, prefix, units_in, instruction)
 		if not model then
 			return false
@@ -738,18 +948,23 @@ return function(D)
 			return false
 		end
 		local summary_b = budget.summary(cfg, model, b)
-		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
 		local system, tools = request_context(model)
-		local msgs = table.copy(prefix)
-		for _, m in ipairs(flatten(units_in)) do
-			msgs[#msgs + 1] = m
-		end
-		if missing_result(msgs) then
-			return false
-		end
-		msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = instruction } } }
-		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
-		return estimate(msgs) + extra <= input_budget
+		local instr = { role = "user", content = { { type = "text", text = instruction } } }
+		local req = build_summary_request(
+			model,
+			prefix,
+			units_in,
+			instr,
+			system,
+			tools,
+			summary_b.out_cap,
+			summary_b.input_budget,
+			nil,
+			false,
+			false,
+			false
+		)
+		return req ~= nil
 	end
 
 	return {
@@ -761,6 +976,7 @@ return function(D)
 		session_path = session_path,
 		summary_model = summary_model,
 		fits_budget = fits_budget,
+		fingerprint_probe_leg = fingerprint_probe_leg,
 		repair_tool_order = repair_tool_order,
 		units_of = units_of,
 		summarize = summarize,

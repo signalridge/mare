@@ -455,5 +455,6 @@ return function(D)
 		remote = stage_impl.remote,
 		local_ = stage_impl.local_,
 		run = run,
+		probe_length_cap = SD.probe_length_cap,
 	}
 end

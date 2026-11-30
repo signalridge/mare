@@ -808,68 +808,6 @@ async fn repro_262_budget_or_model_change_clears_length_cap_and_keeps_transient_
             h.shutdown().await;
         }
 
-        // 1b. With default auto-compaction threshold and default retention (no `threshold_tokens`)
-        //     and fixed `summary_max_tokens = 256`, changing model `max_output` (2048 -> 1024)
-        //     shifts the default trigger threshold (100762 -> 101581) and primary headroom, while
-        //     leaving the actual summary request (model, out_cap=256, input_budget=127744,
-        //     keep_recent=20000, recent_user=20000) unchanged, so it must NOT retry.
-        {
-            let cfg = json!({
-                "models": {
-                    "faux/echo": { "context_window": 128000, "max_output": 2048 }
-                },
-                "plugins": {
-                    "compact": {
-                        "summary_max_tokens": 256,
-                        "stages": ["local"]
-                    }
-                }
-            });
-            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
-            expose(&h);
-            global(&h, "K", h.service_table("compact").unwrap());
-            global(&h, "L", h.service_table("llm").unwrap());
-            exec(&h, PREPARE_REQUEST).await;
-
-            let (t1, t2, calls_first, calls_after, max_tokens_seen): (i64, i64, i64, i64, Vec<i64>) = eval(
-                &h,
-                r###"local now = 1000000
-                   local orig_clock = mare.task.clock
-                   mare.task.clock = function() return now end
-                   local calls, max_tokens_seen = 0, {}
-                   L.complete = function(self, req)
-                       calls = calls + 1
-                       max_tokens_seen[#max_tokens_seen + 1] = req.max_tokens
-                       return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
-                   end
-                   A:set_messages({
-                       { role = "user", content = { { type = "text", text = string.rep("history ", 55000) } } },
-                       { role = "assistant", content = { { type = "text", text = string.rep("answer ", 55000) } } },
-                       { role = "user", content = { { type = "text", text = "tail" } } },
-                   })
-                   local t1 = K:threshold()
-                   PREPARE_REQUEST()
-                   local calls_first = calls
-                   local cur = L:current()
-                   cur.max_output = 1024
-                   local t2 = K:threshold()
-                   now = now + 700000
-                   PREPARE_REQUEST()
-                   local calls_after = calls
-                   mare.task.clock = orig_clock
-                   return t1, t2, calls_first, calls_after, max_tokens_seen"###,
-            )
-            .await;
-            assert_ne!(t1, t2, "default threshold must shift when max_output changes (t1={t1}, t2={t2})");
-            assert_eq!(calls_first, 1);
-            assert_eq!(
-                calls_after, 1,
-                "changing default threshold/primary headroom while actual summary request is unchanged must NOT retry"
-            );
-            assert_eq!(max_tokens_seen, vec![256]);
-            h.shutdown().await;
-        }
-
         // 2. When `summary_max_tokens` is unset and model `max_output` IS the effective cap
         //    (256 -> 2048), raising `max_output` changes the request's `max_tokens` and allows a
         //    fresh attempt, while transient errors still obey the 30s backoff independently.
@@ -951,6 +889,323 @@ async fn repro_262_budget_or_model_change_clears_length_cap_and_keeps_transient_
                 "transient failure after budget change must still retry after backoff"
             );
             assert_eq!(max_tokens_seen, vec![256, 2048, 2048]);
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_262_default_retention_retries_only_when_selected_input_or_cap_changes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let setup_lua = r###"
+            function BUILD_MESSAGES(pad)
+                local msgs = {}
+                for i = 1, 5 do
+                    msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "Q" .. i } } }
+                    msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "A" .. i .. " " .. string.rep("a", 72000) } } }
+                end
+                msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "BOUNDARY " .. string.rep("b", 1200) } } }
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "BRIDGE" } } }
+                msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "TAIL " .. string.rep("t", pad) } } }
+                return msgs
+            end
+
+            function INSTALL_CAPTURE()
+                local state = {
+                    now = 1000000,
+                    calls = 0,
+                    notices = 0,
+                    caps = {},
+                    reqs = {},
+                    orig_clock = mare.task.clock,
+                }
+                mare.task.clock = function() return state.now end
+                C.cordis:on("host/notice", function(ev)
+                    if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
+                        state.notices = state.notices + 1
+                    end
+                end)
+                L.complete = function(self, req)
+                    state.calls = state.calls + 1
+                    state.caps[#state.caps + 1] = req.max_tokens
+                    state.reqs[#state.reqs + 1] = {
+                        model = req.model and req.model.ref or nil,
+                        system = req.system,
+                        tools = req.tools,
+                        tool_choice = req.tool_choice,
+                        max_tokens = req.max_tokens,
+                        messages = req.messages,
+                    }
+                    return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+                end
+                return state
+            end
+        "###;
+
+        let make_cfg = |max_output: i64| {
+            json!({
+                "models": {
+                    "faux/echo": { "context_window": 128000, "max_output": max_output }
+                },
+                "plugins": {
+                    "compact": {
+                        "summary_max_tokens": 256
+                    }
+                }
+            })
+        };
+
+        // 1. Stable cut (pad = 82000): 4096 -> 2048 shifts retain(20000) from 19824 to 20000 and
+        //    threshold from 99124 to 100762, but selects the exact same summary request (msgs 1..12
+        //    + instruction, max_tokens = 256, input_budget = 127744) -> must NOT retry.
+        //    Continuing: 2048 -> 128 changes effective out_cap -> MUST retry with identical messages.
+        //    Same-length edits: TAIL->SAIL (outside cut) must not retry; A2->B2 (selected) MUST retry.
+        let (req_4096_json, req_128_edit_json): (serde_json::Value, serde_json::Value) = {
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .faux(json!([]))
+                .config(make_cfg(4096))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
+            exec(&h, setup_lua).await;
+
+            let summary_json: String = eval(
+                &h,
+                r###"
+                local st = INSTALL_CAPTURE()
+                A:set_messages(BUILD_MESSAGES(82000))
+                local t1, used1 = K:threshold(), K:measure()
+                PREPARE_REQUEST()
+                local calls1, notices1 = st.calls, st.notices
+                local caps1 = mare.json.decode(mare.json.encode(st.caps))
+
+                local cur = L:current()
+                cur.max_output = 2048
+                local t2, used2 = K:threshold(), K:measure()
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls2, notices2 = st.calls, st.notices
+                local caps2 = mare.json.decode(mare.json.encode(st.caps))
+                local req1_snapshot = mare.json.decode(mare.json.encode(st.reqs[1]))
+
+                cur.max_output = 128
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls_128 = st.calls
+                local caps_128 = mare.json.decode(mare.json.encode(st.caps))
+                local msgs_eq_128 = mare.json.encode(st.reqs[2] and st.reqs[2].messages) == mare.json.encode(req1_snapshot.messages)
+
+                local msgs = A:list_messages().data
+                msgs[13].content[1].text = msgs[13].content[1].text:gsub("^TAIL ", "SAIL ")
+                A:set_messages(msgs)
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls_sail = st.calls
+
+                local msgs2 = A:list_messages().data
+                msgs2[4].content[1].text = msgs2[4].content[1].text:gsub("^A2 ", "B2 ")
+                A:set_messages(msgs2)
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls_b2 = st.calls
+                local caps_b2 = mare.json.decode(mare.json.encode(st.caps))
+
+                mare.task.clock = st.orig_clock
+                return mare.json.encode({
+                    t1 = t1,
+                    used1 = used1,
+                    calls1 = calls1,
+                    notices1 = notices1,
+                    caps1 = caps1,
+                    t2 = t2,
+                    used2 = used2,
+                    calls2 = calls2,
+                    notices2 = notices2,
+                    caps2 = caps2,
+                    req1 = req1_snapshot,
+                    calls_128 = calls_128,
+                    caps_128 = caps_128,
+                    msgs_eq_128 = msgs_eq_128,
+                    calls_sail = calls_sail,
+                    calls_b2 = calls_b2,
+                    caps_b2 = caps_b2,
+                    req_b2 = st.reqs[3],
+                })
+                "###,
+            )
+            .await;
+
+            let v: serde_json::Value = serde_json::from_str(&summary_json).unwrap();
+            let t1 = v["t1"].as_i64().unwrap();
+            let used1 = v["used1"].as_i64().unwrap();
+            assert_eq!(t1, 99124);
+            assert!(used1 > t1, "initial context ({used1}) must exceed threshold ({t1})");
+            assert_eq!(v["calls1"], 1);
+            assert_eq!(v["notices1"], 1);
+            assert_eq!(v["caps1"], json!([256]));
+            let t2 = v["t2"].as_i64().unwrap();
+            let used2 = v["used2"].as_i64().unwrap();
+            assert_eq!(t2, 100762);
+            assert!(used2 > t2, "updated context ({used2}) must exceed threshold ({t2})");
+            assert_eq!(v["calls2"], 1, "4096 -> 2048 with stable cut (pad=82000) must NOT retry");
+            assert_eq!(v["notices2"], 1, "suppressed prepare must not emit a second pause notice");
+            assert_eq!(v["caps2"], json!([256]));
+
+            assert_eq!(v["calls_128"], 2, "2048 -> 128 changes out_cap and MUST retry");
+            assert_eq!(v["caps_128"], json!([256, 128]));
+            assert_eq!(v["msgs_eq_128"], true, "2048 -> 128 must keep the exact same selected summary messages");
+
+            assert_eq!(v["calls_sail"], 2, "editing excluded TAIL -> SAIL must leave count unchanged");
+            assert_eq!(v["calls_b2"], 3, "editing selected A2 -> B2 must add one call at the same cut and cap");
+            assert_eq!(v["caps_b2"], json!([256, 128, 128]));
+
+            h.shutdown().await;
+            (v["req1"].clone(), v["req_b2"].clone())
+        };
+
+        let req_4096_str = req_4096_json.to_string();
+        let req1_msgs = req_4096_json["messages"].as_array().unwrap();
+        assert_eq!(req1_msgs.len(), 13, "expected history messages 1..12 plus instruction");
+        assert!(req_4096_str.contains("BRIDGE"));
+        assert!(!req_4096_str.contains("TAIL "));
+
+        let req_b2_str = req_128_edit_json.to_string();
+        let req_b2_msgs = req_128_edit_json["messages"].as_array().unwrap();
+        assert_eq!(req_b2_msgs.len(), 13, "B2 edit must keep messages 1..12 plus instruction");
+        assert!(req_b2_msgs[3]["content"][0]["text"].as_str().unwrap().starts_with("B2 "));
+        assert!(req_b2_str.contains("BRIDGE"));
+        assert!(!req_b2_str.contains("SAIL "));
+
+        // Verify independently on a fresh host at max_output = 2048 that the suppressed request at
+        // 2048 really was identical (same system, tools, tool_choice, model, max_tokens, messages).
+        {
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .faux(json!([]))
+                .config(make_cfg(2048))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
+            exec(&h, setup_lua).await;
+
+            let fresh_json: String = eval(
+                &h,
+                r###"
+                local st = INSTALL_CAPTURE()
+                A:set_messages(BUILD_MESSAGES(82000))
+                PREPARE_REQUEST()
+                mare.task.clock = st.orig_clock
+                assert(#st.reqs == 1)
+                return mare.json.encode(st.reqs[1])
+                "###,
+            )
+            .await;
+            let fresh_req: serde_json::Value = serde_json::from_str(&fresh_json).unwrap();
+            assert_eq!(fresh_req["model"], req_4096_json["model"]);
+            assert_eq!(fresh_req["system"], req_4096_json["system"]);
+            assert_eq!(fresh_req["tools"], req_4096_json["tools"]);
+            assert_eq!(fresh_req["tool_choice"], req_4096_json["tool_choice"]);
+            assert_eq!(fresh_req["max_tokens"], req_4096_json["max_tokens"]);
+            assert_eq!(fresh_req["messages"], req_4096_json["messages"]);
+            h.shutdown().await;
+        }
+
+        // 2. Moving cut (pad = 79560): 4096 -> 2048 moves cut from 12 messages (including
+        //    BOUNDARY + BRIDGE) to 10 messages (1..10), so it MUST retry once and suppress the 3rd.
+        {
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .faux(json!([]))
+                .config(make_cfg(4096))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
+            exec(&h, setup_lua).await;
+
+            let summary2_json: String = eval(
+                &h,
+                r###"
+                local st = INSTALL_CAPTURE()
+                A:set_messages(BUILD_MESSAGES(79560))
+                local t1, used1 = K:threshold(), K:measure()
+                PREPARE_REQUEST()
+                local calls1 = st.calls
+                local caps1 = mare.json.decode(mare.json.encode(st.caps))
+
+                local cur = L:current()
+                cur.max_output = 2048
+                local t2, used2 = K:threshold(), K:measure()
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls2 = st.calls
+                local caps2 = mare.json.decode(mare.json.encode(st.caps))
+
+                st.now = st.now + 700000
+                PREPARE_REQUEST()
+                local calls3 = st.calls
+
+                mare.task.clock = st.orig_clock
+                return mare.json.encode({
+                    t1 = t1,
+                    used1 = used1,
+                    calls1 = calls1,
+                    caps1 = caps1,
+                    t2 = t2,
+                    used2 = used2,
+                    calls2 = calls2,
+                    caps2 = caps2,
+                    calls3 = calls3,
+                    req1 = st.reqs[1],
+                    req2 = st.reqs[2],
+                })
+                "###,
+            )
+            .await;
+
+            let v: serde_json::Value = serde_json::from_str(&summary2_json).unwrap();
+            let t1 = v["t1"].as_i64().unwrap();
+            let used1 = v["used1"].as_i64().unwrap();
+            assert_eq!(t1, 99124);
+            assert!(used1 > t1);
+            assert_eq!(v["calls1"], 1);
+            assert_eq!(v["caps1"], json!([256]));
+            let t2 = v["t2"].as_i64().unwrap();
+            let used2 = v["used2"].as_i64().unwrap();
+            assert_eq!(t2, 100762);
+            assert!(used2 > t2);
+            assert_eq!(v["calls2"], 2, "4096 -> 2048 with moved cut (pad=79560) MUST retry");
+            assert_eq!(v["caps2"], json!([256, 256]));
+            assert_eq!(v["calls3"], 2, "third identical prepare must remain suppressed at 2");
+
+            let r1_str = v["req1"].to_string();
+            let r2_str = v["req2"].to_string();
+            assert_eq!(v["req1"]["messages"].as_array().unwrap().len(), 13);
+            assert!(r1_str.contains("BOUNDARY ") && r1_str.contains("BRIDGE"));
+            assert_eq!(
+                v["req2"]["messages"].as_array().unwrap().len(),
+                11,
+                "second request must contain messages 1..10 plus instruction"
+            );
+            assert!(!r2_str.contains("BOUNDARY ") && !r2_str.contains("BRIDGE"));
+
             h.shutdown().await;
         }
     })

@@ -202,7 +202,11 @@ function M.create(ctx, cfg, S, metrics)
 		return call_run(instructions, opts)
 	end
 
-	return compact, call_run
+	local function probe_length_cap(record)
+		return I().probe_length_cap(record)
+	end
+
+	return compact, call_run, probe_length_cap
 end
 
 return M

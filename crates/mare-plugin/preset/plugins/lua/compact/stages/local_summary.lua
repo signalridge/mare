@@ -421,27 +421,13 @@ return function(D)
 		return pre_prefix, pre_units, pre_history
 	end
 
-	--- Evaluate one retention tier. The outer loop selects or retries tiers without
-	--- recursively re-entering the stage.
-	local function local_candidate(st)
-		local function failed(err, kind)
-			if kind == "cancelled" or kind == "policy" then
-				st.stop = err
-				return false, err
-			end
-			if kind == "length" then
-				st.length_capped = true
-			end
-			-- A provider/request failure is not evidence that the context cannot converge.
-			-- The auto-compaction caller applies its normal backoff before trying again.
-			return false, err
-		end
+	--- Pure, side-effect-free candidate selection and ordered summary-input construction.
+	local function prepare_candidate(st)
 		local plan, err, action = plan_candidate(st)
 		if not plan then
-			return false, err, action
+			return nil, err, action
 		end
-		local msgs, mid_turn, attempt, scale, cut, prev, start =
-			plan.msgs, plan.mid_turn, plan.attempt, plan.scale, plan.cut, plan.prev, plan.start
+		local msgs, mid_turn, cut, prev, start = plan.msgs, plan.mid_turn, plan.cut, plan.prev, plan.start
 		local split = cut <= #msgs and not mid_turn and msgs[cut].role ~= "user"
 		local history_end, turn = cut - 1, nil
 		if split then
@@ -459,8 +445,167 @@ return function(D)
 			history[#history + 1] = msgs[i]
 		end
 		if #history == 0 and not turn and not prev then
-			return false, "nothing to compact"
+			return nil, "nothing to compact"
 		end
+		local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
+			or ""
+		-- the protected prefix: preserved user messages — replayed as is (prompt cache) and never
+		-- dropped. The earlier summary goes in once, as <previous-summary> in the instruction,
+		-- not also as the compaction message; a provider-side (remote) one is only readable as
+		-- that message, so it stays in the prefix and the request is a fresh summary
+		local prefix = {}
+		for i = 1, start - 1 do
+			if not msgs[i].compaction or msgs[i].remote then
+				prefix[#prefix + 1] = msgs[i]
+			end
+		end
+		local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
+		local instruction = SYSTEM
+			.. "\n\n"
+			.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
+			.. focus
+		local units = units_of(history)
+		local summary_prefix, summary_units, summary_history = prefix, units, history
+		if #units > 0 then
+			local cached_prefix, cached_units, cached_history =
+				reusable_cached_summary_input(st, msgs, start, history_end, instruction)
+			if cached_prefix then
+				summary_prefix, summary_units, summary_history = cached_prefix, cached_units, cached_history
+			end
+		end
+		local legs = {}
+		if #summary_units > 0 or (prev and (prev.remote or not turn)) then
+			legs[#legs + 1] = {
+				name = "main",
+				prefix = summary_prefix,
+				units = summary_units,
+				instruction = instruction,
+				opts = plan.force_portable_remote and { allow_expansion = true } or nil,
+			}
+		end
+		if turn then
+			legs[#legs + 1] = {
+				name = "turn",
+				prefix = {},
+				units = units_of(turn),
+				instruction = SYSTEM .. "\n\n" .. TURN_PREFIX .. focus,
+				opts = { allow_expansion = true },
+			}
+		end
+		return {
+			plan = plan,
+			split = split,
+			history_end = history_end,
+			turn = turn,
+			history = history,
+			prev_text = prev_text,
+			instruction = instruction,
+			summary_prefix = summary_prefix,
+			summary_units = summary_units,
+			summary_history = summary_history,
+			legs = legs,
+		}
+	end
+
+	local function select_prepared_candidate(st)
+		while true do
+			local cand, err, action = prepare_candidate(st)
+			if cand or action ~= "retry" then
+				return cand, err, action
+			end
+		end
+	end
+
+	local function reusable_probe_candidate(st)
+		local probe = S.prepared and S.prepared.probe_candidate
+		if
+			not probe
+			or st.local_attempt ~= nil
+			or probe.version ~= S.version
+			or st.reason ~= "auto"
+			or (st.instructions or "") ~= ""
+			or st.cached_prefix_snapshot ~= nil
+		then
+			return nil
+		end
+		local now = D.messages()
+		if #now ~= #probe.raw then
+			return nil
+		end
+		for i, m in ipairs(probe.raw) do
+			if now[i] ~= m then
+				return nil
+			end
+		end
+		S.prepared.probe_candidate = nil
+		st.local_attempt = probe.candidate.plan.attempt
+		return probe.candidate
+	end
+
+	function D.probe_length_cap(record)
+		if type(record) ~= "table" or type(record.legs) ~= "table" or #record.legs == 0 then
+			return false
+		end
+		local cand = select_prepared_candidate({ reason = "auto", over = true })
+		if not cand then
+			return false
+		end
+		if S.prepared then
+			S.prepared.probe_candidate = {
+				candidate = cand,
+				raw = cand.plan.raw,
+				version = S.version,
+			}
+		end
+		if cand.plan.attempt ~= record.attempt then
+			return false
+		end
+		if record.prev_text ~= nil and cand.prev_text ~= record.prev_text then
+			return false
+		end
+		if #cand.legs < #record.legs then
+			return false
+		end
+		for i, rec in ipairs(record.legs) do
+			local leg = cand.legs[i]
+			if leg.name ~= rec.name then
+				return false
+			end
+			local fp = Z.fingerprint_probe_leg(leg.prefix, leg.units, leg.instruction, leg.opts, rec.attempt)
+			if not fp or fp ~= rec.attempt.fingerprint then
+				return false
+			end
+		end
+		return true
+	end
+
+	--- Evaluate one retention tier. The outer loop selects or retries tiers without
+	--- recursively re-entering the stage.
+	local function local_candidate(st)
+		local function failed(err, kind)
+			if kind == "cancelled" or kind == "policy" then
+				st.stop = err
+				return false, err
+			end
+			if kind == "length" then
+				st.length_capped = true
+			end
+			-- A provider/request failure is not evidence that the context cannot converge.
+			-- The auto-compaction caller applies its normal backoff before trying again.
+			return false, err
+		end
+		local cand = reusable_probe_candidate(st)
+		if not cand then
+			local err, action
+			cand, err, action = prepare_candidate(st)
+			if not cand then
+				return false, err, action
+			end
+		end
+		local plan = cand.plan
+		local msgs, mid_turn, attempt, scale, cut, prev, start =
+			plan.msgs, plan.mid_turn, plan.attempt, plan.scale, plan.cut, plan.prev, plan.start
+		local split, history_end, turn, history = cand.split, cand.history_end, cand.turn, cand.history
 		-- images inside the summarized range are written out first (never silently dropped)
 		local omap, on, offload_failed = offload_plan(msgs, 0, start, cut - 1)
 		if offload_failed > 0 then
@@ -481,34 +626,11 @@ return function(D)
 		local snapshot_hash_ok, snapshot_hash = pcall(function()
 			return mare.crypto.sha256(mare.json.encode(plan.raw))
 		end)
-		local focus = (st.instructions and st.instructions ~= "") and ("\n\nAdditional focus: " .. st.instructions)
-			or ""
-		-- the protected prefix: preserved user messages — replayed as is (prompt cache) and never
-		-- dropped. The earlier summary goes in once, as <previous-summary> in the instruction,
-		-- not also as the compaction message; a provider-side (remote) one is only readable as
-		-- that message, so it stays in the prefix and the request is a fresh summary
-		local prefix = {}
-		for i = 1, start - 1 do
-			if not msgs[i].compaction or msgs[i].remote then
-				prefix[#prefix + 1] = msgs[i]
-			end
-		end
 		st.local_candidates = (st.local_candidates or 0) + 1
 		ctx.bus:emit("compact/stage", { stage = "local", phase = "candidate", messages = cut - 1 })
-		local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
-		local instruction = SYSTEM
-			.. "\n\n"
-			.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
-			.. focus
-		local units = units_of(history)
-		local summary_prefix, summary_units, summary_history = prefix, units, history
-		if #units > 0 then
-			local cached_prefix, cached_units, cached_history =
-				reusable_cached_summary_input(st, msgs, start, history_end, instruction)
-			if cached_prefix then
-				summary_prefix, summary_units, summary_history = cached_prefix, cached_units, cached_history
-			end
-		end
+		local prev_text, instruction = cand.prev_text, cand.instruction
+		local summary_prefix, summary_units, summary_history =
+			cand.summary_prefix, cand.summary_units, cand.summary_history
 		local total_units = #summary_units
 		local summary, dropped, kind
 		-- Matching indices alone is insufficient if a plugin mutates a message in place.
@@ -542,14 +664,35 @@ return function(D)
 		if same then
 			summary, dropped = cached.summary, cached.dropped
 		else
-			if #summary_units > 0 or (prev and (prev.remote or not turn)) then
-				summary, dropped, kind = summarize(
-					summary_prefix,
-					summary_units,
-					instruction,
-					plan.force_portable_remote and { allow_expansion = true } or nil
-				)
+			local recorded_legs = {}
+			if S.prepared then
+				S.prepared.length_cap_record = nil
+				S.prepared.last_summary_attempt = nil
+			end
+			local main_leg, turn_leg
+			for _, leg in ipairs(cand.legs) do
+				if leg.name == "main" then
+					main_leg = leg
+				elseif leg.name == "turn" then
+					turn_leg = leg
+				end
+			end
+			if main_leg then
+				summary, dropped, kind = summarize(main_leg.prefix, main_leg.units, main_leg.instruction, main_leg.opts)
+				if S.prepared and S.prepared.last_summary_attempt then
+					recorded_legs[#recorded_legs + 1] = {
+						name = "main",
+						attempt = S.prepared.last_summary_attempt,
+					}
+					S.prepared.last_summary_attempt = nil
+				end
 				if not summary then
+					if kind == "length" and S.prepared and #recorded_legs > 0 then
+						S.prepared.length_cap_record = {
+							attempt = attempt,
+							legs = recorded_legs,
+						}
+					end
 					if kind == "nonshrinking" then
 						if attempt < 3 and cut <= #msgs then
 							st.local_attempt = attempt + 1
@@ -562,16 +705,25 @@ return function(D)
 			elseif prev_text then
 				summary = prev_text
 			end
-			if turn then
+			if turn_leg then
 				-- the /compact focus applies to the turn prefix too; defer convergence to the
 				-- outer candidate check so a short split-turn slice does not abort a converging run
-				local p, e, k = summarize(
-					{},
-					units_of(turn),
-					SYSTEM .. "\n\n" .. TURN_PREFIX .. focus,
-					{ allow_expansion = true }
-				)
+				local p, e, k = summarize(turn_leg.prefix, turn_leg.units, turn_leg.instruction, turn_leg.opts)
+				if S.prepared and S.prepared.last_summary_attempt then
+					recorded_legs[#recorded_legs + 1] = {
+						name = "turn",
+						attempt = S.prepared.last_summary_attempt,
+					}
+					S.prepared.last_summary_attempt = nil
+				end
 				if not p then
+					if k == "length" and S.prepared and #recorded_legs > 0 then
+						S.prepared.length_cap_record = {
+							attempt = attempt,
+							prev_text = (not main_leg) and prev_text or nil,
+							legs = recorded_legs,
+						}
+					end
 					return failed(e, k)
 				end
 				summary = (summary and (summary .. "\n\n---\n\n") or "") .. "**Turn context (split turn):**\n\n" .. p
