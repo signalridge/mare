@@ -16,6 +16,7 @@ use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, InsufficientScopeError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -101,6 +102,29 @@ fn response_session_id(resp: &StreamableHttpPostResponse) -> Option<&str> {
     }
 }
 
+fn normalize_legacy_session_expiry(
+    eligible_request: bool,
+    response: StreamableHttpPostResponse,
+) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
+    if !eligible_request {
+        return Ok(response);
+    }
+
+    // rmcp has parsed the JSON body by this point, so the HTTP status is no longer available.
+    // This is the narrow legacy prevalidation error used by rmcp's discovery fallback; an HTTP
+    // 200 carrying this identical JSON error cannot be distinguished here.
+    match response {
+        StreamableHttpPostResponse::Json(rmcp::model::ServerJsonRpcMessage::Error(error), _)
+            if error.id.is_none()
+                && error.error.code.0 == -32000
+                && error.error.message.trim() == "Bad Request: No valid session ID provided" =>
+        {
+            Err(StreamableHttpError::SessionExpired)
+        }
+        response => Ok(response),
+    }
+}
+
 /// Keep a server's reply to a client response out of the JSON-RPC dispatcher.
 /// The guard sits below AuthClient so both authenticated and plain requests use it.
 #[derive(Clone)]
@@ -162,6 +186,9 @@ impl StreamableHttpClient for ReplyGuard {
         ) {
             self.post_message_with_max_sse_event_size(uri, message, session_id, auth, headers, 0).await
         } else {
+            let eligible_request = session_id.is_some()
+                && matches!(&message, rmcp::model::ClientJsonRpcMessage::Request(_))
+                && !is_initialize_request(&message);
             let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
             let resp = self
                 .client
@@ -173,7 +200,7 @@ impl StreamableHttpClient for ReplyGuard {
             {
                 self.record_handshake_session(u, sid, a, h);
             }
-            Ok(resp)
+            normalize_legacy_session_expiry(eligible_request, resp)
         }
     }
 
@@ -188,6 +215,9 @@ impl StreamableHttpClient for ReplyGuard {
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         use rmcp::model::ClientJsonRpcMessage;
         if !matches!(message, ClientJsonRpcMessage::Response(_) | ClientJsonRpcMessage::Error(_)) {
+            let eligible_request = session_id.is_some()
+                && matches!(&message, ClientJsonRpcMessage::Request(_))
+                && !is_initialize_request(&message);
             let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
             let resp = self
                 .client
@@ -199,7 +229,7 @@ impl StreamableHttpClient for ReplyGuard {
             {
                 self.record_handshake_session(u, sid, a, h);
             }
-            return Ok(resp);
+            return normalize_legacy_session_expiry(eligible_request, resp);
         }
         let mut request =
             self.client.post(uri.as_ref()).header(reqwest::header::ACCEPT, "application/json, text/event-stream");
@@ -243,6 +273,46 @@ impl StreamableHttpClient for ReplyGuard {
                 format!("MCP reply POST expected 202 or 204, got HTTP {status}").into(),
             )),
         }
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: rmcp::model::ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        use rmcp::model::ClientJsonRpcMessage;
+        if matches!(message, ClientJsonRpcMessage::Response(_) | ClientJsonRpcMessage::Error(_)) {
+            return self
+                .post_message_with_max_sse_event_size(
+                    uri,
+                    message,
+                    session_id,
+                    auth,
+                    headers,
+                    limits.max_sse_event_size,
+                )
+                .await;
+        }
+
+        let eligible_request = session_id.is_some()
+            && matches!(&message, ClientJsonRpcMessage::Request(_))
+            && !is_initialize_request(&message);
+        let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
+        let resp = self
+            .client
+            .post_message_with_response_limits(uri, message, session_id, auth, headers, limits)
+            .await
+            .map_err(reclassify_forbidden)?;
+        if let Some((u, a, h)) = track
+            && let Some(sid) = response_session_id(&resp)
+        {
+            self.record_handshake_session(u, sid, a, h);
+        }
+        normalize_legacy_session_expiry(eligible_request, resp)
     }
 
     async fn delete_session(

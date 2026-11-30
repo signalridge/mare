@@ -177,6 +177,150 @@ async fn reply_post_must_not_complete_colliding_tool_call() {
 }
 
 #[tokio::test]
+async fn legacy_http_400_session_expiry_reinitializes_and_retries_tool_call() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(StdMutex::new((0usize, 0usize, Vec::<Option<String>>::new())));
+    let server_seen = seen.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0; 4096];
+            let (header_end, content_length) = loop {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break (0, 0);
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + content_length {
+                        break (end, content_length);
+                    }
+                }
+            };
+            if header_end == 0 {
+                break;
+            }
+            let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let first_line = headers.lines().next().unwrap_or_default();
+            if first_line.starts_with("GET ") || first_line.starts_with("DELETE ") {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+            let request: serde_json::Value =
+                serde_json::from_slice(&buf[header_end + 4..header_end + 4 + content_length]).unwrap();
+            let method = request["method"].as_str().unwrap_or_default();
+            let session_id = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("mcp-session-id").then(|| value.trim().to_owned())
+            });
+            let (initialize_count, call_count) = {
+                let mut seen = server_seen.lock().unwrap();
+                match method {
+                    "initialize" => seen.0 += 1,
+                    "tools/call" => {
+                        seen.1 += 1;
+                        seen.2.push(session_id);
+                    }
+                    _ => {}
+                }
+                (seen.0, seen.1)
+            };
+
+            let (status, content_type, session_header, body) = match method {
+                "initialize" => {
+                    let session_id = format!("session-{initialize_count}");
+                    let body = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "session-recovery-test", "version": "1"}
+                        }
+                    })
+                    .to_string();
+                    ("200 OK", "application/json", format!("Mcp-Session-Id: {session_id}\r\n"), body)
+                }
+                "tools/list" => (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}}).to_string(),
+                ),
+                "tools/call" if call_count == 1 => (
+                    "400 Bad Request",
+                    "application/json",
+                    String::new(),
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": {"code": -32000, "message": "Bad Request: No valid session ID provided"}
+                    })
+                    .to_string(),
+                ),
+                "tools/call" => (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": {"content": [{"type": "text", "text": format!("recovered call {call_count}")}]}
+                    })
+                    .to_string(),
+                ),
+                _ => ("202 Accepted", "application/json", String::new(), String::new()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{session_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let url = format!("http://{addr}/mcp");
+    let inner = Inner::new(Spec::parse(serde_json::json!({"url":url})).unwrap(), None);
+    let service = crate::mcp::conn_transport::connect_http(
+        &inner.spec,
+        inner.handler(),
+        std::time::Instant::now() + Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    let peer = service.peer().clone();
+    let first = call_tool(peer.clone(), "echo".into(), serde_json::Map::new(), Duration::from_secs(5), &inner, None)
+        .await
+        .unwrap();
+    assert!(first.to_string().contains("recovered call 2"), "{first:?}");
+
+    let second =
+        call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(5), &inner, None).await.unwrap();
+    assert!(second.to_string().contains("recovered call 3"), "{second:?}");
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.0, 2, "the expired session must be reinitialized");
+    assert_eq!(seen.1, 3, "retry the original call and allow a later call");
+    assert_eq!(seen.2, [Some("session-1".into()), Some("session-2".into()), Some("session-2".into())]);
+    server.abort();
+}
+
+#[tokio::test]
 async fn notification_between_final_check_and_send_never_enqueues_stale_call() {
     use rmcp::service::serve_directly_with_ct;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

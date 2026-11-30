@@ -210,3 +210,231 @@ async fn http_client_blocks_cross_origin_redirect_without_leaking_custom_headers
     origin_task.abort();
     target_task.abort();
 }
+
+async fn status_body_server(
+    status: &'static str,
+    content_type: &'static str,
+    body: String,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut request = vec![0u8; 8192];
+            let _ = sock.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+    (port, task)
+}
+
+async fn paused_status_body_server(
+    status: &'static str,
+    content_type: &'static str,
+    body: String,
+    prefix_len: usize,
+) -> (u16, tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let prefix = body[..prefix_len].to_owned();
+    let suffix = body[prefix_len..].to_owned();
+    let (prefix_sent_tx, prefix_sent_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else { return };
+        let mut request = [0u8; 4096];
+        let _ = sock.read(&mut request).await;
+        let headers = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            prefix.len() + suffix.len()
+        );
+        if sock.write_all(headers.as_bytes()).await.is_err() || sock.write_all(prefix.as_bytes()).await.is_err() {
+            let _ = prefix_sent_tx.send(());
+            return;
+        }
+        let _ = sock.flush().await;
+        let _ = prefix_sent_tx.send(());
+        let _ = release_rx.await;
+        let _ = sock.write_all(suffix.as_bytes()).await;
+    });
+    (port, prefix_sent_rx, release_tx, task)
+}
+
+#[tokio::test]
+async fn legacy_http_400_expiry_maps_for_session_request() {
+    use rmcp::transport::streamable_http_client::StreamableHttpResponseLimits;
+
+    let guard = ReplyGuard::new(crate::http::build_client(crate::http::base_builder().unwrap()).unwrap());
+    let request = serde_json::from_value(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "echo", "arguments": {}}
+    }))
+    .unwrap();
+    let body =
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}"#;
+    let (port, task) = status_body_server("400 Bad Request", "application/json", body.to_string()).await;
+    let uri = format!("http://127.0.0.1:{port}/mcp").into();
+    let error = guard
+        .post_message_with_response_limits(
+            uri,
+            request,
+            Some(Arc::from("stale-session-id")),
+            None,
+            HashMap::new(),
+            StreamableHttpResponseLimits::default(),
+        )
+        .await
+        .unwrap_err();
+    task.abort();
+    assert!(matches!(error, StreamableHttpError::SessionExpired), "{error:?}");
+}
+
+#[tokio::test]
+async fn unrelated_http_400_and_ineligible_requests_do_not_expire_session() {
+    use rmcp::transport::streamable_http_client::StreamableHttpResponseLimits;
+
+    let guard = ReplyGuard::new(crate::http::build_client(crate::http::base_builder().unwrap()).unwrap());
+    let request = |method: &str| {
+        serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": {}
+        }))
+        .unwrap()
+    };
+    let expiry =
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}"#;
+    let cases = [
+        (
+            "invalid params",
+            "400 Bad Request",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Bad Request: invalid tool arguments"}}"#,
+            request("tools/call"),
+            Some(Arc::from("active-session-id")),
+        ),
+        (
+            "invalid request code",
+            "400 Bad Request",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Bad Request: No valid session ID provided"}}"#,
+            request("tools/call"),
+            Some(Arc::from("active-session-id")),
+        ),
+        (
+            "correlated session error",
+            "400 Bad Request",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}"#,
+            request("tools/call"),
+            Some(Arc::from("active-session-id")),
+        ),
+        (
+            "unrecognized message",
+            "400 Bad Request",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Missing session ID"}}"#,
+            request("tools/call"),
+            Some(Arc::from("active-session-id")),
+        ),
+        ("missing session header", "400 Bad Request", "application/json", expiry, request("tools/call"), None),
+        (
+            "initialize request",
+            "400 Bad Request",
+            "application/json",
+            expiry,
+            serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"}
+                }
+            }))
+            .unwrap(),
+            Some(Arc::from("active-session-id")),
+        ),
+        (
+            "notification",
+            "400 Bad Request",
+            "application/json",
+            expiry,
+            serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+                "params": {}
+            }))
+            .unwrap(),
+            Some(Arc::from("active-session-id")),
+        ),
+        (
+            "correlated HTTP 200 error",
+            "200 OK",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}"#,
+            request("tools/call"),
+            Some(Arc::from("active-session-id")),
+        ),
+    ];
+
+    for (label, status, content_type, body, message, session_id) in cases {
+        let (port, task) = status_body_server(status, content_type, body.to_string()).await;
+        let uri = format!("http://127.0.0.1:{port}/mcp").into();
+        let response = guard
+            .post_message_with_response_limits(
+                uri,
+                message,
+                session_id,
+                None,
+                HashMap::new(),
+                StreamableHttpResponseLimits::default(),
+            )
+            .await;
+        task.abort();
+        let error = match response {
+            Ok(StreamableHttpPostResponse::Json(rmcp::model::ServerJsonRpcMessage::Error(error), _)) => error,
+            other => panic!("{label} must preserve its original JSON-RPC error: {other:?}"),
+        };
+        let actual = serde_json::to_value(error).expect("serialize preserved JSON-RPC error");
+        let expected: serde_json::Value = serde_json::from_str(body).expect("parse expected JSON-RPC error");
+        assert_eq!(actual["id"], expected["id"], "{label} must preserve the error ID");
+        assert_eq!(actual["error"]["code"], expected["error"]["code"], "{label} must preserve the error code");
+        assert_eq!(actual["error"]["message"], expected["error"]["message"], "{label} must preserve the error message");
+    }
+}
+
+#[tokio::test]
+async fn post_message_with_response_limits_forwards_error_body_limit() {
+    use rmcp::transport::streamable_http_client::StreamableHttpResponseLimits;
+
+    let guard = ReplyGuard::new(crate::http::build_client(crate::http::base_builder().unwrap()).unwrap());
+    let message = serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"})).unwrap();
+    let body = serde_json::json!({"detail": "x".repeat(1024)}).to_string();
+    let limit = 64;
+    let (port, prefix_sent, release, server) =
+        paused_status_body_server("401 Unauthorized", "application/json", body, limit + 1).await;
+    let mut limits = StreamableHttpResponseLimits::default();
+    limits.max_error_response_size = limit;
+    let uri = format!("http://127.0.0.1:{port}/mcp").into();
+    let request = tokio::spawn(async move {
+        guard.post_message_with_response_limits(uri, message, None, None, HashMap::new(), limits).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), prefix_sent).await.unwrap().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), request).await;
+    let _ = release.send(());
+    server.abort();
+    let response = result.expect("the configured diagnostic limit must be forwarded to rmcp").unwrap();
+    assert!(matches!(response, Err(StreamableHttpError::UnexpectedServerResponse(_))));
+}
