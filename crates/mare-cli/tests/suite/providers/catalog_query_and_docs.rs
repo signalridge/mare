@@ -750,15 +750,15 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
         assert_ne!(nm["context_window"], 999999, "models_dev = false must not pull limits from models.dev: {nm}");
         assert_eq!(
             nm["shared_name"], "kimi-listed",
-            "models_dev = false must not fall back to cross-provider consensus for shared model ids: {nm}"
+            "models_dev = false must not take metadata from another provider for shared model ids: {nm}"
         );
-        assert_ne!(
-            nm["shared_ctx"], 300000,
-            "models_dev = false must not pull context_window from cross-provider consensus: {nm}"
+        assert_eq!(
+            nm["shared_ctx"], 128_000,
+            "models_dev = false must use the provider default context window, never another provider's: {nm}"
         );
-        assert_ne!(
-            nm["shared_out"], 16000,
-            "models_dev = false must not pull max_output from cross-provider consensus: {nm}"
+        assert_eq!(
+            nm["shared_out"], 16_384,
+            "models_dev = false must use the provider default max output, never another provider's: {nm}"
         );
         assert_eq!(nm["shared_src_ctx"], "default", "{nm}");
 

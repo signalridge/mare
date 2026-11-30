@@ -1,5 +1,5 @@
--- llm.mdev: models.dev reasoning_options derivation, normalised metadata lookup,
--- cross-provider consensus fallback, and fetch failure backoff.
+-- llm.mdev: models.dev reasoning_options derivation, provider-local normalised
+-- metadata lookup, and fetch failure backoff.
 --
 -- Adapted from magpie (https://github.com/yetone/magpie, MIT License, Copyright (c) 2026 yetone):
 --   internal/catalog/samemodel.go, internal/catalog/catalog.go, internal/catalog/fresh.go
@@ -174,56 +174,6 @@ function M.is_hidden_signal(e)
 	return false
 end
 
-local function most_counted_number(counts)
-	local best_v, best_n
-	for v, n in pairs(counts) do
-		if not best_n or n > best_n or (n == best_n and v > best_v) then
-			best_v, best_n = v, n
-		end
-	end
-	return best_v
-end
-
-local function most_counted_string(counts)
-	local best_s, best_n
-	for s, n in pairs(counts) do
-		if not best_n or n > best_n or (n == best_n and s < best_s) then
-			best_s, best_n = s, n
-		end
-	end
-	return best_s
-end
-
-local function canonical_input_key(inp)
-	if type(inp) ~= "table" then
-		return nil
-	end
-	local has_text, has_image = false, false
-	for _, x in ipairs(inp) do
-		if x == "text" then
-			has_text = true
-		elseif x == "image" then
-			has_image = true
-		end
-	end
-	if has_text and has_image then
-		return "text,image"
-	elseif has_text then
-		return "text"
-	elseif has_image then
-		return "image"
-	end
-	return nil
-end
-
-local function split_csv(s)
-	local out = {}
-	for part in s:gmatch("[^,]+") do
-		out[#out + 1] = part
-	end
-	return out
-end
-
 local index_cache = setmetatable({}, { __mode = "k" })
 
 local function build_provider_index(pm)
@@ -252,154 +202,24 @@ local function build_provider_index(pm)
 	return { exact = pm, bare = bare, same = same }
 end
 
-local function vote_single(bucket, bare, val)
-	if val == nil then
-		return
-	end
-	bucket[bare] = bucket[bare] or {}
-	bucket[bare][val] = (bucket[bare][val] or 0) + 1
-end
-
---- Record one provider's value for an attribute of `bare`.
---- Same-provider conflict rule: if multiple entries within the same provider disagree on an
---- attribute for the same bare id, that provider abstains for that attribute (order-independent).
-local function record_provider_value(slot, val)
-	if val == nil or slot.conflict then
-		return
-	end
-	if slot.value == nil then
-		slot.value = val
-	elseif slot.value ~= val then
-		slot.value = nil
-		slot.conflict = true
-	end
-end
-
-local function build_consensus(providers_map)
-	local spelt = {}
-	local named = {}
-	local sizes = {}
-	local outs = {}
-	local reasons = {}
-	local inputs = {}
-	local levels = {}
-
-	for _, pm in pairs(providers_map) do
-		if type(pm) == "table" then
-			local per_bare = {}
-			for mid, e in pairs(pm) do
-				if type(mid) == "string" and type(e) == "table" then
-					local bare = M.bare_id(mid)
-					if bare ~= "" then
-						local g = per_bare[bare]
-						if not g then
-							g = { name = {}, eff = {}, reason = {}, input = {}, win = {}, out = {} }
-							per_bare[bare] = g
-						end
-						if type(e.name) == "string" and e.name ~= "" and e.name ~= mid and e.name ~= bare then
-							record_provider_value(g.name, e.name)
-						end
-						-- Consensus votes never apply provider-specific toggle-off.
-						local eff = M.efforts_from_entry(e, false)
-						if eff then
-							record_provider_value(g.eff, table.concat(eff, ","))
-						end
-						if e.reasoning == true or eff ~= nil then
-							record_provider_value(g.reason, true)
-						elseif e.reasoning == false then
-							record_provider_value(g.reason, false)
-						end
-						local ikey = canonical_input_key(e.input)
-						if ikey then
-							record_provider_value(g.input, ikey)
-						end
-						local win = M.window_of_limit(e.limit)
-						if win then
-							record_provider_value(g.win, win)
-						end
-						local lim_out = type(e.limit) == "table" and tonumber(e.limit.output) or nil
-						if lim_out and lim_out > 0 then
-							record_provider_value(g.out, lim_out)
-						end
-					end
-				end
-			end
-			-- Each provider casts at most one vote per attribute per bare id.
-			for bare, g in pairs(per_bare) do
-				spelt[bare] = (spelt[bare] or 0) + 1
-				vote_single(named, bare, g.name.value)
-				vote_single(levels, bare, g.eff.value)
-				if g.reason.value == true then
-					reasons[bare] = (reasons[bare] or 0) + 1
-				elseif g.reason.value == false then
-					reasons[bare] = (reasons[bare] or 0) - 1
-				end
-				vote_single(inputs, bare, g.input.value)
-				vote_single(sizes, bare, g.win.value)
-				vote_single(outs, bare, g.out.value)
-			end
-		end
-	end
-
-	local by_bare = {}
-	local normal = {}
-	for bare, count in pairs(spelt) do
-		local entry = {}
-		local best_name = named[bare] and most_counted_string(named[bare]) or nil
-		if best_name then
-			entry.name = best_name
-		end
-		local best_win = sizes[bare] and most_counted_number(sizes[bare]) or nil
-		local best_out = outs[bare] and most_counted_number(outs[bare]) or nil
-		if best_win or best_out then
-			entry.limit = { context = best_win, output = best_out }
-		end
-		local rv = reasons[bare]
-		if rv and rv > 0 then
-			entry.reasoning = true
-		elseif rv and rv < 0 then
-			entry.reasoning = false
-		end
-		local best_inp = inputs[bare] and most_counted_string(inputs[bare]) or nil
-		if best_inp then
-			entry.input = split_csv(best_inp)
-		end
-		local best_eff = levels[bare] and most_counted_string(levels[bare]) or nil
-		if best_eff then
-			entry.efforts = split_csv(best_eff)
-		end
-		if next(entry) ~= nil then
-			by_bare[bare] = entry
-		end
-
-		local sk = M.same_model(bare)
-		if sk ~= "" then
-			local prev = normal[sk]
-			if not prev or count > spelt[prev] or (count == spelt[prev] and bare < prev) then
-				normal[sk] = bare
-			end
-		end
-	end
-
-	return { by_bare = by_bare, normal = normal }
-end
-
 local function get_index(md_table)
 	local idx = index_cache[md_table]
 	if not idx then
-		idx = { providers = {}, consensus = nil }
+		idx = { providers = {} }
 		index_cache[md_table] = idx
 	end
 	return idx
 end
 
---- Normalised metadata lookup (for metadata enrichment only, never model resolution).
+--- Provider-local normalised metadata lookup (for metadata enrichment only, never model
+--- resolution). An unknown model gets no metadata from other providers; the caller falls
+--- back to the provider's defaults.
 --- Order:
 ---   1. Exact `id` under `md_table.providers[pid]`
 ---   2. Bare id after `/` under `md_table.providers[pid]`
 ---   3. Same-model key under `md_table.providers[pid]`
----   4. Cross-provider majority consensus for the bare id (or same-model canonical bare id)
---- Returns `entry, matched_id, provider_models_or_nil, is_provider_entry`.
+--- Returns `entry, matched_id, provider_models_or_nil, is_provider_entry`; a hit is always a
+--- provider-local entry (`is_provider_entry = true`).
 function M.lookup(md_table, pid, id)
 	if
 		pid == false
@@ -441,19 +261,6 @@ function M.lookup(md_table, pid, id)
 		end
 	end
 
-	if not idx.consensus then
-		idx.consensus = build_consensus(md_table.providers)
-	end
-	local cons = idx.consensus
-	if bare ~= "" and cons.by_bare[bare] then
-		return cons.by_bare[bare], bare, nil, false
-	end
-	if sk ~= "" then
-		local canon = cons.normal[sk]
-		if canon and cons.by_bare[canon] then
-			return cons.by_bare[canon], canon, nil, false
-		end
-	end
 	return nil, nil, nil, false
 end
 

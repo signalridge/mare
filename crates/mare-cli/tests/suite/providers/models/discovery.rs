@@ -1707,9 +1707,9 @@ async fn bundled_models_dev_snapshot_hydrates_seeds_prefers_limit_input_and_resp
 }
 
 /// Issue #86: models.dev `reasoning_options` -> `efforts` (with verified toggle-off scoped strictly
-/// to declaring providers and family-kin inheritance), normalised metadata lookup + cross-provider
-/// consensus (metadata only, never model resolution), missing-provider refetch + failure backoff,
-/// and hidden signals (`status=deprecated`, `type!=chat`, `tool_call=false`).
+/// to declaring providers and family-kin inheritance), provider-local normalised metadata lookup
+/// (metadata only, never model resolution), missing-provider refetch + failure backoff, and hidden
+/// signals (`status=deprecated`, `type!=chat`, `tool_call=false`).
 #[tokio::test]
 async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missing_refetch() {
     local(async {
@@ -1722,7 +1722,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
         // - family-kin inheritance (new model without reasoning_options borrows from newest kin <= release_date;
         //   budgeted model does not borrow; newer kin after release_date is ignored)
         // - normalised lookup: exact, bare after `/`, same-model key (dots/p/date suffix)
-        // - cross-provider majority consensus for a provider absent from models.dev (without leaking toggle-off)
+        // - a provider absent from models.dev gets only its defaults (no cross-provider borrowing)
         // - hidden signals: deprecated, non-chat type, tool_call=false (overridable by live listing hidden=false)
         let mdev_payload = json!({
             "deepseek": {
@@ -1809,7 +1809,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
                         "tool_call": false,
                         "limit": { "context": 64000, "output": 8192 }
                     },
-                    "shared-consensus-model": {
+                    "shared-unknown-model": {
                         "name": "Shared Majority",
                         "reasoning": true,
                         "reasoning_options": [
@@ -1841,7 +1841,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
                         ],
                         "limit": { "context": 128000, "output": 16384 }
                     },
-                    "shared-consensus-model": {
+                    "shared-unknown-model": {
                         "name": "Shared Majority",
                         "reasoning": true,
                         "reasoning_options": [
@@ -1855,11 +1855,29 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             "third-prov": {
                 "npm": "@ai-sdk/openai-compatible",
                 "models": {
-                    "vendor/shared-consensus-model": {
+                    "vendor/shared-unknown-model": {
                         "name": "Minority Name",
                         "reasoning": false,
                         "limit": { "context": 64000, "output": 8192 },
                         "modalities": { "input": ["text"] }
+                    }
+                }
+            },
+            "google": {
+                "npm": "@ai-sdk/google",
+                "models": {
+                    "gemini-flash-latest": {
+                        "name": "Gemini Flash Latest (Google)",
+                        "limit": { "context": 1048576, "output": 65536 }
+                    }
+                }
+            },
+            "openrouter": {
+                "npm": "@ai-sdk/openai-compatible",
+                "models": {
+                    "gemini-flash-latest": {
+                        "name": "Gemini Flash Latest (OpenRouter)",
+                        "limit": { "context": 1048576, "output": 943718 }
                     }
                 }
             },
@@ -1931,7 +1949,8 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
                 200,
                 json!({
                     "data": [
-                        { "id": "org/shared-consensus-model-20260801" }
+                        { "id": "org/shared-unknown-model-20260801" },
+                        { "id": "gemini-flash-latest" }
                     ]
                 })
                 .to_string(),
@@ -2018,8 +2037,8 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             -- Verify built-in anthropic/claude-sonnet-4-5 stays visible because its seed sets hidden = false.
             local sonnet45 = info("anthropic/claude-sonnet-4-5")
 
-            -- Verify backoff math (2m -> 4m -> 8m -> 16m -> 32m -> 60m -> 60m) and per-provider
-            -- consensus voting (at most 1 vote per provider per bare id, abstaining on intra-provider conflict).
+            -- Verify backoff math (2m -> 4m -> 8m -> 16m -> 32m -> 60m -> 60m) and that an unknown
+            -- provider gets no cross-provider metadata while provider-local lookup still works.
             local mdev = require("llm.mdev")
             local seq = {}
             local cur = 0
@@ -2047,6 +2066,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             }
             local vote_entry = mdev.lookup(vote_md, "absent", "vote-model")
             local conflict_entry = mdev.lookup(vote_md, "absent", "conflict-model")
+            local local_entry = mdev.lookup(vote_md, "prov_a", "ns2/vote-model")
 
             return mare.json.encode({
               ds_toggled = info("deepseek/ds-toggled"),
@@ -2060,19 +2080,17 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
               ds_embed = info("deepseek/ds-embed"),
               ds_no_tools = info("deepseek/ds-no-tools"),
               other_toggled = info("other-prov/other-toggled"),
-              relay_consensus = info("relay-prov/org/shared-consensus-model-20260801"),
+              relay_unknown = info("relay-prov/org/shared-unknown-model-20260801"),
+              relay_gemini = info("relay-prov/gemini-flash-latest"),
               unlisted_alias = unlisted_alias,
               offline_exact = offline_exact,
               offline_typo_us = offline_typo_us,
               offline_typo_dash = offline_typo_dash,
               sonnet45 = sonnet45,
               backoff_seq = mare.json.array(seq),
-              vote_ctx = vote_entry and vote_entry.limit and vote_entry.limit.context or nil,
-              vote_out = vote_entry and vote_entry.limit and vote_entry.limit.output or nil,
-              vote_name = vote_entry and vote_entry.name or nil,
-              vote_reasoning = vote_entry and vote_entry.reasoning,
-              conflict_ctx = conflict_entry and conflict_entry.limit and conflict_entry.limit.context or nil,
-              conflict_out = conflict_entry and conflict_entry.limit and conflict_entry.limit.output or nil,
+              vote_found = vote_entry ~= nil,
+              conflict_found = conflict_entry ~= nil,
+              local_ctx = local_entry and local_entry.limit and local_entry.limit.context or nil,
             })
             "#,
         )
@@ -2112,24 +2130,37 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
         );
         assert_eq!(v["other_live_wins"]["src_efforts"], "server");
 
-        // Part 2: normalised metadata lookup (bare after '/', same-model key, cross-provider majority consensus).
+        // Part 2: provider-local normalised metadata lookup (bare after '/', same-model key).
         assert_eq!(v["ds_bare_slash"]["efforts"], json!(["off", "low", "high"]));
         assert_eq!(v["ds_same_model"]["name"], "DeepSeek V4.1 Canonical");
         assert_eq!(v["ds_same_model"]["ctx"], 262_144);
         assert_eq!(v["ds_same_model"]["efforts"], json!(["low", "high"]));
         assert_eq!(v["ds_same_model"]["images"], true);
         assert_eq!(
-            v["relay_consensus"]["name"], "Shared Majority",
-            "absent provider must take cross-provider majority metadata: {v}"
+            v["relay_unknown"]["name"], "org/shared-unknown-model-20260801",
+            "unknown model must keep its listed id as name, not borrow another provider's name: {v}"
         );
-        assert_eq!(v["relay_consensus"]["ctx"], 200_000);
-        assert_eq!(v["relay_consensus"]["out"], 32_000);
-        assert_eq!(v["relay_consensus"]["reasoning"], true);
-        assert_eq!(v["relay_consensus"]["images"], true);
+        assert_eq!(v["relay_unknown"]["ctx"], 128_000);
+        assert_eq!(v["relay_unknown"]["out"], 16_384);
+        assert!(v["relay_unknown"]["reasoning"].is_null(), "unknown model must not borrow reasoning: {v}");
+        assert_eq!(v["relay_unknown"]["images"], false);
+        assert!(
+            v["relay_unknown"]["efforts"].is_null(),
+            "unknown model must not borrow another provider's effort ladder: {v}"
+        );
         assert_eq!(
-            v["relay_consensus"]["efforts"],
-            json!(["low", "high"]),
-            "consensus must NOT leak deepseek's verified toggle-off into other providers: {v}"
+            v["relay_gemini"]["name"], "gemini-flash-latest",
+            "a gateway model keeps its listed id as name: {v}"
+        );
+        assert_eq!(v["relay_gemini"]["ctx"], 128_000);
+        assert_eq!(v["relay_gemini"]["out"], 16_384);
+        assert_ne!(
+            v["relay_gemini"]["out"], 943_718,
+            "gemini-flash-latest must never inherit OpenRouter's 943,718 output limit: {v}"
+        );
+        assert!(
+            v["relay_gemini"]["efforts"].is_null(),
+            "a gateway model must not inherit another provider's effort ladder: {v}"
         );
         assert_eq!(
             v["unlisted_alias"]["found"], false,
@@ -2148,23 +2179,14 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             "offline misspelled id (`gpt-5-2`) must NOT resolve via normalised metadata lookup: {v}"
         );
         assert_eq!(
-            v["vote_ctx"], 32_000,
-            "one provider with 3 aliases (128k) must cast 1 vote and lose to 2 providers (32k): {v}"
+            v["vote_found"], false,
+            "a provider absent from models.dev must not borrow another provider's metadata: {v}"
         );
         assert_eq!(
-            v["vote_out"], 8_192,
-            "one provider with 3 aliases (16k) must cast 1 vote and lose to 2 providers (8k): {v}"
+            v["conflict_found"], false,
+            "a provider absent from models.dev must not borrow even when other providers agree: {v}"
         );
-        assert_eq!(v["vote_name"], "Consensus B");
-        assert_eq!(v["vote_reasoning"], false);
-        assert_eq!(
-            v["conflict_ctx"], 32_000,
-            "provider with conflicting context windows for same bare id must abstain so unambiguous provider wins: {v}"
-        );
-        assert_eq!(
-            v["conflict_out"], 16_384,
-            "tie between agreeing provider A (16384) and provider B (4096) picks larger number deterministically: {v}"
-        );
+        assert_eq!(v["local_ctx"], 128_000, "provider-local exact lookup must still resolve: {v}");
 
         // Part 4: hidden signals + explicit seed hidden=false override.
         assert_eq!(v["ds_deprecated"]["hidden"], true);
