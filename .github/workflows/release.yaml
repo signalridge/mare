@@ -257,6 +257,45 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           tar -xzf "$dir.tar.gz" -C "$tmp"
           codesign -v --strict "$tmp/$dir/mare"
+      - name: Verify static Linux binary on older distributions
+        if: contains(matrix.target, 'unknown-linux-musl')
+        env:
+          TAG_NAME: ${{ needs.validate-tag.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_VERSION: ${{ needs.validate-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="mare-${TAG_NAME}-${TARGET}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "${dir}.tar.gz" -C "$tmp"
+          bin="${tmp}/${dir}/mare"
+          for image in ubuntu:20.04 debian:11 registry.access.redhat.com/ubi8/ubi; do
+            docker run --rm \
+              -e IMAGE="$image" \
+              -e TARGET="$TARGET" \
+              -e EXPECTED_VERSION="$EXPECTED_VERSION" \
+              -v "${bin}:/usr/local/bin/mare:ro" \
+              "$image" \
+              sh -eu -c '
+                home_dir="$(mktemp -d)"
+                trap '\''rm -rf "$home_dir"'\'' EXIT
+                export HOME="$home_dir"
+                export MARE_HOME="$home_dir"
+                export XDG_CONFIG_HOME="$home_dir/.config"
+                export XDG_DATA_HOME="$home_dir/.local/share"
+                export XDG_STATE_HOME="$home_dir/.local/state"
+                out="$(mare --version)"
+                printf "%s (%s): %s\n" "$IMAGE" "$TARGET" "$out"
+                printf "%s\n" "$out" | grep -F "mare ${EXPECTED_VERSION}"
+                mare --help >/dev/null
+                mare init >/dev/null
+                rt_dir="$(mare runtime)"
+                test -f "$rt_dir/VERSION"
+                test -f "$rt_dir/FINGERPRINT"
+                mare plugin tree --json >/dev/null
+              '
+          done
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -294,6 +333,7 @@ jobs:
       commit_oid: ${{ needs.validate-tag.outputs.commit_oid }}
       hashes: ${{ steps.metadata.outputs.hashes }}
       docker_tags: ${{ steps.metadata.outputs.docker_tags }}
+      make_latest: ${{ steps.metadata.outputs.make_latest }}
       release_created: ${{ steps.create-release.outcome == 'success' }}
       gh_pat_available: ${{ steps.optional-secrets.outputs.gh_pat_available }}
       aur_key_available: ${{ steps.optional-secrets.outputs.aur_key_available }}
@@ -628,13 +668,24 @@ jobs:
     name: Publish Homebrew (optional)
     runs-on: ubuntu-latest
     needs: [release]
-    if: needs.release.outputs.gh_pat_available == 'true'
+    if: needs.release.outputs.gh_pat_available == 'true' && needs.release.outputs.make_latest == 'true'
     continue-on-error: true
     outputs:
       published: ${{ steps.publish-status.outputs.published }}
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.release.outputs.commit_oid }}
+          sparse-checkout: |
+            .python-version
+            scripts
+          path: mare-scripts
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: mare-scripts/.python-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-manifests
@@ -647,8 +698,12 @@ jobs:
       - name: Publish verified Homebrew formula
         env:
           TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
+          python3 mare-scripts/scripts/release_manifests.py \
+            --guard-channel-version homebrew tap/mare.rb \
+            --version "${VERSION}"
           cp manifests/Formula/mare.rb tap/mare.rb
           git -C tap add mare.rb
           git -C tap rm -f --ignore-unmatch Casks/mare.rb
@@ -669,13 +724,24 @@ jobs:
     name: Publish Scoop (optional)
     runs-on: ubuntu-latest
     needs: [release]
-    if: needs.release.outputs.gh_pat_available == 'true'
+    if: needs.release.outputs.gh_pat_available == 'true' && needs.release.outputs.make_latest == 'true'
     continue-on-error: true
     outputs:
       published: ${{ steps.publish-status.outputs.published }}
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.release.outputs.commit_oid }}
+          sparse-checkout: |
+            .python-version
+            scripts
+          path: mare-scripts
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: mare-scripts/.python-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-manifests
@@ -688,8 +754,12 @@ jobs:
       - name: Publish verified Scoop manifest
         env:
           TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
+          python3 mare-scripts/scripts/release_manifests.py \
+            --guard-channel-version scoop bucket/mare.json \
+            --version "${VERSION}"
           cp manifests/mare.json bucket/mare.json
           git -C bucket add mare.json
           if git -C bucket diff --cached --quiet; then
@@ -745,24 +815,6 @@ jobs:
           "${{ matrix.command }}" --version | tee version.txt
           grep -F "mare ${EXPECTED_VERSION}" version.txt
           "${{ matrix.command }}" --help >/dev/null
-      - name: Verify static Linux binary on older distributions
-        if: runner.os == 'Linux'
-        env:
-          EXPECTED_VERSION: ${{ needs.release.outputs.version }}
-          CMD: ${{ matrix.command }}
-        run: |
-          set -euo pipefail
-          for image in ubuntu:20.04 debian:11 registry.access.redhat.com/ubi8/ubi; do
-            docker run --rm \
-              -v "$PWD/${CMD}:/usr/local/bin/mare:ro" \
-              "$image" \
-              sh -eu -c '
-                out="$(mare --version)"
-                printf "%s: %s\n" "'"$image"'" "$out"
-                printf "%s\n" "$out" | grep -F "mare '"${EXPECTED_VERSION}"'"
-                mare --help >/dev/null
-              '
-          done
 
   verify-deb:
     name: Verify Debian Package
@@ -836,6 +888,20 @@ jobs:
           grep -F "mare ${EXPECTED_VERSION}" version.txt
           mare --help >/dev/null
           brew test mare
+      - name: Record verification success
+        if: success()
+        run: printf 'success\n' > "${RUNNER_TEMP}/verify-status.txt"
+      - name: Record verification failure
+        if: failure() || cancelled()
+        run: printf 'failure\n' > "${RUNNER_TEMP}/verify-status.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: verify-homebrew-${{ matrix.os }}
+          path: ${{ runner.temp }}/verify-status.txt
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 30
 
   verify-scoop:
     name: Verify Scoop (optional)
@@ -843,6 +909,8 @@ jobs:
     needs: [release, publish-scoop]
     if: needs.release.outputs.gh_pat_available == 'true' && needs.publish-scoop.outputs.published == 'true'
     continue-on-error: true
+    outputs:
+      verified: ${{ steps.verify-status.outputs.verified }}
     permissions:
       contents: read
     steps:
@@ -889,18 +957,34 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - name: Mark optional channel verification successful
+        id: verify-status
+        if: success()
+        shell: bash
+        run: echo 'verified=true' >> "$GITHUB_OUTPUT"
 
   publish-aur:
     name: Publish AUR (optional)
     runs-on: ubuntu-latest
     needs: [release]
-    if: needs.release.outputs.aur_key_available == 'true'
+    if: needs.release.outputs.aur_key_available == 'true' && needs.release.outputs.make_latest == 'true'
     continue-on-error: true
     outputs:
       published: ${{ steps.publish-status.outputs.published }}
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.release.outputs.commit_oid }}
+          sparse-checkout: |
+            .python-version
+            scripts
+          path: mare-scripts
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: mare-scripts/.python-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-manifests
@@ -923,11 +1007,15 @@ jobs:
       - name: Publish verified AUR package
         env:
           TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
           publisher="${RUNNER_TEMP}/mare-aur"
           rm -rf "$publisher"
           git clone ssh://aur@aur.archlinux.org/mare-bin.git "$publisher"
+          python3 mare-scripts/scripts/release_manifests.py \
+            --guard-channel-version aur "$publisher/PKGBUILD" \
+            --version "${VERSION}"
           cp manifests/aur/PKGBUILD "$publisher/PKGBUILD"
           cp manifests/aur/.SRCINFO "$publisher/.SRCINFO"
           git -C "$publisher" add PKGBUILD .SRCINFO
@@ -950,6 +1038,8 @@ jobs:
     needs: [release, publish-aur]
     if: needs.release.outputs.aur_key_available == 'true' && needs.publish-aur.outputs.published == 'true'
     continue-on-error: true
+    outputs:
+      verified: ${{ steps.verify-status.outputs.verified }}
     permissions:
       contents: read
     container: archlinux:base-devel@sha256:b21289eb1954872de0dc9f88976627e38611b1817be75e50946c83ab7b9c474d
@@ -973,18 +1063,34 @@ jobs:
           sudo -u builder bash -lc 'cd /home/builder/mare-bin && makepkg -si --noconfirm --needed'
           mare --version | grep -F "mare ${EXPECTED_VERSION}"
           mare --help >/dev/null
+      - name: Mark optional channel verification successful
+        id: verify-status
+        if: success()
+        shell: bash
+        run: echo 'verified=true' >> "$GITHUB_OUTPUT"
 
   publish-nur:
     name: Publish NUR (optional)
     runs-on: ubuntu-latest
     needs: [release]
-    if: needs.release.outputs.gh_pat_available == 'true'
+    if: needs.release.outputs.gh_pat_available == 'true' && needs.release.outputs.make_latest == 'true'
     continue-on-error: true
     outputs:
       published: ${{ steps.publish-status.outputs.published }}
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.release.outputs.commit_oid }}
+          sparse-checkout: |
+            .python-version
+            scripts
+          path: mare-scripts
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: mare-scripts/.python-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: package-manifests
@@ -997,8 +1103,12 @@ jobs:
       - name: Publish verified NUR package
         env:
           TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
+          python3 mare-scripts/scripts/release_manifests.py \
+            --guard-channel-version nur nur/pkgs/mare/default.nix \
+            --version "${VERSION}"
           mkdir -p nur/pkgs/mare
           cp manifests/nur/default.nix nur/pkgs/mare/default.nix
           git -C nur add pkgs/mare/default.nix
@@ -1019,6 +1129,8 @@ jobs:
     name: Verify Container
     runs-on: ubuntu-latest
     needs: [release, publish-container]
+    outputs:
+      verified: ${{ steps.verify-status.outputs.verified }}
     permissions:
       contents: read
       packages: read
@@ -1072,6 +1184,10 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
           category: container-trivy
+      - name: Mark container verification successful
+        id: verify-status
+        if: success()
+        run: echo 'verified=true' >> "$GITHUB_OUTPUT"
 
   verify-nix:
     name: Verify Nix
@@ -1116,7 +1232,17 @@ jobs:
   update-release-notes:
     name: Update Release Channel Status
     runs-on: ubuntu-latest
-    needs: [release, publish-container, publish-homebrew, publish-scoop, publish-aur, publish-nur]
+    needs:
+      - release
+      - publish-container
+      - verify-container
+      - publish-homebrew
+      - verify-homebrew
+      - publish-scoop
+      - verify-scoop
+      - publish-aur
+      - verify-aur
+      - publish-nur
     if: always() && needs.release.outputs.release_created == 'true'
     permissions:
       contents: write
@@ -1127,6 +1253,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: always() && needs.verify-homebrew.result != 'skipped'
+        continue-on-error: true
+        with:
+          path: verify-hb
+          pattern: verify-homebrew-*
       - name: Update release notes with published channel status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1134,19 +1266,27 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
           CONTAINER_RESULT: ${{ needs.publish-container.result }}
           CONTAINER_PUBLISHED: ${{ needs.publish-container.outputs.published }}
+          CONTAINER_VERIFIED: ${{ needs.verify-container.outputs.verified }}
           HOMEBREW_RESULT: ${{ needs.publish-homebrew.result }}
           HOMEBREW_PUBLISHED: ${{ needs.publish-homebrew.outputs.published }}
           SCOOP_RESULT: ${{ needs.publish-scoop.result }}
           SCOOP_PUBLISHED: ${{ needs.publish-scoop.outputs.published }}
+          SCOOP_VERIFIED: ${{ needs.verify-scoop.outputs.verified }}
           AUR_RESULT: ${{ needs.publish-aur.result }}
           AUR_PUBLISHED: ${{ needs.publish-aur.outputs.published }}
+          AUR_VERIFIED: ${{ needs.verify-aur.outputs.verified }}
           NUR_RESULT: ${{ needs.publish-nur.result }}
           NUR_PUBLISHED: ${{ needs.publish-nur.outputs.published }}
         run: |
           set -euo pipefail
+          hb_verified="false"
+          if [ "$(cat verify-hb/verify-homebrew-macos-latest/verify-status.txt 2>/dev/null || true)" = "success" ] &&
+             [ "$(cat verify-hb/verify-homebrew-ubuntu-24.04/verify-status.txt 2>/dev/null || true)" = "success" ]; then
+            hb_verified="true"
+          fi
           channel_status() {
-            local res="$1" pub="$2"
-            if [ "$pub" = "true" ]; then
+            local res="$1" pub="$2" ver="$3"
+            if [ "$pub" = "true" ] && [ "$ver" = "true" ]; then
               printf 'published'
             elif [ "$res" = "skipped" ]; then
               printf 'skipped'
@@ -1154,11 +1294,11 @@ jobs:
               printf 'failed'
             fi
           }
-          container="$(channel_status "$CONTAINER_RESULT" "$CONTAINER_PUBLISHED")"
-          hb="$(channel_status "$HOMEBREW_RESULT" "$HOMEBREW_PUBLISHED")"
-          scoop="$(channel_status "$SCOOP_RESULT" "$SCOOP_PUBLISHED")"
-          aur="$(channel_status "$AUR_RESULT" "$AUR_PUBLISHED")"
-          nur="$(channel_status "$NUR_RESULT" "$NUR_PUBLISHED")"
+          container="$(channel_status "$CONTAINER_RESULT" "$CONTAINER_PUBLISHED" "$CONTAINER_VERIFIED")"
+          hb="$(channel_status "$HOMEBREW_RESULT" "$HOMEBREW_PUBLISHED" "$hb_verified")"
+          scoop="$(channel_status "$SCOOP_RESULT" "$SCOOP_PUBLISHED" "$SCOOP_VERIFIED")"
+          aur="$(channel_status "$AUR_RESULT" "$AUR_PUBLISHED" "$AUR_VERIFIED")"
+          nur="$(channel_status "$NUR_RESULT" "$NUR_PUBLISHED" "$NUR_PUBLISHED")"
           current="${RUNNER_TEMP}/release-body-current.md"
           updated="${RUNNER_TEMP}/release-body-updated.md"
           gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$current"

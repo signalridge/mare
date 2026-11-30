@@ -91,16 +91,44 @@ fn ensure_with(dir: &Path, version: &str, fingerprint: &str, extract: impl FnOnc
     if stamp_matches(dir, version, fingerprint) {
         return Ok(());
     }
-    extract(dir)?;
-    std::fs::create_dir_all(dir)?;
-    let version_stamp = dir.join("VERSION");
+    let parent = dir.parent().context("runtime directory has no parent")?;
+    std::fs::create_dir_all(parent)?;
+
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".runtime.staging-")
+        .tempdir_in(parent)
+        .with_context(|| format!("create runtime staging dir under {}", parent.display()))?;
+
+    extract(stage_dir.path())?;
+
+    let version_stamp = stage_dir.path().join("VERSION");
     mare_shared::paths::write_atomic(&version_stamp, version.as_bytes(), mare_shared::paths::WriteMode::Shared)
         .with_context(|| format!("write runtime version stamp {}", version_stamp.display()))?;
-    // Publish the asset fingerprint LAST so lock-free readers on a same-version upgrade never
-    // observe an up-to-date stamp before all extracted files and VERSION are in place.
-    let fp_stamp = dir.join(FINGERPRINT_FILE);
+    // Publish the asset fingerprint LAST inside the staged tree before swapping into place.
+    let fp_stamp = stage_dir.path().join(FINGERPRINT_FILE);
     mare_shared::paths::write_atomic(&fp_stamp, fingerprint.as_bytes(), mare_shared::paths::WriteMode::Shared)
         .with_context(|| format!("write runtime asset fingerprint {}", fp_stamp.display()))?;
+
+    publish_staged_dir(stage_dir, dir)
+}
+
+fn publish_staged_dir(stage_dir: tempfile::TempDir, target: &Path) -> Result<()> {
+    let had_existing = target.symlink_metadata().is_ok();
+    let backup = mare_shared::paths::temp_sibling(target);
+    if had_existing {
+        mare_shared::paths::rename_retry(target, &backup)
+            .with_context(|| format!("move previous runtime dir {} to backup", target.display()))?;
+    }
+    if let Err(err) = mare_shared::paths::rename_retry(stage_dir.path(), target) {
+        if had_existing {
+            let _ = mare_shared::paths::rename_retry(&backup, target);
+        }
+        return Err(err).with_context(|| format!("promote staged runtime dir to {}", target.display()));
+    }
+    let _ = stage_dir.keep();
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
     Ok(())
 }
 
@@ -125,19 +153,13 @@ fn extract_all_files(dir: &Path) -> Result<()> {
                 write_ro(&dir.join("lua").join(file), code)?;
             }
         }
-        let mut type_keys: Vec<&str> = Vec::new();
-        let mut skill_keys: Vec<&str> = Vec::new();
         for (key, text) in &archive {
             if let Some(rel) = key.strip_prefix("types/") {
                 write_ro(&dir.join("types").join(rel), text)?;
-                type_keys.push(rel);
             } else if let Some(rel) = key.strip_prefix("skills/") {
                 write_ro(&dir.join("skills").join(rel), text)?;
-                skill_keys.push(rel);
             }
         }
-        prune_dir_by_name(&dir.join("types"), &type_keys, Some("lua"));
-        prune_dir_by_name(&dir.join("skills"), &skill_keys, None);
         write_ro(&dir.join("NEWS.md"), &crate::news_text())?;
     }
     #[cfg(debug_assertions)]
@@ -158,37 +180,13 @@ fn extract_all_files(dir: &Path) -> Result<()> {
         for (rel, text) in &types {
             write_ro(&dir.join("types").join(rel), text)?;
         }
-        let type_keys: Vec<&str> = types.iter().map(|(k, _)| *k).collect();
-        prune_dir_by_name(&dir.join("types"), &type_keys, Some("lua"));
         let skills = skill_texts();
         for (rel, text) in &skills {
             write_ro(&dir.join("skills").join(rel), text)?;
         }
-        let skill_keys: Vec<&str> = skills.iter().map(|(k, _)| k.as_str()).collect();
-        prune_dir_by_name(&dir.join("skills"), &skill_keys, None);
         write_ro(&dir.join("NEWS.md"), &crate::news_text())?;
     }
     Ok(())
-}
-
-/// Remove stale extracted files under `root` that this version no longer ships (for example a
-/// dropped type namespace or bundled skill), so readers don't see stale files. Best effort.
-fn prune_dir_by_name(root: &Path, keep: &[&str], ext_filter: Option<&str>) {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if ext_filter.is_none_or(|ext| p.extension().is_some_and(|x| x == ext)) {
-                let rel = p.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-                if !keep.iter().any(|k| *k == rel) {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
-        }
-    }
 }
 
 const DEFAULT_INIT: &str = r##"-- mare configuration (Lua 5.5). Types: see .luarc.json next to this file.
@@ -307,6 +305,7 @@ mod tests {
         std::fs::write(rt_dir.join("VERSION"), "0.0.0-stale").unwrap();
 
         let guard = lock_runtime(&rt_dir).unwrap();
+        let watcher = mare_shared::private::testing::watch_contended(&lock_path(&rt_dir));
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_bg = Arc::clone(&calls);
         let rt_bg = rt_dir.clone();
@@ -317,8 +316,7 @@ mod tests {
             })
         });
 
-        // Wait briefly so the waiter enters lock acquisition, then complete the refresh and unlock.
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(watcher.wait_blocking(Duration::from_secs(5)), "waiter must contend on runtime.lock");
         std::fs::write(rt_dir.join("VERSION"), "9.9.9-target").unwrap();
         std::fs::write(rt_dir.join(FINGERPRINT_FILE), "fp-target").unwrap();
         drop(guard);
@@ -384,5 +382,71 @@ mod tests {
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2, "changed FINGERPRINT must trigger same-version refresh");
         assert_eq!(std::fs::read_to_string(rt_dir.join(FINGERPRINT_FILE)).unwrap().trim(), "fp-newer");
+    }
+
+    #[test]
+    fn ensure_failed_upgrade_preserves_previous_runtime_without_mixing() {
+        let tmp = TestDir::new("failed-upgrade");
+        let rt_dir = tmp.path().join("runtime");
+
+        ensure_with(&rt_dir, "1.0.0", "fp-1", |d| {
+            write_ro(&d.join("plugins/a.lua"), "v1")?;
+            write_ro(&d.join("plugins/old_only.lua"), "old")?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err = ensure_with(&rt_dir, "1.1.0", "fp-2", |d| {
+            write_ro(&d.join("plugins/a.lua"), "v2-partial")?;
+            write_ro(&d.join("plugins/new_only.lua"), "new")?;
+            anyhow::bail!("simulated mid-extract failure")
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("simulated mid-extract failure"), "{err:#}");
+
+        assert_eq!(std::fs::read_to_string(rt_dir.join("VERSION")).unwrap().trim(), "1.0.0");
+        assert_eq!(std::fs::read_to_string(rt_dir.join(FINGERPRINT_FILE)).unwrap().trim(), "fp-1");
+        assert_eq!(
+            std::fs::read_to_string(rt_dir.join("plugins/a.lua")).unwrap(),
+            "v1",
+            "failed upgrade must not overwrite existing runtime files under the old VERSION stamp"
+        );
+        assert_eq!(std::fs::read_to_string(rt_dir.join("plugins/old_only.lua")).unwrap(), "old");
+        assert!(
+            !rt_dir.join("plugins/new_only.lua").exists(),
+            "failed upgrade must not leak partial new files into the active runtime dir"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".runtime."))
+            .collect();
+        assert!(leftovers.is_empty(), "failed upgrade left staging/backup dirs behind: {leftovers:?}");
+    }
+
+    #[test]
+    fn ensure_replaces_stale_files_on_successful_upgrade() {
+        let tmp = TestDir::new("upgrade-clean");
+        let rt_dir = tmp.path().join("runtime");
+
+        ensure_with(&rt_dir, "1.0.0", "fp-1", |d| {
+            write_ro(&d.join("plugins/a.lua"), "v1")?;
+            write_ro(&d.join("plugins/old_only.lua"), "old")?;
+            Ok(())
+        })
+        .unwrap();
+
+        ensure_with(&rt_dir, "1.1.0", "fp-2", |d| {
+            write_ro(&d.join("plugins/a.lua"), "v2")?;
+            write_ro(&d.join("skills/new_skill/SKILL.md"), "skill")?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read_to_string(rt_dir.join("VERSION")).unwrap().trim(), "1.1.0");
+        assert_eq!(std::fs::read_to_string(rt_dir.join(FINGERPRINT_FILE)).unwrap().trim(), "fp-2");
+        assert_eq!(std::fs::read_to_string(rt_dir.join("plugins/a.lua")).unwrap(), "v2");
+        assert!(rt_dir.join("skills/new_skill/SKILL.md").is_file());
+        assert!(!rt_dir.join("plugins/old_only.lua").exists(), "stale files from previous version must be gone");
     }
 }

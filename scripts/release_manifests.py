@@ -74,8 +74,7 @@ def render_release_notes_install_section(
         channel_line(
             "homebrew",
             "Homebrew (macOS / Linux)",
-            "`brew tap signalridge/tap && brew trust signalridge/tap && brew install signalridge/tap/mare` "
-            "(Upgrading from the earlier cask: `brew uninstall --cask mare && brew install signalridge/tap/mare`)",
+            "`brew tap signalridge/tap && brew trust signalridge/tap && brew install signalridge/tap/mare`",
         ),
         channel_line(
             "scoop",
@@ -146,6 +145,44 @@ def is_highest_stable_version(version: str, existing_tags: list[str]) -> bool:
         if other is not None and other > current:
             return False
     return True
+
+
+def extract_channel_version(channel: str, manifest_path: pathlib.Path) -> str | None:
+    if not manifest_path.is_file():
+        return None
+    text = manifest_path.read_text(encoding="utf-8")
+    if channel == "homebrew":
+        m = re.search(r'(?m)^\s*version\s+"([^"]+)"', text)
+        return m.group(1) if m else None
+    if channel == "scoop":
+        data = json.loads(text)
+        ver = data.get("version")
+        return str(ver) if ver else None
+    if channel == "aur":
+        m = re.search(r"(?m)^\s*pkgver\s*=\s*(\S+)", text)
+        return m.group(1).replace("_", "-") if m else None
+    if channel == "nur":
+        m = re.search(r'(?m)^\s*version\s*=\s*"([^"]+)";', text)
+        return m.group(1) if m else None
+    raise ValueError(f"unknown channel {channel!r}")
+
+
+def check_channel_version_monotonic(
+    channel: str,
+    manifest_path: pathlib.Path,
+    target_version: str,
+) -> str:
+    target_core = parse_stable_semver(target_version)
+    if target_core is None:
+        raise ValueError(f"refusing to publish non-stable version {target_version!r} to {channel}")
+    existing = extract_channel_version(channel, manifest_path)
+    if existing is not None:
+        existing_core = parse_stable_semver(existing)
+        if existing_core is not None and existing_core > target_core:
+            raise ValueError(
+                f"refusing to downgrade {channel} from {existing} to {target_version}"
+            )
+    return f"{channel}: {existing or 'new'} -> {target_version}"
 
 
 def list_git_tags(repo_dir: pathlib.Path) -> list[str]:
@@ -400,6 +437,7 @@ stdenv.mkDerivation {{
 
     binary_matrix = [
         {"os": "ubuntu-latest", "asset": linux_amd64, "command": f"./{linux_amd64[:-7]}/mare"},
+        {"os": "ubuntu-24.04-arm", "asset": linux_arm64, "command": f"./{linux_arm64[:-7]}/mare"},
         {"os": "macos-latest", "asset": darwin_arm64, "command": f"./{darwin_arm64[:-7]}/mare"},
         {"os": "windows-latest", "asset": win_amd64, "command": f"./{win_amd64[:-4]}/mare.exe"},
     ]
@@ -519,6 +557,8 @@ class ReleaseManifestsSelfTests(unittest.TestCase):
             self.assertIn("mare-v1.2.3-x86_64-unknown-linux-musl.tar.gz", decoded)
             self.assertNotIn("unknown-linux-gnu", decoded)
             self.assertIn("x86_64-unknown-linux-musl", outputs["binary_matrix"])
+            self.assertIn("aarch64-unknown-linux-musl", outputs["binary_matrix"])
+            self.assertIn("ubuntu-24.04-arm", outputs["binary_matrix"])
             self.assertEqual(outputs["is_prerelease"], "false")
             self.assertEqual(outputs["make_latest"], "true")
             self.assertIn("ghcr.io/signalridge/mare:1.2.3", outputs["docker_tags"])
@@ -601,6 +641,8 @@ class ReleaseManifestsSelfTests(unittest.TestCase):
         self.assertIn("Container (GHCR) (available): `docker pull ghcr.io/signalridge/mare:1.2.3`", updated)
         self.assertIn("Homebrew (macOS / Linux) (available):", updated)
         self.assertIn("brew install signalridge/tap/mare", updated)
+        self.assertNotIn("earlier cask", updated)
+        self.assertNotIn("--cask", updated)
         self.assertIn("Nix (NUR) (available):", updated)
         self.assertIn("Scoop (Windows) (sync failed):", updated)
         self.assertNotIn("scoop install signalridge/mare", updated)
@@ -674,6 +716,28 @@ class ReleaseManifestsSelfTests(unittest.TestCase):
         self.assertIn(between_note, dup_updated)
         self.assertIn(fenced_after, dup_updated)
 
+    def test_channel_monotonic_version_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hb = root / "mare.rb"
+            hb.write_text('class Mare < Formula\n  version "1.2.0"\nend\n', encoding="utf-8")
+            scoop = root / "mare.json"
+            scoop.write_text(json.dumps({"version": "1.2.0"}), encoding="utf-8")
+            aur = root / "PKGBUILD"
+            aur.write_text("pkgname=mare-bin\npkgver=1.2.0\npkgrel=1\n", encoding="utf-8")
+            nur = root / "default.nix"
+            nur.write_text('let\n  version = "1.2.0";\nin {}\n', encoding="utf-8")
+
+            for channel, path in (("homebrew", hb), ("scoop", scoop), ("aur", aur), ("nur", nur)):
+                with self.subTest(channel=channel):
+                    with self.assertRaises(ValueError):
+                        check_channel_version_monotonic(channel, path, "1.1.9")
+                    with self.assertRaises(ValueError):
+                        check_channel_version_monotonic(channel, path, "1.3.0-rc.1")
+                    self.assertIn("-> 1.2.0", check_channel_version_monotonic(channel, path, "1.2.0"))
+                    self.assertIn("-> 1.10.0", check_channel_version_monotonic(channel, path, "1.10.0"))
+                    self.assertIn("new -> 1.0.0", check_channel_version_monotonic(channel, root / "missing", "1.0.0"))
+
 
 def _parse_channel_statuses(items: list[str]) -> dict[str, str]:
     statuses: dict[str, str] = {}
@@ -709,6 +773,12 @@ def main() -> int:
         default=[],
         help="Channel publication status as name=pending|published|skipped|failed",
     )
+    parser.add_argument(
+        "--guard-channel-version",
+        nargs=2,
+        metavar=("CHANNEL", "PATH"),
+        help="Refuse non-stable or older versions against an existing channel manifest",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run internal unit tests")
     args = parser.parse_args()
 
@@ -719,6 +789,19 @@ def main() -> int:
 
     tag = args.tag or os.environ.get("TAG_NAME", "")
     version = args.version or os.environ.get("VERSION", "")
+    if args.guard_channel_version is not None:
+        if not version:
+            print("--version (or VERSION env var) is required with --guard-channel-version", file=sys.stderr)
+            return 2
+        channel, manifest_path = args.guard_channel_version
+        try:
+            msg = check_channel_version_monotonic(channel, pathlib.Path(manifest_path), version)
+        except ValueError as exc:
+            print(f"channel version guard failed: {exc}", file=sys.stderr)
+            return 1
+        print(msg)
+        return 0
+
     if not tag or not version:
         print("--tag and --version (or TAG_NAME and VERSION env vars) are required", file=sys.stderr)
         return 2

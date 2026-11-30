@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -61,6 +62,9 @@ def extract_step_run(job_block: str, step_name: str) -> str:
             run_idx = idx
             run_indent = len(m.group(1))
             break
+        m_inline = re.match(r"^\s*run:\s*(.+)$", line)
+        if m_inline:
+            return m_inline.group(1).strip() + "\n"
     if run_idx is None:
         return ""
     body: list[str] = []
@@ -230,10 +234,11 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
     verify_binary = extract_job_block(text, "verify-binary")
     if not verify_binary:
         errors.append("release.yaml missing verify-binary job")
-    else:
-        for image in ("ubuntu:20.04", "debian:11", "registry.access.redhat.com/ubi8/ubi"):
-            if image not in verify_binary:
-                errors.append(f"release.yaml verify-binary must verify Linux binary inside {image}")
+    for image in ("ubuntu:20.04", "debian:11", "registry.access.redhat.com/ubi8/ubi"):
+        if image not in build_block:
+            errors.append(f"release.yaml build job must verify Linux musl binary inside {image} before release")
+    if "unknown-linux-musl" not in build_block or "mare init" not in build_block or "mare plugin tree" not in build_block:
+        errors.append("release.yaml build job must run old-distro runtime smoke checks (mare init / mare plugin tree) for all musl targets")
 
     publish_hb = extract_job_block(text, "publish-homebrew")
     if not publish_hb:
@@ -257,6 +262,11 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
         for os_name in ("macos-latest", "ubuntu-24.04"):
             if os_name not in verify_hb:
                 errors.append(f"release.yaml verify-homebrew must cover {os_name}")
+        if "overwrite: true" not in verify_hb:
+            errors.append("release.yaml verify-homebrew upload-artifact must set overwrite: true so reruns replace stale results")
+        hb_retention = re.search(r"retention-days:\s*(\d+)", verify_hb)
+        if not hb_retention or int(hb_retention.group(1)) < 7:
+            errors.append("release.yaml verify-homebrew upload-artifact must retain status artifacts for at least 7 days")
 
     verify_aur = extract_job_block(text, "verify-aur")
     if not verify_aur:
@@ -285,11 +295,23 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
     if not update_notes:
         errors.append("release.yaml missing update-release-notes job")
     else:
-        if (
-            "needs: [release, publish-container, publish-homebrew, publish-scoop, publish-aur, publish-nur]"
-            not in update_notes
-        ):
-            errors.append("release.yaml update-release-notes must depend on release and all publish-* jobs")
+        expected_needs = (
+            "    needs:\n"
+            "      - release\n"
+            "      - publish-container\n"
+            "      - verify-container\n"
+            "      - publish-homebrew\n"
+            "      - verify-homebrew\n"
+            "      - publish-scoop\n"
+            "      - verify-scoop\n"
+            "      - publish-aur\n"
+            "      - verify-aur\n"
+            "      - publish-nur"
+        )
+        if expected_needs not in update_notes:
+            errors.append("release.yaml update-release-notes must depend on release, publish-*, and verify-* jobs")
+        if '[ "$pub" = "true" ] && [ "$ver" = "true" ]' not in update_notes:
+            errors.append("release.yaml update-release-notes must require verification before marking a channel published")
         if "if: always() && needs.release.outputs.release_created == 'true'" not in update_notes:
             errors.append("release.yaml update-release-notes must run whenever release_created is true")
         if "container=published" in update_notes:
@@ -298,6 +320,16 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
             errors.append("release.yaml update-release-notes must pass computed container channel status")
         if "gh release edit" not in update_notes:
             errors.append("release.yaml update-release-notes must update the release via gh release edit")
+
+    for pub_job in ("publish-homebrew", "publish-scoop", "publish-aur", "publish-nur"):
+        block = extract_job_block(text, pub_job)
+        if not block:
+            errors.append(f"release.yaml missing {pub_job} job")
+            continue
+        if "needs.release.outputs.make_latest == 'true'" not in block:
+            errors.append(f"release.yaml {pub_job} must guard against prereleases/old tags with make_latest == 'true'")
+        if "--guard-channel-version" not in block:
+            errors.append(f"release.yaml {pub_job} must enforce monotonic channel version via release_manifests.py --guard-channel-version")
 
     return errors
 
@@ -978,6 +1010,52 @@ class ReleasePolicySelfTests(unittest.TestCase):
             errs = check_release_workflow(root)
             self.assertTrue(any("ubi8" in e for e in errs), errs)
 
+            (wf_dir / "release.yaml").write_text(rel_text.replace("mare plugin tree", "mare --help"), encoding="utf-8")
+            errs = check_release_workflow(root)
+            self.assertTrue(any("mare plugin tree" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("      - verify-homebrew\n", ""),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("update-release-notes must depend on release, publish-*, and verify-*" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace(' && [ "$ver" = "true" ]', ""),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("must require verification" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace(" && needs.release.outputs.make_latest == 'true'", ""),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("make_latest == 'true'" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("          overwrite: true\n", ""),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("overwrite: true" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("retention-days: 30", "retention-days: 1"),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("at least 7 days" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("--guard-channel-version", "--check-only"),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("--guard-channel-version" in e for e in errs), errs)
+
     def test_release_workflow_catches_missing_codesign_and_cask_regressions(self):
         rel_text = (self._repo_root() / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1046,6 +1124,180 @@ class ReleasePolicySelfTests(unittest.TestCase):
             (root / "flake.nix").write_text(flake_text.replace("wrapProgram", "true"), encoding="utf-8")
             errs = check_companion_workflows_and_files(root)
             self.assertTrue(any("wrapProgram" in e for e in errs), errs)
+
+    def test_release_candidate_prepare_artifacts_emits_junit_and_not_started_when_skipped(self):
+        if os.name == "nt":
+            self.skipTest("shell contract runs on Unix")
+        rc_text = (self._repo_root() / ".github" / "workflows" / "release-candidate.yml").read_text(encoding="utf-8")
+        job = extract_job_block(rc_text, "accept")
+        script = extract_step_run(job, "Prepare acceptance artifacts and summary")
+        self.assertTrue(script.strip(), "could not extract RC artifact preparation script")
+        script = script.replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "X64")
+
+        import xml.etree.ElementTree as ET
+
+        for outcome, expect_not_started in (("skipped", True), ("failure", False)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                d = pathlib.Path(tmp)
+                runner_temp = d / "runner_temp"
+                runner_temp.mkdir()
+                summary = d / "step_summary.md"
+                summary.write_text("", encoding="utf-8")
+                env = dict(
+                    os.environ,
+                    RUNNER_TEMP=str(runner_temp),
+                    CANDIDATE_SHA="a" * 40,
+                    CANDIDATE_TREE="b" * 40,
+                    PR_NUM="",
+                    PR_HEAD_REF="",
+                    PR_BASE_SHA="",
+                    MATRIX_OS="ubuntu-latest",
+                    START_EPOCH="100",
+                    ACCEPT_OUTCOME=outcome,
+                    GITHUB_RUN_ID="123",
+                    GITHUB_RUN_ATTEMPT="1",
+                    GITHUB_STEP_SUMMARY=str(summary),
+                )
+                res = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script],
+                    cwd=d,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                art_dir = runner_temp / "rc-artifacts"
+                junit_path = art_dir / "junit.xml"
+                self.assertTrue(junit_path.is_file(), "junit.xml must always be produced in rc-artifacts")
+                root = ET.fromstring(junit_path.read_text(encoding="utf-8"))
+                self.assertEqual(root.tag, "testsuites")
+                not_started_path = art_dir / "acceptance-not-started.txt"
+                if expect_not_started:
+                    self.assertTrue(not_started_path.is_file(), "acceptance-not-started.txt missing")
+                    self.assertIsNotNone(root.find(".//skipped"))
+                else:
+                    self.assertFalse(not_started_path.exists())
+                    self.assertIsNotNone(root.find(".//failure"))
+
+    def test_update_release_notes_homebrew_verification_matrix_and_rerun(self):
+        if os.name == "nt":
+            self.skipTest("shell contract runs on Unix")
+        repo_root = self._repo_root()
+        rel_text = (repo_root / ".github" / "workflows" / "release.yaml").read_text(encoding="utf-8")
+        verify_hb = extract_job_block(rel_text, "verify-homebrew")
+        record_ok = extract_step_run(verify_hb, "Record verification success")
+        record_fail = extract_step_run(verify_hb, "Record verification failure")
+        update_job = extract_job_block(rel_text, "update-release-notes")
+        update_script = extract_step_run(update_job, "Update release notes with published channel status")
+        self.assertTrue(record_ok.strip(), "could not extract verify-homebrew success step")
+        self.assertTrue(record_fail.strip(), "could not extract verify-homebrew failure step")
+        self.assertTrue(update_script.strip(), "could not extract update-release-notes script")
+        allows_overwrite = "overwrite: true" in verify_hb
+        self.assertTrue(allows_overwrite, "verify-homebrew upload-artifact must set overwrite: true")
+
+        def record_leg(store: pathlib.Path, os_name: str, succeeded: bool) -> None:
+            with tempfile.TemporaryDirectory() as rt:
+                res = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", record_ok if succeeded else record_fail],
+                    env=dict(os.environ, RUNNER_TEMP=rt),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                dest = store / f"verify-homebrew-{os_name}" / "verify-status.txt"
+                if dest.exists() and not allows_overwrite:
+                    raise AssertionError(f"upload-artifact would fail without overwrite: true for {dest}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(pathlib.Path(rt) / "verify-status.txt", dest)
+
+        def run_update_notes(store: pathlib.Path) -> str:
+            with tempfile.TemporaryDirectory() as tmp:
+                d = pathlib.Path(tmp)
+                (d / "scripts").mkdir()
+                shutil.copy2(repo_root / "scripts" / "release_manifests.py", d / "scripts" / "release_manifests.py")
+                if store.exists():
+                    shutil.copytree(store, d / "verify-hb")
+                runner_temp = d / "runner_temp"
+                runner_temp.mkdir()
+                fake_bin = d / "bin"
+                fake_bin.mkdir()
+                notes_out = d / "updated-notes.md"
+                gh_stub = fake_bin / "gh"
+                gh_stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "set -euo pipefail\n"
+                    'if [ "$1" = "release" ] && [ "$2" = "view" ]; then\n'
+                    "  printf '## Changelog\\n\\n- feature\\n'\n"
+                    'elif [ "$1" = "release" ] && [ "$2" = "edit" ]; then\n'
+                    '  while [ "$#" -gt 0 ]; do\n'
+                    '    if [ "$1" = "--notes-file" ]; then cp "$2" "$NOTES_OUT"; fi\n'
+                    "    shift\n"
+                    "  done\n"
+                    "else\n"
+                    '  echo "unexpected gh args: $*" >&2; exit 2\n'
+                    "fi\n",
+                    encoding="utf-8",
+                )
+                gh_stub.chmod(0o755)
+
+                env = dict(
+                    os.environ,
+                    PATH=f"{fake_bin}:{os.environ.get('PATH', '')}",
+                    RUNNER_TEMP=str(runner_temp),
+                    NOTES_OUT=str(notes_out),
+                    GH_TOKEN="dummy",
+                    GITHUB_REPOSITORY="signalridge/mare",
+                    TAG_NAME="v1.2.3",
+                    VERSION="1.2.3",
+                    CONTAINER_RESULT="success",
+                    CONTAINER_PUBLISHED="true",
+                    CONTAINER_VERIFIED="true",
+                    HOMEBREW_RESULT="success",
+                    HOMEBREW_PUBLISHED="true",
+                    SCOOP_RESULT="skipped",
+                    SCOOP_PUBLISHED="",
+                    SCOOP_VERIFIED="",
+                    AUR_RESULT="skipped",
+                    AUR_PUBLISHED="",
+                    AUR_VERIFIED="",
+                    NUR_RESULT="skipped",
+                    NUR_PUBLISHED="",
+                )
+                res = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", update_script],
+                    cwd=d,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                return notes_out.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as artifacts_root:
+            store = pathlib.Path(artifacts_root)
+            # 1. First run failure: macos-latest passes, ubuntu-24.04 fails -> Homebrew sync failed.
+            record_leg(store, "macos-latest", True)
+            record_leg(store, "ubuntu-24.04", False)
+            notes_first = run_update_notes(store)
+            self.assertIn("Homebrew (macOS / Linux) (sync failed):", notes_first)
+            self.assertNotIn("Homebrew (macOS / Linux) (available):", notes_first)
+
+            # 2. Rerun of failed leg succeeds (overwrite: true replaces failure with success) -> available.
+            record_leg(store, "ubuntu-24.04", True)
+            notes_rerun = run_update_notes(store)
+            self.assertIn("Homebrew (macOS / Linux) (available):", notes_rerun)
+
+        # 3. Only 1 of 2 matrix jobs passing (other missing) -> must remain sync failed.
+        for passing_os in ("macos-latest", "ubuntu-24.04"):
+            with self.subTest(only_passing=passing_os), tempfile.TemporaryDirectory() as partial_root:
+                partial_store = pathlib.Path(partial_root)
+                record_leg(partial_store, passing_os, True)
+                notes_partial = run_update_notes(partial_store)
+                self.assertIn("Homebrew (macOS / Linux) (sync failed):", notes_partial)
+                self.assertNotIn("Homebrew (macOS / Linux) (available):", notes_partial)
 
 
 def main() -> int:
