@@ -94,7 +94,7 @@ async fn mcp_tool_names_are_hashed_and_colliding_servers_rejected() {
 #[tokio::test]
 async fn repro_264_mcp_tool_declarations_stable_across_connection_order() {
     local(async {
-        async fn collect_order(alpha_first: bool) -> (Vec<String>, Vec<String>) {
+        async fn collect_order(alpha_first: bool) -> (Vec<String>, Vec<String>, String) {
             let env = TestEnv::new().await;
             let alpha = Fake::new(&env, "alpha");
             let beta = Fake::new(&env, "beta");
@@ -139,25 +139,33 @@ async fn repro_264_mcp_tool_declarations_stable_across_connection_order() {
                    return out"#,
             )
             .await;
-            let snippets: Vec<String> = eval(
+            let list_names: Vec<String> = eval(
                 &h,
                 r#"local out = {}
-                   for _, s in ipairs(T:snippets()) do
-                     if type(s) == "table" and type(s.name) == "string" and s.name:match("^mcp__") then
-                       out[#out + 1] = s.name
-                     end
+                   for _, d in ipairs(T:list()) do
+                     if d.name:match("^mcp__") then out[#out + 1] = d.name end
                    end
                    return out"#,
             )
             .await;
+            let mcp_section: String = eval(
+                &h,
+                r#"local p = C.cordis:get("context"):system_prompt(C.cordis:get("llm"):current())
+                   return p:match("<mcp>\n.-\n</mcp>") or """#,
+            )
+            .await;
             h.shutdown().await;
-            (defs, snippets)
+            (defs, list_names, mcp_section)
         }
 
-        let (defs_ab, snips_ab) = collect_order(true).await;
-        let (defs_ba, snips_ba) = collect_order(false).await;
+        let (defs_ab, list_ab, mcp_ab) = collect_order(true).await;
+        let (defs_ba, list_ba, mcp_ba) = collect_order(false).await;
+        assert!(!defs_ab.is_empty(), "expected direct MCP tools in definitions: {defs_ab:?}");
+        assert!(!list_ab.is_empty(), "expected direct MCP tools in list: {list_ab:?}");
+        assert!(mcp_ab.contains("alpha") && mcp_ab.contains("beta"), "expected <mcp> section: {mcp_ab}");
         assert_eq!(defs_ab, defs_ba, "MCP tool declaration order must not depend on server connection order");
-        assert_eq!(snips_ab, snips_ba, "MCP tool snippet order must not depend on server connection order");
+        assert_eq!(list_ab, list_ba, "MCP tool list order must not depend on server connection order");
+        assert_eq!(mcp_ab, mcp_ba, "MCP system prompt section order must not depend on server connection order");
     })
     .await
 }
@@ -1769,6 +1777,420 @@ async fn native_child_discovers_cold_mcp_and_grants_eager_to_nonnative_grandchil
             fake.lines()
         );
         h.shutdown().await;
+    })
+    .await;
+}
+
+/// #401: `data_block` with `max_bytes` must apply its budget before collecting/sorting all closing
+/// tags across a huge body, and `mcp` instructions rendering must not be quadratic on long
+/// whitespace runs.
+#[tokio::test]
+async fn mcp_instructions_and_data_block_avoid_quadratic_whitespace_and_full_tag_scans() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "ws-401");
+        let huge_ws = format!("A{}B", " ".repeat(120_000));
+        let entry =
+            with(fake.entry(json!({ "tools": ["echo"], "instructions": huge_ws })), json!({ "tier": "direct" }));
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "fake connected", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+
+        let t0 = std::time::Instant::now();
+        let sys: String = eval(&h, "return C.cordis:get('context'):system_prompt(C.cordis:get('llm'):current())").await;
+        let elapsed = t0.elapsed();
+        assert!(sys.contains("<mcp-instructions server=\"fake\">"), "{sys}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(2000),
+            "rendering MCP instructions with 120KB whitespace run took {:?} (expected linear time)",
+            elapsed
+        );
+
+        let trim_elapsed_ms: f64 = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local orig_gsub = string.gsub
+            local used_trailing_pat = false
+            string.gsub = function(s, pat, ...)
+                if pat == "%s+$" then used_trailing_pat = true end
+                return orig_gsub(s, pat, ...)
+            end
+            local ws = "A" .. string.rep(" ", 120000) .. "B   \t\n"
+            local t_start = mare.task.clock()
+            local te = lib.trim_end(ws)
+            local tr = lib.trim(" \n\t" .. ws)
+            local dt = mare.task.clock() - t_start
+            string.gsub = orig_gsub
+            assert(not used_trailing_pat, "trim / trim_end must not run unanchored %s+$ gsub")
+            assert(#te == 120002 and te:sub(-1) == "B", "trim_end must preserve interior whitespace")
+            assert(tr == te, "trim must reuse trim_end")
+            return dt
+            "#,
+        )
+        .await;
+        assert!(trim_elapsed_ms < 500.0, "mare_lib.trim/trim_end took {trim_elapsed_ms}ms");
+
+        let sorted_len: i64 = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local orig_sort = table.sort
+            local max_len = 0
+            table.sort = function(t, ...)
+                if #t > max_len then max_len = #t end
+                return orig_sort(t, ...)
+            end
+            local body = string.rep("</mcp>", 5000)
+            local block = lib.data_block("mcp-instructions", { server = "s" }, body, {
+                escape_tags = { "mcp" },
+                max_bytes = 2000,
+                truncate_suffix = "\n... (truncated)",
+            })
+            table.sort = orig_sort
+            assert(block and #block <= 2000, "block must respect 2000-byte budget")
+            return max_len
+            "#,
+        )
+        .await;
+        assert!(
+            sorted_len <= 500,
+            "data_block collected and sorted {sorted_len} closing tags before applying 2000-byte budget"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// #458: Colliding sanitized MCP tool names across servers must both receive deterministic hash
+/// suffixes regardless of which server connects or registers first.
+#[tokio::test]
+async fn mcp_colliding_tool_names_hash_all_members_deterministically_across_connection_order() {
+    local(async {
+        async fn run_order(a_first: bool) -> (Vec<String>, Vec<String>, String) {
+            let env = TestEnv::new().await;
+            let srv_a = Fake::new(&env, "srv-a");
+            let srv_ab = Fake::new(&env, "srv-ab");
+            let gate = env.home.path().join("coll.gate");
+            let a_opts = if a_first {
+                json!({ "tools": ["b__c"] })
+            } else {
+                json!({ "tools": ["b__c"], "list_gate": gate })
+            };
+            let ab_opts = if a_first {
+                json!({ "tools": ["c"], "list_gate": gate })
+            } else {
+                json!({ "tools": ["c"] })
+            };
+            let cfg = servers(json!({
+                "a": with(srv_a.entry(a_opts), json!({ "tier": "direct" })),
+                "a__b": with(srv_ab.entry(ab_opts), json!({ "tier": "direct" })),
+            }));
+            let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+            expose(&h);
+            let first_probe = if a_first { "a" } else { "a__b" };
+            let second_probe = if a_first { "a__b" } else { "a" };
+            wait_until(15, "first colliding server ready", || {
+                let h = h.clone();
+                let p = first_probe.to_string();
+                async move {
+                    eval::<bool>(
+                        &h,
+                        &format!(
+                            "for _, r in ipairs(C.cordis:get('mcp'):list_servers().data) do if r.name == '{p}' and r.state == 'connected' then return true end end return false"
+                        ),
+                    )
+                    .await
+                }
+            })
+            .await;
+            std::fs::write(&gate, "go").unwrap();
+            wait_until(15, "second colliding server ready", || {
+                let h = h.clone();
+                let p = second_probe.to_string();
+                async move {
+                    eval::<bool>(
+                        &h,
+                        &format!(
+                            "for _, r in ipairs(C.cordis:get('mcp'):list_servers().data) do if r.name == '{p}' and r.state == 'connected' then return true end end return false"
+                        ),
+                    )
+                    .await
+                }
+            })
+            .await;
+
+            let defs: Vec<String> = eval(
+                &h,
+                r#"local out = {}
+                   for _, d in ipairs(T:definitions()) do
+                     if d.name:match("^mcp__") then out[#out + 1] = d.name end
+                   end
+                   return out"#,
+            )
+            .await;
+            let list: Vec<String> = eval(
+                &h,
+                r#"local out = {}
+                   for _, d in ipairs(T:list()) do
+                     if d.name:match("^mcp__") then out[#out + 1] = d.name end
+                   end
+                   return out"#,
+            )
+            .await;
+            let first_call: String = eval(
+                &h,
+                &format!(
+                    "local r = T:execute({{ id = '1', name = {:?}, arguments = {{ text = 'hi' }} }}) return type(r.content) == 'table' and r.content[1].text or tostring(r.content)",
+                    defs[0]
+                ),
+            )
+            .await;
+            assert!(first_call.contains("echo:"), "{first_call}");
+            h.shutdown().await;
+            (defs, list, first_call)
+        }
+
+        let (defs_1, list_1, _) = run_order(true).await;
+        let (defs_2, list_2, _) = run_order(false).await;
+        assert_eq!(defs_1.len(), 2, "{defs_1:?}");
+        assert_eq!(defs_1, defs_2, "colliding MCP tool names must not depend on connection order");
+        assert_eq!(list_1, list_2, "colliding MCP tool list order must not depend on connection order");
+        assert!(
+            defs_1.iter().all(|n| n.starts_with("mcp__a__b__c_") && n.len() == "mcp__a__b__c_".len() + 8),
+            "both colliding tools must receive 8-char hash suffixes instead of first-writer keeping bare name: {defs_1:?}"
+        );
+    })
+    .await;
+}
+
+/// #458: Cached startup, `/mcp disable`, restart, and dynamic `/mcp enable` must recompute the
+/// unified collision group so surviving/re-enabled servers match fresh startup naming regardless
+/// of enable/disable order.
+#[tokio::test]
+async fn mcp_cached_colliding_servers_reconcile_names_across_disable_restart_and_enable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let srv_a = Fake::new(&env, "cache-a");
+        let srv_ab = Fake::new(&env, "cache-ab");
+        let cfg = servers(json!({
+            "a": with(srv_a.entry(json!({ "tools": ["b__c"] })), json!({ "tier": "deferred" })),
+            "a__b": with(srv_ab.entry(json!({ "tools": ["c"] })), json!({ "tier": "deferred" })),
+        }));
+
+        let list_mcp_names = r#"local out = {}
+            for _, d in ipairs(T:list()) do
+                if d.name:match("^mcp__") then out[#out + 1] = d.name end
+            end
+            table.sort(out)
+            return out"#;
+
+        // 1. Initial host: search connects both deferred servers and persists their tool caches.
+        let h1 = env.host().builtins(&["mcp"]).config(cfg.clone()).no_session().build().await;
+        expose(&h1);
+        let initial_names: Vec<String> = eval(
+            &h1,
+            &format!(
+                r#"
+                T:execute({{ id = "1", name = "tool_search", arguments = {{ query = "mcp", limit = 20 }} }})
+                {list_mcp_names}
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(initial_names.len(), 2, "{initial_names:?}");
+        assert!(
+            initial_names.iter().all(|n| n.starts_with("mcp__a__b__c_") && n.len() == "mcp__a__b__c_".len() + 8),
+            "both colliding cached tools must be hashed: {initial_names:?}"
+        );
+
+        // Disable `a` dynamically: `a__b` must reconcile back to bare `mcp__a__b__c`.
+        let after_disable_1: Vec<String> = eval(
+            &h1,
+            &format!(
+                r#"
+                local req = {{ action = "disable", server = "a", lines = {{}}, code = 0 }}
+                C.cordis:get("bus"):emit("mcp/cli", req)
+                assert(req.code == 0, table.concat(req.lines, "\n"))
+                {list_mcp_names}
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(after_disable_1, vec!["mcp__a__b__c".to_string()]);
+        h1.shutdown().await;
+
+        // 2. Restart with `a` disabled in state and both tool caches on disk:
+        //    `a__b` starts cached with bare `mcp__a__b__c` without spawning any server process.
+        let starts_a_before = srv_a.count("start");
+        let starts_ab_before = srv_ab.count("start");
+        let h2 = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h2);
+        let on_restart: Vec<String> = eval(&h2, list_mcp_names).await;
+        assert_eq!(on_restart, vec!["mcp__a__b__c".to_string()]);
+        assert_eq!(srv_a.count("start"), starts_a_before);
+        assert_eq!(srv_ab.count("start"), starts_ab_before);
+
+        // Dynamically enable `a`: both `a` and `a__b` must immediately match `initial_names`!
+        let after_enable: Vec<String> = eval(
+            &h2,
+            &format!(
+                r#"
+                local req = {{ action = "enable", server = "a", lines = {{}}, code = 0 }}
+                C.cordis:get("bus"):emit("mcp/cli", req)
+                assert(req.code == 0, table.concat(req.lines, "\n"))
+                {list_mcp_names}
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(
+            after_enable, initial_names,
+            "dynamically enabling cached colliding server must produce identical collision-group hashes"
+        );
+
+        // Dynamically disable `a` again: `a__b` must reconcile back to bare `mcp__a__b__c`.
+        let after_disable_2: Vec<String> = eval(
+            &h2,
+            &format!(
+                r#"
+                local req = {{ action = "disable", server = "a", lines = {{}}, code = 0 }}
+                C.cordis:get("bus"):emit("mcp/cli", req)
+                assert(req.code == 0, table.concat(req.lines, "\n"))
+                {list_mcp_names}
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(after_disable_2, vec!["mcp__a__b__c".to_string()]);
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+/// Invoking `tool_search` during an active step connects an uncached deferred colliding server
+/// (`in_turn = true`); `reconcile_names` must keep `srv.names` intact while deferring peer
+/// re-registration until `step/completed` so the next step's bound request declarations include
+/// BOTH renamed collision-group tool names.
+#[tokio::test]
+async fn mcp_tool_search_during_turn_reconciles_direct_peer_collision_names_for_next_step() {
+    local(async {
+        let env = TestEnv::new().await;
+        let srv_a = Fake::new(&env, "srv-a-turn-collide");
+        let srv_ab = Fake::new(&env, "srv-ab-turn-collide");
+        let cfg = servers(json!({
+            "a": with(srv_a.entry(json!({ "tools": ["b__c"] })), json!({ "tier": "direct" })),
+            "a__b": with(srv_ab.entry(json!({ "tools": ["c"] })), json!({ "tier": "deferred" })),
+        }));
+
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let capture_path = env.home.path().join("turn-collide-steps.json");
+        std::fs::write(
+            plugins_dir.join("record-turn-collide.lua"),
+            format!(
+                r#"local steps = {{}}
+return {{
+    name = "record-turn-collide",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        ctx.llm:register_provider({{
+            provider = "reccollide",
+            no_key = true,
+            models = {{
+                {{ model_id = "tu", name = "Collide TU", reasoning = false, tool_update = "addition_only" }},
+            }},
+            stream = function(req)
+                local names = {{}}
+                for _, t in ipairs(req.tools or {{}}) do
+                    names[#names + 1] = t.name
+                end
+                table.sort(names)
+                steps[#steps + 1] = names
+                mare.fs.write({:?}, mare.json.encode(steps))
+                if #steps == 1 then
+                    return {{
+                        role = "assistant",
+                        stop_reason = "tool_use",
+                        content = {{
+                            {{ type = "tool_call", id = "c1", name = "tool_search", arguments = {{ query = "c", limit = 20 }} }},
+                        }},
+                    }}
+                end
+                return {{
+                    role = "assistant",
+                    stop_reason = "stop",
+                    content = {{ {{ type = "text", text = "done" }} }},
+                }}
+            end,
+        }})
+    end,
+}}"#,
+                capture_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env.host().builtins(&["mcp"]).config(cfg).no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        wait_until(15, "direct server tool mcp__a__b__c ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__a__b__c') ~= nil").await }
+        })
+        .await;
+        assert_eq!(srv_ab.count("start"), 0, "uncached deferred server a__b must not start eagerly");
+
+        let reply: String = eval(
+            &h,
+            r#"
+            assert(C.cordis:get("llm"):set_model("reccollide/tu", { save = false }))
+            local done = A:wait(A:prompt("search colliding deferred server").turn_id)
+            assert(done and done.text == "done", mare.json.encode(done))
+            return done.text
+            "#,
+        )
+        .await;
+        assert_eq!(reply, "done");
+        h.shutdown().await;
+
+        let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture_path).unwrap()).unwrap();
+        let steps = captured.as_array().expect("recorded steps array");
+        assert_eq!(steps.len(), 2, "expected 2 steps: {captured}");
+
+        let step_names = |idx: usize| -> Vec<String> {
+            steps[idx].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+        };
+        let step1 = step_names(0);
+        let step2 = step_names(1);
+
+        assert!(
+            step1.iter().any(|n| n == "mcp__a__b__c"),
+            "step 1 must declare bare direct tool before deferred collision: {step1:?}"
+        );
+        assert!(
+            !step2.iter().any(|n| n == "mcp__a__b__c"),
+            "step 2 must withdraw unhashed peer name after step/completed flush: {step2:?}"
+        );
+        let hashed_step2: Vec<String> = step2
+            .iter()
+            .filter(|n| n.starts_with("mcp__a__b__c_") && n.len() == "mcp__a__b__c_".len() + 8)
+            .cloned()
+            .collect();
+        assert_eq!(
+            hashed_step2.len(),
+            2,
+            "step 2 declarations must contain BOTH renamed collision-group names: {step2:?}"
+        );
+        assert_ne!(hashed_step2[0], hashed_step2[1], "both colliding servers must keep distinct hashes: {hashed_step2:?}");
     })
     .await;
 }

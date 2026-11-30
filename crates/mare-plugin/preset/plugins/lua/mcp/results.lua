@@ -33,6 +33,22 @@ return function(D)
 		return ("%s\n…%d chars truncated%s…\n%s"):format(head, cut, "; the full result is in " .. path, tail)
 	end
 
+	local function validate_image(c)
+		if type(c.data) ~= "string" then
+			return nil,
+				("[image (%s) omitted: invalid or unsupported image data]"):format(tostring(c.mimeType or "image"))
+		end
+		local validated, err = mare.image.validate(c.data)
+		if validated then
+			return { type = "image", data = validated.data, mime = validated.mime }, nil
+		end
+		return nil,
+			("[image (%s) omitted: %s]"):format(
+				tostring(c.mimeType or "image"),
+				tostring(err or "invalid or unsupported image data")
+			)
+	end
+
 	local function content_of(server, result)
 		local parts = mare.json.array()
 		local images = images_supported()
@@ -41,17 +57,11 @@ return function(D)
 				parts[#parts + 1] = { type = "text", text = c.text or "" }
 			elseif c.type == "image" and c.data then
 				if images then
-					local validated, err = mare.image.validate(tostring(c.data))
-					if validated then
-						parts[#parts + 1] = { type = "image", data = validated.data, mime = validated.mime }
+					local block, omitted = validate_image(c)
+					if block then
+						parts[#parts + 1] = block
 					else
-						parts[#parts + 1] = {
-							type = "text",
-							text = ("[image (%s) omitted: %s]"):format(
-								tostring(c.mimeType or "image"),
-								tostring(err or "invalid or unsupported image data")
-							),
-						}
+						parts[#parts + 1] = { type = "text", text = omitted }
 					end
 				else
 					parts[#parts + 1] = {
@@ -105,5 +115,10 @@ return function(D)
 		return parts
 	end
 
-	return { images_supported = images_supported, limit_text = limit_text, content_of = content_of }
+	return {
+		images_supported = images_supported,
+		limit_text = limit_text,
+		content_of = content_of,
+		validate_image = validate_image,
+	}
 end

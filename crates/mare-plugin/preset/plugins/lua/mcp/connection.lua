@@ -75,6 +75,8 @@ return function(D)
 		end
 	end
 	local pending_tools = {}
+	local pending_rename = false
+	local reconcile_names -- forward
 	local function flush_tool_updates()
 		-- apply_tools can yield: take the entries out first, so an update queued meanwhile
 		-- isn't lost or applied by a table traversal that was modified underneath it
@@ -94,6 +96,10 @@ return function(D)
 				-- with no tools (mcp/ready during a turn) learn about them
 				ctx.bus:emit("mcp/changed", { server = u.name })
 			end
+		end
+		if pending_rename then
+			pending_rename = false
+			reconcile_names()
 		end
 	end
 	ctx:on("step/started", function()
@@ -415,6 +421,118 @@ return function(D)
 		end
 	end
 
+	local function names_changed(current, expected, tools)
+		for _, t in ipairs(tools) do
+			if current[t.name] ~= expected[t.name] then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function unregister_stale(srv)
+		local keep = {}
+		for _, t in ipairs(type(srv.tools) == "table" and srv.tools or {}) do
+			local tname = srv.names and srv.names[t.name]
+			if tname then
+				keep[tname] = t
+			end
+		end
+		local replace = {}
+		for tname in pairs(srv.registered) do
+			if not keep[tname] then
+				unregister(srv, tname)
+			elseif
+				srv.registered_defs[tname] ~= mare.json.encode_strict(keep[tname]) or srv.registered_stale[tname]()
+			then
+				-- The name survived, but its schema, description or safety hints changed.
+				-- Re-register even a previously discovered deferred tool, so approval and
+				-- validation use the new definition instead of stale readOnlyHint data.
+				replace[#replace + 1] = tname
+			elseif srv.client then
+				srv.registered_activate[tname](srv.client)
+			end
+		end
+		for _, tname in ipairs(replace) do
+			unregister(srv, tname)
+		end
+	end
+
+	local function register_current(srv, emit_codemode)
+		local direct, cm = {}, {}
+		for _, t in ipairs(type(srv.tools) == "table" and srv.tools or {}) do
+			local tt = tool_tier(srv, t.name)
+			if tt == "direct" then
+				direct[#direct + 1] = register(srv, t)
+			elseif tt == "deferred" then
+				register(srv, t, { exposure = "deferred" })
+			elseif emit_codemode and tt == "codemode" and codemode() then
+				cm[#cm + 1] = t
+			end
+		end
+		if emit_codemode and #cm > 0 then
+			ctx.bus:emit("mcp/codemode", { server = srv.name, tools = cm })
+		end
+		return direct
+	end
+
+	local function resolve_catalog_names(primary)
+		if D.exposure and D.exposure.resolve_all_names then
+			return D.exposure.resolve_all_names()
+		end
+		if primary then
+			return { [primary.name] = name_tools(primary, primary.tools) }
+		end
+		return {}
+	end
+
+	--- Recompute collision-group names across all active servers and synchronize any
+	--- registered peers whose assigned names changed. Unregisters stale/colliding names across
+	--- all affected servers before registering replacements so `owned` never blocks a swap.
+	reconcile_names = function(primary)
+		local all_names = resolve_catalog_names(primary)
+		local peers_to_sync = {}
+		local order_list = (D.config and D.config.order) or (primary and { primary.name }) or {}
+		for _, sname in ipairs(order_list) do
+			local srv = servers[sname]
+			if srv then
+				if blocked(srv) then
+					srv.names = {}
+				else
+					local expected = all_names[sname] or {}
+					local changed = names_changed(srv.names or {}, expected, srv.tools or {})
+					if srv == primary or changed then
+						if in_turn and srv ~= primary and next(srv.registered) ~= nil then
+							-- Keep srv.names reflecting srv.registered until step/completed flushes the rename.
+							pending_rename = true
+						else
+							srv.names = expected
+							if srv ~= primary and next(srv.registered) ~= nil then
+								peers_to_sync[#peers_to_sync + 1] = srv
+							end
+						end
+					end
+				end
+			end
+		end
+		if primary then
+			unregister_stale(primary)
+		end
+		for _, srv in ipairs(peers_to_sync) do
+			unregister_stale(srv)
+		end
+		for _, srv in ipairs(peers_to_sync) do
+			register_current(srv, false)
+		end
+		if primary then
+			if primary.tier ~= "direct" then
+				pending_cache[primary.name] = primary.tools
+			end
+			return register_current(primary, true)
+		end
+		return {}
+	end
+
 	--- a (new) tool list: add new tools, withdraw removed ones, refresh the cache
 	apply_tools = function(e, tools, generation)
 		if blocked(e) then
@@ -425,48 +543,7 @@ return function(D)
 		e.list_generation = generation
 		tools = filter_tools(e, tools)
 		e.tools = tools
-		e.names = name_tools(e, tools)
-		local keep = {}
-		for _, t in ipairs(tools) do
-			keep[e.names[t.name]] = t
-		end
-		local replace = {}
-		for tname in pairs(e.registered) do
-			if not keep[tname] then
-				unregister(e, tname)
-			elseif e.registered_defs[tname] ~= mare.json.encode_strict(keep[tname]) or e.registered_stale[tname]() then
-				-- The name survived, but its schema, description or safety hints changed.
-				-- Re-register even a previously discovered deferred tool, so approval and
-				-- validation use the new definition instead of stale readOnlyHint data.
-				replace[#replace + 1] = tname
-			elseif e.client then
-				e.registered_activate[tname](e.client)
-			end
-		end
-		for _, tname in ipairs(replace) do
-			unregister(e, tname)
-			local t = keep[tname]
-			local tt = tool_tier(e, t.name)
-			register(e, t, tt == "deferred" and { exposure = "deferred" } or nil)
-		end
-		if e.tier ~= "direct" then
-			pending_cache[e.name] = tools
-		end
-		local direct, cm = {}, {}
-		for _, t in ipairs(tools) do
-			local tt = tool_tier(e, t.name)
-			if tt == "direct" then
-				direct[#direct + 1] = register(e, t)
-			elseif tt == "deferred" then
-				register(e, t, { exposure = "deferred" })
-			elseif tt == "codemode" and codemode() then
-				cm[#cm + 1] = t
-			end
-		end
-		if #cm > 0 then
-			ctx.bus:emit("mcp/codemode", { server = e.name, tools = cm })
-		end
-		return direct
+		return reconcile_names(e)
 	end
 	--- server events: list_changed (debounced in the core), reconnects, elicitation
 	watch = function(e, client)
@@ -765,6 +842,7 @@ return function(D)
 		client_of = client_of,
 		register = register,
 		unregister = unregister,
+		reconcile_names = reconcile_names,
 		fail = fail,
 		handle_request_error = handle_request_error,
 		disconnect = disconnect,

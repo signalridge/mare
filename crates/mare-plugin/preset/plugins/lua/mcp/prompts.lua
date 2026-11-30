@@ -104,9 +104,14 @@ return function(D)
 								if type(c) == "table" and c.type == "text" then
 									texts[#texts + 1] = role_prefix .. (c.text or "")
 								elseif type(c) == "table" and c.type == "image" and c.data then
-									images[#images + 1] = { type = "image", data = c.data, mime = c.mimeType }
-									if role_prefix ~= "" then
-										texts[#texts + 1] = role_prefix .. "[image]"
+									local block, omitted = D.results.validate_image(c)
+									if block then
+										images[#images + 1] = block
+										if role_prefix ~= "" then
+											texts[#texts + 1] = role_prefix .. "[image]"
+										end
+									else
+										texts[#texts + 1] = role_prefix .. omitted
 									end
 								elseif type(c) == "table" and c.type == "resource" and type(c.resource) == "table" then
 									texts[#texts + 1] = role_prefix

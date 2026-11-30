@@ -957,16 +957,31 @@ pub(super) async fn prefetch(
     // server rejects `tools/list` with JSON-RPC `-32601 Method not found` (rmcp 3.12 default).
     let (tools, resources, templates, prompts) = tokio::join!(
         async {
-            match merged_items_to_json(peer.list_all_tools_with_max_pages(MAX_PAGES).await) {
-                Ok(v) => Ok(v),
+            // Only the initial uncursored `tools/list` request treats `-32601 Method not found`
+            // as an empty tool list when `capabilities.tools` was omitted; later pages must surface errors.
+            let mut page = match peer.list_tools(None).await {
+                Ok(page) => page,
                 Err(rmcp::ServiceError::McpError(ref err))
                     if !has("tools") && err.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND =>
                 {
                     mcp_log(server, "info", "tools/list returned method not found; capabilities.tools omitted");
-                    Ok(serde_json::json!([]))
+                    return Ok(serde_json::json!([]));
                 }
-                Err(e) => Err(e),
+                Err(e) => return Err(e),
+            };
+            let mut items = page.tools;
+            let mut pages_read = 1usize;
+            while let Some(cursor) = page.next_cursor {
+                pages_read += 1;
+                if pages_read > MAX_PAGES {
+                    return Err(rmcp::ServiceError::ListPaginationExceeded { max_pages: MAX_PAGES });
+                }
+                page = peer
+                    .list_tools(Some(rmcp::model::PaginatedRequestParams::default().with_cursor(Some(cursor))))
+                    .await?;
+                items.extend(page.tools);
             }
+            Ok(serde_json::to_value(items).unwrap_or_default())
         },
         async {
             if has("resources") {

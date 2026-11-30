@@ -1824,3 +1824,238 @@ async fn repro_322_unresolved_bare_mention_keeps_prompt_clean() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_266_skills_prompt_reflects_turn_tool_availability() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        write(&root.join("alpha/SKILL.md"), "---\nname: alpha\ndescription: alpha skill\n---\nbody\n");
+
+        // 1. `read` excluded (`tools_enabled = ["bash"]`): prompt must guide using `bash`, never `read`.
+        let cfg_bash = json!({
+            "tools_enabled": ["bash"],
+            "plugins": { "context": { "skill_dirs": [root] } }
+        });
+        let h_bash = context_host(&env, cfg_bash).await;
+        let prompt_bash: String = eval(
+            &h_bash,
+            r#"
+            local T = C.cordis:get("tools")
+            local M = C.cordis:get("llm"):current()
+            for _, d in ipairs(T:definitions(M)) do
+                assert(d.name ~= "read", "read must not be in tools:definitions()")
+            end
+            return X:system_prompt(M)
+            "#,
+        )
+        .await;
+        h_bash.shutdown().await;
+        assert!(
+            !prompt_bash.contains("Use the read tool to load a skill's file"),
+            "skills prompt must not instruct using disabled `read` tool:\n{prompt_bash}"
+        );
+        assert!(
+            prompt_bash.contains("Use bash to load a skill's file when the task matches its description."),
+            "skills prompt should fall back to `bash` when `read` is excluded:\n{prompt_bash}"
+        );
+        assert!(prompt_bash.contains("<available_skills>"), "{prompt_bash}");
+
+        // 2. Neither `read` nor `bash` enabled (`tools_enabled = []`): generic instruction.
+        let cfg_none = json!({
+            "tools_enabled": [],
+            "plugins": { "context": { "skill_dirs": [root] } }
+        });
+        let h_none = context_host(&env, cfg_none).await;
+        let prompt_none: String = eval(&h_none, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        h_none.shutdown().await;
+        assert!(
+            !prompt_none.contains("Use the read tool") && !prompt_none.contains("Use bash"),
+            "skills prompt must omit unavailable tool names when neither read nor bash is enabled:\n{prompt_none}"
+        );
+        assert!(
+            prompt_none.contains("Load a skill's file when the task matches its description."),
+            "skills prompt should use tool-agnostic loading instruction:\n{prompt_none}"
+        );
+
+        // 3. Real model requests: per-turn `tools` restriction, session `llm:constrain_tools`,
+        //    and default turn restore, verifying both transmitted `req.system` and `req.tools`
+        //    (and that `constrain_tools` runs strictly once per request).
+        let capture_path = env.home.path().join("repro-266-requests.json");
+        let plugins_dir = env.home.path().join("config/plugins");
+        let provider_plugin_dir = plugins_dir.join("record-266");
+        std::fs::create_dir_all(&provider_plugin_dir).unwrap();
+        std::fs::write(
+            provider_plugin_dir.join("init.lua"),
+            format!(
+                r#"local recorded = {{}}
+return {{
+    name = "record-266",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        ctx.llm:register_provider({{
+            provider = "rec266",
+            no_key = true,
+            models = {{ {{ model_id = "echo", name = "Rec Echo" }} }},
+            stream = function(req)
+                local names = {{}}
+                for _, t in ipairs(req.tools or {{}}) do
+                    names[#names + 1] = t.name
+                end
+                recorded[#recorded + 1] = {{ system = req.system, tools = names }}
+                mare.fs.write({capture_path:?}, mare.json.encode(recorded))
+                return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "ok" }} }} }}
+            end,
+        }})
+    end,
+}}"#
+            ),
+        )
+        .unwrap();
+
+        let h_req = env
+            .host()
+            .builtins(&["file-ref"])
+            .faux(json!([]))
+            .config(json!({
+                "plugins": { "context": { "skill_dirs": [root] } }
+            }))
+            .no_session()
+            .user_plugins()
+            .build()
+            .await;
+        expose(&h_req);
+        wait_until(15, "record-266 provider ready", || {
+            let h = h_req.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"
+                    for _, p in ipairs(C.cordis:get("llm"):providers()) do
+                        if p.name == "rec266" then return true end
+                    end
+                    return false
+                    "#,
+                )
+                .await
+            }
+        })
+        .await;
+
+        let (constrain_calls, build_calls, constrain_calls_5): (i64, i64, i64) = eval(
+            &h_req,
+            r#"
+            local L = C.cordis:get("llm")
+            assert(L:set_model("rec266/echo", { save = false }))
+
+            -- Turn 1: per-turn override restricts tools to `bash` while global `read` stays enabled.
+            local r1 = A:wait(A:prompt("turn1", { tools = { "bash" } }).turn_id)
+            assert(r1 and r1.text == "ok", mare.json.encode(r1))
+
+            -- Turn 2: per-turn override disables all tools.
+            local r2 = A:wait(A:prompt("turn2", { tools = {} }).turn_id)
+            assert(r2 and r2.text == "ok", mare.json.encode(r2))
+
+            -- Turn 3: default tools (global `read` enabled again).
+            local r3 = A:wait(A:prompt("turn3").turn_id)
+            assert(r3 and r3.text == "ok", mare.json.encode(r3))
+
+            -- Turn 4: session-level `llm:constrain_tools` excludes `read`, keeping `bash` only.
+            local calls = 0
+            local off = L:constrain_tools(function()
+                calls = calls + 1
+                return { "bash" }
+            end)
+            local r4 = A:wait(A:prompt("turn4").turn_id)
+            off()
+            assert(r4 and r4.text == "ok", mare.json.encode(r4))
+
+            -- Turn 5: `request/build` appends custom instructions while `llm:constrain_tools` narrows to `bash`.
+            local builds, c5 = 0, 0
+            local off_build = C.cordis:on("request/build", function(req, next)
+                builds = builds + 1
+                req.system = req.system .. "\nextra instructions"
+                return next()
+            end)
+            local off5 = L:constrain_tools(function()
+                c5 = c5 + 1
+                return { "bash" }
+            end)
+            local r5 = A:wait(A:prompt("turn5").turn_id)
+            off5()
+            off_build()
+            assert(r5 and r5.text == "ok", mare.json.encode(r5))
+            return calls, builds, c5
+            "#,
+        )
+        .await;
+        h_req.shutdown().await;
+
+        assert_eq!(constrain_calls, 1, "llm:constrain_tools callback must run strictly once per request");
+        assert_eq!(build_calls, 1, "request/build hook must run strictly once per request");
+        assert_eq!(constrain_calls_5, 1, "llm:constrain_tools callback must run strictly once on turn 5");
+        let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture_path).unwrap()).unwrap();
+        let reqs = captured.as_array().expect("recorded requests array");
+        assert_eq!(reqs.len(), 5, "expected 5 recorded provider requests: {captured}");
+
+        let tool_names_at = |idx: usize| -> Vec<String> {
+            match &reqs[idx]["tools"] {
+                Value::Array(arr) => arr.iter().map(|v| v.as_str().unwrap().to_string()).collect(),
+                Value::Object(map) if map.is_empty() => Vec::new(),
+                other => panic!("unexpected reqs[{idx}].tools: {other}"),
+            }
+        };
+        let sys_at = |idx: usize| -> &str { reqs[idx]["system"].as_str().unwrap() };
+
+        // Turn 1: per-turn `tools = ["bash"]`
+        assert_eq!(tool_names_at(0), vec!["bash".to_string()]);
+        assert!(!sys_at(0).contains("Use the read tool to load a skill's file"), "{}", sys_at(0));
+        assert!(
+            sys_at(0).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(0)
+        );
+
+        // Turn 2: per-turn `tools = []`
+        assert!(tool_names_at(1).is_empty(), "{:?}", tool_names_at(1));
+        assert!(
+            !sys_at(1).contains("Use the read tool to load a skill's file")
+                && !sys_at(1).contains("Use bash to load a skill's file"),
+            "{}",
+            sys_at(1)
+        );
+        assert!(sys_at(1).contains("Load a skill's file when the task matches its description."), "{}", sys_at(1));
+
+        // Turn 3: default turn restores `read`
+        assert!(tool_names_at(2).iter().any(|n| n == "read"), "{:?}", tool_names_at(2));
+        assert!(
+            sys_at(2).contains("Use the read tool to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(2)
+        );
+
+        // Turn 4: session `llm:constrain_tools` narrows to `bash`
+        assert_eq!(tool_names_at(3), vec!["bash".to_string()]);
+        assert!(!sys_at(3).contains("Use the read tool to load a skill's file"), "{}", sys_at(3));
+        assert!(
+            sys_at(3).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(3)
+        );
+
+        // Turn 5: `request/build` appends `\nextra instructions` while `llm:constrain_tools` narrows to `bash`
+        assert_eq!(tool_names_at(4), vec!["bash".to_string()]);
+        assert!(!sys_at(4).contains("Use the read tool to load a skill's file"), "{}", sys_at(4));
+        assert!(
+            sys_at(4).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(4)
+        );
+        assert!(
+            sys_at(4).ends_with("\nextra instructions"),
+            "transmitted system prompt must preserve request/build additions:\n{}",
+            sys_at(4)
+        );
+    })
+    .await;
+}

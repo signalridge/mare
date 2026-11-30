@@ -143,15 +143,27 @@ pub fn run(cfg_text: &str) {
             }
             "prompts/list" => Some(json!({ "prompts": [
                 { "name": "greet", "description": "say hi", "arguments": [{ "name": "who", "required": true }] },
-                { "name": "img_prompt", "description": "send image", "arguments": [] }
+                { "name": "img_prompt", "description": "send image", "arguments": [] },
+                { "name": "img_prompt_mixed", "description": "send valid, mislabelled, and corrupt images", "arguments": [] }
             ] })),
             "prompts/get" => {
                 if p["name"].as_str() == Some("img_prompt") {
                     Some(json!({
                         "messages": [{
                             "role": "user",
-                            "content": { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+                            "content": { "type": "image", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "mimeType": "image/png" }
                         }]
+                    }))
+                } else if p["name"].as_str() == Some("img_prompt_mixed") {
+                    let png_b64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+                    let jpg_b64 = cfg["jpg_b64"].as_str().unwrap_or(png_b64);
+                    Some(json!({
+                        "messages": [
+                            { "role": "user", "content": { "type": "image", "data": jpg_b64, "mimeType": "image/png" } },
+                            { "role": "user", "content": { "type": "image", "data": "AQID", "mimeType": "image/png" } },
+                            { "role": "user", "content": { "type": "image", "data": png_b64, "mimeType": "image/png" } }
+                        ]
                     }))
                 } else {
                     let who = p["arguments"]["who"].as_str().unwrap_or_else(|| die("prompts/get who"));

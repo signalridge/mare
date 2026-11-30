@@ -91,7 +91,6 @@ return function(D)
 		-- a sub-agent's prompt is assembled for it
 		local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		local context = D.follow.context()
-		local system = opts.system or (context and context:system_prompt(model, agent)) or ""
 		local history = orphans().repair(lib.copy_deep(A.messages))
 		local wf = ctx.bus:waterfall("context/transform", { messages = history, model = model })
 		if type(wf) == "table" and type(wf.messages) == "table" then
@@ -127,11 +126,23 @@ return function(D)
 			return nil, nil
 		end
 		local baseline_history = lib.copy_deep(history)
+		local function split_auto_system(system_text, base_auto)
+			if base_auto and base_auto ~= "" and type(system_text) == "string" then
+				local s, e = system_text:find(base_auto, 1, true)
+				if s then
+					return system_text:sub(1, s - 1), system_text:sub(e + 1)
+				end
+			end
+			return nil, nil
+		end
+		local tool_defs = resolve_tool_defs(tool_cache, model, frozen_model, active_tools, explicit_declarations)
+		local auto_system = (not opts.system and context) and context:system_prompt(model, agent, { tools = tool_defs })
+			or nil
 		local req = {
 			model = model,
-			system = system,
+			system = opts.system or auto_system or "",
 			messages = lib.copy_deep(history),
-			tools = resolve_tool_defs(tool_cache, model, frozen_model, active_tools, explicit_declarations),
+			tools = tool_defs,
 			cancel = S.token,
 			session_id = A.session_id,
 			turn_id = A.turn_id,
@@ -144,6 +155,7 @@ return function(D)
 		if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
 			error("request/build changed the request model after tool declaration")
 		end
+		local auto_prefix, auto_suffix = split_auto_system(req.system, auto_system)
 		-- plugin tool constraints narrow the declarations before they are bound (llm:constrain_tools);
 		-- they see the request's purpose, the conversation's own
 		req.purpose = req.purpose or "agent"
@@ -151,6 +163,11 @@ return function(D)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 		local decl_holder = { tools = declared_tools }
 		req.tools = request_tools
+		local active_auto = auto_system
+		if auto_prefix and context then
+			active_auto = context:system_prompt(model, agent, { tools = request_tools })
+			req.system = auto_prefix .. active_auto .. auto_suffix
+		end
 		local function narrow_declarations(kept)
 			local current = decl_holder.tools
 			if type(current) ~= "table" then
@@ -307,12 +324,17 @@ return function(D)
 			then
 				error("request/build changed the fallback model after tool declaration")
 			end
+			local fb_prefix, fb_suffix = split_auto_system(fallback_req.system, active_auto)
 			fallback_req = ctx.llm:constrain_request(fallback_req)
 			if fallback_req.effort ~= nil then
 				fallback_req.effort = ctx.llm:clamp_effort(fallback_model, fallback_req.effort)
 			end
 			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
 			fallback_req.tools, decl_holder.tools = wire, bound
+			if fb_prefix and context then
+				local fb_auto = context:system_prompt(fallback_model, agent, { tools = wire })
+				fallback_req.system = fb_prefix .. fb_auto .. fb_suffix
+			end
 			fallback_req._on_wire_tools_filtered = narrow_declarations
 			if prepare(fallback_req, fallback_history) then
 				local start = lib.find_history(request_base.messages, fallback_history)

@@ -158,7 +158,7 @@
 | `ctx.context:skills()` | The skills offered to the model: {name, description, path}. |
 | `ctx.context:suppress(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
 | `ctx.context:suppress_runtime(opts)` | Hide non-required runtime sections (`runtime = true`, not `required = true`) in the matching layer until released. |
-| `ctx.context:system_prompt(model, agent)` | The assembled prompt (cached per model and agent); raises when it can't be built. |
+| `ctx.context:system_prompt(model, agent, opts)` | The assembled prompt (cached per model, agent, and active skill reader); pass `{ tools }` to derive skills guidance from resolved request declarations. |
 | `ctx.context:templates()` | Prompt templates, each registered as /name unless a command with that name exists. |
 | `ctx.context:variable(name, fn)` | Register a `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$) until released. |
 

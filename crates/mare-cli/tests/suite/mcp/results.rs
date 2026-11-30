@@ -266,7 +266,10 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
         assert_eq!(seen_block_type, "image|", "MCP prompt image must carry type = 'image'");
         let reqs = server.requests();
         let req_body = &reqs[0].body;
-        assert!(req_body.contains("iVBORw0KGgo="), "provider request must contain the prompt image: {req_body}");
+        assert!(
+            req_body.contains("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="),
+            "provider request must contain the prompt image: {req_body}"
+        );
         assert!(req_body.contains("input_image"), "openai request must serialize image block as input_image: {req_body}");
         h.shutdown().await;
     })
@@ -561,6 +564,66 @@ return {{
         let valid = by_id("c_valid")["content"].as_array().unwrap();
         assert_eq!(valid[0]["type"], "image", "{valid:?}");
         assert_eq!(valid[0]["mime"], "image/png", "{valid:?}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #490: MCP prompt images must be validated from their actual bytes (sniffing mislabelled
+/// images and rejecting corrupt payloads instead of forwarding untrusted declared MIME).
+#[tokio::test]
+async fn mcp_prompt_validates_image_mime_types_and_rejects_corrupt_images() {
+    local(async {
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([12, 34, 56])))
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpg_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg_bytes);
+
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "imgp-validate");
+        let entry = with(
+            fake.entry(json!({ "rich": true, "tools": ["echo"], "jpg_b64": jpg_b64 })),
+            json!({ "tier": "direct" }),
+        );
+        let cfg = servers(json!({ "fake": entry }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "img_prompt_mixed command ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+
+        let submitted_json: String = eval(
+            &h,
+            r#"
+            local captured = nil
+            local off = C.cordis:on("input/submit", function(ev)
+                captured = { text = ev.text, images = ev.images }
+                ev.handled = true
+            end)
+            assert(C.cordis:get("commands"):run("/mcp__fake__img_prompt_mixed"))
+            off()
+            return mare.json.encode(captured)
+            "#,
+        )
+        .await;
+        let submitted: Value = serde_json::from_str(&submitted_json).unwrap();
+
+        let text = submitted["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("[image (image/png) omitted:"),
+            "corrupt prompt image must be replaced with an omission placeholder: {submitted}"
+        );
+        let imgs = submitted["images"].as_array().expect("valid images array");
+        assert_eq!(imgs.len(), 2, "corrupt image must be dropped from submitted images: {submitted}");
+        assert_eq!(
+            imgs[0]["mime"], "image/jpeg",
+            "JPEG bytes declared as image/png must be sniffed as image/jpeg: {submitted}"
+        );
+        assert_eq!(imgs[1]["mime"], "image/png", "valid PNG image must keep image/png: {submitted}");
 
         h.shutdown().await;
     })

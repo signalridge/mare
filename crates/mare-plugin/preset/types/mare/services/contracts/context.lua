@@ -36,11 +36,14 @@ return {
 				registration = true,
 			},
 			system_prompt = {
-				doc = "The assembled prompt (cached per model and agent); raises when it can't be built.",
+				doc = "The assembled prompt (cached per model, agent, and active skill reader); pass `{ tools }` to derive skills guidance from resolved request declarations.",
 				lua_unchecked = true,
-				params = object({ agent = string }),
+				params = object({
+					agent = string,
+					tools = { type = "array", items = { type = "object", additionalProperties = true } },
+				}),
 				lua = { model = "mare.Model?" },
-				order = { "model", "agent" },
+				order = { "model", "agent", "..." },
 				result = string,
 			},
 			preview = {

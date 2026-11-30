@@ -51,7 +51,7 @@ function M.strip_utf8_bom(text)
 end
 
 function M.trim(text)
-	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+	return M.trim_end(M.trim_start(text))
 end
 
 function M.trim_start(text)
@@ -59,7 +59,16 @@ function M.trim_start(text)
 end
 
 function M.trim_end(text)
-	return (text:gsub("%s+$", ""))
+	local i = #text
+	while i >= 1 do
+		local b = string.byte(text, i)
+		if b == 32 or (b >= 9 and b <= 13) then
+			i = i - 1
+		else
+			break
+		end
+	end
+	return i == #text and text or string.sub(text, 1, i)
 end
 
 function M.positive_integer(value)
@@ -1049,9 +1058,26 @@ function M.escape_closing_tags(text, tags)
 end
 
 local function escape_and_bound_body(text, tag_list, body_limit, suffix)
-	local starts, escape_end = collect_closing_tag_escapes(text, tag_list)
-	local escaped_len = #text + #starts * 3
-	if body_limit == nil or escaped_len <= body_limit then
+	local scan_text = text
+	local safe_suffix, content_budget
+	if body_limit ~= nil and #text > body_limit then
+		safe_suffix = M.escape_closing_tags(suffix or "", tag_list)
+		content_budget = body_limit - #safe_suffix
+		if content_budget <= 0 then
+			return nil
+		end
+		local max_tag_len = 0
+		for _, tag in ipairs(tag_list) do
+			if #tag > max_tag_len then
+				max_tag_len = #tag
+			end
+		end
+		-- Cap tag scanning to the budget window so huge inputs never collect/sort all tags.
+		scan_text = string.sub(text, 1, content_budget + 64 + max_tag_len)
+	end
+	local starts, escape_end = collect_closing_tag_escapes(scan_text, tag_list)
+	local escaped_len = #scan_text + #starts * 3
+	if body_limit == nil or (#text <= body_limit and escaped_len <= body_limit) then
 		if #starts == 0 then
 			return text
 		end
@@ -1063,18 +1089,18 @@ local function escape_and_bound_body(text, tag_list, body_limit, suffix)
 		out[#out + 1] = string.sub(text, pos)
 		return table.concat(out)
 	end
-	local safe_suffix = M.escape_closing_tags(suffix or "", tag_list)
-	local content_budget = body_limit - #safe_suffix
+	safe_suffix = safe_suffix or M.escape_closing_tags(suffix or "", tag_list)
+	content_budget = content_budget or (body_limit - #safe_suffix)
 	if content_budget <= 0 then
 		return nil
 	end
-	local out, used, i, n = {}, 0, 1, #text
+	local out, used, i, n = {}, 0, 1, #scan_text
 	while i <= n do
 		local esc_e = escape_end[i]
 		if esc_e then
 			-- Keep the escaped closing-tag prefix atomic when bounded; always keep `&lt;` atomic.
 			local unit_end = (esc_e - i <= 64) and esc_e or i
-			local chunk = "&lt;" .. string.sub(text, i + 1, unit_end)
+			local chunk = "&lt;" .. string.sub(scan_text, i + 1, unit_end)
 			if used + #chunk > content_budget then
 				break
 			end
@@ -1082,16 +1108,16 @@ local function escape_and_bound_body(text, tag_list, body_limit, suffix)
 			used = used + #chunk
 			i = unit_end + 1
 		else
-			local clen = utf8_char_len(text, i)
+			local clen = utf8_char_len(scan_text, i)
 			if used + clen > content_budget then
 				break
 			end
-			out[#out + 1] = string.sub(text, i, i + clen - 1)
+			out[#out + 1] = string.sub(scan_text, i, i + clen - 1)
 			used = used + clen
 			i = i + clen
 		end
 	end
-	local prefix = table.concat(out):gsub("%s+$", "")
+	local prefix = M.trim_end(table.concat(out))
 	if prefix == "" then
 		return nil
 	end

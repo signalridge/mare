@@ -144,8 +144,15 @@ return function(D)
 		for tname in pairs(e.registered) do
 			unregister(e, tname)
 		end
+		if not e.cached then
+			e.tools = {}
+		end
+		e.names = {}
 		D.prompts.apply_prompts(e, {})
 		e.state, e.error = "disabled", nil
+		if D.connection.reconcile_names then
+			D.connection.reconcile_names()
+		end
 		return true
 	end
 	--- OAuth login; `on_url(url)` shows the address, optional `ask(title, opts)` reads a pasted

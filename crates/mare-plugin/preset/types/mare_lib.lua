@@ -376,6 +376,7 @@ function M.escape_closing_tags(text, tags) end
 --- runtime can close the block. When `opts.max_bytes` is set, bounds the rendered block to
 --- `<= opts.max_bytes` bytes (reserving space for `opts.truncate_suffix` when truncated and
 --- preserving UTF-8 and escape units), returning `nil` if the budget cannot fit wrapper + content.
+---@overload fun(tag: string, attrs?: table<string, string|number|boolean>, body?: string, opts?: {escape_tags?: string|string[]}): string
 ---@param tag string
 ---@param attrs? table<string, string|number|boolean>
 ---@param body? string

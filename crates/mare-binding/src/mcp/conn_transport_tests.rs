@@ -646,3 +646,81 @@ async fn prefetch_preserves_tools_method_not_found_and_capability_gating() {
     let _ = svc.cancel().await;
     server_task.abort();
 }
+
+#[tokio::test]
+async fn prefetch_later_page_method_not_found_surfaces_error() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (remote_read, mut writer) = tokio::io::split(server_io);
+    let tools_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tools_calls_srv = std::sync::Arc::clone(&tools_calls);
+
+    let server_task = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(remote_read);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_line(&mut line).await else { break };
+            if n == 0 {
+                break;
+            }
+            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            let Some(id) = req.get("id").cloned() else { continue };
+            let msg = match req["method"].as_str().unwrap_or("") {
+                "initialize" => serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "serverInfo": { "name": "test-server", "version": "1.0.0" }
+                    }
+                }),
+                "tools/list" => {
+                    let page = tools_calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if page == 1 {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{ "name": "tool-1", "inputSchema": { "type": "object" } }],
+                                "nextCursor": "page-2"
+                            }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found" }
+                        })
+                    }
+                }
+                _ => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            };
+            if writer.write_all(format!("{msg}\n").as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = writer.flush().await;
+        }
+    });
+
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = crate::mcp::conn::Inner::new(spec, None);
+    let svc = inner
+        .handler()
+        .serve(rmcp::transport::IntoTransport::into_transport((client_read, client_write)))
+        .await
+        .unwrap();
+
+    let err = match prefetch(&svc, "srv", None).await {
+        Ok(listings) => panic!("Method not found on later page must surface error, got Ok({:?})", listings.tools),
+        Err(e) => e,
+    };
+    assert_eq!(tools_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(err.contains("tools/list:") && err.contains("Method not found"), "unexpected error: {err}");
+
+    let _ = svc.cancel().await;
+    server_task.abort();
+}

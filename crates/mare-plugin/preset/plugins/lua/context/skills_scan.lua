@@ -522,8 +522,42 @@ return function(D)
 		}
 	end
 
+	local function reader_of_defs(defs)
+		local has_read, has_bash, has_powershell = false, false, false
+		for _, d in ipairs(defs or {}) do
+			if type(d) == "table" and not d.defer_loading then
+				if d.name == "read" then
+					has_read = true
+				elseif d.name == "bash" then
+					has_bash = true
+				elseif d.name == "powershell" then
+					has_powershell = true
+				end
+			end
+		end
+		if has_read then
+			return "read"
+		elseif has_bash then
+			return "bash"
+		elseif has_powershell then
+			return "powershell"
+		end
+		return "none"
+	end
+
+	local function available_skill_reader(model, request_tools)
+		if request_tools ~= nil then
+			return reader_of_defs(request_tools)
+		end
+		local tools = D.tools()
+		if not tools then
+			return "none"
+		end
+		return reader_of_defs(tools:definitions(model))
+	end
+
 	-- the skills section: name, description and location of each model-invocable skill
-	local function section_text()
+	local function section_text(model, request_tools)
 		local visible = {}
 		for _, sk in ipairs(load_skills()) do
 			if sk.model_invocation then
@@ -533,9 +567,15 @@ return function(D)
 		if #visible == 0 then
 			return nil
 		end
+		local reader = available_skill_reader(model, request_tools)
+		local load_instruction = reader == "read"
+				and "Use the read tool to load a skill's file when the task matches its description."
+			or reader == "bash" and "Use bash to load a skill's file when the task matches its description."
+			or reader == "powershell" and "Use powershell to load a skill's file when the task matches its description."
+			or "Load a skill's file when the task matches its description."
 		local s = {
 			"The following skills provide specialized instructions for specific tasks.",
-			"Use the read tool to load a skill's file when the task matches its description.",
+			load_instruction,
 			"Resolve relative paths against the skill's directory (parent of SKILL.md).",
 			"",
 			"<available_skills>",
@@ -557,6 +597,7 @@ return function(D)
 		deactivate = deactivate,
 		skill_problems = skill_problems,
 		doctor_check = doctor_check,
+		reader_key = available_skill_reader,
 		section_text = section_text,
 	}
 end

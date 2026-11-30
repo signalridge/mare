@@ -261,6 +261,9 @@ return {
 			freshness_stamp = function(...)
 				return scan.freshness_stamp(...)
 			end,
+			reader_key = function(model, request_tools)
+				return scan.reader_key(model, request_tools)
+			end,
 		}
 		ctx:effect(function()
 			return function()
@@ -282,13 +285,14 @@ return {
 		ctx:on("kernel/doctor", function(checks)
 			scan.doctor_check(checks)
 		end)
+		local active_request_tools = nil
 		-- descriptions are file text: verbatim, never interpolated
 		context.section(context, ctx, {
 			name = "skills",
 			order = 950,
 			interpolate = false,
-			text = function()
-				return scan.section_text()
+			text = function(model)
+				return scan.section_text(model, active_request_tools)
 			end,
 		})
 		require("context.runtime")(D)
@@ -347,18 +351,31 @@ return {
 			local wf = ctx.bus:waterfall("context/system", { text = text, model = model })
 			return (type(wf) == "table" and type(wf.text) == "string" and wf.text) or text
 		end
-		--- Built once per session/model/agent; never changes mid-session (cache-friendly).
-		function context.system_prompt(_, _, model, agent)
+		--- Built once per session/model/agent/skill-reader; never changes mid-session (cache-friendly).
+		function context.system_prompt(_, _, model, agent, opts)
 			agent = agent or own_agent
-			local key = (model and model.ref or "") .. "|" .. (agent or "")
+			local req_tools = type(opts) == "table" and opts.tools or nil
+			local reader = skills_loaded and D.skills.reader_key(model, req_tools) or ""
+			local key = (model and model.ref or "") .. "|" .. (agent or "") .. "|" .. reader
 			if cache and cache.key == key then
 				return cache.text
 			end
-			local text = registry.assemble(model, agent)
+			local prev_tools = active_request_tools
+			active_request_tools = req_tools
+			local ok, text = pcall(registry.assemble, model, agent)
+			active_request_tools = prev_tools
+			if not ok then
+				error(text, 0)
+			end
 			if not mare.ui.connected() then
 				announce()
 			end
 			text = run_system_hook(text, model)
+			key = (model and model.ref or "")
+				.. "|"
+				.. (agent or "")
+				.. "|"
+				.. (skills_loaded and D.skills.reader_key(model, req_tools) or "")
 			cache = { key = key, text = text }
 			return text
 		end

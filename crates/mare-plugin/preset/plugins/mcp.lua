@@ -390,13 +390,18 @@ return {
 			if type(raw) ~= "string" then
 				return nil, 0
 			end
-			local text = raw:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("^%s+", ""):gsub("%s+$", "")
-			if text == "" then
+			local trimmed = lib.trim_end(raw)
+			local first = trimmed:find("%S")
+			if not first then
 				return nil, 0
 			end
-			local block = require("mare_lib").data_block("mcp-instructions", { server = name }, text, {
+			local max_bytes = math.min(MAX_SERVER_INSTRUCTIONS_BYTES, budget)
+			-- `\r\n` -> `\n` shrinks by at most 2x; slice before normalizing so huge instructions stay O(budget).
+			local slice_end = math.min(#trimmed, first + max_bytes * 2 + 8)
+			local text = trimmed:sub(first, slice_end):gsub("\r\n", "\n"):gsub("\r", "\n")
+			local block = lib.data_block("mcp-instructions", { server = name }, text, {
 				escape_tags = { "mcp" },
-				max_bytes = math.min(MAX_SERVER_INSTRUCTIONS_BYTES, budget),
+				max_bytes = max_bytes,
 				truncate_suffix = INSTRUCTIONS_TRUNCATE_SUFFIX,
 			})
 			if not block then

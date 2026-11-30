@@ -7,12 +7,8 @@ return function(D)
 	local approve = D.approvals.approve
 	local merged, order, resolve, server_tier, blocked =
 		D.config.merged, D.config.order, D.config.resolve, D.config.server_tier, D.config.blocked
-	local name_tools, tool_tier, has_direct_tools, eager, filter_tools =
-		D.exposure.name_tools,
-		D.exposure.tool_tier,
-		D.exposure.has_direct_tools,
-		D.exposure.eager,
-		D.exposure.filter_tools
+	local tool_tier, has_direct_tools, eager, filter_tools =
+		D.exposure.tool_tier, D.exposure.has_direct_tools, D.exposure.eager, D.exposure.filter_tools
 	local connect, register, fail = D.connection.connect, D.connection.register, D.connection.fail
 	local flush_headless_approval = function() end
 
@@ -66,8 +62,14 @@ return function(D)
 		end
 		if e.tier ~= "direct" then
 			e.tools = filter_tools(e, load_cache(name) or {})
-			e.names = name_tools(e, e.tools)
 			e.cached = #e.tools > 0
+		end
+	end
+	local all_names = D.exposure.resolve_all_names()
+	for _, name in ipairs(order) do
+		local e = servers[name]
+		if e.tier ~= "direct" then
+			e.names = all_names[name] or {}
 		end
 	end
 	-- When `--tools` (`tools_enabled`) is set, skip auto-connecting, caching, and prompting
@@ -138,7 +140,9 @@ return function(D)
 		local st, why = blocked(e)
 		if st then
 			e.state, e.error = st, why
+			return
 		end
+		D.connection.reconcile_names()
 		-- enabled or approved again: its cached tools are found by tool_search as at startup
 		register_cached(e)
 		start(e)
