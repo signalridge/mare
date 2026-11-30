@@ -2,7 +2,7 @@
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use crate::dispatch::events::record_event;
+use crate::dispatch::events::{DispatchTrace, log_dispatch_rejected};
 use crate::{Kernel, PolicyFold, PolicyMetadata};
 
 /// Producer-declared options for [`Kernel::policy_with`].
@@ -39,8 +39,11 @@ impl Kernel {
 
     /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
     pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
-        self.validate_event_dispatch("policy", event, None)?;
-        record_event(event);
+        if let Err(err) = self.validate_event_dispatch("policy", event, None) {
+            log_dispatch_rejected("policy", event, "validation_failed");
+            return Err(err);
+        }
+        let trace = DispatchTrace::start("policy", event);
         let metadata = self.policy_metadata(event);
         // a security vote is never dropped from a tap: the producer waits for room
         // Policy callback inputs are a decision capability, not an observer event payload.
@@ -67,7 +70,18 @@ impl Kernel {
             .authority_service
             .as_deref()
             .and_then(|service| self.service_provider(service).map(|(p, _)| p));
-        fold.finalize(options.require_explicit_approval, authority_provider.as_deref())
+        let res = fold.finalize(options.require_explicit_approval, authority_provider.as_deref());
+        match &res {
+            Ok(tbl) => {
+                let decision = tbl.get::<Option<String>>("decision").ok().flatten();
+                trace.finish(&ev, decision.as_deref().unwrap_or("ok"), None);
+            }
+            Err(err) => {
+                let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
+                trace.finish(&ev, "error", code.as_deref().or(Some("policy_failed")));
+            }
+        }
+        res
     }
 
     /// Strict rewrite chain:
@@ -77,14 +91,23 @@ impl Kernel {
     /// the caller refuses the call) — a broken rewriter must not silently let the original run.
     pub async fn rewrite(&self, event: &str, call: Table) -> mlua::Result<std::result::Result<Value, String>> {
         if let Err(err) = self.validate_event_dispatch("rewrite", event, None) {
+            log_dispatch_rejected("rewrite", event, "validation_failed");
             return Ok(Err(err.to_string()));
         }
-        record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(Value::Table(call.clone()));
-        let ev = self.tap_event(event, &tapped).await;
+        let (ev, trace) = self.begin_dispatch("rewrite", event, &tapped).await;
         let rewriters = super::policy_prims::service_list(self, "rewriters", event)?;
-        self.rewrite_chain(event, rewriters, call, &ev).await
+        let res = self.rewrite_chain(event, rewriters, call, &ev).await;
+        match &res {
+            Ok(Ok(_)) => trace.finish(&ev, "ok", None),
+            Ok(Err(_)) => trace.finish(&ev, "error", Some("rewrite_failed")),
+            Err(err) => {
+                let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
+                trace.finish(&ev, "error", code.as_deref().or(Some("rewrite_failed")));
+            }
+        }
+        res
     }
 }
 

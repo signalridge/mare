@@ -103,21 +103,27 @@ mare 区分警告和错误。
 
 | 内容 | 位置 |
 | --- | --- |
-| 日志 | `~/.local/state/mare/log/mare.log`，达到 10 MB 时轮转，保留 5 个旧文件，已脱敏，权限 `0600` |
+| 日志 | `~/.local/state/mare/log/mare.log`，达到 10 MiB 时轮转，保留 5 个旧文件（`mare.log.1`–`mare.log.5`），已脱敏，权限 `0600`（目录 `0700`） |
+| MCP 日志 | `~/.local/state/mare/mcp.log`，达到 5 MiB 时轮转为 `mcp.log.1`，已脱敏，权限 `0600` |
 | 崩溃报告 | `~/.local/state/mare/crashes/<time>/report.txt`，仅在 panic 导致 mare 结束时写入 |
 | 会话 | `~/.local/state/mare/sessions/` |
 | 运行时选择（模型、强度） | `~/.local/state/mare/state.json` |
 | 信任决定 | `~/.local/state/mare/trust.json` |
 | 凭据 | `~/.config/mare/auth.json` |
 
-默认日志级别是 `info`。可以用环境变量 `MARE_LOG` 为单次运行调高级别，它接受 `tracing` 过滤器：
+默认日志级别是 `info`，日志文件在第一次写入时才延迟打开（没有警告或错误的默认运行不会产生日志 I/O）。可以用环境变量 `MARE_LOG` 为单次运行调高级别，它接受 `tracing` 过滤器：
 
 ```sh
 MARE_LOG=debug mare
+MARE_LOG=info,mare::dispatch=debug,mare::rpc=debug,mare::exec=debug,mare::plugin_lifecycle=debug mare
 MARE_LOG=info,mare_binding=trace mare
 ```
 
-在会话内，`/debug` 显示最近的日志行和最新的崩溃报告。目录会随 `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 和 `MARE_HOME` 移动。
+启用 `debug` 后，mare 仅记录元数据诊断信息（事件/方法/工具/插件名称、`session_id`、`session_epoch`、`seq`、`turn_id`、阶段、结果、稳定错误码、耗时与计数），而不会记录原始提示词、响应、参数或负载。
+
+在会话内，`/debug` 显示 `mare.log` 最近的 100 行和最新的崩溃报告。目录会随 `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 和 `MARE_HOME` 移动。
+
+**脱敏局限与提交前检查：** `mare.log` 和 `mcp.log` 在写入时会经过基于模式的凭据脱敏（Bearer 令牌、常见 API Key 前缀、URL 查询参数与键值对密钥模式），崩溃报告也会进行脱敏。但基于正则的脱敏无法保证清除警告或插件日志中的所有自定义密钥、内部主机名、用户名或文件路径。在将 `mare.log`、`mcp.log` 或 `/debug` 片段附到 GitHub Issue 之前，请务必手动检查并裁剪相关片段。
 
 ## 沙箱与权限
 

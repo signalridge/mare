@@ -28,14 +28,54 @@ pub(super) async fn read_policy_image(
     })
 }
 
+fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
+    params
+        .as_ref()
+        .and_then(|v| v.get(key))
+        .and_then(J::as_str)
+        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\r', '\n']))
+        .unwrap_or("-")
+}
+
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
 pub(super) async fn handle_with_activations(
     conn: &Rc<Conn>,
     method: &str,
     p: &Option<J>,
 ) -> (Result<J, proto::RpcError>, Vec<PendingActivation>) {
+    let started = std::time::Instant::now();
+    let session_id = safe_param_id(p, "session_id");
+    let turn_id = safe_param_id(p, "turn_id");
+    tracing::debug!(
+        target: "mare::rpc",
+        phase = "start",
+        conn_id = conn.id.0,
+        role = if conn.is_owner() { "owner" } else { "peer" },
+        remote = conn.is_remote_transport(),
+        method = %method,
+        session_id = %session_id,
+        turn_id = %turn_id,
+        "rpc request started"
+    );
     let mut activations = Vec::new();
     let res = handle(conn, method, p, &mut activations).await;
+    let (outcome, error_code) = match &res {
+        Ok(_) => ("ok", "-"),
+        Err(err) => ("error", err.error_code().unwrap_or("internal")),
+    };
+    tracing::debug!(
+        target: "mare::rpc",
+        phase = "finish",
+        conn_id = conn.id.0,
+        method = %method,
+        session_id = %session_id,
+        turn_id = %turn_id,
+        outcome = %outcome,
+        error_code = %error_code,
+        activations = activations.len(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "rpc request finished"
+    );
     (res, activations)
 }
 

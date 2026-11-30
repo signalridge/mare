@@ -543,10 +543,40 @@ return function(ctx, f, ...)
 end
 "#;
 
+fn safe_meta_field(ctx: &Table, key: &str) -> String {
+    ctx.get::<Option<String>>(key)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\r', '\n']))
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+struct ExecMeta {
+    tool: String,
+    tool_call_id: String,
+    session_id: String,
+    session_epoch: String,
+    execution_id: String,
+}
+
+impl ExecMeta {
+    fn from_table(ctx: &Table) -> Self {
+        Self {
+            tool: safe_meta_field(ctx, "tool"),
+            tool_call_id: safe_meta_field(ctx, "tool_call_id"),
+            session_id: safe_meta_field(ctx, "session_id"),
+            session_epoch: safe_meta_field(ctx, "session_generation"),
+            execution_id: safe_meta_field(ctx, "execution_id"),
+        }
+    }
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     exec_ctx::install_enforcer(lua, std::rc::Rc::new(BindingEnforcer));
     let t = lua.create_table()?;
     let run = lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
+        let meta = ExecMeta::from_table(&ctx);
+        let started = std::time::Instant::now();
         // Nested runs narrow the outer policy, and all runs honor the session barrier.
         let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
         let ctx = match exec_ctx::current(&lua) {
@@ -554,18 +584,104 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             None => admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
         };
         async move {
-            unpoisoned?;
-            let ctx = ctx?;
+            if let Err(err) = unpoisoned {
+                tracing::debug!(
+                    target: "mare::exec",
+                    phase = "finish",
+                    tool = %meta.tool,
+                    tool_call_id = %meta.tool_call_id,
+                    session_id = %meta.session_id,
+                    session_epoch = %meta.session_epoch,
+                    execution_id = %meta.execution_id,
+                    outcome = "refused",
+                    error_code = "session_poisoned",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "exec context rejected"
+                );
+                return Err(err);
+            }
+            let ctx = match ctx {
+                Ok(c) => c,
+                Err(err) => {
+                    let code = mare_shared::lua_error::recall_error_code(&lua, &err);
+                    tracing::debug!(
+                        target: "mare::exec",
+                        phase = "finish",
+                        tool = %meta.tool,
+                        tool_call_id = %meta.tool_call_id,
+                        session_id = %meta.session_id,
+                        session_epoch = %meta.session_epoch,
+                        execution_id = %meta.execution_id,
+                        outcome = "refused",
+                        error_code = code.as_deref().unwrap_or("exec_admit_failed"),
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "exec context admission failed"
+                    );
+                    return Err(err);
+                }
+            };
+            tracing::debug!(
+                target: "mare::exec",
+                phase = "start",
+                tool = %meta.tool,
+                tool_call_id = %meta.tool_call_id,
+                session_id = %meta.session_id,
+                session_epoch = %meta.session_epoch,
+                execution_id = %meta.execution_id,
+                "exec context started"
+            );
             match exec_ctx::scoped_call(&lua, Some(ctx), f, args)?.await {
                 Ok(mut values) => {
+                    tracing::debug!(
+                        target: "mare::exec",
+                        phase = "finish",
+                        tool = %meta.tool,
+                        tool_call_id = %meta.tool_call_id,
+                        session_id = %meta.session_id,
+                        session_epoch = %meta.session_epoch,
+                        execution_id = %meta.execution_id,
+                        outcome = "ok",
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "exec context finished"
+                    );
                     values.push_front(mlua::Value::Boolean(true));
                     Ok(values)
                 }
                 Err(error) => match mare_shared::lua_error::recall_mlua_error(&lua, &error) {
                     Some(value) => {
+                        let code = value.get::<Option<String>>("code").ok().flatten();
+                        tracing::debug!(
+                            target: "mare::exec",
+                            phase = "finish",
+                            tool = %meta.tool,
+                            tool_call_id = %meta.tool_call_id,
+                            session_id = %meta.session_id,
+                            session_epoch = %meta.session_epoch,
+                            execution_id = %meta.execution_id,
+                            outcome = "error",
+                            error_code = code.as_deref().unwrap_or("tool_error"),
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "exec context failed"
+                        );
                         Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Boolean(false), mlua::Value::Table(value)]))
                     }
-                    None => Err(error),
+                    None => {
+                        let code = mare_shared::lua_error::recall_error_code(&lua, &error);
+                        tracing::debug!(
+                            target: "mare::exec",
+                            phase = "finish",
+                            tool = %meta.tool,
+                            tool_call_id = %meta.tool_call_id,
+                            session_id = %meta.session_id,
+                            session_epoch = %meta.session_epoch,
+                            execution_id = %meta.execution_id,
+                            outcome = "error",
+                            error_code = code.as_deref().unwrap_or("exec_error"),
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "exec context failed"
+                        );
+                        Err(error)
+                    }
                 },
             }
         }

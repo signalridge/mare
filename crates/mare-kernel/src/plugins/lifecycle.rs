@@ -24,16 +24,39 @@ impl Kernel {
 
     /// Start the plugin tree through boot.lua (`booted.start`): one cordis fiber per enabled row.
     async fn start_cordis(&self) -> anyhow::Result<Vec<crate::PluginTreeRow>> {
-        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+        let started = std::time::Instant::now();
+        let plugin_count = self.st().defs.len();
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "startup_start",
+            plugins = plugin_count,
+            "plugin tree startup started"
+        );
+        let booted = match self.cordis_boot() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::debug!(
+                    target: "mare::plugin_lifecycle",
+                    phase = "startup_finish",
+                    outcome = "error",
+                    error_code = "cordis_boot_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugin tree startup failed"
+                );
+                return Err(anyhow::anyhow!("cordis boot failed: {e}"));
+            }
+        };
         let start: Function = booted.get("start")?;
         let report: Table = mare_shared::lua::call_async(self.lua(), &start, ()).await?;
         let failures: Vec<String> = report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default();
+        let failure_count = failures.len();
         for msg in failures {
             tracing::warn!("{msg}");
             self.st().problems.push(msg);
         }
         // a plugin left PENDING on a missing required service is named with its service
         let pending: Vec<String> = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
+        let pending_count = pending.len();
         if !pending.is_empty() {
             let mut st = self.st();
             for msg in pending {
@@ -46,7 +69,19 @@ impl Kernel {
         let dump: Vec<Table> = report.get::<Option<Vec<Table>>>("dump")?.unwrap_or_default();
         // from here on a plugin stuck loading, unloading or waiting is reported (plugins/stalls.rs)
         self.start_stall_watch();
-        Ok(super::tree::rows_from_tables(&dump)?)
+        let rows = super::tree::rows_from_tables(&dump)?;
+        let outcome = if failure_count > 0 || pending_count > 0 { "degraded" } else { "ok" };
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "startup_finish",
+            outcome = %outcome,
+            rows = rows.len(),
+            failures = failure_count,
+            pending = pending_count,
+            duration_ms = started.elapsed().as_millis() as u64,
+            "plugin tree startup finished"
+        );
+        Ok(rows)
     }
 
     /// The plugin's defaults with the user's options on top, as JSON (`rows.rs` compares it to keep
@@ -139,6 +174,7 @@ impl Kernel {
     }
 
     async fn dispose_ctx_inner(&self, id: u64) -> Vec<tokio_util::sync::CancellationToken> {
+        let started = std::time::Instant::now();
         let (registrations, owner_disposers, lifetime_tokens, plugin) = {
             let mut st = self.st();
             let Some(c) = st.ctxs.get_mut(&id) else {
@@ -161,6 +197,8 @@ impl Kernel {
             let r: Vec<_> = held.into_values().collect();
             (r, owner_disposers, lifetime_tokens, plugin)
         };
+        let reg_count = registrations.len();
+        let callback_count = lifetime_tokens.len();
         for (_, dispose) in owner_disposers {
             if let Err(error) = dispose.call::<()>(()) {
                 tracing::warn!("owner disposer error: {error}");
@@ -177,6 +215,18 @@ impl Kernel {
         let mut st = self.st();
         st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
+        let plugin_label = if plugin.is_empty() { "-" } else { plugin.as_str() };
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "dispose_finish",
+            ctx_id = id,
+            plugin = %plugin_label,
+            registrations = reg_count,
+            callbacks = callback_count,
+            outcome = "ok",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "plugin context disposed"
+        );
         lifetime_tokens
     }
 
@@ -192,6 +242,12 @@ impl Kernel {
     /// never keeps the next from starting. Returns what did not confirm: the plugins still
     /// unloading, then "release retries" / "watchdog".
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
+        let started = std::time::Instant::now();
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "shutdown_start",
+            "plugin tree shutdown started"
+        );
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
         self.stop_stall_watch();
@@ -231,6 +287,14 @@ impl Kernel {
         if tokio::time::timeout(left(), crate::lua_env::watchdog::stop_watchdog(self.lua())).await.is_err() {
             unconfirmed.push("watchdog".into());
         }
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "shutdown_finish",
+            outcome = if unconfirmed.is_empty() { "ok" } else { "degraded" },
+            unconfirmed = unconfirmed.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "plugin tree shutdown finished"
+        );
         unconfirmed
     }
 

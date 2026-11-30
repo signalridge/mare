@@ -103,6 +103,13 @@ pub fn recall_code_message(lua: &Lua, error: &mlua::Error) -> Option<String> {
     Some(format!("{code}: {message}"))
 }
 
+/// Recall only the stable vocabulary error code of a structured `mare.Error`.
+pub fn recall_error_code(lua: &Lua, error: &mlua::Error) -> Option<String> {
+    let table = recall_mlua_error(lua, error).or_else(|| recall_error(lua, &error.to_string()))?;
+    let code = table.get::<String>("code").ok()?;
+    (crate::errors::is_core(&code) || crate::errors::is_domain_code(&code)).then_some(code)
+}
+
 /// Wrap a Rust callback returning `(ok, value_or_error)` so failures raise `error(value, 0)` on
 /// the Lua side and keep structured `mare.Error` tables intact across the boundary.
 pub fn wrap_coded(lua: &Lua, chunk_name: &str, inner: mlua::Function) -> mlua::Result<mlua::Function> {

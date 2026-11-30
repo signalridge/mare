@@ -51,26 +51,38 @@ impl Kernel {
     /// Notify every listener in order. Oversized or unencodable events never enter the bounded log
     /// and never throw an error back to the emitter.
     pub async fn emit(&self, event: &str, args: MultiValue) {
-        record_event(event);
-        let ev = self.tap_event(event, &args).await;
+        let (ev, trace) = self.begin_dispatch("emit", event, &args).await;
         self.tree_emit(event, &ev, args).await;
+        trace.finish(&ev, "ok", None);
     }
 
     /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort).
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
-        self.validate_event_dispatch("emit_checked", event, None)?;
-        record_event(event);
-        let ev = self.tap_event(event, &args).await;
-        self.tree_emit_checked(event, &ev, args).await
+        if let Err(err) = self.validate_event_dispatch("emit_checked", event, None) {
+            log_dispatch_rejected("emit_checked", event, "validation_failed");
+            return Err(err);
+        }
+        let (ev, trace) = self.begin_dispatch("emit_checked", event, &args).await;
+        let res = self.tree_emit_checked(event, &ev, args).await;
+        match &res {
+            Ok(()) => trace.finish(&ev, "ok", None),
+            Err(err) => {
+                let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
+                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")));
+            }
+        }
+        res
     }
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
-        record_event(event);
-        let ev = self.tap_event(event, &args).await;
-        self.tree_bail(event, &ev, None, args).await
+        let (ev, trace) = self.begin_dispatch("bail", event, &args).await;
+        let out = self.tree_bail(event, &ev, None, args).await;
+        let outcome = if matches!(out, Value::Nil) { "unhandled" } else { "handled" };
+        trace.finish(&ev, outcome, None);
+        out
     }
 
     /// Each listener receives the current value (plus extra args) and may pass on a replacement.
@@ -91,14 +103,34 @@ impl Kernel {
         extra: MultiValue,
         checked: bool,
     ) -> mlua::Result<Value> {
-        if checked {
-            self.validate_event_dispatch("waterfall_checked", event, None)?;
+        let mode = if checked { "waterfall_checked" } else { "waterfall" };
+        if checked && let Err(err) = self.validate_event_dispatch("waterfall_checked", event, None) {
+            log_dispatch_rejected(mode, event, "validation_failed");
+            return Err(err);
         }
-        record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
-        let ev = self.tap_event(event, &tapped).await;
-        self.tree_waterfall(event, &ev, value, extra, checked).await
+        let (ev, trace) = self.begin_dispatch(mode, event, &tapped).await;
+        let res = self.tree_waterfall(event, &ev, value, extra, checked).await;
+        match &res {
+            Ok(_) => trace.finish(&ev, "ok", None),
+            Err(err) => {
+                let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
+                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")));
+            }
+        }
+        res
+    }
+
+    pub(crate) async fn begin_dispatch(
+        &self,
+        mode: &'static str,
+        event: &str,
+        tap_args: &MultiValue,
+    ) -> (crate::dispatch::tap::EventEnvelope, DispatchTrace) {
+        let trace = DispatchTrace::start(mode, event);
+        let ev = self.tap_event(event, tap_args).await;
+        (ev, trace)
     }
 
     /// Convenience for Rust frontends: emit with a JSON payload.
@@ -120,6 +152,72 @@ impl Kernel {
 
 // recent event names, for crash reports
 static RECENT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+
+pub(crate) struct DispatchTrace {
+    mode: &'static str,
+    event: String,
+    started: Option<std::time::Instant>,
+    finished: bool,
+}
+
+impl DispatchTrace {
+    pub(crate) fn start(mode: &'static str, event: &str) -> Self {
+        record_event(event);
+        let started = tracing::enabled!(target: "mare::dispatch", tracing::Level::DEBUG).then(std::time::Instant::now);
+        Self { mode, event: event.to_owned(), started, finished: false }
+    }
+
+    pub(crate) fn finish(mut self, ev: &crate::dispatch::tap::EventEnvelope, outcome: &str, error_code: Option<&str>) {
+        self.finished = true;
+        if let Some(started) = self.started {
+            tracing::debug!(
+                target: "mare::dispatch",
+                phase = "dispatch",
+                mode = %self.mode,
+                event = %ev.event,
+                session_id = ev.session_id.as_deref().unwrap_or("-"),
+                session_epoch = %ev.session_epoch,
+                seq = ev.seq,
+                turn_id = ev.turn_id.as_deref().unwrap_or("-"),
+                outcome = %outcome,
+                error_code = error_code.unwrap_or("-"),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "kernel event dispatched"
+            );
+        }
+    }
+}
+
+impl Drop for DispatchTrace {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some(started) = self.started
+        {
+            tracing::debug!(
+                target: "mare::dispatch",
+                phase = "dispatch",
+                mode = %self.mode,
+                event = %self.event,
+                outcome = "cancelled",
+                error_code = "cancelled",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "kernel event cancelled"
+            );
+        }
+    }
+}
+
+pub(crate) fn log_dispatch_rejected(mode: &str, event: &str, error_code: &str) {
+    tracing::debug!(
+        target: "mare::dispatch",
+        phase = "dispatch",
+        mode = %mode,
+        event = %event,
+        outcome = "error",
+        error_code = %error_code,
+        "kernel dispatch rejected"
+    );
+}
 
 pub(crate) fn record_event(name: &str) {
     if let Ok(mut r) = RECENT.lock() {

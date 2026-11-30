@@ -61,6 +61,15 @@ impl Kernel {
             }
         }
         self.sync_defs_state();
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "sync_defs",
+            added = added.len(),
+            removed = removed.len(),
+            replaced = replaced.len(),
+            refused = refused.len(),
+            "plugin definitions synchronized"
+        );
         (added, removed, replaced, refused)
     }
 
@@ -139,14 +148,31 @@ impl Kernel {
 
     /// Caller must hold `reload_gate`; used to include plugin reload in the host transaction.
     pub async fn reload_report_in_host_transaction(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
+        let started = std::time::Instant::now();
+        let target = name.unwrap_or("<all>").to_string();
         if let Some(n) = name
             && !self.st().defs.iter().any(|d| d.name == n)
         {
+            tracing::debug!(
+                target: "mare::plugin_lifecycle",
+                phase = "reload_finish",
+                plugin = %target,
+                outcome = "error",
+                error_code = "unknown_plugin",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "plugin reload failed"
+            );
             anyhow::bail!("unknown plugin `{n}`");
         }
-        let target = name.unwrap_or("<all>").to_string();
         self.0.reload_incomplete.lock().unwrap().insert(target.clone());
-        self.0.reload_generation.fetch_add(1, Ordering::Relaxed);
+        let generation = self.0.reload_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "reload_start",
+            plugin = %target,
+            generation,
+            "plugin reload started"
+        );
         let _hold = self.reload_hold();
         let result = self.reload_inner(name).await;
         {
@@ -155,6 +181,38 @@ impl Kernel {
                 incomplete.clear();
             } else {
                 incomplete.remove(&target);
+            }
+        }
+        match &result {
+            Ok(report) => {
+                let outcome = if report.failures.is_empty() && report.restored.is_empty() { "ok" } else { "degraded" };
+                tracing::debug!(
+                    target: "mare::plugin_lifecycle",
+                    phase = "reload_finish",
+                    plugin = %target,
+                    generation,
+                    outcome = %outcome,
+                    applied = report.applied.len(),
+                    restored = report.restored.len(),
+                    pending = report.pending.len(),
+                    failures = report.failures.len(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugin reload finished"
+                );
+            }
+            Err(err) => {
+                let error_code =
+                    err.downcast_ref::<mare_shared::errors::Coded>().map(|c| c.code).unwrap_or("reload_failed");
+                tracing::debug!(
+                    target: "mare::plugin_lifecycle",
+                    phase = "reload_finish",
+                    plugin = %target,
+                    generation,
+                    outcome = "error",
+                    error_code = %error_code,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugin reload failed"
+                );
             }
         }
         result

@@ -459,10 +459,28 @@ pub(crate) async fn serve_with_io<R>(
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
                 if conn.shutdown_requested.get() && method != methods::SHUTDOWN {
+                    tracing::debug!(
+                        target: "mare::rpc",
+                        phase = "reject",
+                        conn_id = conn.id.0,
+                        method = %method,
+                        outcome = "error",
+                        error_code = "invalid_request",
+                        "rpc request rejected during shutdown"
+                    );
                     conn.send(&Message::error(Some(id), proto::ErrorCode::InvalidRequest, "server is shutting down"));
                     continue;
                 }
                 if conn.inflight.get() >= MAX_INFLIGHT {
+                    tracing::debug!(
+                        target: "mare::rpc",
+                        phase = "reject",
+                        conn_id = conn.id.0,
+                        method = %method,
+                        outcome = "error",
+                        error_code = "overloaded",
+                        "rpc request rejected: server overloaded"
+                    );
                     conn.send(&Message::rpc_error(
                         Some(id),
                         proto::RpcError::coded(
@@ -473,6 +491,15 @@ pub(crate) async fn serve_with_io<R>(
                     continue;
                 }
                 if conn.requests.borrow().contains_key(&id) {
+                    tracing::debug!(
+                        target: "mare::rpc",
+                        phase = "reject",
+                        conn_id = conn.id.0,
+                        method = %method,
+                        outcome = "error",
+                        error_code = "invalid_request",
+                        "rpc request rejected: duplicate request id"
+                    );
                     conn.send(&Message::error(
                         Some(id),
                         proto::ErrorCode::InvalidRequest,
