@@ -559,9 +559,14 @@ async fn file_backed_json_readers_strip_single_utf8_bom_while_json_decode_stays_
             mare_shared::paths::WriteMode::Private,
         )
         .unwrap();
+        // `permissions.lua` reads its default rules file from the state dir, not the config
+        // dir, so a rule here proves the BOM is stripped at the real read boundary.
         std::fs::write(
-            env.config_dir().join("permissions.json"),
-            format!("\u{FEFF}{}", json!({ "version": 1, "rules": [] })),
+            state_dir.join("permissions.json"),
+            format!(
+                "\u{FEFF}{}",
+                json!({ "version": 1, "rules": [{ "argv": ["bom-cmd"], "decision": "allow" }] })
+            ),
         )
         .unwrap();
 
@@ -572,6 +577,9 @@ async fn file_backed_json_readers_strip_single_utf8_bom_while_json_decode_stays_
             async move { eval::<bool>(&h, "return T:get('mcp__bom_srv__ping') ~= nil").await }
         })
         .await;
+
+        let rules: String = eval(&h, r#"return mare.json.encode(C.cordis:get("permissions"):rules())"#).await;
+        assert!(rules.contains("bom-cmd"), "BOM-prefixed <state>/permissions.json rule must load: {rules}");
 
         let (state_effort, auth_key, dec_ok, dec_u_ok, dec_l_ok): (String, String, bool, bool, bool) = eval(
             &h,

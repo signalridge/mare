@@ -143,7 +143,13 @@ fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::P
                 continue;
             }
             let Some(contents) = read_bounded_mcp_file(rel, root) else { continue };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&contents) else { continue };
+            // PowerShell 5 `Out-File -Encoding utf8` prefixes a UTF-8 BOM; the MCP plugin
+            // strips one at its read boundary, so the preview must parse the same text.
+            let Ok(value) =
+                serde_json::from_slice::<serde_json::Value>(mare_shared::strip_utf8_bom_bytes(&contents))
+            else {
+                continue;
+            };
             if let Some(servers) = value
                 .get("mcpServers")
                 .or_else(|| value.get("mcp_servers"))
@@ -376,6 +382,66 @@ mod tests {
         assert!(exp_text.contains("p7.lua") && exp_text.contains("p8.lua"), "{exp_text}");
         assert!(!exp_text.contains("+2 more"), "{exp_text}");
         assert!(exp_text.contains("Press e to collapse resource list"), "{exp_text}");
+    }
+
+    #[test]
+    fn repro_421_collect_resources_parses_single_bom_mcp_json_and_skips_double_bom() {
+        // PowerShell 5 `Out-File -Encoding utf8` writes a leading UTF-8 BOM. The MCP plugin
+        // strips one BOM and loads those servers, so the trust preview must list them too.
+        let single = tempfile::tempdir().unwrap();
+        let root = single.path();
+        std::fs::write(
+            root.join(".mcp.json"),
+            format!(
+                "\u{FEFF}{}",
+                serde_json::json!({ "mcpServers": { "bom_srv": { "command": "/usr/bin/bom-runner" } } })
+            ),
+        )
+        .unwrap();
+        let rr = mare_shared::project::resource_root(root);
+        let resources = collect_resources(&rr, root);
+        let mcp = resources.groups.iter().find(|g| g.label == "MCP servers").expect("single-BOM .mcp.json");
+        assert_eq!(mcp.items, vec!["bom_srv (bom-runner)"], "single-BOM .mcp.json must appear in trust preview");
+
+        // `.mare/mcp.json` is read at the same boundary.
+        let mare_dir = tempfile::tempdir().unwrap();
+        let root = mare_dir.path();
+        std::fs::create_dir_all(root.join(".mare")).unwrap();
+        std::fs::write(
+            root.join(".mare/mcp.json"),
+            format!(
+                "\u{FEFF}{}",
+                serde_json::json!({ "mcpServers": { "mare_srv": { "url": "https://mcp.example.com/sse" } } })
+            ),
+        )
+        .unwrap();
+        let rr = mare_shared::project::resource_root(root);
+        let resources = collect_resources(&rr, root);
+        let mcp = resources
+            .groups
+            .iter()
+            .find(|g| g.label == "MCP servers")
+            .expect("single-BOM .mare/mcp.json");
+        assert_eq!(mcp.items, vec!["mare_srv (mcp.example.com)"]);
+
+        // Only one leading BOM is stripped: a double BOM stays invalid JSON and is skipped,
+        // matching `mare.json.decode` and the MCP plugin.
+        let double = tempfile::tempdir().unwrap();
+        let root = double.path();
+        std::fs::write(
+            root.join(".mcp.json"),
+            format!(
+                "\u{FEFF}\u{FEFF}{}",
+                serde_json::json!({ "mcpServers": { "bad_bom": { "command": "echo" } } })
+            ),
+        )
+        .unwrap();
+        let rr = mare_shared::project::resource_root(root);
+        let resources = collect_resources(&rr, root);
+        assert!(
+            !resources.groups.iter().any(|g| g.label == "MCP servers"),
+            "double-BOM .mcp.json must stay invalid JSON"
+        );
     }
 
     #[test]
