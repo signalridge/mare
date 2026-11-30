@@ -502,6 +502,15 @@ return function(D)
 
 	local LIVE_SHRINK_STEPS = { 0.85, 0.70, 0.50, 0.35 }
 
+	local function request_context(model)
+		if S.prepared and model and S.prepared.model and model.ref == S.prepared.model.ref then
+			return S.prepared.system or "", S.prepared.tools or {}
+		end
+		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
+		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		return system, tools
+	end
+
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback, opts)
 		local b, berr = budgets(model)
 		if not b then
@@ -513,8 +522,7 @@ return function(D)
 		end
 		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
 		local input_budget = b.window - out_cap
-		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
-		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		local system, tools = request_context(model)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
 		local live_overflow_step = 0
@@ -669,8 +677,7 @@ return function(D)
 		end
 		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
 		local input_budget = b.window - out_cap
-		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
-		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		local system, tools = request_context(model)
 		local msgs = table.copy(prefix)
 		for _, m in ipairs(flatten(units_in)) do
 			msgs[#msgs + 1] = m

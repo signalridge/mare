@@ -511,7 +511,11 @@ async fn default_headroom_keeps_a_full_64k_output_reserve_with_a_128k_window() {
         "#,
         )
         .await;
-        assert_eq!(threshold, Some(31232), "default budget must retain the full output reserve: {err}");
+        assert_eq!(
+            threshold,
+            Some(51200),
+            "default budget must retain the full 64k output reserve with continuous 20% headroom (128000 - 64000 - 12800): {err}"
+        );
         h.shutdown().await;
     })
     .await
@@ -827,6 +831,272 @@ async fn compact_default_config_values_match_spec() {
         assert_eq!(vals.6, 30_000, "failure_backoff_ms default");
         assert_eq!(vals.7, 600_000, "failure_backoff_max_ms default");
         assert!((vals.8 - 0.16).abs() < 1e-9, "retain_ratio default: {}", vals.8);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn default_headroom_scales_continuously_without_a_cliff_and_preserves_explicit_overrides() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "model_thresholds": {
+                        "explicit/cliff-above": { "headroom_tokens": 32768 },
+                        "explicit/m64k": { "headroom_tokens": 32768 },
+                    }
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        global(&h, "K", h.service_table("compact").unwrap());
+
+        let result_json: String = eval(
+            &h,
+            r#"
+            local budget = require("compact.budget")
+            local default_cfg = {
+                threshold_ratio = 0.8,
+                headroom_tokens = 32768,
+                model_thresholds = {},
+            }
+            local function compute_default(window, max_output)
+                return assert(budget.compute(default_cfg, {
+                    ref = "test/m-" .. window .. "-" .. max_output,
+                    context_window = window,
+                    max_output = max_output,
+                }, nil, false))
+            end
+
+            -- Old cliff boundary: message 40960 vs 40961 (with 16384 output reserve).
+            local b40960 = compute_default(57344, 16384)
+            local b40961 = compute_default(57345, 16384)
+
+            -- 64k-class (64k window / 16k output -> 48k message) vs 32k-class (32k window / 4k output).
+            local b32k = compute_default(32768, 4096)
+            local b64k = compute_default(64000, 16000)
+
+            -- Cap boundary where 0.2 * message meets 32768 (message = 163840).
+            local bcap_below = compute_default(180223, 16384)
+            local bcap_at = compute_default(180224, 16384)
+            local bcap_above = compute_default(180225, 16384)
+
+            -- Explicit global headroom_tokens = 32768 keeps the exact 32768 reserve without scaling.
+            local b_explicit_global_64k = assert(budget.compute(default_cfg, {
+                ref = "test/explicit-global-64k",
+                context_window = 64000,
+                max_output = 16000,
+            }, nil, true))
+            local b_explicit_global_128k = assert(budget.compute(default_cfg, {
+                ref = "test/explicit-global-128k",
+                context_window = 128000,
+                max_output = 64000,
+            }, nil, true))
+
+            -- Live service thresholds match continuous scaling and preserve explicit overrides.
+            local t40960 = K:threshold({ ref = "test/w40960", context_window = 57344, max_output = 16384 })
+            local t40961 = K:threshold({ ref = "test/w40961", context_window = 57345, max_output = 16384 })
+            local t32k = K:threshold({ ref = "test/w32k", context_window = 32768, max_output = 4096 })
+            local t64k = K:threshold({ ref = "test/w64k", context_window = 64000, max_output = 16000 })
+            local t_explicit_40961 = K:threshold({ ref = "explicit/cliff-above", context_window = 57345, max_output = 16384 })
+            local t_explicit_64k = K:threshold({ ref = "explicit/m64k", context_window = 64000, max_output = 16000 })
+
+            return mare.json.encode({
+                b40960 = b40960,
+                b40961 = b40961,
+                b32k = b32k,
+                b64k = b64k,
+                bcap_below = bcap_below,
+                bcap_at = bcap_at,
+                bcap_above = bcap_above,
+                b_explicit_global_64k = b_explicit_global_64k,
+                b_explicit_global_128k = b_explicit_global_128k,
+                t40960 = t40960,
+                t40961 = t40961,
+                t32k = t32k,
+                t64k = t64k,
+                t_explicit_40961 = t_explicit_40961,
+                t_explicit_64k = t_explicit_64k,
+            })
+        "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["b40960"]["headroom"], json!(8192), "{v}");
+        assert_eq!(v["b40960"]["pressure"], json!(32768), "{v}");
+        assert_eq!(v["b40961"]["headroom"], json!(8192), "{v}");
+        assert_eq!(v["b40961"]["pressure"], json!(32769), "no cliff at message 40961: {v}");
+        assert_eq!(v["b32k"]["pressure"], json!(22938), "{v}");
+        assert_eq!(v["b64k"]["headroom"], json!(9600), "{v}");
+        assert_eq!(v["b64k"]["pressure"], json!(38400), "64k model must not compact earlier than 32k: {v}");
+        assert!(
+            v["t64k"].as_i64().unwrap() > v["t32k"].as_i64().unwrap(),
+            "64k model threshold must exceed 32k model threshold: {v}"
+        );
+        assert_eq!(v["t40960"], json!(32768), "{v}");
+        assert_eq!(v["t40961"], json!(32769), "{v}");
+        assert_eq!(v["bcap_below"]["headroom"], json!(32767), "{v}");
+        assert_eq!(v["bcap_below"]["pressure"], json!(131072), "{v}");
+        assert_eq!(v["bcap_at"]["headroom"], json!(32768), "{v}");
+        assert_eq!(v["bcap_at"]["pressure"], json!(131072), "{v}");
+        assert_eq!(v["bcap_above"]["headroom"], json!(32768), "{v}");
+        assert_eq!(v["bcap_above"]["pressure"], json!(131073), "{v}");
+        assert_eq!(v["b_explicit_global_64k"]["pressure"], json!(15232), "explicit global headroom must stay exact: {v}");
+        assert_eq!(v["b_explicit_global_128k"]["pressure"], json!(31232), "explicit global headroom must stay exact: {v}");
+        assert_eq!(v["t_explicit_40961"], json!(8193), "explicit per-model headroom must remain exact: {v}");
+        assert_eq!(v["t_explicit_64k"], json!(15232), "explicit per-model headroom must remain exact: {v}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn local_auto_compaction_reuses_prepared_system_and_tools_without_rebuilding() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": {
+            "threshold_tokens": base + 2700,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "stages": ["local"]
+        } } });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, &long_history(8)).await;
+        exec(
+            &h,
+            r###"
+            COMPACTING = false
+            REBUILT_SYSTEM, REBUILT_TOOLS = 0, 0
+            SUMMARY_SYSTEM, SUMMARY_TOOLS = nil, nil
+            SENT_SYSTEM, SENT_TOOLS = nil, nil
+            COMPACTED = 0
+
+            local ctx_svc = C.cordis:get("context")
+            local orig_system_prompt = ctx_svc.system_prompt
+            ctx_svc.system_prompt = function(self, ...)
+                if COMPACTING then REBUILT_SYSTEM = REBUILT_SYSTEM + 1 end
+                return orig_system_prompt(self, ...)
+            end
+
+            local tools_svc = C.cordis:get("tools")
+            local orig_definitions = tools_svc.definitions
+            tools_svc.definitions = function(self, ...)
+                if COMPACTING then REBUILT_TOOLS = REBUILT_TOOLS + 1 end
+                return orig_definitions(self, ...)
+            end
+
+            C.cordis:on("compact/before", function() COMPACTING = true end)
+            C.cordis:on("compact/completed", function(ev)
+                COMPACTING = false
+                if ev.status == "completed" then COMPACTED = COMPACTED + 1 end
+            end)
+
+            C.cordis:on("request/build", function(req, next)
+                req.system = req.system .. "\nLOCAL-HOOK-SYSTEM " .. string.rep("sys-extra ", 350)
+                if #req.tools > 1 then
+                    table.remove(req.tools)
+                end
+                if #req.tools > 0 then
+                    req.tools[1].description = "LOCAL-HOOK-TOOL-DESC"
+                end
+                req.tools[#req.tools + 1] = { type = "hosted", name = "local_hook_hosted_tool" }
+                return next()
+            end)
+
+            L:provider("faux").stream = function(req, sink)
+                if req.purpose == "compact" then
+                    SUMMARY_SYSTEM = req.system
+                    SUMMARY_TOOLS = mare.json.encode(req.tools)
+                    return { role = "assistant", stop_reason = "stop", content = {
+                        { type = "text", text = "## Summary\nLOCAL-PREPARED-SUMMARY" } } }
+                end
+                SENT_SYSTEM = req.system
+                SENT_TOOLS = mare.json.encode(req.tools)
+                sink({ type = "text_delta", delta = "done" })
+                return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+            end
+        "###,
+        )
+        .await;
+        let res = h.prompt("CURRENT-INPUT", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let (compacted, rebuilt_sys, rebuilt_tools, sys_eq, tools_eq, sum_sys, sum_tools): (
+            i64,
+            i64,
+            i64,
+            bool,
+            bool,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"return COMPACTED, REBUILT_SYSTEM, REBUILT_TOOLS,
+                SUMMARY_SYSTEM == SENT_SYSTEM, SUMMARY_TOOLS == SENT_TOOLS,
+                SUMMARY_SYSTEM or "", SUMMARY_TOOLS or """#,
+        )
+        .await;
+        assert_eq!(compacted, 1, "local auto compaction must run");
+        assert!(sys_eq, "local summary must reuse prepared request system prompt; summary_system={sum_sys}");
+        assert!(tools_eq, "local summary must reuse prepared request tools; summary_tools={sum_tools}");
+        assert_eq!(rebuilt_sys, 0, "local summary must not call context:system_prompt() when S.prepared matches");
+        assert_eq!(rebuilt_tools, 0, "local summary must not call tools:definitions() when S.prepared matches");
+
+        // Also verify `fits_budget` reuses `S.prepared` when the model matches and falls back to
+        // rebuilding for a different model ref (e.g. a separate configured `summary_model`).
+        let (same_fits, same_rebuilt, other_fits, other_rebuilt): (bool, i64, bool, i64) = eval(
+            &h,
+            r#"
+            local rebuilt = 0
+            local prepared_sys = string.rep("p", 4000)
+            local S = {
+                prepared = {
+                    model = { ref = "faux/echo" },
+                    system = prepared_sys,
+                    tools = { { type = "hosted", name = "prepared_only" } },
+                },
+                svc = {
+                    context = {
+                        system_prompt = function()
+                            rebuilt = rebuilt + 1
+                            return "tiny"
+                        end,
+                    },
+                    tools = {
+                        definitions = function()
+                            rebuilt = rebuilt + 1
+                            return {}
+                        end,
+                    },
+                },
+            }
+            local Z = require("compact.stages.summarize")({
+                ctx = {},
+                cfg = {},
+                S = S,
+                tokens = mare.text.tokens,
+                msg_tokens = require("mare_lib").message_tokens,
+                estimate = require("mare_lib").estimate_messages,
+                budgets = function() return { window = 500, headroom = 100 } end,
+                prompts = { SYSTEM = "sys" },
+            })
+            local units = { { { role = "user", content = { { type = "text", text = "hi" } } } } }
+            local same_fits = Z.fits_budget({ ref = "faux/echo", max_output = 100 }, {}, units, "sum")
+            local same_rebuilt = rebuilt
+            local other_fits = Z.fits_budget({ ref = "faux/other", max_output = 100 }, {}, units, "sum")
+            local other_rebuilt = rebuilt
+            return same_fits, same_rebuilt, other_fits, other_rebuilt
+        "#,
+        )
+        .await;
+        assert!(!same_fits, "fits_budget must account for the oversized prepared system prompt");
+        assert_eq!(same_rebuilt, 0, "fits_budget must not rebuild system/tools when S.prepared matches");
+        assert!(other_fits, "fits_budget must rebuild for a different summary model ref");
+        assert_eq!(other_rebuilt, 2, "fits_budget must rebuild system and tools for a non-matching model");
         h.shutdown().await;
     })
     .await
