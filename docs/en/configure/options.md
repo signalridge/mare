@@ -132,8 +132,8 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `model_thresholds` | map | `{}` | Per-model trigger overrides by model ref. |
 | `offload_keep_images` | integer | `2` | The most recent images stay inline. |
 | `prune_head_chars` | integer | `4096` | Characters kept from the head of a pruned result. |
-| `prune_min_saving_tokens` | integer | `20000` | Prune stage: least saving that makes it worth running. |
-| `prune_protect_tokens` | integer | `40000` | Prune stage: most recent tokens left untouched. |
+| `prune_min_saving_tokens` | integer | `20000` | Preferred minimum saving; over-threshold fallback may reduce it to at most one quarter of the target budget. Overflow may bypass this floor when the configured tail permits pruning. |
+| `prune_protect_tokens` | integer | `40000` | Preferred recent-token tail; over-threshold fallback may reduce it to at most half of the target budget if needed to make progress. |
 | `prune_tail_chars` | integer | `1024` | Characters kept from the tail of a pruned result. |
 | `prune_tool_result_chars` | integer | `8192` | Tool results longer than this are pruned. |
 | `recent_user_tokens` | integer | `20000` | Older user messages kept verbatim. |

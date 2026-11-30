@@ -148,22 +148,28 @@ return function(deps)
 			end
 			return map, n, saved
 		end
-		local broke_cache = false
 		local function plan_tier(tier_protect_from, min_saving)
-			local map, n, saved = plan(cached > 0 and not broke_cache, tier_protect_from)
-			if saved < min_saving and cached > 0 and st.over and not broke_cache then
-				map, n, saved = plan(false, tier_protect_from)
-				broke_cache = true
+			local map, n, saved = plan(cached > 0, tier_protect_from)
+			local broke_cache = false
+			local makes_progress = n > 0 and (saved >= min_saving or st.force_prune)
+			if not makes_progress and cached > 0 and st.over then
+				local uncached_map, uncached_n, uncached_saved = plan(false, tier_protect_from)
+				if uncached_n > 0 and (uncached_saved >= min_saving or st.force_prune) then
+					map, n, saved = uncached_map, uncached_n, uncached_saved
+					broke_cache = true
+				end
 			end
-			return map, n, saved
+			return map, n, saved, broke_cache
 		end
 		local min_saving = base_min_saving
-		local map, n, saved = plan_tier(protect_from, min_saving)
-		if (n == 0 or saved < min_saving) and st.over and target_budget and target_budget > 0 then
+		local map, n, saved, broke_cache = plan_tier(protect_from, min_saving)
+		local needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
+		if needs_fallback and st.over and target_budget and target_budget > 0 then
 			min_saving = math.min(base_min_saving, math.max(1, math.floor(target_budget * 0.25)))
 			local fallback_protect = math.min(base_protect, math.max(1, math.floor(target_budget * 0.5)))
-			if (n == 0 or saved < min_saving) and fallback_protect < base_protect then
-				map, n, saved = plan_tier(find_protect_from(fallback_protect), min_saving)
+			needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
+			if needs_fallback and fallback_protect < base_protect then
+				map, n, saved, broke_cache = plan_tier(find_protect_from(fallback_protect), min_saving)
 			end
 		end
 		if n == 0 or (saved < min_saving and not st.force_prune) then
