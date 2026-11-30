@@ -2,17 +2,33 @@
 return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
 	local preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
-	local function node(head, body, code, expanded, footer)
-		if type(body) == "string" then
-			body = U.ToolCall:result_text(body, code ~= 0, true)
-		end
+	local function node(head, body, expanded, footer, omitted)
 		if not expanded then
-			body = ui.Clip(body, preview_lines)
+			body = ui.Clip(body, preview_lines, false, omitted)
 		end
 		if footer then
 			body = ui.Lines({ body, ui.Line({ ui.Span(footer):hl("MareDim") }) })
 		end
 		return ui.Lines({ head, U.ToolCall:body(body) })
+	end
+
+	-- Cut at a UTF-8 byte boundary first, so even a single oversized line retains its beginning.
+	-- The text truncator then supplies the line budget; its marker is rendered by Clip instead.
+	local function bounded_head(text, bytes, lines)
+		local prefix = mare.text.cut(text, bytes)
+		local preview, info = mare.text.truncate(prefix, {
+			max_lines = lines,
+			max_bytes = bytes * 2 + 2,
+			keep = "head",
+		})
+		if info.omitted_lines > 0 then
+			preview = preview:match("^(.*)\n[^\n]*$") or ""
+		end
+		return preview, info.shown_lines
+	end
+
+	local function shared_body(text, code)
+		return { type = "shared", child = U.ToolCall:result_text(text, code ~= 0, true) }
 	end
 
 	local function save_output(owner, text)
@@ -45,14 +61,10 @@ return function(ctx, cfg, running, mark_end, retained)
 			local old = table.remove(retained, 1)
 			local ref = old.spill or (old.text and save_output(old.owner, old.text))
 			old.text = nil
+			local body = shared_body(old.preview, old.code)
 			pcall(U.update, old.id, {
-				expanded = node(
-					old.head,
-					old.preview,
-					old.code,
-					true,
-					output_footer(ref, old.total_lines, old.total_bytes)
-				),
+				node = node(old.head, body, false, nil, old.omitted),
+				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes)),
 			})
 		end
 	end
@@ -75,40 +87,42 @@ return function(ctx, cfg, running, mark_end, retained)
 		if text == "" then
 			text = "(no output)"
 		end
-		local preview, preview_info = mare.text.truncate(text, {
+		local _, preview_info = mare.text.truncate(text, {
 			max_lines = preview_lines,
 			max_bytes = 4096,
 			keep = "head",
 		})
-		if not preview_info.truncated then
-			preview = text
-		end
-		local body = { type = "shared", child = U.ToolCall:result_text(text, code ~= 0, true) }
-		local collapsed = node(head, body, code, false)
+		local preview, preview_shown = bounded_head(text, 4096, preview_lines)
 		local max_inline = math.max(4096, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
 		local max_blocks = math.max(1, tonumber(cfg.retained_blocks) or 20)
-		local expanded, spill_ref
 		local inline = #text <= max_inline
+		local body, omitted, spill_ref
 		if inline then
-			expanded = node(head, body, code, true)
+			body = shared_body(text, code)
+			omitted = 0
 		else
-			local head_text = mare.text.truncate(text, { max_bytes = max_inline, keep = "head" })
+			local head_text, shown = bounded_head(text, max_inline, 2000)
 			spill_ref = save_output(owner, text)
 			if is_current and not is_current() then
 				return false
 			end
-			expanded = node(head, head_text, code, true, output_footer(spill_ref, preview_info.total_lines, #text))
+			body = shared_body(head_text, code)
+			omitted = math.max(0, preview_info.total_lines - shown)
 		end
+		local collapsed = node(head, body, false, nil, omitted)
+		local expanded =
+			node(head, body, true, not inline and output_footer(spill_ref, preview_info.total_lines, #text) or nil)
 		if is_current and not is_current() then
 			return false
 		end
 		local id = U.push("tool", { node = collapsed, expanded = expanded })
 		U.finish(id)
-		if preview_info.truncated and type(retained) == "table" then
+		if (preview ~= text or not inline) and type(retained) == "table" then
 			retained[#retained + 1] = {
 				id = id,
 				head = head,
 				preview = preview,
+				omitted = math.max(0, preview_info.total_lines - preview_shown),
 				code = code,
 				owner = owner,
 				total_lines = preview_info.total_lines,

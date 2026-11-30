@@ -1505,7 +1505,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.Spinner(label)` |  |
 | `ui.Frames(frames, ms, still)` | A frame animation the core plays by wall-clock time (`still` under reduce_motion). |
 | `ui.Row(items)` | Nodes side by side on one row (the first line of each). |
-| `ui.Clip(child, max, tail)` |  |
+| `ui.Clip(child, max, tail, omitted)` |  |
 | `ui.Block(child, opts)` | Bordered panel: title in the top border, footer (`3 of 42`) in the bottom one. `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the charset follows `mare.o.border` unless `border` is given. |
 | `ui.List(items, opts)` | Virtually scrolled list: only `height` rows around `selected` (1-based) are drawn; inside a Block it gets a scrollbar. Selection = full-width MareSelection when focused, bold otherwise. |
 | `ui.Split(left, right, opts)` | Two panes (list + preview); stacked when narrower than `stack_below` (default 84) columns. |

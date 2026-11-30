@@ -130,8 +130,9 @@ function ui.Row(items) end
 ---@param child mare.Node
 ---@param max integer
 ---@param tail? boolean
+---@param omitted? integer # logical lines already omitted from the child
 ---@return mare.Node
-function ui.Clip(child, max, tail) end
+function ui.Clip(child, max, tail, omitted) end
 --- Bordered panel: title in the top border, footer (`3 of 42`) in the bottom one.
 --- `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the
 --- charset follows `mare.o.border` unless `border` is given.

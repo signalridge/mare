@@ -493,58 +493,99 @@ async fn entering_shell_with_unchanged_raw_text_invalidates_pending_completion()
     .await
 }
 
-/// Repro #217: collapsed and expanded shell output views must share their backing node, while the
-/// collapsed view keeps its existing visual clipping.
+#[cfg(unix)]
+fn shell_backing(node: &mare_shared::ui::Node) -> Option<&std::sync::Arc<mare_shared::ui::Node>> {
+    use mare_shared::ui::Node;
+    match node {
+        Node::Shared(body) => Some(body),
+        Node::Lines(nodes) => nodes.iter().find_map(shell_backing),
+        Node::Indent { child, .. } | Node::Clip { child, .. } => shell_backing(child),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn shell_body_text(node: &mare_shared::ui::Node) -> String {
+    use mare_shared::ui::Node;
+    match node {
+        Node::Paragraph { line, .. } | Node::Line(line) => line.plain(),
+        Node::Lines(nodes) => nodes.iter().map(shell_body_text).collect::<Vec<_>>().join("\n"),
+        Node::Indent { child, .. } | Node::Clip { child, .. } => shell_body_text(child),
+        Node::Shared(body) => shell_body_text(body),
+        _ => String::new(),
+    }
+}
+
+#[cfg(unix)]
+fn shared_shell_body(nodes: &(mare_shared::ui::Node, mare_shared::ui::Node)) -> String {
+    let collapsed = shell_backing(&nodes.0).expect("collapsed backing");
+    let expanded = shell_backing(&nodes.1).expect("expanded backing");
+    assert!(std::sync::Arc::ptr_eq(collapsed, expanded), "actual Rust nodes must share the output");
+    shell_body_text(collapsed)
+}
+
+/// Repro #217: inspect actual committed Rust block data, before and after eviction.
 #[cfg(unix)]
 #[tokio::test]
 async fn repro_217_shell_mode_shares_output_backing_and_keeps_visual_clipping() {
     local(async {
-        let mut t = Term::new(json!([]), 100, 30).await;
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({
+                "plugins": { "shell-mode": { "retained_blocks": 1, "expanded_max_bytes": 4096, "preview_lines": 5 } }
+            }),
+            json!({}),
+            100,
+            30,
+            |_| {},
+        )
+        .await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
-
-        exec(
-            &t.vt.host,
-            r#"
-            REPRO_217_PUSHES = {}
-            local orig_push = mare.ui.push
-            mare.ui.push = function(kind, opts)
-                if kind == "tool" and type(opts) == "table" and opts.node and opts.expanded then
-                    local compact_body = opts.node.items[2].child.child
-                    local expanded_body = opts.expanded.items[2].child
-                    REPRO_217_PUSHES[#REPRO_217_PUSHES + 1] = {
-                        shared = rawequal(compact_body, expanded_body),
-                        compact_type = compact_body and compact_body.type or "nil",
-                    }
-                end
-                return orig_push(kind, opts)
-            end
-            "#,
-        )
-        .await;
-
-        t.vt.type_str("!echo share-small");
+        t.vt.type_str("!!echo share-small");
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("short shell output committed", |s| s.contains("share-small")).await;
+        t.until_vt("short output block", |t| t.vt.tool_block_nodes().len() == 1).await;
+        assert_eq!(shared_shell_body(&t.vt.tool_block_nodes()[0]), "share-small");
 
-        t.vt.type_str("!awk 'BEGIN{for(i=1;i<=400;i++) printf \"line-%04d %090d\\n\", i, i}'");
+        t.vt.type_str(r#"!!awk 'BEGIN{for(i=1;i<=100;i++) printf "multi-%03d\n", i}'"#);
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("shell output committed", |s| s.contains("line-0001")).await;
+        t.until("multiline output", |s| s.contains("95 more lines")).await;
+        let before = shared_shell_body(&t.vt.tool_block_nodes()[1]);
+        assert!(before.contains("multi-100"));
 
-        let (count, small_shared, large_shared, clip_type): (i64, bool, bool, String) = eval(
-            &t.vt.host,
-            r#"
-            local last = REPRO_217_PUSHES[#REPRO_217_PUSHES]
-            return #REPRO_217_PUSHES, REPRO_217_PUSHES[1].shared, last.shared, last.compact_type
-            "#,
-        )
+        t.vt.type_str(r#"!!awk 'BEGIN{for(i=1;i<=3000;i++) printf "界"}'"#);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("bounded UTF-8 output and evicted older block", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 3
+                && shell_body_text(&nodes[1].0).contains("multi-001")
+                && !shell_body_text(&nodes[1].0).contains("multi-100")
+        })
         .await;
-        assert_eq!(count, 2, "expected one block for each shell command");
-        assert!(small_shared, "untruncated output views must point to one backing node");
-        assert!(large_shared, "clipped output views must point to one backing node");
-        assert_eq!(clip_type, "shared", "collapsed output must keep the full shared backing under ui.Clip");
-        let screen = t.screen();
-        assert!(screen.contains("line-0001"), "the clipped preview keeps its first output line:\n{screen}");
-        assert!(screen.contains("ctrl+o to expand"), "the clipped preview keeps its expand hint:\n{screen}");
+        let nodes = t.vt.tool_block_nodes();
+        let old = shared_shell_body(&nodes[1]);
+        let recent = shared_shell_body(&nodes[2]);
+        assert!(old.contains("multi-001") && !old.contains("multi-100") && old.len() < before.len() / 2);
+        assert!(recent.starts_with("界") && recent.len() <= 4096, "retained UTF-8 body: {} bytes", recent.len());
+        let lines = mare_tui::render::render_node(&nodes[1].0, 100, &mare_shared::style::Theme::default(), 0);
+        assert!(lines.iter().any(|l| l.plain().contains("95 more lines")));
+        for node in [&nodes[2].0, &nodes[2].1] {
+            let lines = mare_tui::render::render_node(node, 100, &mare_shared::style::Theme::default(), 0);
+            assert!(lines.iter().skip(1).any(|l| l.plain().contains("界")), "UTF-8 text must be visible");
+        }
+
+        // Evict the already bounded single-line output, keeping its nonempty UTF-8 preview.
+        t.vt.type_str("!!seq 1 100");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let prior = shell_backing(&nodes[2].0).unwrap().clone();
+        drop(nodes);
+        t.until_vt("third large block committed and prior backing replaced", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 4 && shell_backing(&nodes[2].0).is_some_and(|now| !std::sync::Arc::ptr_eq(&prior, now))
+        })
+        .await;
+        let nodes = t.vt.tool_block_nodes();
+        let retained = shared_shell_body(&nodes[2]);
+        assert!(retained.starts_with("界") && retained.len() <= 4096);
     })
     .await
 }
@@ -610,6 +651,17 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
         })
         .await;
 
+        t.until_vt("oldest Rust block replaced", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 3 && !shell_body_text(&nodes[0].0).contains("run1-line-120")
+        })
+        .await;
+        let nodes = t.vt.tool_block_nodes();
+        let first = shared_shell_body(&nodes[0]);
+        assert!(first.len() <= 4096 && first.contains("run1-line-001") && !first.contains("run1-line-120"));
+        assert!(shared_shell_body(&nodes[1]).contains("run2-line-120"));
+        assert!(shared_shell_body(&nodes[2]).contains("run3-line-120"));
+
         let (updates, spill_id, owner, path, content, evicted, second, third): (
             i64,
             String,
@@ -645,6 +697,65 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
         assert!(evicted.contains("run1-line-001") && !evicted.contains("run1-line-120"), "{evicted}");
         assert!(second.contains("run2-line-120"), "recent output remains expandable: {second}");
         assert!(third.contains("run3-line-120"), "recent output remains expandable: {third}");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_mode_evicts_already_spilled_backing_without_saving_again() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({
+                "plugins": { "shell-mode": { "retained_blocks": 1, "expanded_max_bytes": 4096, "preview_lines": 5 } }
+            }),
+            json!({}),
+            100,
+            30,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        capture_shell_spill_refs(&t.vt.host).await;
+        for run in 1..=2 {
+            let cmd = format!("!!awk 'BEGIN{{for(i=1;i<=120;i++) printf \"spilled{run}-%03d %080d\\n\", i, i}}'");
+            t.vt.type_str(&cmd);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            let marker = format!("spilled{run}-001");
+            t.until("spill output committed", |s| s.contains(&marker)).await;
+            if run == 1 {
+                let body = shared_shell_body(&t.vt.tool_block_nodes()[0]);
+                assert!(body.len() <= 4096 && body.contains("spilled1-020") && !body.contains("spilled1-120"));
+            }
+        }
+        t.until_vt("already-spilled block eviction applied", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 2 && !shell_body_text(&nodes[0].0).contains("spilled1-020")
+        })
+        .await;
+        let nodes = t.vt.tool_block_nodes();
+        let old = shared_shell_body(&nodes[0]);
+        let recent = shared_shell_body(&nodes[1]);
+        assert!(old.contains("spilled1-001") && !old.contains("spilled1-020") && old.len() < recent.len());
+        assert!(recent.contains("spilled2-020") && !recent.contains("spilled2-120") && recent.len() <= 4096);
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return SHELL_353_SAVE_ATTEMPTS").await,
+            2,
+            "eviction must reuse the original spill"
+        );
+        let (old_path, content): (String, String) = eval(
+            &t.vt.host,
+            r#"
+            local saved = assert(SHELL_353_SPILLS[1], tostring(SHELL_353_SAVE_ERROR))
+            assert(SHELL_353_SPILLS[2], tostring(SHELL_353_SAVE_ERROR))
+            return saved.ref.path,
+                SHELL_353_SPILL:read_owned(saved.owner, saved.ref.spill_id).content
+        "#,
+        )
+        .await;
+        assert!(shell_body_text(&nodes[0].1).contains(&old_path));
+        assert!(content.contains("spilled1-001") && content.contains("spilled1-120"));
     })
     .await
 }

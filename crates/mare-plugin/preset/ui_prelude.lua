@@ -165,8 +165,8 @@ function ui.Row(items)
 	return { type = "row", items = items }
 end
 --- ui.Clip(child, max_lines, tail?) — shows "… N more lines"
-function ui.Clip(child, max, tail)
-	return { type = "clip", child = child, max = max, tail = tail }
+function ui.Clip(child, max, tail, omitted)
+	return { type = "clip", child = child, max = max, tail = tail, omitted = omitted }
 end
 
 --- ui.Block(child, {title=string|spans, footer=, border_style="MareBorder", border=}) — a

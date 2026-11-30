@@ -342,6 +342,7 @@ pub(crate) fn node_from_shared(
         },
         "clip" => Node::Clip {
             max: t.get::<Option<usize>>("max")?.unwrap_or(5),
+            omitted: t.get::<Option<usize>>("omitted")?.unwrap_or(0),
             tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
             child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
         },

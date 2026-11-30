@@ -380,6 +380,11 @@ impl Vt {
         }
     }
 
+    /// Snapshots of actual retained tool block nodes, including their shared Arc backing.
+    pub fn tool_block_nodes(&self) -> Vec<(Node, Node)> {
+        self.app.blocks.iter().filter(|b| b.kind == "tool").filter_map(|b| b.stored_nodes()).collect()
+    }
+
     /// Transcript blocks still in the live area (not yet committed to the scrollback).
     pub fn live_blocks(&self) -> usize {
         self.app.blocks.len() - self.app.committed

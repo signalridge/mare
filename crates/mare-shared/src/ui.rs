@@ -111,6 +111,8 @@ pub enum Node {
     Clip {
         max: usize,
         tail: bool,
+        /// Logical lines omitted before this bounded node was built.
+        omitted: usize,
         child: Box<Self>,
     },
     /// A bordered panel: title embedded in the top border, footer (`3 of 42`) at
