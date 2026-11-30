@@ -4,6 +4,11 @@
 use super::*;
 use crate::validate::validate;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static BEFORE_OPEN_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -17,7 +22,6 @@ thread_local! {
     pub(crate) static AFTER_ROLLBACK_MARKER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// The next fsync on this thread fails (tests run concurrently).
     pub(crate) static BEFORE_DURABLE_SYNC: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static FAIL_NEXT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -268,19 +272,30 @@ impl SessionFile {
     /// after a failed write that could not be rolled back, or when the file's length isn't what
     /// this handle wrote. The caller records it in the session index.
     pub fn checkpoint(&mut self) -> Result<Option<Checkpoint>> {
-        if self.is_poisoned() || self.torn_at.is_some() || !self.matches_path(&self.path) {
+        if self.is_poisoned() || self.torn_at.is_some() || !self.path_binding(&self.path)? {
             return Ok(None);
         }
         self.flush()?;
         let st = stamp(&self.path)?;
-        if st.len != self.len || !self.matches_path(&self.path) {
+        if st.len != self.len || !self.path_binding(&self.path)? {
             return Ok(None); // something else touched the file: no anchor to vouch for
         }
         Ok(Some(Checkpoint { len: self.len, mtime_ns: st.mtime_ns }))
     }
 
+    fn nothing_landed_at(&self, before: u64) -> bool {
+        self.file.metadata().ok().is_some_and(|m| m.len() == before)
+            && self._lock.revision().ok().is_some_and(|r| r % 2 == 0)
+            && crate::lock::rollback_pending(&self.path).ok() == Some(false)
+    }
+
     fn ensure_live_identity(&mut self) -> std::io::Result<()> {
-        if !self.matches_path(&self.path) {
+        if self.identity_lost {
+            return Err(std::io::Error::other(
+                "session file identity changed before durable acknowledgement; reopen it",
+            ));
+        }
+        if !self.path_binding(&self.path)? {
             self.identity_lost = true;
             return Err(std::io::Error::other(
                 "session file identity changed before durable acknowledgement; reopen it",
@@ -355,7 +370,7 @@ impl SessionFile {
         if let Some(hook) = BEFORE_DURABLE_SYNC.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if FAIL_NEXT_SYNC.with(|f| f.replace(false)) {
             return Err(std::io::Error::other("injected fsync failure"));
         }
@@ -381,9 +396,7 @@ impl SessionFile {
     /// and the error returned; if rollback itself fails (for example due to `ENOSPC`), the
     /// unfinished rollback offset is retained and revalidated before the next append or flush.
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
-        if !self.matches_path(&self.path) {
-            anyhow::bail!("session file identity changed before append; reopen it");
-        }
+        self.ensure_live_identity()?;
         self.recover_pending_rollback()?;
         if self.len == 0 && !entries.is_empty() {
             crate::format::check_header(&entries[0])?;
@@ -420,17 +433,19 @@ impl SessionFile {
                 }
                 self.file.write_all(buf.as_bytes())
             })
-            .and_then(|_| if sync { self.sync(before + buf.len() as u64) } else { Ok(()) });
+            .and_then(|_| if sync { self.sync(before + buf.len() as u64) } else { self.ensure_live_identity() });
         if let Err(e) = res {
             #[cfg(test)]
             if let Some(hook) = BEFORE_ROLLBACK.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            self.ensure_live_identity()?;
-            if self.file.metadata().ok().is_some_and(|m| m.len() == before)
-                && self._lock.revision().ok().is_some_and(|r| r % 2 == 0)
-                && crate::lock::rollback_pending(&self.path).ok() == Some(false)
-            {
+            if let Err(id_err) = self.ensure_live_identity() {
+                if !self.identity_lost && !self.nothing_landed_at(before) {
+                    self.pending_rollback = Some(before);
+                }
+                return Err(id_err.into());
+            }
+            if self.nothing_landed_at(before) {
                 return Err(e.into());
             }
             if let Err(revision_error) = self._lock.begin_rollback_revision(&self.path, &self.file, before) {
@@ -452,7 +467,12 @@ impl SessionFile {
             if let Some(hook) = AFTER_ROLLBACK_TRUNCATE.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            self.ensure_live_identity()?;
+            if let Err(id_err) = self.ensure_live_identity() {
+                if !self.identity_lost {
+                    self.pending_rollback = Some(before);
+                }
+                return Err(id_err.into());
+            }
             if let Err(rollback_error) = self._lock.clear_rollback_marker(&self.path) {
                 self.pending_rollback = Some(before);
                 anyhow::bail!(
@@ -468,7 +488,6 @@ impl SessionFile {
             let _ = crate::lock::write_committed_prefix(&self.path, &self.file, before);
             return Err(e.into());
         }
-        self.ensure_live_identity()?;
         self.len += buf.len() as u64;
         if sync {
             self.dirty = false;
@@ -489,6 +508,33 @@ impl SessionFile {
         self.sync(self.len)?;
         self.dirty = false;
         Ok(true)
+    }
+
+    fn cleanup_pending_rollback_on_drop(&mut self) {
+        let Some(target) = self.pending_rollback else {
+            return;
+        };
+        if self.identity_lost || self.recover_pending_rollback().is_ok() || self.identity_lost {
+            return;
+        }
+        // If marker creation never succeeded, no durable rollback intent exists on disk to protect
+        // against reopening/indexing an uncommitted full JSONL line. Truncate the held handle
+        // directly while we still own the session lock.
+        let durable_rollback_recorded = crate::lock::rollback_record(&self.path).ok().flatten().is_some()
+            && self._lock.revision().ok().is_some_and(|r| r % 2 == 1);
+        if durable_rollback_recorded || matches!(self.path_binding(&self.path), Ok(false)) {
+            return;
+        }
+        if self.file.metadata().ok().is_some_and(|m| m.len() > target) && self.file.set_len(target).is_ok() {
+            let _ = self.file.sync_data();
+            let _ = crate::lock::write_committed_prefix(&self.path, &self.file, target);
+        }
+    }
+}
+
+impl Drop for SessionFile {
+    fn drop(&mut self) {
+        self.cleanup_pending_rollback_on_drop();
     }
 }
 
@@ -819,5 +865,151 @@ mod independent_snapshot_tests {
         let entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
         let kinds: Vec<_> = entries.iter().filter_map(|e| e.get("kind").and_then(Value::as_str)).collect();
         assert_eq!(kinds, ["test/after_pre", "test/after_mid"]);
+    }
+
+    #[test]
+    fn dropping_writer_after_sync_and_marker_failure_rolls_back_full_jsonl_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop-rollback.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":3, "session_id":"s"}), true).unwrap();
+
+        // Full JSONL line written, then both fsync and marker creation fail repeatedly (including on close/drop).
+        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|fail| fail.set(2));
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let err = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/uncommitted", "data":{"n":1}}), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rollback could not be recorded"), "{err}");
+
+        drop(writer);
+
+        let entries = crate::read_entries(&path).unwrap();
+        assert_eq!(entries.len(), 1, "uncommitted full JSONL line leaked after drop: {entries:?}");
+        let reopened = SessionFile::open_existing(&path, None).unwrap();
+        drop(reopened);
+        let fork_entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
+        assert_eq!(fork_entries.len(), 1, "fork snapshot leaked uncommitted line: {fork_entries:?}");
+    }
+
+    #[test]
+    fn rollback_marker_clear_retries_parent_dir_sync_after_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dir-sync-retry.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":3, "session_id":"s"}), true).unwrap();
+
+        // 1. In-process retry: marker unlink succeeds, parent-dir fsync fails twice.
+        crate::lock::SYNC_DIR_CALLS.with(|c| c.set(0));
+        crate::lock::FAIL_SYNC_DIR.with(|fail| fail.set(2));
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let err = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/dir_sync", "data":{}}), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rollback marker could not be cleared"), "{err}");
+        assert!(!crate::lock::rollback_path(&path).exists(), "marker was already unlinked");
+        assert_eq!(writer._lock.revision().unwrap() % 2, 1, "revision stays odd until dir sync succeeds");
+
+        // Second dir-sync failure: retry sees NotFound on remove_file, must STILL retry sync_dir and fail.
+        let retry_err = writer.flush().unwrap_err().to_string();
+        assert!(retry_err.contains("rollback marker could not be cleared"), "{retry_err}");
+        assert_eq!(writer._lock.revision().unwrap() % 2, 1, "revision must stay odd while dir sync fails");
+
+        // Third attempt: sync_dir succeeds and revision becomes even.
+        assert!(!writer.flush().unwrap());
+        assert_eq!(crate::lock::SYNC_DIR_CALLS.with(|c| c.get()), 1, "sync_dir must have completed once");
+        assert_eq!(writer._lock.revision().unwrap() % 2, 0);
+        drop(writer);
+
+        // 2. Across-reopen recovery: marker already unlinked (NotFound), odd lock revision left on disk
+        //    (sync_dir also fails on drop, leaving odd revision for the next opener).
+        let mut writer2 = SessionFile::open_existing(&path, None).unwrap();
+        crate::lock::FAIL_SYNC_DIR.with(|fail| fail.set(2));
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let err2 = writer2
+            .append(&serde_json::json!({"type":"custom", "kind":"test/dir_sync_reopen", "data":{}}), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err2.contains("rollback marker could not be cleared"), "{err2}");
+        drop(writer2);
+        assert_eq!(crate::lock::FAIL_SYNC_DIR.with(|fail| fail.get()), 0);
+
+        crate::lock::SYNC_DIR_CALLS.with(|c| c.set(0));
+        crate::lock::FAIL_SYNC_DIR.with(|fail| fail.set(1));
+        assert!(
+            SessionFile::open_existing(&path, None).is_err(),
+            "reopen must fail when parent-dir fsync for unlinked marker fails"
+        );
+        let recovered = SessionFile::open_existing(&path, None).unwrap();
+        assert_eq!(
+            crate::lock::SYNC_DIR_CALLS.with(|c| c.get()),
+            1,
+            "reopen must sync parent dir before even revision"
+        );
+        assert_eq!(recovered._lock.revision().unwrap() % 2, 0);
+    }
+
+    #[test]
+    fn transient_eio_from_identity_query_does_not_poison_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eio-identity.jsonl");
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer.append(&serde_json::json!({"type":"session", "version":3, "session_id":"s"}), true).unwrap();
+
+        // 1. Transient EIO before append must not set identity_lost.
+        crate::lock::FAIL_IDENTITY_EIO.with(|fail| fail.set(1));
+        let err =
+            writer.append(&serde_json::json!({"type":"custom", "kind":"test/eio_pre", "data":{}}), true).unwrap_err();
+        assert!(err.to_string().contains("EIO") || err.downcast_ref::<std::io::Error>().is_some(), "{err}");
+        assert!(writer.matches_path_checked(&path).unwrap(), "transient EIO must not poison writer");
+        writer.append(&serde_json::json!({"type":"custom", "kind":"test/after_eio_pre", "data":{}}), true).unwrap();
+
+        // 2. Transient EIO during durable sync + rollback check must retain pending_rollback without identity_lost.
+        BEFORE_DURABLE_SYNC.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|| {
+                crate::lock::FAIL_IDENTITY_EIO.with(|fail| fail.set(2));
+            }));
+        });
+        let sync_eio_err =
+            writer.append(&serde_json::json!({"type":"custom", "kind":"test/eio_sync", "data":{}}), true).unwrap_err();
+        assert!(!sync_eio_err.to_string().contains("identity changed"), "unexpected permanent loss: {sync_eio_err}");
+        // Once EIO clears, flush completes rollback and writer stays healthy.
+        assert!(!writer.flush().unwrap());
+        assert!(writer.matches_path_checked(&path).unwrap(), "writer healthy after EIO clears");
+
+        // 3. Transient EIO during recover_pending_rollback must not poison writer.
+        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|fail| fail.set(1));
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let _ = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/eio_recover", "data":{}}), true)
+            .unwrap_err();
+        crate::lock::FAIL_IDENTITY_EIO.with(|fail| fail.set(1));
+        let rec_err = writer.flush().unwrap_err();
+        assert!(!rec_err.to_string().contains("identity changed"), "{rec_err}");
+        assert!(!writer.flush().unwrap());
+        assert!(writer.matches_path_checked(&path).unwrap(), "writer recovers after transient EIO clears");
+
+        // 4. Transient EIO after rollback truncate keeps pending_rollback so flush() clears marker/revision.
+        AFTER_ROLLBACK_TRUNCATE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|| {
+                crate::lock::FAIL_IDENTITY_EIO.with(|fail| fail.set(1));
+            }));
+        });
+        FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        let trunc_eio_err = writer
+            .append(&serde_json::json!({"type":"custom", "kind":"test/eio_after_trunc", "data":{}}), true)
+            .unwrap_err();
+        assert!(!trunc_eio_err.to_string().contains("identity changed"), "{trunc_eio_err}");
+        assert!(crate::lock::rollback_pending(&path).unwrap(), "marker remains pending until recovery");
+        assert!(!writer.flush().unwrap());
+        assert!(!crate::lock::rollback_pending(&path).unwrap());
+        assert!(writer.matches_path_checked(&path).unwrap());
+
+        writer.append(&serde_json::json!({"type":"custom", "kind":"test/final", "data":{}}), true).unwrap();
+        let entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
+        let kinds: Vec<_> = entries.iter().filter_map(|e| e.get("kind").and_then(Value::as_str)).collect();
+        assert_eq!(kinds, ["test/after_eio_pre", "test/final"]);
     }
 }

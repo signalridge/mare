@@ -12,6 +12,9 @@ publish                = false
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 libc.workspace = true
 dunce.workspace = true

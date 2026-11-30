@@ -169,5 +169,17 @@ pub(crate) const ROLLBACK_IN_PROGRESS: &str = "session rollback in progress";
 #[cfg(test)]
 pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    pub fn set_fail_next_sync(fail: bool) {
+        crate::session_file::FAIL_NEXT_SYNC.with(|f| f.set(fail));
+    }
+
+    pub fn set_fail_write_rollback_marker(count: usize) {
+        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|f| f.set(count));
+    }
+}
+
 #[cfg(test)]
 mod tests;

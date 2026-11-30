@@ -296,3 +296,47 @@ fn install_refuses_replaced_stage_and_target_directories() {
         "replacing the target parent directory before sync must be refused"
     );
 }
+
+#[test]
+fn lua_close_recovers_pending_rollback_after_sync_and_marker_failure() {
+    for marker_failures in [1usize, 2usize] {
+        let dir = OwnedSessionDir::new();
+        let path = dir.path().join(format!("close-rollback-{marker_failures}.jsonl"));
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        writer
+            .append(
+                &serde_json::json!({"type":"session", "version":mare_store::CURRENT_VERSION, "session_id":"s"}),
+                true,
+            )
+            .unwrap();
+        let file = Arc::new(SessionState::new(writer, dir.path().to_path_buf(), dir.blocking.clone()));
+        let lua = Lua::new();
+        let handle = lua
+            .create_userdata(LuaSessionFile {
+                file: file.clone(),
+                journal: crate::exec_gate::JournalHold::new(&lua, true, false).unwrap(),
+                created_new: true,
+            })
+            .unwrap();
+        lua.globals().set("handle", handle).unwrap();
+
+        mare_store::test_support::set_fail_write_rollback_marker(marker_failures);
+        mare_store::test_support::set_fail_next_sync(true);
+        let err = lua
+            .load("handle:append({type='state', state='closed', created_at_ms=1}, {sync=true})")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rollback could not be recorded"), "{err}");
+
+        lua.load("handle:close()").exec().unwrap();
+        mare_store::test_support::set_fail_write_rollback_marker(0);
+
+        let entries = mare_store::read_entries(&path).unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "uncommitted line leaked across close() for marker_failures={marker_failures}: {entries:?}"
+        );
+    }
+}

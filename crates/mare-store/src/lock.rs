@@ -13,6 +13,8 @@ pub fn lock_path(path: &Path) -> PathBuf {
 /// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
 /// renamed entry in it durable.
 pub fn sync_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    take_injected_failure(&FAIL_SYNC_DIR, "injected directory sync failure")?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -22,6 +24,8 @@ pub fn sync_dir(path: &Path) -> std::io::Result<()> {
         }
         directory.sync_all()?;
     }
+    #[cfg(test)]
+    SYNC_DIR_CALLS.with(|c| c.set(c.get() + 1));
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
@@ -45,14 +49,21 @@ pub fn commit_path(path: &Path) -> PathBuf {
 const ROLLBACK_MAGIC: &[u8; 8] = b"MRROLL01";
 const ROLLBACK_RECORD_LEN: usize = 32;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub(crate) static FAIL_WRITE_ROLLBACK_MARKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static FAIL_CLEAR_ROLLBACK_MARKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static FAIL_LOCK_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_CLEAR_ROLLBACK_MARKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_LOCK_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_SYNC_DIR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SYNC_DIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_IDENTITY_EIO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn take_injected_failure(
     cell: &'static std::thread::LocalKey<std::cell::Cell<usize>>,
     msg: &'static str,
@@ -90,7 +101,7 @@ pub(crate) fn rollback_record(path: &Path) -> std::io::Result<Option<(u64, u64, 
 }
 
 pub(crate) fn write_rollback_marker(session_path: &Path, file: &File, offset: u64) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     take_injected_failure(&FAIL_WRITE_ROLLBACK_MARKER, "injected rollback marker write failure")?;
     let (dev, ino) = file_id(file)?;
     let mut marker = Vec::with_capacity(ROLLBACK_RECORD_LEN);
@@ -162,12 +173,12 @@ pub(crate) fn write_committed_prefix(path: &Path, file: &File, len: u64) -> std:
 fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     take_injected_failure(&FAIL_CLEAR_ROLLBACK_MARKER, "injected rollback marker clear failure")?;
-    match std::fs::remove_file(rollback_path(path)) {
-        Ok(()) => sync_dir(path)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    if let Err(error) = std::fs::remove_file(rollback_path(path))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error);
     }
-    Ok(())
+    sync_dir(path)
 }
 
 /// The OS lock on a session plus its entry in the in-process registry (removed on drop).
@@ -246,6 +257,7 @@ impl LockGuard {
     /// Complete an odd revision after this new writer has acquired the session lock following an
     /// interrupted rollback. Only the journal writer repairs the durable lock marker.
     pub(crate) fn recover_rollback_revision(&self, session_path: &Path) -> std::io::Result<()> {
+        let mut synced_dir = false;
         if let Some((dev, ino, offset)) = rollback_record(session_path)? {
             let session = OpenOptions::new().write(true).open(session_path)?;
             if file_id(&session)? != (dev, ino) {
@@ -258,9 +270,14 @@ impl LockGuard {
             session.sync_data()?;
             drop(session);
             clear_rollback_marker(session_path)?;
+            synced_dir = true;
         }
         let len = self._file.metadata()?.len();
         if len % 2 != 0 {
+            if !synced_dir {
+                // A previous clear_rollback_marker may have unlinked the marker before sync_dir failed.
+                sync_dir(session_path)?;
+            }
             self._file.set_len(len + 1)?;
             self._file.sync_data()?;
         }
@@ -369,6 +386,13 @@ pub fn file_identity(path: &Path) -> Option<String> {
 
 /// [`file_id`] of the file currently at `path`.
 pub(crate) fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(test)]
+    if take_injected_failure(&FAIL_IDENTITY_EIO, "injected identity EIO").is_err() {
+        #[cfg(unix)]
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        #[cfg(not(unix))]
+        return Err(std::io::Error::from_raw_os_error(5));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

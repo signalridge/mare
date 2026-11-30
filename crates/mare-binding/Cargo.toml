@@ -120,6 +120,7 @@ landlock.workspace = true
 
 [dev-dependencies]
 mare-shared = { workspace = true, features = ["test-support"] }
+mare-store = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 rcgen = "0.14"

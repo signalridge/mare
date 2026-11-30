@@ -57,10 +57,10 @@ impl SessionState {
         }
         let root = self.root.clone();
         let finish = move |mut file: Option<SessionFile>| {
-            if let Some(f) = file.as_mut()
-                && checkpoint
-                && record_checkpoint(f, &root).is_err()
-            {
+            let Some(f) = file.as_mut() else {
+                return;
+            };
+            if checkpoint && !matches!(record_checkpoint(f, &root), Ok(true)) {
                 let _ = f.flush();
             }
         };
