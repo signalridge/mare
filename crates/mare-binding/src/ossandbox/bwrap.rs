@@ -179,6 +179,25 @@ impl Policy {
         // `deny_read` and `host_protected` masks so a confined process cannot rename a parent
         // directory (e.g. `MARE_HOME/state`) and replace it with a symlink.
         let writable_binds = bwrap_writable_binds(self, plan.map(|p| p.grants.as_slice()));
+        // In an unprivileged user namespace, host root (UID 0) is unmapped and appears as
+        // overflowuid (65534). OpenSSH rejects included system config files unless owned by
+        // UID 0 or `getuid()`. Mirror readable, safe, root-owned OpenSSH system client configs
+        // as read-only user-owned copies before `deny_read` and `BWRAP_SEAL`.
+        #[cfg(target_os = "linux")]
+        {
+            let (ssh_mounts, lock_staging_dir) = openssh_userns_mounts(self, &writable_binds);
+            for (staged, dest) in ssh_mounts {
+                a.extend([
+                    "--ro-bind".into(),
+                    staged.to_string_lossy().into_owned(),
+                    dest.to_string_lossy().into_owned(),
+                ]);
+            }
+            if let Some(dir) = lock_staging_dir {
+                let s = dir.to_string_lossy().into_owned();
+                a.extend(["--ro-bind".into(), s.clone(), s]);
+            }
+        }
         let mut parent_ro_binds: Vec<PathBuf> = Vec::new();
         let mut host_entries: Vec<(super::protected::HostPath, PathBuf)> = Vec::new();
         for entry in super::protected::host_protected() {
@@ -318,6 +337,227 @@ fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<Path
         }
     }
     binds
+}
+
+#[cfg(target_os = "linux")]
+const OPENSSH_SYSTEM_CONFIG_FILES: &[&str] = &["/etc/ssh/ssh_config", "/usr/etc/ssh/ssh_config"];
+#[cfg(target_os = "linux")]
+const OPENSSH_SYSTEM_CONFIG_DIRS: &[&str] = &["/etc/ssh/ssh_config.d", "/usr/etc/ssh/ssh_config.d"];
+#[cfg(target_os = "linux")]
+const MAX_OPENSSH_CONFIG_FILES: usize = 128;
+#[cfg(target_os = "linux")]
+const MAX_OPENSSH_CONFIG_BYTES: u64 = 1024 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_OPENSSH_CONFIG_DEPTH: usize = 4;
+
+#[cfg(target_os = "linux")]
+fn bwrap_uses_userns() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if bwrap_base_args().contains(&"--unshare-user") {
+        return true;
+    }
+    // Non-setuid bwrap implicitly creates an unprivileged user namespace even without `--unshare-user`.
+    std::fs::metadata(bwrap_exec()).is_ok_and(|m| (m.mode() & 0o4000) == 0)
+}
+
+#[cfg(target_os = "linux")]
+fn openssh_system_config_allowed(policy: &Policy, dest: &Path, visible_roots: Option<&[PathBuf]>) -> bool {
+    if !policy.deny_read.is_empty() {
+        if policy.deny_read.iter().any(|d| d.is_dir.is_none() || super::deny_path::validate(d).is_err()) {
+            return false;
+        }
+        let Some(p) = super::deny_path::access_path(dest) else { return false };
+        if policy.deny_read.iter().any(|d| super::path_within(&p, &d.target)) {
+            return false;
+        }
+    }
+    if let Some(vis) = visible_roots {
+        let Ok(resolved) = crate::realpath::resolve(dest) else { return false };
+        if !vis.iter().any(|r| resolved.starts_with(r)) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn collect_openssh_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_OPENSSH_CONFIG_DEPTH || out.len() >= MAX_OPENSSH_CONFIG_FILES {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for path in entries {
+        if out.len() >= MAX_OPENSSH_CONFIG_FILES {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if meta.is_file() {
+            out.push(path);
+        } else if meta.is_dir() {
+            collect_openssh_dir(&path, depth + 1, out);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn collect_openssh_system_configs(files: &[&Path], dirs: &[&Path]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for f in files {
+        if out.len() >= MAX_OPENSSH_CONFIG_FILES {
+            break;
+        }
+        if std::fs::metadata(f).is_ok_and(|m| m.is_file()) {
+            out.push((*f).to_path_buf());
+        }
+    }
+    for d in dirs {
+        if std::fs::metadata(d).is_ok_and(|m| m.is_dir()) {
+            collect_openssh_dir(d, 0, &mut out);
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn is_stageable_openssh_file(meta: &std::fs::Metadata, require_uid: Option<u32>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file()
+        && meta.len() <= MAX_OPENSSH_CONFIG_BYTES
+        && require_uid.is_none_or(|uid| meta.uid() == uid)
+        && (meta.mode() & 0o022) == 0
+}
+
+#[cfg(target_os = "linux")]
+fn openssh_staging_dir(euid: u32) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = mare_shared::paths::cache_dir().join("bwrap-ssh");
+    mare_shared::private::create_dir_all(&dir)?;
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() || meta.uid() != euid || (meta.mode() & 0o077) != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "OpenSSH bwrap staging directory has unsafe ownership or permissions",
+        ));
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn stage_openssh_file(
+    staging_dir: &Path,
+    dest: &Path,
+    euid: u32,
+    require_uid: Option<u32>,
+) -> std::io::Result<Option<PathBuf>> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let meta = match std::fs::metadata(dest) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !is_stageable_openssh_file(&meta, require_uid) {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(dest)?;
+    if bytes.len() as u64 > MAX_OPENSSH_CONFIG_BYTES {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(dest.as_os_str().as_encoded_bytes());
+    hasher.update([0u8]);
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
+    let staged = staging_dir.join(format!("{}.conf", hex::encode(&digest[..16])));
+    if let Ok(existing) = std::fs::symlink_metadata(&staged)
+        && !existing.file_type().is_symlink()
+        && existing.file_type().is_file()
+        && existing.uid() == euid
+        && (existing.mode() & 0o022) == 0
+        && existing.len() == bytes.len() as u64
+        && std::fs::read(&staged).ok().as_deref() == Some(bytes.as_slice())
+    {
+        return Ok(Some(staged));
+    }
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = staging_dir.join(format!(".tmp-{}-{seq}", std::process::id()));
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o444))?;
+    if let Err(e) = std::fs::rename(&tmp, &staged) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(Some(staged))
+}
+
+#[cfg(target_os = "linux")]
+fn openssh_userns_mounts(policy: &Policy, writable_binds: &[PathBuf]) -> (Vec<(PathBuf, PathBuf)>, Option<PathBuf>) {
+    if !bwrap_uses_userns() || matches!(&policy.network, Network::Proxy(n) if n.is_deny_all()) {
+        return (Vec::new(), None);
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        return (Vec::new(), None);
+    }
+    let visible_roots = crate::read_mask::visible(policy);
+    let files: Vec<&Path> = OPENSSH_SYSTEM_CONFIG_FILES.iter().map(Path::new).collect();
+    let dirs: Vec<&Path> = OPENSSH_SYSTEM_CONFIG_DIRS.iter().map(Path::new).collect();
+    let candidates: Vec<PathBuf> = collect_openssh_system_configs(&files, &dirs)
+        .into_iter()
+        .filter(|dest| {
+            openssh_system_config_allowed(policy, dest, visible_roots.as_deref())
+                && std::fs::metadata(dest).is_ok_and(|m| is_stageable_openssh_file(&m, Some(0)))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return (Vec::new(), None);
+    }
+    let staging_dir = match openssh_staging_dir(euid) {
+        Ok(dir) => dir,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "bwrap: cannot prepare user-owned OpenSSH system config staging directory; \
+                 ssh inside user namespace may reject root-owned includes as unmapped UID 65534"
+            );
+            return (Vec::new(), None);
+        }
+    };
+    let mut mounts = Vec::new();
+    for dest in candidates {
+        match stage_openssh_file(&staging_dir, &dest, euid, Some(0)) {
+            Ok(Some(staged)) => mounts.push((staged, dest)),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    path = %dest.display(),
+                    error = %e,
+                    "bwrap: failed to stage user-owned OpenSSH system config copy; \
+                     ssh inside user namespace may reject root-owned includes as unmapped UID 65534"
+                );
+            }
+        }
+    }
+    if mounts.is_empty() {
+        return (mounts, None);
+    }
+    let staging_resolved = crate::realpath::resolve(&staging_dir).unwrap_or_else(|_| staging_dir.clone());
+    let shadowed_by_tmpfs =
+        policy.level == Level::WorkspaceWrite && !policy.exclude_slash_tmp && staging_resolved.starts_with("/tmp");
+    let needs_lock = !shadowed_by_tmpfs
+        && writable_binds.iter().any(|w| {
+            let w_res = crate::realpath::resolve(w).unwrap_or_else(|_| w.clone());
+            staging_resolved.starts_with(&w_res)
+        });
+    (mounts, needs_lock.then_some(staging_dir))
 }
 
 fn host_protection_aliases(
@@ -547,5 +787,129 @@ mod bwrap_helper_tests {
         std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
         std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
         assert!(has_symlink_ancestor_under(&loop_a.join("child"), &root));
+    }
+
+    #[test]
+    fn openssh_system_include_works_inside_bwrap_userns() {
+        let sys_cfg = Path::new("/etc/ssh/ssh_config");
+        if !sys_cfg.exists() || which::which("ssh").is_err() || !bwrap_base_args().contains(&"--unshare-user") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(dir.path()).unwrap();
+        let cfg = cwd.join("ssh_user_config");
+        std::fs::write(&cfg, "Include /etc/ssh/ssh_config\nHost example.com\n  User tester\n").unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let host_out = std::process::Command::new("ssh")
+            .args(["-F", cfg.to_str().unwrap(), "-G", "example.com"])
+            .output()
+            .unwrap();
+        assert!(host_out.status.success(), "host ssh -G should succeed: {}", String::from_utf8_lossy(&host_out.stderr));
+
+        let policy = Policy::build(Level::WorkspaceWrite, &cwd, None, &mlua::Value::Boolean(true)).unwrap();
+        let mut args = policy.bwrap_args(&cwd);
+        args.extend([
+            "--".into(),
+            "ssh".into(),
+            "-F".into(),
+            cfg.to_string_lossy().into_owned(),
+            "-G".into(),
+            "example.com".into(),
+        ]);
+        let out = std::process::Command::new(bwrap_exec()).args(&args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "ssh inside bwrap userns failed (status={:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.lines().any(|l| l == "user tester"), "expected resolved ssh user: {stdout}");
+
+        // Guarantee the staged system config remains strictly read-only inside the sandbox.
+        let mut ro_args = policy.bwrap_args(&cwd);
+        ro_args.extend(["--".into(), "sh".into(), "-c".into(), "echo x >> /etc/ssh/ssh_config".into()]);
+        let ro_out = std::process::Command::new(bwrap_exec()).args(&ro_args).output().unwrap();
+        assert!(!ro_out.status.success(), "/etc/ssh/ssh_config must stay read-only inside bwrap");
+    }
+
+    #[test]
+    fn openssh_staging_respects_deny_read_and_blocked_network() {
+        let sys_cfg = Path::new("/etc/ssh/ssh_config");
+        if !sys_cfg.exists() || !bwrap_uses_userns() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(dir.path()).unwrap();
+
+        // Network blocked (deny-all): must NOT stage /etc/ssh/ssh_config and must still unshare net.
+        let blocked = Policy::build(Level::WorkspaceWrite, &cwd, None, &mlua::Value::Boolean(false)).unwrap();
+        let blocked_args = blocked.bwrap_args(&cwd);
+        assert!(blocked_args.contains(&"--unshare-net".to_string()));
+        assert!(
+            !blocked_args.windows(3).any(|w| w[0] == "--ro-bind" && w[2] == "/etc/ssh/ssh_config"),
+            "deny-all network policy should not stage /etc/ssh/ssh_config: {blocked_args:?}"
+        );
+
+        // Explicit deny_read on /etc/ssh/ssh_config: must NOT stage it, and /dev/null mask remains.
+        let lua = mlua::Lua::new();
+        let spec: mlua::Value = lua
+            .load(r#"{ level = "workspace-write", network = true, deny_read = { "/etc/ssh/ssh_config" } }"#)
+            .eval()
+            .unwrap();
+        let denied = Policy::from_lua(&lua, &spec, &cwd).unwrap().unwrap();
+        let denied_args = denied.bwrap_args(&cwd);
+        assert!(
+            denied_args.windows(3).any(|w| w == ["--ro-bind", "/dev/null", "/etc/ssh/ssh_config"]),
+            "deny_read mask must be present: {denied_args:?}"
+        );
+        assert!(
+            !denied_args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] != "/dev/null" && w[2] == "/etc/ssh/ssh_config"),
+            "denied /etc/ssh/ssh_config must not be staged: {denied_args:?}"
+        );
+    }
+
+    #[test]
+    fn openssh_staging_handles_config_d_and_rejects_unsafe_permissions() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let staging = root.join("staging");
+        mare_shared::private::create_dir_all(&staging).unwrap();
+
+        let main_cfg = root.join("ssh_config");
+        let cfg_d = root.join("ssh_config.d");
+        std::fs::create_dir_all(&cfg_d).unwrap();
+        let safe_inc = cfg_d.join("10-safe.conf");
+        let group_writable = cfg_d.join("20-group-write.conf");
+        let world_writable = cfg_d.join("30-world-write.conf");
+
+        std::fs::write(&main_cfg, "Include ssh_config.d/*.conf\n").unwrap();
+        std::fs::write(&safe_inc, "SendEnv LANG\n").unwrap();
+        std::fs::write(&group_writable, "ForwardAgent yes\n").unwrap();
+        std::fs::write(&world_writable, "ForwardAgent yes\n").unwrap();
+
+        std::fs::set_permissions(&main_cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&safe_inc, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&group_writable, std::fs::Permissions::from_mode(0o664)).unwrap();
+        std::fs::set_permissions(&world_writable, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        let collected = collect_openssh_system_configs(&[&main_cfg], &[&cfg_d]);
+        assert_eq!(collected, vec![main_cfg.clone(), safe_inc.clone(), group_writable.clone(), world_writable.clone()]);
+
+        // SAFETY: `geteuid` has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        let staged_safe = stage_openssh_file(&staging, &safe_inc, euid, Some(euid)).unwrap().unwrap();
+        let meta = std::fs::symlink_metadata(&staged_safe).unwrap();
+        assert_eq!(meta.uid(), euid);
+        assert_eq!(meta.mode() & 0o777, 0o444);
+        assert_eq!(std::fs::read_to_string(&staged_safe).unwrap(), "SendEnv LANG\n");
+
+        assert_eq!(stage_openssh_file(&staging, &group_writable, euid, Some(euid)).unwrap(), None);
+        assert_eq!(stage_openssh_file(&staging, &world_writable, euid, Some(euid)).unwrap(), None);
+        assert_eq!(stage_openssh_file(&staging, &safe_inc, euid, Some(euid.wrapping_add(1))).unwrap(), None);
     }
 }
