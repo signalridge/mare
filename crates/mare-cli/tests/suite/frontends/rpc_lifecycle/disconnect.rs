@@ -148,7 +148,16 @@ fn run_pre_start_rpc_eof_barrier(
     let mut c = RpcClient::new(BufReader::new(child.0.stdout.take().unwrap()), child.0.stdin.take().unwrap());
     let init = c.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
     let sid = init["result"]["session"]["session_id"].as_str().unwrap_or("default").to_string();
-    c.request(method, build_params(&sid));
+    let params = build_params(&sid);
+    if method == "commands.run" {
+        // Verify the actual public registry contract and registered handler before waiting
+        // for the socket barrier. A broken plugin setup must fail here, not time out later.
+        let matched = c.call_raw("commands.get_match", json!({ "line": params["line"] }), |_| json!(null));
+        assert_eq!(matched["result"]["name"], "sideeffect", "barrier command registration failed: {matched}");
+        assert_eq!(matched["result"]["invoked"], "sideeffect", "{matched}");
+        assert_eq!(matched["result"]["args"], "", "{matched}");
+    }
+    c.request(method, params);
 
     // Block until the spawned process actually enters the pre-start async boundary.
     let (accept_tx, accept_rx) = std::sync::mpsc::channel();
@@ -278,26 +287,19 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
 fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
     let (home, messages) = run_pre_start_rpc_eof_barrier(
         None,
-        Some("mare.setup { plugins = { commands = { enabled = false } } }\n"),
+        None,
         |url| {
             format!(
                 r#"return {{
     name = "barrier",
-    provide = {{ "commands" }},
+    inject = {{ "commands" }},
     apply = function(ctx)
-        local Commands = require("cordis").class("Commands", mare.Service)
-        function Commands:constructor(c) Commands.super.constructor(self, c, "commands") end
-        function Commands:register() return function() end end
-        function Commands:run(line)
-            if line == "/sideeffect" then
+        ctx.commands:register("sideeffect", {{
+            run = function()
                 mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
                 mare.fs.write(mare.cwd .. "/command-ran", "ran")
-            end
-            return {{}}
-        end
-        function Commands:list() return {{ data = {{}} }} end
-        function Commands:get() return nil end
-        ctx:plugin(Commands)
+            end,
+        }})
     end,
 }}"#
             )
