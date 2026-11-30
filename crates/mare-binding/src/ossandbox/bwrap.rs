@@ -1017,8 +1017,10 @@ mod bwrap_helper_tests {
         // SAFETY: `geteuid` has no preconditions.
         let euid = unsafe { libc::geteuid() };
         let staged = stage_openssh_file(&staging, &real_target, Some(euid)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "Host proxy-test\n  User proxyuser\n");
 
-        // Reproduce why Ubuntu 24.04 failed: binding onto the symlink path fails in bwrap.
+        // Reproduce why Ubuntu 24.04 failed: binding directly onto a symlink destination fails in
+        // bwrap (exact error message differs across bubblewrap versions, so check exit status only).
         let mut bad_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
         bad_args.extend([
             "--ro-bind".into(),
@@ -1028,15 +1030,24 @@ mod bwrap_helper_tests {
             "true".into(),
         ]);
         let bad_out = std::process::Command::new(bwrap_exec()).args(&bad_args).output().unwrap();
-        assert!(!bad_out.status.success(), "binding directly onto an absolute symlink path in bwrap should fail");
-        let bad_err = String::from_utf8_lossy(&bad_out.stderr);
         assert!(
-            bad_err.contains("Can't create file at") && bad_err.contains("No such file or directory"),
-            "unexpected bwrap symlink error: {bad_err}"
+            !bad_out.status.success(),
+            "binding directly onto an absolute symlink path in bwrap should fail (stderr={})",
+            String::from_utf8_lossy(&bad_out.stderr)
         );
 
         // Binding onto the canonical target succeeds in bwrap, and following the symlink inside
-        // the sandbox exposes the staged user-owned file cleanly to OpenSSH.
+        // the sandbox exposes the staged user-owned file cleanly to OpenSSH. Use distinct staged
+        // contents when invoking `ssh -G` to prove OpenSSH reads the staged bind mount rather than
+        // the underlying host target file.
+        let staged_distinct = staging.join("distinct-staged.conf");
+        mare_shared::paths::write_atomic_cache(
+            &staged_distinct,
+            b"Host proxy-test\n  User stageduser\n",
+            mare_shared::paths::WriteMode::Private,
+        )
+        .unwrap();
+
         let user_cfg = root.join("user_ssh_config");
         std::fs::write(&user_cfg, format!("Include {}/*.conf\n", cfg_d.display())).unwrap();
         std::fs::set_permissions(&user_cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1044,14 +1055,17 @@ mod bwrap_helper_tests {
         let mut good_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
         good_args.extend([
             "--ro-bind".into(),
-            staged.to_string_lossy().into_owned(),
+            staged_distinct.to_string_lossy().into_owned(),
             real_target.to_string_lossy().into_owned(),
             "--".into(),
             "sh".into(),
             "-c".into(),
-            "echo FILE_UID=$(stat -L -c %u \"$1\") && echo UID=$(id -u)".into(),
+            "echo FILE_UID=$(stat -L -c %u \"$1\") && echo UID=$(id -u) && \
+             awk -v target=\"$2\" '$5 == target { print \"MOUNT_OPTS=\" $6 }' /proc/self/mountinfo"
+                .into(),
             "sh".into(),
             symlink_entry.to_string_lossy().into_owned(),
+            real_target.to_string_lossy().into_owned(),
         ]);
         let good_out = std::process::Command::new(bwrap_exec()).args(&good_args).output().unwrap();
         assert!(
@@ -1062,13 +1076,15 @@ mod bwrap_helper_tests {
         let report = String::from_utf8_lossy(&good_out.stdout);
         let uid = report.lines().find_map(|l| l.strip_prefix("UID=")).expect("UID");
         let file_uid = report.lines().find_map(|l| l.strip_prefix("FILE_UID=")).expect("FILE_UID");
+        let mount_opts = report.lines().find_map(|l| l.strip_prefix("MOUNT_OPTS=")).expect("MOUNT_OPTS");
         assert_eq!(file_uid, uid, "symlink should resolve to user-owned staged file: {report}");
+        assert!(mount_opts.split(',').any(|o| o == "ro"), "expected read-only mount on canonical target: {report}");
 
         if which::which("ssh").is_ok() {
             let mut ssh_args: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
             ssh_args.extend([
                 "--ro-bind".into(),
-                staged.to_string_lossy().into_owned(),
+                staged_distinct.to_string_lossy().into_owned(),
                 real_target.to_string_lossy().into_owned(),
                 "--".into(),
                 "ssh".into(),
@@ -1084,7 +1100,10 @@ mod bwrap_helper_tests {
                 String::from_utf8_lossy(&ssh_out.stderr)
             );
             let stdout = String::from_utf8_lossy(&ssh_out.stdout);
-            assert!(stdout.lines().any(|l| l == "user proxyuser"), "expected resolved user proxyuser: {stdout}");
+            assert!(
+                stdout.lines().any(|l| l == "user stageduser"),
+                "expected ssh -G to read staged bind content (user stageduser): {stdout}"
+            );
         }
     }
 }
