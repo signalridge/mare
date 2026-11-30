@@ -299,3 +299,50 @@ fn doctor_preloads_third_party_cold_modules_and_reports_syntax_errors() {
         "expected no failing plugin module checks after fix:\n{text_after}"
     );
 }
+
+/// `mare doctor` fails the permissions check when a sessions directory cannot be scanned instead
+/// of silently reporting OK.
+#[cfg(unix)]
+#[test]
+fn doctor_fails_permissions_check_when_session_dir_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    struct RestoreMode(std::path::PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    for rel in ["config", "state", "data", "state/sessions", "state/logs"] {
+        let p = home.path().join(rel);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let locked = home.path().join("state/sessions/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreMode(locked.clone());
+
+    let out = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let checks = report["checks"].as_array().unwrap_or_else(|| panic!("{text}"));
+    let perm = checks.iter().find(|c| c["name"] == "permissions").expect("permissions check");
+    assert_eq!(perm["ok"], false, "unreadable session subdir must fail permissions check: {perm}");
+    assert!(
+        perm["detail"].as_str().is_some_and(|d| d.contains("locked")),
+        "permissions detail should name unreadable subdir: {perm}"
+    );
+    assert!(!out.status.success(), "doctor must exit non-zero when permissions check cannot run");
+}

@@ -528,19 +528,22 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
     priv_paths.push((paths::host_token_file(), 0o600));
     priv_paths.push((paths::sessions_dir(), 0o700));
     priv_paths.push((paths::state_dir(), 0o700));
-    visit_session_jsonl(&paths::sessions_dir(), &mut |p| priv_paths.push((p, 0o600)));
-    fs_checks_with(fix, &dirs, &priv_paths, &mut set_mode)
+    let mut scan_errors = Vec::new();
+    visit_session_jsonl(&paths::sessions_dir(), &mut |p| priv_paths.push((p, 0o600)), &mut scan_errors);
+    fs_checks_with(fix, &dirs, &priv_paths, &scan_errors, &mut set_mode)
 }
 
 fn fs_checks_with(
     fix: bool,
     dirs: &[std::path::PathBuf],
     priv_paths: &[(std::path::PathBuf, u32)],
+    scan_errors: &[String],
     apply_mode: &mut impl FnMut(&std::path::Path, u32) -> std::io::Result<()>,
 ) -> Vec<(&'static str, String, bool)> {
     let mut out = vec![];
     let mut missing = vec![];
     let mut loose = vec![];
+    let mut unreadable = scan_errors.to_vec();
     for d in dirs {
         if !d.exists() {
             if fix && std::fs::create_dir_all(d).is_ok() {
@@ -565,7 +568,14 @@ fn fs_checks_with(
     ));
     {
         let mut check = |p: &std::path::Path, want: u32| {
-            let Ok(meta) = std::fs::metadata(p) else { return };
+            let meta = match std::fs::metadata(p) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) => {
+                    unreadable.push(format!("{} ({e})", p.display()));
+                    return;
+                }
+            };
             if !is_open(p, &meta) {
                 return;
             }
@@ -574,10 +584,11 @@ fn fs_checks_with(
                     loose.push(format!("{} ({e})", p.display()));
                     return;
                 }
-                if let Ok(after) = std::fs::metadata(p)
-                    && is_open(p, &after)
-                {
-                    loose.push(p.display().to_string());
+                match std::fs::metadata(p) {
+                    Ok(after) if is_open(p, &after) => loose.push(p.display().to_string()),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => unreadable.push(format!("{} ({e})", p.display())),
                 }
             } else {
                 loose.push(p.display().to_string());
@@ -586,17 +597,20 @@ fn fs_checks_with(
         for (p, want) in priv_paths {
             check(p, *want);
         }
-        out.push((
-            "permissions",
-            if loose.is_empty() {
-                "credentials and sessions are private".into()
-            } else if cfg!(windows) {
+        let open_detail = || {
+            if cfg!(windows) {
                 format!("readable by other users: {} (mare doctor --fix restricts them to you)", loose.join(", "))
             } else {
                 format!("readable by group/others: {} (mare doctor --fix sets 0700 / 0600)", loose.join(", "))
-            },
-            loose.is_empty(),
-        ));
+            }
+        };
+        let detail = match (loose.is_empty(), unreadable.is_empty()) {
+            (true, true) => "credentials and sessions are private".into(),
+            (false, true) => open_detail(),
+            (true, false) => format!("could not check: {}", unreadable.join(", ")),
+            (false, false) => format!("{}; could not check: {}", open_detail(), unreadable.join(", ")),
+        };
+        out.push(("permissions", detail, loose.is_empty() && unreadable.is_empty()));
     }
     out
 }
@@ -631,14 +645,37 @@ fn set_mode(p: &std::path::Path, mode: u32) -> std::io::Result<()> {
     }
 }
 
-/// Recursively visit `.jsonl` session files under `root` without following symlinks.
-fn visit_session_jsonl(root: &Path, visit: &mut impl FnMut(std::path::PathBuf)) {
+/// Recursively visit `.jsonl` session files under `root` without following symlinks, recording
+/// any non-`NotFound` traversal errors so permission checks cannot silently pass on unreadable trees.
+fn visit_session_jsonl(root: &Path, visit: &mut impl FnMut(std::path::PathBuf), errors: &mut Vec<String>) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for entry in rd.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                errors.push(format!("{} ({e})", dir.display()));
+                continue;
+            }
+        };
+        for entry in rd {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    errors.push(format!("{} ({e})", dir.display()));
+                    continue;
+                }
+            };
             let path = entry.path();
+            let ft = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    errors.push(format!("{} ({e})", path.display()));
+                    continue;
+                }
+            };
             if ft.is_dir() {
                 stack.push(path);
             } else if ft.is_file() && path.extension().is_some_and(|x| x == "jsonl") {
@@ -706,7 +743,7 @@ mod tests {
         mare_shared::private::testing::open_to_everyone(&sess);
 
         // 1) OS refuses permission tightening -> permissions check fails, names file, exit code 1.
-        let checks = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &mut |_, _| {
+        let checks = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &[], &mut |_, _| {
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "read-only fs"))
         });
         let perm = checks.iter().find(|c| c.0 == "permissions").unwrap();
@@ -719,16 +756,94 @@ mod tests {
         assert_eq!(finish_report(r).unwrap(), 1);
 
         // 2) set_mode returns Ok without tightening permissions -> post-check still fails.
-        let checks_noop = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &mut |_, _| Ok(()));
+        let checks_noop = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &[], &mut |_, _| Ok(()));
         let perm_noop = checks_noop.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(!perm_noop.2, "{perm_noop:?}");
         assert!(perm_noop.1.contains("s1.jsonl"), "{perm_noop:?}");
 
         // 3) Real set_mode succeeds -> permissions check passes and file mode/DACL is private.
-        let checks_ok = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &mut set_mode);
+        let checks_ok = fs_checks_with(true, &[], &[(sess.clone(), 0o600)], &[], &mut set_mode);
         let perm_ok = checks_ok.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(perm_ok.2, "{perm_ok:?}");
         assert_eq!(perm_ok.1, "credentials and sessions are private");
         assert!(!is_open(&sess, &std::fs::metadata(&sess).unwrap()));
+    }
+
+    #[test]
+    fn fs_checks_reports_non_not_found_metadata_errors_as_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1) Initial metadata() error other than NotFound (ENOTDIR / NotADirectory via regular file parent).
+        let blocker = dir.path().join("not_a_dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let unstatable = blocker.join("auth.json");
+
+        let checks = fs_checks_with(false, &[], &[(unstatable.clone(), 0o600)], &[], &mut set_mode);
+        let perm = checks.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(!perm.2, "non-NotFound metadata error must fail permissions check, got: {perm:?}");
+        assert!(perm.1.contains("auth.json"), "detail should name the path: {perm:?}");
+
+        // 2) Post-fix metadata() error other than NotFound must also fail permissions check.
+        let post_parent = dir.path().join("post_parent");
+        std::fs::create_dir_all(&post_parent).unwrap();
+        let post_file = post_parent.join("post.jsonl");
+        std::fs::write(&post_file, "{}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&post_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(&post_file);
+        let post_parent_swap = post_parent.clone();
+        let checks_post = fs_checks_with(true, &[], &[(post_file.clone(), 0o600)], &[], &mut |p, _| {
+            std::fs::remove_file(p)?;
+            std::fs::remove_dir(&post_parent_swap)?;
+            std::fs::write(&post_parent_swap, b"file")?;
+            Ok(())
+        });
+        let perm_post = checks_post.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(!perm_post.2, "post-fix non-NotFound metadata error must fail: {perm_post:?}");
+        assert!(perm_post.1.contains("post.jsonl"), "{perm_post:?}");
+
+        // 3) visit_session_jsonl read_dir error other than NotFound fails permissions check.
+        let mut visited = Vec::new();
+        let mut scan_errors = Vec::new();
+        visit_session_jsonl(&blocker, &mut |p| visited.push(p), &mut scan_errors);
+        assert!(visited.is_empty());
+        assert_eq!(scan_errors.len(), 1, "expected read_dir error on non-dir: {scan_errors:?}");
+        let checks_scan = fs_checks_with(false, &[], &[], &scan_errors, &mut set_mode);
+        let perm_scan = checks_scan.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(!perm_scan.2, "read_dir scan error must fail permissions check: {perm_scan:?}");
+        assert!(perm_scan.1.contains("not_a_dir"), "{perm_scan:?}");
+
+        // 4) Combined loose file and unreadable error reports both and fails.
+        let loose_file = dir.path().join("loose.jsonl");
+        std::fs::write(&loose_file, "{}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&loose_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        mare_shared::private::testing::open_to_everyone(&loose_file);
+        let checks_both = fs_checks_with(false, &[], &[(loose_file, 0o600), (unstatable, 0o600)], &[], &mut set_mode);
+        let perm_both = checks_both.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(!perm_both.2, "{perm_both:?}");
+        assert!(
+            perm_both.1.contains("loose.jsonl")
+                && perm_both.1.contains("could not check:")
+                && perm_both.1.contains("auth.json"),
+            "{perm_both:?}"
+        );
+
+        // 5) Genuine NotFound in metadata() and visit_session_jsonl() remains OK.
+        let missing = dir.path().join("does-not-exist.json");
+        let mut missing_scan_errors = Vec::new();
+        visit_session_jsonl(&dir.path().join("no-sessions"), &mut |_| {}, &mut missing_scan_errors);
+        assert!(missing_scan_errors.is_empty(), "{missing_scan_errors:?}");
+        let checks_missing = fs_checks_with(false, &[], &[(missing, 0o600)], &missing_scan_errors, &mut set_mode);
+        let perm_missing = checks_missing.iter().find(|c| c.0 == "permissions").unwrap();
+        assert!(perm_missing.2, "NotFound path should remain OK: {perm_missing:?}");
+        assert_eq!(perm_missing.1, "credentials and sessions are private");
     }
 }
