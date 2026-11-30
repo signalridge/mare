@@ -151,13 +151,9 @@ return function(deps)
 		local function plan_tier(tier_protect_from, min_saving)
 			local map, n, saved = plan(cached > 0, tier_protect_from)
 			local broke_cache = false
-			local makes_progress = n > 0 and (saved >= min_saving or st.force_prune)
-			if not makes_progress and cached > 0 and st.over then
-				local uncached_map, uncached_n, uncached_saved = plan(false, tier_protect_from)
-				if uncached_n > 0 and (uncached_saved >= min_saving or st.force_prune) then
-					map, n, saved = uncached_map, uncached_n, uncached_saved
-					broke_cache = true
-				end
+			if saved < min_saving and cached > 0 and st.over then
+				map, n, saved = plan(false, tier_protect_from)
+				broke_cache = true
 			end
 			return map, n, saved, broke_cache
 		end
@@ -167,6 +163,7 @@ return function(deps)
 		if needs_fallback and st.over and target_budget and target_budget > 0 then
 			min_saving = math.min(base_min_saving, math.max(1, math.floor(target_budget * 0.25)))
 			local fallback_protect = math.min(base_protect, math.max(1, math.floor(target_budget * 0.5)))
+			map, n, saved, broke_cache = plan_tier(protect_from, min_saving)
 			needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
 			if needs_fallback and fallback_protect < base_protect then
 				map, n, saved, broke_cache = plan_tier(find_protect_from(fallback_protect), min_saving)

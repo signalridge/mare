@@ -361,6 +361,72 @@ async fn low_threshold_prune_preserves_cached_output_when_new_output_suffices() 
     .await
 }
 
+#[tokio::test]
+async fn lower_saving_floor_retries_cached_output_at_configured_protection() {
+    cached_prune_at_configured_protection(false).await;
+}
+
+#[tokio::test]
+async fn overflow_prune_retries_cached_output_when_uncached_saving_is_small() {
+    cached_prune_at_configured_protection(true).await;
+}
+
+async fn cached_prune_at_configured_protection(overflow: bool) {
+    local(async {
+        let env = TestEnv::new().await;
+        let limit = overhead(&env).await + 12_000;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": !overflow, "threshold_tokens": limit, "prune_protect_tokens": 5000,
+            "prune_tool_result_chars": 400, "prune_head_chars": 80, "prune_tail_chars": 40,
+            "stages": ["prune"]
+        } } });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        global(&h, "OVERFLOW", overflow);
+        exec(&h, PREPARE_REQUEST).await;
+        let (before, old_pruned, new_pruned, after): (i64, bool, bool, i64) = eval(&h, r#"
+            local mt = require("mare_lib").message_tokens
+            local old = string.rep("cached old output chunk\n", 800)
+            local new = string.rep("new uncached output chunk\n", 200)
+            local messages = {
+                { role = "user", content = { { type = "text", text = "read old" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "old", name = "read", arguments = { path = "old.txt" } } } },
+                { role = "tool_result", tool_call_id = "old", tool_name = "read", content = { { type = "text", text = old } } },
+                { role = "assistant", content = { { type = "tool_call", id = "new", name = "read", arguments = { path = "new.txt" } } } },
+                { role = "tool_result", tool_call_id = "new", tool_name = "read", content = { { type = "text", text = new } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("recent conversation turn text ", 1400) } } },
+                { role = "user", content = { { type = "text", text = "continue" } } },
+            }
+            A:set_messages(messages)
+            local cached = mt(messages[1]) + mt(messages[2]) + mt(messages[3])
+            assert(mt(messages[6]) + mt(messages[7]) > 5000)
+            assert(mare.text.tokens(new) < 3000 and mare.text.tokens(old) > 3000)
+            C.cordis:get("bus"):emit("item/completed", { item = { message = {
+                role = "assistant", provider_id = "faux", model_id = "echo",
+                usage = { input = 100, output = 20, cache_read = cached },
+            } } })
+            assert(U:totals().last_cache_read == cached)
+            local before = K:measure()
+            if OVERFLOW then
+                C.cordis:get("bus"):waterfall("compact/overflow", {})
+            else
+                PREPARE_REQUEST()
+            end
+            local result = A:list_messages().data
+            return before, result[3].content[1].text:find("tool result middle pruned", 1, true) ~= nil,
+                result[5].content[1].text:find("tool result middle pruned", 1, true) ~= nil, K:measure()
+        "#).await;
+        assert!(before > limit, "fixture must exceed threshold: {before} <= {limit}");
+        assert!(old_pruned, "cached output must be pruned at the configured protection tier");
+        assert!(new_pruned, "uncached output must also be pruned");
+        assert!(after <= limit, "pruning must reach target: {after} > {limit}");
+        h.shutdown().await;
+    }).await
+}
+
 /// Overflow pruning should stop at the configured protected tail when force_prune already permits enough saving.
 #[tokio::test]
 async fn overflow_prune_keeps_configured_protected_output_when_existing_prune_recovers() {

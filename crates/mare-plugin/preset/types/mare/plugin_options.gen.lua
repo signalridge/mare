@@ -68,8 +68,8 @@
 ---@field model_thresholds? table<string, any> Per-model trigger overrides by model ref.
 ---@field offload_keep_images? integer The most recent images stay inline.
 ---@field prune_head_chars? integer Characters kept from the head of a pruned result.
----@field prune_min_saving_tokens? integer Prune stage: least saving that makes it worth running.
----@field prune_protect_tokens? integer Prune stage: most recent tokens left untouched.
+---@field prune_min_saving_tokens? integer Preferred minimum saving; over-threshold fallback may reduce it to at most one quarter of the target budget. Overflow may bypass this floor when the configured tail permits pruning.
+---@field prune_protect_tokens? integer Preferred recent-token tail; over-threshold fallback may reduce it to at most half of the target budget if needed to make progress.
 ---@field prune_tail_chars? integer Characters kept from the tail of a pruned result.
 ---@field prune_tool_result_chars? integer Tool results longer than this are pruned.
 ---@field recent_user_tokens? integer Older user messages kept verbatim.
