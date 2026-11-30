@@ -97,6 +97,22 @@ function M.groups()
 	end
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
 	local hinted_editor = {}
+	local function when_suffix(when)
+		local items = type(when) == "string" and { when } or (type(when) == "table" and when or {})
+		local labels, capability = {}, false
+		for _, w in ipairs(items) do
+			if type(w) == "string" then
+				labels[#labels + 1] = w
+				if w == "kitty_keyboard" or w == "!kitty_keyboard" then
+					capability = true
+				end
+			end
+		end
+		if not capability then
+			return ""
+		end
+		return " [when: " .. table.concat(labels, ", ") .. "]"
+	end
 	local function is_hinted_in_editor(action, key)
 		if type(action) ~= "string" or action:match("^fn:") then
 			return true
@@ -119,7 +135,7 @@ function M.groups()
 			if k.context == ctx_name then
 				local ok_global = ctx_name ~= "global" or is_hinted_in_editor(k.action, k.key)
 				if ok_global and ctx_name ~= "text" and k.action ~= "editor.submit" then
-					bound[#bound + 1] = { M.pretty(k.key), k.desc or k.action }
+					bound[#bound + 1] = { M.pretty(k.key), (k.desc or k.action) .. when_suffix(k.when) }
 				end
 			end
 		end

@@ -2498,8 +2498,14 @@ async fn repro_245_alt_enter_while_working_inserts_newline_without_queuing_draft
             r#"
             QUEUED_FOLLOWUPS = 0
             C.cordis:on("queue/changed", function(ev)
-                if type(ev) == "table" and type(ev.follow_up) == "table" and #ev.follow_up > 0 then
-                    QUEUED_FOLLOWUPS = #ev.follow_up
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
                 end
             end)
             "#,
@@ -2509,7 +2515,7 @@ async fn repro_245_alt_enter_while_working_inserts_newline_without_queuing_draft
         // Start a slow turn so `working` context is active.
         t.vt.type_str("start slow turn");
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until_vt("turn working", |t| t.vt.turns_ended() == 0 && t.screen().contains("x")).await;
+        t.until_vt("turn working", |t| t.vt.busy()).await;
 
         // While working, compose a draft and press Alt+Enter (what Apple Terminal sends for Shift+Enter as ESC+CR).
         t.vt.type_str("draft line 1");
@@ -2517,9 +2523,143 @@ async fn repro_245_alt_enter_while_working_inserts_newline_without_queuing_draft
         t.step().await;
         let draft = t.vt.editor_text();
         let queued: i64 = eval(&t.vt.host, "return QUEUED_FOLLOWUPS").await;
+        assert_eq!(queued, 0, "legacy Alt+Enter must not queue a follow-up");
         assert_eq!(
             draft, "draft line 1\n",
             "Alt+Enter while working queued draft (queued={queued}) instead of inserting a newline; editor={draft:?}"
+        );
+    })
+    .await
+}
+
+/// With Kitty keyboard support, Alt+Enter keeps its original follow-up behavior while working.
+#[tokio::test]
+async fn kitty_keyboard_alt_enter_queues_follow_up_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+        if let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut() {
+            obj.insert("kitty_keyboard".into(), json!(true));
+        }
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("follow up item");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            1,
+            "Kitty Alt+Enter must queue exactly one follow-up"
+        );
+    })
+    .await
+}
+
+/// With Kitty keyboard support, Shift+Enter stays a newline while working and does not queue.
+#[tokio::test]
+async fn kitty_keyboard_shift_enter_inserts_newline_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+        if let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut() {
+            obj.insert("kitty_keyboard".into(), json!(true));
+        }
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("draft line 1");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "draft line 1\n");
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            0,
+            "Kitty Shift+Enter must not queue a follow-up"
+        );
+    })
+    .await
+}
+
+/// Legacy terminals use Ctrl+Q as their working-state follow-up key.
+#[tokio::test]
+async fn legacy_ctrl_q_queues_follow_up_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("follow up item");
+        t.ctrl('q');
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            1,
+            "legacy Ctrl+Q must queue exactly one follow-up"
         );
     })
     .await

@@ -103,6 +103,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `completion_open` | 補完メニューが開いている。 |
 | `paste_burst` | 高速に連続したキー入力が貼り付けとして扱われている。 |
 | `working` | エージェントが実行中。 |
+| `kitty_keyboard` | ターミナルが Kitty keyboard protocol に対応している。 |
 
 ```lua
 -- F6 queues a follow-up, but only while the agent is busy
@@ -237,7 +238,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
-| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
+| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up (Unix / macOS) |
+| `editor` | `Ctrl+Q` | `follow-up` |  | queue the input as a follow-up (Windows) |
 | `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |

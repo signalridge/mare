@@ -795,6 +795,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             move |_, (all, none): (u8, u8)| Ok(mare_shared::bindings::When { all, none }.state_mask()),
         )?,
     )?;
+    km_core.set("all_states", lua.create_function(|_, ()| Ok(u32::MAX))?)?;
     // Shares `mare_shared::bindings::is_printable_key_name` with TUI dispatch.
     km_core.set(
         "is_printable",

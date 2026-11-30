@@ -97,10 +97,13 @@ class KeymapsDocTests(unittest.TestCase):
         cols = gen_docs.STRINGS["keymaps.cols"]["en"]
         table_unix = docs_keymaps.gen_keymaps_table(from_unix, cols, gen_docs.cell)
         table_win = docs_keymaps.gen_keymaps_table(from_win, cols, gen_docs.cell)
-        self.assertIn("| `editor` | `Alt+V` | `paste-image` |  | paste an image (Windows) |", table_win)
-        self.assertIn("| `editor` | `Ctrl+Q` | `follow-up` |  | queue a follow-up |", table_win)
+        self.assertEqual(table_unix, table_win)
+        self.assertIn("| `editor` | `Alt+V` | `paste-image` |  | paste an image (Windows) |", table_unix)
+        self.assertIn("| `editor` | `Ctrl+Q` | `follow-up` |  | queue a follow-up (Windows) |", table_unix)
         self.assertIn("| `editor` | `Ctrl+V` | `paste-image` |  | paste an image (Unix / macOS) |", table_unix)
-        self.assertIn("| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue a follow-up |", table_unix)
+        self.assertIn(
+            "| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue a follow-up (Unix / macOS) |", table_unix
+        )
 
 
 if __name__ == "__main__":

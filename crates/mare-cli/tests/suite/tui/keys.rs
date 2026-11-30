@@ -1310,6 +1310,65 @@ async fn kitty_modifier_events_do_not_disarm_double_ctrl_c_quit() {
     .await
 }
 
+/// `kitty_keyboard`-conditioned bindings must participate in sequence-prefix conflict detection
+/// and configuration reload rollback, not be ignored by a 16-bit state mask.
+#[tokio::test]
+async fn kitty_keyboard_condition_participates_in_sequence_conflict_detection() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins/p-kitty")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/p-kitty/init.lua"),
+            r#"return {
+                name = "p-kitty",
+                inject = { "ui" },
+                apply = function(ctx)
+                    ctx.ui:action("pk.act", function() return true end, { desc = "kitty" })
+                    mare.keymap.set("editor", "<F10>", "pk.act")
+                    mare.keymap.set("editor", "<F10> g", "pk.act", { when = "kitty_keyboard" })
+                end,
+            }"#,
+        )
+        .unwrap();
+
+        let mut hb = env.host().user_config(true).no_session();
+        hb.opts.load_init = true;
+        let h = mare_host::Host::new(hb.opts).await.unwrap();
+        let problems = h.kernel.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("f10") && p.contains("f10 g")),
+            "missing kitty-conditioned sequence conflict diagnostic: {problems:?}"
+        );
+        let (single, seq): (i64, i64) = eval(
+            &h,
+            r#"
+            local function count_key(k)
+                local n = 0
+                for _, e in ipairs(mare.keymap.list()) do
+                    if e.key == k and e.context == "editor" then n = n + 1 end
+                end
+                return n
+            end
+            return count_key("f10"), count_key("f10 g")
+            "#,
+        )
+        .await;
+        assert_eq!((single, seq), (0, 0), "conflicting kitty-conditioned sequence must not take effect");
+
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            mare.keymap.set("editor", "<F11>", "pk.act")
+            mare.keymap.set("editor", "<F11> h", "pk.act", { when = "kitty_keyboard" })
+            "#,
+        )
+        .unwrap();
+        let err = h.reload_config().await.unwrap_err().to_string();
+        assert!(err.contains("f11"), "expected kitty-conditioned sequence conflict on reload: {err}");
+    })
+    .await
+}
+
 /// `global` bindings cannot steal editor kernel keys (`Up`, `Backspace`, etc.) or show
 /// printable `global` keys in `?` / `mare.ui.keymap()`, while non-printable `global` bindings
 /// show in `/hotkeys` and run in the editor.
@@ -1452,8 +1511,8 @@ async fn editor_keys_beat_text_keys() {
         t.submit("go slowly").await;
         t.until("streaming", |s| s.contains("zzzzzzzz")).await;
         t.vt.type_str("follow up item");
-        t.ctrl('q');
-        t.until("follow-up queued via Ctrl+Q", |s| s.contains("↳ follow up item")).await;
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("turn settled", |t| !t.vt.busy()).await;
         t.ctrl('c');

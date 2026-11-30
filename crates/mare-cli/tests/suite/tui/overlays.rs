@@ -519,6 +519,10 @@ async fn hotkeys_list_descriptions_and_the_editor_keys() {
         let s = t.screen();
         assert!(s.contains("Ctrl+T") && s.contains("expanded transcript"), "{s}");
         assert!(s.contains("Ctrl+W") && s.contains("delete the word before the cursor"), "{s}");
+        assert!(
+            s.contains("Alt+Enter") && s.contains("kitty_keyboard"),
+            "capability-gated bindings must show their condition: {s}"
+        );
         assert!(!s.contains("<C-t>"), "keys are written out: {s}");
     })
     .await

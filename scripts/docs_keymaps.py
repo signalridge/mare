@@ -137,6 +137,14 @@ def _read_default_os_bindings(preset: Path, lua_cmd: str) -> tuple[dict, dict]:
     return by_os["linux"], by_os["windows"]
 
 
+def _when_key(when: object) -> tuple[str, ...]:
+    if isinstance(when, str):
+        return (when,)
+    if isinstance(when, list):
+        return tuple(str(item) for item in when)
+    return ()
+
+
 def normalize_platform_keymaps(
     keymaps: list[dict], actions: dict[str, str], preset: Path, lua_cmd: str
 ) -> list[dict]:
@@ -144,23 +152,47 @@ def normalize_platform_keymaps(
     win_only, unix_only = set(windows_map) - set(linux_map), set(linux_map) - set(windows_map)
     descs = {k.get("action", ""): k.get("desc", "") for k in keymaps if k.get("desc")}
     descs.update(actions)
+
+    def desc_for(sig: tuple[str, str, str]) -> str:
+        for item in keymaps:
+            if (item.get("context", ""), item.get("key", ""), item.get("action", "")) == sig:
+                return (item.get("desc") or "").strip()
+        return (descs.get(sig[2]) or "").strip()
+
+    def tagged(sig: tuple[str, str, str], tag: str, when: list[str]) -> dict:
+        base = desc_for(sig)
+        return {
+            "context": sig[0],
+            "key": sig[1],
+            "action": sig[2],
+            "when": when or None,
+            "desc": f"{base} ({tag})" if base else f"({tag})",
+        }
+
     out: list[dict] = []
     present: set[tuple[str, str, str]] = set()
     for item in keymaps:
         row = dict(item)
         sig = (row.get("context", ""), row.get("key", ""), row.get("action", ""))
         present.add(sig)
-        tag = "Windows" if sig in win_only else ("Unix / macOS" if sig in unix_only else None)
-        if tag:
-            base = (row.get("desc") or "").strip()
-            row["desc"] = f"{base} ({tag})" if base else f"({tag})"
-        out.append(row)
+        linux_when, win_when = linux_map.get(sig), windows_map.get(sig)
+        if linux_when is None and win_when is None:
+            out.append(row)
+        elif linux_when is not None and win_when is not None and _when_key(linux_when) == _when_key(win_when):
+            row["when"] = linux_when or None
+            out.append(row)
+        else:
+            # The same key/action has different conditions per platform: emit both variants so
+            # the generated table is identical whichever platform produced `keymaps`.
+            if linux_when is not None:
+                out.append(tagged(sig, "Unix / macOS", linux_when))
+            if win_when is not None:
+                out.append(tagged(sig, "Windows", win_when))
     for tag, diff, src in (("Windows", win_only, windows_map), ("Unix / macOS", unix_only, linux_map)):
         for sig in sorted(diff - present):
-            ctx, key, action = sig
-            base = (descs.get(action) or "").strip()
-            out.append({"context": ctx, "key": key, "action": action, "when": src[sig] or None, "desc": f"{base} ({tag})" if base else f"({tag})"})
+            out.append(tagged(sig, tag, src[sig]))
     return out
+
 
 
 def gen_keymaps_table(keymaps: list[dict], cols: tuple[str, ...], cell_fn: Callable[[str], str]) -> str:

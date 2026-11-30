@@ -137,6 +137,8 @@ local function when_overlaps(a_all, a_none, b_all, b_none)
 	return (a_all & b_none) == 0 and (a_none & b_all) == 0
 end
 
+local ALL_STATES = km_host.all_states()
+
 local function state_mask(all, none)
 	return km_host.when_mask(all, none)
 end
@@ -397,7 +399,7 @@ local function effective_entries_in_context(m, ctx)
 		local active = {}
 		local blocked = 0
 		for _, ctx_i in ipairs(chain) do
-			if blocked == 0xFFFF then
+			if blocked == ALL_STATES then
 				break
 			end
 			for idx = #st, 1, -1 do
@@ -406,7 +408,7 @@ local function effective_entries_in_context(m, ctx)
 					local sm = state_mask(e._all or 0, e._none or 0)
 					if e.action == false then
 						blocked = blocked | sm
-					elseif (sm & (~blocked & 0xFFFF)) ~= 0 then
+					elseif (sm & (~blocked & ALL_STATES)) ~= 0 then
 						active[#active + 1] = e
 						local declines = fns[e.action] ~= nil or actions[e.action] ~= nil
 						if not declines then
@@ -435,7 +437,7 @@ local function effective_own_entries(m, ctx)
 				local sm = state_mask(e._all or 0, e._none or 0)
 				if e.action == false then
 					blocked = blocked | sm
-				elseif (sm & (~blocked & 0xFFFF)) ~= 0 then
+				elseif (sm & (~blocked & ALL_STATES)) ~= 0 then
 					active[#active + 1] = e
 					local declines = fns[e.action] ~= nil or actions[e.action] ~= nil
 					if not declines then
