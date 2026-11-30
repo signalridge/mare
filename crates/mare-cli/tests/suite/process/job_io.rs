@@ -601,43 +601,7 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
 #[tokio::test]
 async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
     #[cfg(target_os = "linux")]
-    fn is_ptmx_fd(fd_path: &std::path::Path, ptmx_meta: Option<(u64, u64, u64)>) -> bool {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        if let Ok(meta) = std::fs::metadata(fd_path)
-            && meta.file_type().is_char_device()
-        {
-            if let Some((ptmx_dev, ptmx_ino, ptmx_rdev)) = ptmx_meta
-                && (meta.rdev() == ptmx_rdev || (meta.dev(), meta.ino()) == (ptmx_dev, ptmx_ino))
-            {
-                return true;
-            }
-            if libc::major(meta.rdev()) == 5 && libc::minor(meta.rdev()) == 2 {
-                return true;
-            }
-        }
-        std::fs::read_link(fd_path).is_ok_and(|target| {
-            target == std::path::Path::new("/dev/ptmx")
-                || target == std::path::Path::new("/dev/pts/ptmx")
-                || target == std::path::Path::new("pts/ptmx")
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    fn count_writers_and_ptmx() -> (usize, usize) {
-        use std::os::unix::fs::MetadataExt;
-        let writers = std::fs::read_dir("/proc/self/task")
-            .unwrap()
-            .flatten()
-            .filter(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "mare-pty-writer"))
-            .count();
-        let ptmx_meta = std::fs::metadata("/dev/ptmx")
-            .or_else(|_| std::fs::metadata("/dev/pts/ptmx"))
-            .ok()
-            .map(|m| (m.dev(), m.ino(), m.rdev()));
-        let ptmx =
-            std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| is_ptmx_fd(&e.path(), ptmx_meta)).count();
-        (writers, ptmx)
-    }
+    use mare_shared::test_support::{count_proc_threads, count_ptmx_fds};
 
     local(async {
         let env = TestEnv::new().await;
@@ -646,7 +610,7 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
         global(&h, "J", h.service_table("jobs").unwrap());
 
         #[cfg(target_os = "linux")]
-        let (base_writers, base_ptmx) = count_writers_and_ptmx();
+        let (base_writers, base_ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
 
         // Start one live background TTY job to prove the helper positively observes live PTY
         // writer threads and master FDs before completing it.
@@ -663,7 +627,7 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
         assert!(ready["is_error"] != true && content(&ready).contains("LIVE_BG"), "{ready}");
         #[cfg(target_os = "linux")]
         {
-            let (live_writers, live_ptmx) = count_writers_and_ptmx();
+            let (live_writers, live_ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
             assert!(
                 live_writers > base_writers && live_ptmx > base_ptmx,
                 "helper must observe live PTY resources: writers {base_writers}->{live_writers}, ptmx {base_ptmx}->{live_ptmx}"
@@ -696,7 +660,7 @@ async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
         {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {
-                let (writers, ptmx) = count_writers_and_ptmx();
+                let (writers, ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
                 if writers <= base_writers && ptmx <= base_ptmx {
                     break;
                 }

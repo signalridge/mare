@@ -1431,49 +1431,11 @@ mod tests {
         assert_eq!(ring8.read(1, 10, None), (b"\x80a".to_vec(), 3, 0));
     }
 
-    #[cfg(target_os = "linux")]
-    fn count_proc_threads(name: &str) -> usize {
-        std::fs::read_dir("/proc/self/task")
-            .unwrap()
-            .flatten()
-            .filter(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
-            .count()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn is_ptmx_fd(fd_path: &std::path::Path, ptmx_meta: Option<(u64, u64, u64)>) -> bool {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        if let Ok(meta) = std::fs::metadata(fd_path)
-            && meta.file_type().is_char_device()
-        {
-            if let Some((ptmx_dev, ptmx_ino, ptmx_rdev)) = ptmx_meta
-                && (meta.rdev() == ptmx_rdev || (meta.dev(), meta.ino()) == (ptmx_dev, ptmx_ino))
-            {
-                return true;
-            }
-            if libc::major(meta.rdev()) == 5 && libc::minor(meta.rdev()) == 2 {
-                return true;
-            }
-        }
-        std::fs::read_link(fd_path).is_ok_and(|target| {
-            target == std::path::Path::new("/dev/ptmx")
-                || target == std::path::Path::new("/dev/pts/ptmx")
-                || target == std::path::Path::new("pts/ptmx")
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    fn count_ptmx_fds() -> usize {
-        use std::os::unix::fs::MetadataExt;
-        let ptmx_meta = std::fs::metadata("/dev/ptmx")
-            .or_else(|_| std::fs::metadata("/dev/pts/ptmx"))
-            .ok()
-            .map(|m| (m.dev(), m.ino(), m.rdev()));
-        std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| is_ptmx_fd(&e.path(), ptmx_meta)).count()
-    }
-
     #[tokio::test]
     async fn retained_finished_pty_jobs_release_master_handles_and_writer_threads() {
+        #[cfg(target_os = "linux")]
+        use mare_shared::test_support::{count_proc_threads, count_ptmx_fds};
+
         let lua = Lua::new();
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let base_active_writers = crate::pty::active_writer_count();
