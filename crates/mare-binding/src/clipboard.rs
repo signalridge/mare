@@ -715,15 +715,24 @@ mod tests {
     /// never mutate process-global environment variables in parallel `cargo test` runs.
     #[cfg(unix)]
     fn run_in_isolated_child(test_name: &str, child_marker: &str, set: &[(&str, &str)], remove: &[&str]) {
+        use std::os::unix::process::CommandExt;
+
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", test_name, "--nocapture"]).env(child_marker, "1");
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(child_marker, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .process_group(0);
         for &k in remove {
             cmd.env_remove(k);
         }
         for &(k, v) in set {
             cmd.env(k, v);
         }
-        let output = cmd.output().unwrap();
+        let child = cmd.spawn().unwrap();
+        let output = wait_child_with_timeout(child, test_name, None, Duration::from_secs(10))
+            .unwrap_or_else(|e| panic!("isolated child test {test_name} did not finish: {e}"));
         assert!(
             output.status.success(),
             "isolated child test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
@@ -971,8 +980,8 @@ mod tests {
                 let _ = tx.send(res);
             });
             let result = rx.recv_timeout(Duration::from_secs(2));
-            let _ = worker.join();
             assert_eq!(result, Ok(Ok(Method::Wsl)), "WSL copy stalled on unresponsive X11 DISPLAY");
+            worker.join().unwrap();
             return;
         }
         let server = StalledX11Server::start();
@@ -1056,8 +1065,8 @@ mod tests {
                 let _ = tx.send(res);
             });
             let result = rx.recv_timeout(Duration::from_secs(3));
-            let _ = worker.join();
             assert_eq!(result, Ok(Ok(Method::Osc52)), "WSL native init timeout should allow OSC 52 fallback");
+            worker.join().unwrap();
             return;
         }
         let server = StalledX11Server::start();

@@ -63,7 +63,7 @@ pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
 
 /// Elsewhere openpty, then close-on-exec on both ends right away.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
     let (mut m, mut s): (libc::c_int, libc::c_int) = (-1, -1);
     let mut ws = winsize(cols, rows);
     let r = unsafe {
