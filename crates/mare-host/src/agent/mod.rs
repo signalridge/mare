@@ -477,7 +477,9 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     }
     let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
     let parent_net_approver = mare_binding::netauth::approver(lua);
-    let parent_snapshot = mare_binding::snapshot::handle(lua);
+    // the turn that starts the subagent: every write it makes is recorded there, however far
+    // the parent's journal advances while it runs in the background
+    let parent_snapshot = mare_binding::snapshot::handle(lua).pinned_to_current();
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()
     {

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table, Value};
@@ -56,7 +57,15 @@ impl Journal {
 
 /// Per-session snapshot journal handle, stored in the session's Lua `app_data`.
 #[derive(Clone, Default)]
-pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>);
+pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>, Option<Arc<PinnedTurn>>);
+
+/// The turn a subagent was started in: every write it makes is recorded there, with its own
+/// first-touch set and shell marker so the parent's active turn is never read or disturbed.
+struct PinnedTurn {
+    turn: String,
+    seen: Mutex<HashSet<PathBuf>>,
+    shell: AtomicBool,
+}
 
 /// Snapshot target captured on the Lua thread for async/blocking file operations.
 #[derive(Clone)]
@@ -79,6 +88,28 @@ pub fn handle(lua: &Lua) -> SnapshotJournal {
 }
 
 impl SnapshotJournal {
+    /// The turn this handle records into: a subagent's originating turn, else the journal's
+    /// current turn.
+    fn turn(&self, j: &Journal) -> Option<String> {
+        self.1.as_ref().map(|p| p.turn.clone()).or_else(|| j.turn.clone())
+    }
+
+    /// A handle for a subagent started now: its writes stay in the turn that started it, however
+    /// far the parent's journal advances. A nested subagent shares the outermost originating turn.
+    pub fn pinned_to_current(&self) -> Self {
+        if let Some(p) = &self.1 {
+            return Self(self.0.clone(), Some(p.clone()));
+        }
+        let turn = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|j| j.turn.clone());
+        match turn {
+            Some(turn) => Self(
+                self.0.clone(),
+                Some(Arc::new(PinnedTurn { turn, seen: Mutex::new(HashSet::new()), shell: AtomicBool::new(false) })),
+            ),
+            None => self.clone(),
+        }
+    }
+
     fn configure(&self, dir: Option<PathBuf>, cap: u64) {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *g = dir.map(|d| Journal::new(d, cap));
@@ -98,11 +129,20 @@ impl SnapshotJournal {
     pub fn mark_shell(&self) {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(j) = g.as_mut() else { return };
-        let Some(turn) = j.turn.clone() else { return };
-        if j.shell {
-            return;
+        let Some(turn) = self.turn(j) else { return };
+        match &self.1 {
+            Some(p) => {
+                if p.shell.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+            }
+            None => {
+                if j.shell {
+                    return;
+                }
+                j.shell = true;
+            }
         }
-        j.shell = true;
         if let Err(e) = append(&j.dir, &json!({ "turn": turn, "shell": true })) {
             tracing::warn!("snapshot journal: shell record not written: {e}");
         }
@@ -113,7 +153,7 @@ impl SnapshotJournal {
     }
 
     fn has_turn(&self) -> bool {
-        self.0.lock().map(|g| g.as_ref().is_some_and(|j| j.turn.is_some())).unwrap_or(false)
+        self.1.is_some() || self.0.lock().map(|g| g.as_ref().is_some_and(|j| j.turn.is_some())).unwrap_or(false)
     }
 
     /// Before a tool touches `path`: save its original content once per turn. Never fails the
@@ -129,9 +169,19 @@ impl SnapshotJournal {
         }
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let j = g.as_mut()?;
-        let turn = j.turn.clone()?;
+        // a subagent's handle pins its originating turn; never read the parent's current turn
+        let (turn, first) = match &self.1 {
+            Some(p) => {
+                let first = p.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+                (p.turn.clone(), first)
+            }
+            None => {
+                let turn = j.turn.clone()?;
+                (turn, j.seen.insert(path.to_path_buf()))
+            }
+        };
         let dir = j.dir.clone();
-        if !j.seen.insert(path.to_path_buf()) {
+        if !first {
             return Some((dir, turn));
         }
         let before = match std::fs::symlink_metadata(path) {
@@ -164,7 +214,7 @@ impl SnapshotJournal {
     pub fn after(&self, path: &Path) {
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(j) = g.as_ref() else { return };
-        let Some(turn) = j.turn.clone() else { return };
+        let Some(turn) = self.turn(j) else { return };
         Self::write_after(&j.dir, &turn, path);
     }
 
@@ -988,5 +1038,67 @@ mod tests {
         assert_eq!(o1.restored.len(), 2);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "f-v1");
         assert_eq!(std::fs::read_to_string(&g).unwrap(), "g-v1");
+    }
+
+    /// A background subagent shares the parent's journal; its writes are recorded under the
+    /// parent turn that started it, even after the parent has moved on to later turns.
+    #[test]
+    fn child_writes_stay_in_the_turn_that_started_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        let g = tmp.path().join("b.txt");
+        std::fs::write(&f, "a-v1").unwrap();
+        std::fs::write(&g, "b-v1").unwrap();
+        let parent_lua = Lua::new();
+        let parent = handle(&parent_lua);
+        setup(&parent, &j, DEFAULT_CAP);
+
+        begin(&parent, "t1");
+        // the subagent starts during t1 and shares the parent's journal, pinned to t1
+        let child = parent.pinned_to_current();
+        let child_lua = Lua::new();
+        child_lua.set_app_data(child);
+        // the parent moves on before the background subagent writes
+        begin(&parent, "t2");
+
+        for (path, body) in [(&f, "a-v2"), (&g, "b-v2")] {
+            let cap = capture_context(&child_lua, Some("child-call")).unwrap();
+            cap.capture(path);
+            std::fs::write(path, body).unwrap();
+            cap.after(path);
+        }
+        // the parent's own write in its later turn is recorded there, not in the pinned turn
+        let parent_cap = capture_context(&parent_lua, Some("parent-call")).unwrap();
+        parent_cap.capture(&f);
+        std::fs::write(&f, "a-v3").unwrap();
+        parent_cap.after(&f);
+
+        let recorded = turns(&j);
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].turn, "t1");
+        assert_eq!(recorded[0].files.len(), 2, "{:?}", recorded[0].files);
+        assert_eq!(recorded[0].files[0].0, f.to_string_lossy());
+        assert_eq!(recorded[0].files[0].1["before"], J::String(crate::hash::sha256_hex(b"a-v1")));
+        assert_eq!(recorded[0].files[0].1["after"], J::String(crate::hash::sha256_hex(b"a-v2")));
+        assert_eq!(recorded[0].files[1].1["before"], J::String(crate::hash::sha256_hex(b"b-v1")));
+        assert_eq!(recorded[0].files[1].1["after"], J::String(crate::hash::sha256_hex(b"b-v2")));
+        assert_eq!(recorded[1].turn, "t2");
+        assert_eq!(recorded[1].files.len(), 1, "t2 holds only the parent's own write: {:?}", recorded[1].files);
+        assert_eq!(recorded[1].files[0].0, f.to_string_lossy());
+        assert_eq!(recorded[1].files[0].1["before"], J::String(crate::hash::sha256_hex(b"a-v2")));
+
+        // rewinding t2 undoes only the parent's own write there; rewinding t1 undoes both
+        // subagent writes
+        let o2 = restore(&j, "t2", false).unwrap();
+        assert_eq!(o2.restored, vec![f.to_string_lossy().to_string()], "{o2:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "a-v2");
+        assert_eq!(std::fs::read_to_string(&g).unwrap(), "b-v2");
+        // t1's rewind must not be blocked by the later turn: force restores the originals
+        let o1 = restore(&j, "t1", true).unwrap();
+        assert!(o1.conflicts.is_empty(), "{o1:?}");
+        assert_eq!(o1.restored.len(), 2);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "a-v1");
+        assert_eq!(std::fs::read_to_string(&g).unwrap(), "b-v1");
     }
 }

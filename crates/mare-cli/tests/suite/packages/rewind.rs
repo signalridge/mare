@@ -775,6 +775,150 @@ async fn subagent_edits_appear_in_diff_and_rewind_restores_disk() {
     .await
 }
 
+/// A background subagent's writes belong to the parent turn that started it, however far the
+/// parent has advanced since: `/diff` lists them under that turn and `/rewind` of it undoes them,
+/// while later turns stay empty.
+#[tokio::test]
+async fn background_subagent_writes_stay_in_the_turn_that_started_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = env.cwd.join("a.txt");
+        let b = env.cwd.join("b.txt");
+        let gate = env.cwd.join("child-gate");
+        std::fs::write(&a, "a-v1\n").unwrap();
+        std::fs::write(&b, "b-v1\n").unwrap();
+        // the child parks on `write_gate` until the test creates the gate file, so the parent's
+        // later turn is guaranteed to start before the child writes
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("write-gate.lua"),
+            r#"
+            return {
+              name = "write-gate",
+              inject = { "tools" },
+              apply = function(ctx)
+                ctx.tools:register("write_gate", {
+                  description = "wait until the gate file exists",
+                  side_effect = "read",
+                  parameters = { type = "object", properties = { gate = { type = "string" } }, required = { "gate" } },
+                  execute = function(args)
+                    for _ = 1, 6000 do
+                      if mare.fs.exists(args.gate) then return { content = "released" } end
+                      mare.task.sleep(5)
+                    end
+                    return { content = "gate timeout", is_error = true }
+                  end,
+                })
+              end,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let child_script = json!([
+            { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
+            { "tool_calls": [
+                { "name": "read", "arguments": { "path": "a.txt" } },
+                { "name": "read", "arguments": { "path": "b.txt" } }
+            ] },
+            { "tool_calls": [
+                { "name": "write", "arguments": { "path": "a.txt", "content": "a-v2\n" } },
+                { "name": "write", "arguments": { "path": "b.txt", "content": "b-v2\n" } }
+            ] },
+            { "text": "child done" }
+        ]);
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "prompt": "wait, then write a.txt and b.txt", "name": "bg-writer", "wait": false } }] },
+            { "text": "parent turn 1 done" },
+            { "text": "parent turn 2 done" }
+        ]);
+        let h =
+            env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(parent_script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CHILD_SCRIPT", child_script.to_string());
+        exec(
+            &h,
+            r#"
+            local spawn = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                return spawn(opts)
+            end
+            "#,
+        )
+        .await;
+
+        let first = h.prompt("start the background writer", json!({})).await.unwrap();
+        assert_eq!(first["text"], "parent turn 1 done", "{first}");
+        let second = h.prompt("advance the parent turn", json!({})).await.unwrap();
+        assert_eq!(second["text"], "parent turn 2 done", "{second}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v1\n", "the child must not have written before the gate");
+
+        std::fs::write(&gate, "go").unwrap();
+        let (id, status, messages): (String, String, String) = eval(
+            &h,
+            r#"
+            local id
+            for _, info in ipairs(mare.subagent.list()) do
+                if info.status == "running" then id = info.subagent_id end
+            end
+            assert(id, "the background subagent is not running")
+            local res = mare.subagent.wait(id, { timeout_ms = 30000 })
+            return id, res.status, mare.json.encode(res.messages or {})
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v2\n", "child messages: {messages}");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b-v2\n", "child messages: {messages}");
+
+        // both writes are in the first (originating) turn, not the parent's later turn
+        let (turns, first_files, later_files, diffs, diff_turn_is_first, diff_files, raw_json): (
+            usize,
+            usize,
+            usize,
+            usize,
+            bool,
+            usize,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local raw = mare.snapshot.turns()
+            assert(#raw == 2, "expected 2 parent turns, got " .. #raw)
+            local diffs = CH:diffs()
+            return #raw, #raw[1].files, #raw[2].files, #diffs,
+                diffs[1].turn == raw[1].turn, #diffs[1].files, mare.json.encode(raw)
+            "#,
+        )
+        .await;
+        assert_eq!(turns, 2);
+        assert_eq!(first_files, 2, "both subagent writes must belong to the originating turn: {raw_json}");
+        assert_eq!(later_files, 0, "the parent's later turn must not receive the subagent's writes");
+        assert_eq!(
+            (diffs, diff_turn_is_first, diff_files),
+            (1, true, 2),
+            "/diff must list the writes under the originating turn"
+        );
+
+        let (restored, rewind): (usize, String) = eval(
+            &h,
+            r#"local t = mare.snapshot.turns()[1].turn
+               local r = CH:rewind(t, {})
+               return #r.restored, mare.json.encode(r) .. " turn=" .. tostring(t)"#,
+        )
+        .await;
+        assert_eq!(restored, 2, "{rewind}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v1\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b-v1\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn subagent_shell_command_marks_parent_turn_and_persists_across_reopen() {
