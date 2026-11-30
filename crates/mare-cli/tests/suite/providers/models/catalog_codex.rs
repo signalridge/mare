@@ -283,20 +283,23 @@ return sol.name, type(refresh.openai) == "number", astra.name, astra.context_win
     .await
 }
 
-/// Kimi's parameter rules remove the unencoded `off` option; DeepSeek retains its wire-supported option.
+/// Kimi removes the unencoded `off` option and clamps a legacy remembered `off` to low in a real
+/// request; DeepSeek retains its wire-supported option.
 #[tokio::test]
 async fn kimi_removes_unencoded_off_effort_from_parameter_options() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("KIMI_API_KEY", "test-kimi");
         let server = MockServer::start().await;
+        server
+            .route("/kimi-code/chat/completions", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
         let h = provider_host(
             &mut env,
             &server,
             json!({
                 "providers": {
                     "deepseek": { "base_url": format!("{}/compat", server.base), "list_models": false },
-                    "kimi-code": { "list_models": false }
+                    "kimi-code": { "base_url": format!("{}/kimi-code", server.base), "list_models": false }
                 }
             }),
         )
@@ -319,6 +322,18 @@ assert(LLM:clamp_effort(kimi, "off") == "low", "removed off must retain its lowe
 local explicit = table.copy(kimi)
 explicit.params = { effort = { options = { "off" } } }
 assert(effort_options(explicit) == "off,low,high,max", "explicit model rules must override the provider removal")
+
+-- Simulate state remembered by the older release, then select the model and encode a real request.
+LLM:remember_param("kimi-code/k3-256k", "effort", "off")
+LLM:set_model("kimi-code/k3-256k", { save = false })
+assert(LLM:effort() == "low", "remembered off must clamp to Kimi's lowest offered effort")
+local streamed = LLM:stream({
+    model = assert(LLM:current()),
+    system = "test system",
+    messages = { { role = "user", content = { { type = "text", text = "send request" } } } },
+}, function() end)
+assert(not streamed.error, tostring(streamed.error))
+
 mare.config.param_rules = {
     { match = "kimi-code/k3-256k", define = { effort = { options = { "off" } } } },
 }
@@ -335,6 +350,17 @@ return kimi_efforts, effort_options(kimi), effort_options(deepseek)
         assert!(
             deepseek_efforts.split(',').any(|effort| effort == "off"),
             "DeepSeek's wire sends thinking.type=disabled: {deepseek_efforts}"
+        );
+        let kimi_request = server
+            .requests()
+            .into_iter()
+            .find(|request| request.path == "/kimi-code/chat/completions")
+            .expect("Kimi generation request reached the mock server")
+            .json();
+        assert_eq!(kimi_request["model"], "k3-256k");
+        assert_eq!(
+            kimi_request["reasoning_effort"], "low",
+            "a remembered legacy off must be encoded as Kimi's lowest supported effort: {kimi_request}"
         );
         h.shutdown().await;
     })
