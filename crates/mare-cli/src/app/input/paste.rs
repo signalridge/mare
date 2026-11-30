@@ -7,7 +7,7 @@ pub(in crate::app) enum ClipboardPaste {
     Text(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum PasteTarget {
     MainEditor { draft_generation: u64 },
     ModalInput { modal_generation: u64 },
@@ -23,6 +23,21 @@ pub(in crate::app) struct PendingClipboardPaste {
     pub(in crate::app) result: std::result::Result<Option<ClipboardPaste>, String>,
 }
 
+/// One paste waiting for earlier pastes into the same still-valid target.
+pub(in crate::app) enum PendingPaste {
+    Clipboard(PendingClipboardPaste),
+    TerminalText(String),
+}
+
+/// Start/delivery order for one editor or modal target. Targets carry their own generation, so
+/// an invalidated target's queue can never block a newer one.
+#[derive(Default)]
+pub(in crate::app) struct PasteQueue {
+    next_start: u64,
+    next_deliver: u64,
+    pending: std::collections::BTreeMap<u64, PendingPaste>,
+}
+
 fn choose_clipboard_paste(
     image: impl FnOnce() -> anyhow::Result<Option<mare_binding::image::Encoded>>,
     text: impl FnOnce() -> anyhow::Result<Option<String>>,
@@ -36,7 +51,9 @@ fn choose_clipboard_paste(
 impl App {
     pub(in crate::app) fn capture_paste_target(&self) -> PasteTarget {
         match &self.modal {
-            None => PasteTarget::MainEditor { draft_generation: self.draft_generation },
+            None => PasteTarget::MainEditor {
+                draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed),
+            },
             Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
             Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search => {
                 PasteTarget::ModalSelect { modal_generation: self.modal_generation }
@@ -50,7 +67,9 @@ impl App {
         match target {
             // A modal opening is a transient focus change: the main editor draft is still the
             // originating draft unless it was actually reset/replaced.
-            PasteTarget::MainEditor { draft_generation } => self.draft_generation == draft_generation,
+            PasteTarget::MainEditor { draft_generation } => {
+                self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) == draft_generation
+            }
             PasteTarget::ModalInput { modal_generation } => {
                 self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Input { .. }))
             }
@@ -68,16 +87,30 @@ impl App {
         }
     }
 
-    /// Reserve the start order for a clipboard read; results are delivered in this order.
-    pub(in crate::app) fn reserve_paste_sequence(&mut self) -> u64 {
-        let sequence = self.paste_sequence;
-        self.paste_sequence += 1;
+    /// Reserve the next start order for `target`; results for the same target are delivered in
+    /// this order. Each target has its own sequence, so an invalid old target never blocks one.
+    pub(in crate::app) fn begin_paste(&mut self, target: PasteTarget) -> u64 {
+        if target == PasteTarget::Ignored {
+            return 0;
+        }
+        let queue = self.paste_queues.entry(target).or_default();
+        let sequence = queue.next_start;
+        queue.next_start += 1;
         sequence
+    }
+
+    /// Drop queued pastes whose originating draft/modal no longer exists.
+    pub(in crate::app) fn prune_paste_queues(&mut self) {
+        let stale: Vec<PasteTarget> =
+            self.paste_queues.keys().copied().filter(|target| !self.paste_target_matches(*target)).collect();
+        for target in stale {
+            self.paste_queues.remove(&target);
+        }
     }
 
     pub(super) fn paste_clipboard(&mut self) -> bool {
         let target = self.capture_paste_target();
-        let sequence = self.reserve_paste_sequence();
+        let sequence = self.begin_paste(target);
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_blocking(move || {
             let result = choose_clipboard_paste(
@@ -90,9 +123,8 @@ impl App {
         true
     }
 
-    /// Buffer a completed clipboard read until every earlier paste has been delivered, then
-    /// deliver the ready prefix. Two pastes into the same draft keep their original order even
-    /// when the later (smaller) encode finishes first.
+    /// Buffer a completed clipboard read until every earlier paste into the same still-valid
+    /// target has been delivered, then deliver the ready prefix.
     pub(in crate::app) fn handle_clipboard_paste_ready(
         &mut self,
         sequence: u64,
@@ -100,13 +132,40 @@ impl App {
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
     ) {
-        if sequence < self.paste_delivery_sequence {
+        if target == PasteTarget::Ignored || !self.paste_target_matches(target) {
+            self.paste_queues.remove(&target);
             return;
         }
-        self.paste_pending.insert(sequence, PendingClipboardPaste { target, report_error, result });
-        while let Some(pending) = self.paste_pending.remove(&self.paste_delivery_sequence) {
-            self.paste_delivery_sequence += 1;
-            self.handle_clipboard_paste_result(pending.target, pending.report_error, pending.result);
+        {
+            let Some(queue) = self.paste_queues.get_mut(&target) else { return };
+            if sequence < queue.next_deliver {
+                return;
+            }
+            queue
+                .pending
+                .insert(sequence, PendingPaste::Clipboard(PendingClipboardPaste { target, report_error, result }));
+        }
+        self.deliver_ready_pastes(target);
+    }
+
+    fn deliver_ready_pastes(&mut self, target: PasteTarget) {
+        while self.paste_target_matches(target) {
+            let Some(pending) = self.paste_queues.get_mut(&target).and_then(|queue| {
+                let pending = queue.pending.remove(&queue.next_deliver)?;
+                queue.next_deliver += 1;
+                Some(pending)
+            }) else {
+                break;
+            };
+            match pending {
+                PendingPaste::Clipboard(p) => {
+                    self.handle_clipboard_paste_result(p.target, p.report_error, p.result);
+                }
+                PendingPaste::TerminalText(text) => self.paste_text_into_target(target, &text),
+            }
+        }
+        if !self.paste_target_matches(target) {
+            self.paste_queues.remove(&target);
         }
     }
 
@@ -135,19 +194,12 @@ impl App {
             }
             Ok(Some(ClipboardPaste::Text(text))) => {
                 if !text.is_empty() && self.paste_target_matches(target) {
-                    match target {
-                        // A modal may have opened after the paste started: deliver to the still
-                        // valid main editor instead of the active modal.
-                        PasteTarget::MainEditor { .. } => {
-                            self.paste_guard.pasted(app_now());
-                            if self.modal.is_none() {
-                                self.record_editor_activity(app_now());
-                            }
-                            let clean = mare_shared::ansi::sanitize(&text, false);
-                            self.paste_into_main_editor(&clean);
-                        }
-                        _ => self.handle_paste(&text),
+                    // A background completion is not a terminal input event: it must not restart
+                    // the paste guard and swallow a later Enter meant for another control.
+                    if matches!(target, PasteTarget::MainEditor { .. }) && self.modal.is_none() {
+                        self.record_editor_activity(app_now());
                     }
+                    self.paste_text_into_target(target, &text);
                 }
             }
             Ok(None) => {}
@@ -275,7 +327,7 @@ impl App {
         // text sanitization (an ANSI-only paste is not a genuine empty paste).
         if self.modal.is_none() && text.is_empty() {
             let target = self.capture_paste_target();
-            let sequence = self.reserve_paste_sequence();
+            let sequence = self.begin_paste(target);
             let app_tx = self.app_tx.clone();
             tokio::task::spawn_blocking(move || {
                 let result = mare_binding::image::from_clipboard(2000)
@@ -285,32 +337,62 @@ impl App {
             });
             return;
         }
+        let target = self.capture_paste_target();
+        if target == PasteTarget::Ignored {
+            return;
+        }
+        let sequence = self.begin_paste(target);
+        let ready = self.paste_queues.get(&target).is_some_and(|queue| queue.next_deliver == sequence);
+        if ready {
+            if let Some(queue) = self.paste_queues.get_mut(&target) {
+                queue.next_deliver += 1;
+            }
+            self.paste_text_into_target(target, text);
+        } else if let Some(queue) = self.paste_queues.get_mut(&target) {
+            queue.pending.insert(sequence, PendingPaste::TerminalText(text.to_string()));
+        }
+    }
+
+    /// Route already-originated paste text to the captured target. A main-editor target stays
+    /// the main editor even when a modal opened after the paste started; modal targets only
+    /// receive text while that modal instance is still active.
+    fn paste_text_into_target(&mut self, target: PasteTarget, text: &str) {
+        if !self.paste_target_matches(target) {
+            return;
+        }
         // Shared paste text normalization across every input control (main editor, modal input,
         // select search filter, and help filter).
         let clean = mare_shared::ansi::sanitize(text, false);
-        match self.modal.as_mut() {
-            Some(Modal::Input { editor, .. }) => editor.paste_inline(clean.trim_end_matches('\n')),
-            Some(Modal::Select { kind, allow_search, .. }) if kind == "confirm" || !*allow_search => {}
-            Some(Modal::Select { filter, selected, tab, searching, .. }) => {
-                let (prev_selected, prev_tab) = (*selected, *tab);
-                let first_line = clean.lines().next().unwrap_or("");
-                if !first_line.is_empty() {
-                    filter.push_str(first_line);
-                    *searching = true;
-                    *selected = 0;
-                }
-                self.finish_select_key(prev_selected, prev_tab, false);
-                self.notify_highlight();
-            }
-            Some(Modal::Help { filter, selected, .. }) => {
-                let first_line = clean.lines().next().unwrap_or("");
-                if !first_line.is_empty() {
-                    filter.push_str(first_line);
-                    *selected = 0;
+        match target {
+            PasteTarget::MainEditor { .. } => self.paste_into_main_editor(&clean),
+            PasteTarget::ModalInput { .. } => {
+                if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
+                    editor.paste_inline(clean.trim_end_matches('\n'));
                 }
             }
-            Some(Modal::Info { .. }) => {}
-            None => self.paste_into_main_editor(&clean),
+            PasteTarget::ModalSelect { .. } => {
+                if let Some(Modal::Select { filter, selected, tab, searching, .. }) = self.modal.as_mut() {
+                    let (prev_selected, prev_tab) = (*selected, *tab);
+                    let first_line = clean.lines().next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        filter.push_str(first_line);
+                        *searching = true;
+                        *selected = 0;
+                    }
+                    self.finish_select_key(prev_selected, prev_tab, false);
+                    self.notify_highlight();
+                }
+            }
+            PasteTarget::ModalHelp { .. } => {
+                if let Some(Modal::Help { filter, selected, .. }) = self.modal.as_mut() {
+                    let first_line = clean.lines().next().unwrap_or("");
+                    if !first_line.is_empty() {
+                        filter.push_str(first_line);
+                        *selected = 0;
+                    }
+                }
+            }
+            PasteTarget::Ignored => {}
         }
     }
 
@@ -621,7 +703,7 @@ mod clipboard_tests {
             .run_until(async {
                 let (_tmp, host, mut app) = paste_test_app().await;
                 let target = app.capture_paste_target();
-                let image_sequence = app.reserve_paste_sequence();
+                let image_sequence = app.begin_paste(target);
 
                 // A modal opens while the main-editor image is still encoding.
                 let (reply, _rx) = oneshot::channel();
@@ -652,7 +734,7 @@ mod clipboard_tests {
                 );
                 assert_eq!(app.attachments.len(), 1);
 
-                let text_sequence = app.reserve_paste_sequence();
+                let text_sequence = app.begin_paste(target);
                 app.handle_clipboard_paste_ready(
                     text_sequence,
                     target,
@@ -678,8 +760,8 @@ mod clipboard_tests {
             .run_until(async {
                 let (_tmp, host, mut app) = paste_test_app().await;
                 let target = app.capture_paste_target();
-                let first = app.reserve_paste_sequence();
-                let second = app.reserve_paste_sequence();
+                let first = app.begin_paste(target);
+                let second = app.begin_paste(target);
 
                 // The smaller second paste finishes first but must wait for the first paste.
                 app.handle_clipboard_paste_ready(second, target, true, Ok(Some(ClipboardPaste::Text("B".into()))));
@@ -687,6 +769,41 @@ mod clipboard_tests {
 
                 app.handle_clipboard_paste_ready(first, target, true, Ok(Some(ClipboardPaste::Text("A".into()))));
                 assert_eq!(app.ed().text(), "AB", "pastes into the same draft must keep their start order");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn invalidated_paste_target_does_not_block_a_new_target() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app) = paste_test_app().await;
+                let old_target = app.capture_paste_target();
+                let old_sequence = app.begin_paste(old_target);
+
+                app.bump_draft_generation();
+                let new_target = app.capture_paste_target();
+                let new_sequence = app.begin_paste(new_target);
+
+                app.handle_clipboard_paste_ready(
+                    new_sequence,
+                    new_target,
+                    true,
+                    Ok(Some(ClipboardPaste::Text("new draft paste".into()))),
+                );
+                assert_eq!(app.ed().text(), "new draft paste", "new target must not wait for the invalid old one");
+
+                app.handle_clipboard_paste_ready(
+                    old_sequence,
+                    old_target,
+                    true,
+                    Ok(Some(ClipboardPaste::Text("old draft paste".into()))),
+                );
+                assert_eq!(app.ed().text(), "new draft paste", "invalid old target result must be dropped");
+                assert!(!app.paste_queues.contains_key(&old_target), "invalid target queue must be released");
 
                 host.shutdown().await;
             })

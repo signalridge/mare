@@ -16,6 +16,7 @@ impl App {
         let startup_hint = crate::terminal::first_launch_hint(&mare_shared::paths::state_dir());
         let layout = ui.layout.read().unwrap().clone();
         let editor = SharedEditor::default();
+        let draft_generation = editor.draft_generation_handle();
         ui.install_editor_bridge(Arc::new(editor.clone()));
         let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
         let mut renderer = Renderer::new(w as usize);
@@ -63,10 +64,8 @@ impl App {
             deferred_clear: false,
             clear_count: 0,
             modal_generation: 0,
-            draft_generation: 0,
-            paste_sequence: 0,
-            paste_delivery_sequence: 0,
-            paste_pending: BTreeMap::new(),
+            draft_generation,
+            paste_queues: std::collections::HashMap::new(),
             deferred_title: None,
             cpr_pending: false,
             cpr_stale_replies: 0,

@@ -447,15 +447,43 @@ impl Vt {
         self.paste_target = Some(self.app.capture_paste_target());
     }
 
-    /// Queue a clipboard text result through the same `AppMsg` path as a background read.
-    pub fn send_clipboard_text_msg(&mut self, text: &str) {
+    /// Reserve the start order for a clipboard paste without completing it yet.
+    pub fn start_clipboard_paste(&mut self) -> u64 {
         let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
-        let sequence = self.app.reserve_paste_sequence();
+        self.app.begin_paste(target)
+    }
+
+    /// Complete a previously started clipboard text paste through the `AppMsg` path.
+    pub fn send_clipboard_text_for(&mut self, sequence: u64, text: &str) {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
         let _ = self.app.app_tx.send(AppMsg::ClipboardPasteReady {
             sequence,
             target,
             report_error: true,
             result: Ok(Some(ClipboardPaste::Text(text.to_string()))),
+        });
+    }
+
+    /// Queue a clipboard text result through the same `AppMsg` path as a background read.
+    pub fn send_clipboard_text_msg(&mut self, text: &str) {
+        let sequence = self.start_clipboard_paste();
+        self.send_clipboard_text_for(sequence, text);
+    }
+
+    /// Queue a clipboard image result through the same `AppMsg` path as a background read.
+    pub fn send_clipboard_image_msg(&mut self, data: &str) {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
+        let sequence = self.app.begin_paste(target);
+        let _ = self.app.app_tx.send(AppMsg::ClipboardPasteReady {
+            sequence,
+            target,
+            report_error: false,
+            result: Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                mime: "image/png",
+                data: data.to_string(),
+                width: 1,
+                height: 1,
+            }))),
         });
     }
 

@@ -1,7 +1,7 @@
 //! Synchronous bridge between `App`'s live `Editor` and `mare_shared::ui::UiShared`.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use mare_shared::ui::{EditorBridge, EditorStateSnapshot, EditorSyncOp};
@@ -43,6 +43,9 @@ pub(in crate::app) struct SharedEditor {
     editor: Arc<Mutex<Editor>>,
     tracker: Arc<Mutex<SharedEditorTracker>>,
     external_editor_active: Arc<AtomicBool>,
+    /// Bumped when the whole draft is replaced (not on inserts, replacements, or cursor moves),
+    /// shared with `App` so asynchronous paste results for the old draft are dropped immediately.
+    draft_generation: Arc<AtomicU64>,
 }
 
 impl Default for SharedEditor {
@@ -57,7 +60,12 @@ impl SharedEditor {
             editor: Arc::new(Mutex::new(editor)),
             tracker: Arc::new(Mutex::new(SharedEditorTracker::default())),
             external_editor_active: Arc::new(AtomicBool::new(false)),
+            draft_generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub(in crate::app) fn draft_generation_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.draft_generation)
     }
 
     pub(in crate::app) fn set_external_editor_active(&self, active: bool) {
@@ -69,6 +77,7 @@ impl SharedEditor {
     }
 
     pub(in crate::app) fn replace_editor(&self, editor: Editor) {
+        self.draft_generation.fetch_add(1, Ordering::Relaxed);
         *self.editor.lock().unwrap() = editor;
         let mut tracker = self.tracker.lock().unwrap();
         tracker.has_last = false;
@@ -226,8 +235,8 @@ impl EditorBridge for SharedEditor {
         }
         let mut editor = self.editor.lock().unwrap();
         let rev_before = editor.text_revision();
-        let check_same_set_text = matches!(&op, EditorSyncOp::SetText(_));
-        let text_before = check_same_set_text.then(|| editor.raw_text());
+        let replaces_draft = matches!(&op, EditorSyncOp::SetText(_));
+        let text_before = replaces_draft.then(|| editor.raw_text());
         let shell_shift = editor.shell_level() as usize;
         let shift_in = |(r, c): (usize, usize)| (r, if r == 0 { c.saturating_sub(shell_shift) } else { c });
         match op {
@@ -249,6 +258,9 @@ impl EditorBridge for SharedEditor {
         } else {
             editor.text_revision() != rev_before
         };
+        if replaces_draft && text_changed {
+            self.draft_generation.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(self.build_snapshot(&editor, text_changed))
     }
 
@@ -324,6 +336,30 @@ mod tests {
         assert!(s3.revision > rev);
         assert_eq!(s3.text.as_str(), "@z");
         assert_eq!(ui_snap.read().unwrap().text, "@z");
+    }
+
+    #[test]
+    fn only_full_sync_set_text_bumps_the_draft_generation() {
+        let mut ed = Editor::new();
+        ed.set_text("draft");
+        let shared = SharedEditor::new(ed);
+        let generation = shared.draft_generation_handle();
+        assert_eq!(generation.load(Ordering::Relaxed), 0);
+
+        shared.apply(EditorSyncOp::Insert(" more".into())).unwrap();
+        assert_eq!(generation.load(Ordering::Relaxed), 0, "insert is an edit, not a draft replacement");
+        shared.apply(EditorSyncOp::SetCursor { row: 0, col: 0 }).unwrap();
+        assert_eq!(generation.load(Ordering::Relaxed), 0, "cursor move must not replace the draft");
+        shared.apply(EditorSyncOp::Replace { start: Some((0, 0)), end: Some((0, 1)), text: "D".into() }).unwrap();
+        shared.apply(EditorSyncOp::SetSelection { anchor: Some((0, 0)), head: Some((0, 1)) }).unwrap();
+        assert_eq!(generation.load(Ordering::Relaxed), 0, "range edits/selections must not replace the draft");
+
+        let current = shared.snapshot().text;
+        shared.apply(EditorSyncOp::SetText(current)).unwrap();
+        assert_eq!(generation.load(Ordering::Relaxed), 0, "no-op SetText must not invalidate the draft");
+
+        shared.apply(EditorSyncOp::SetText("new draft".into())).unwrap();
+        assert_eq!(generation.load(Ordering::Relaxed), 1, "full replacement must bump the generation");
     }
 
     #[test]

@@ -1336,6 +1336,42 @@ async fn external_editor_defers_app_set_editor_and_reacquire_clears_open_transcr
     .await
 }
 
+/// A background clipboard text completion must not restart the paste guard and swallow an
+/// unrelated Enter in the modal the user is currently using.
+#[tokio::test]
+async fn background_clipboard_completion_does_not_swallow_modal_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.capture_clipboard_target();
+        exec(
+            &t.vt.host,
+            r#"
+            PASTE_GUARD_RES = 'pending'
+            mare.task.spawn(function()
+                local v, err = mare.ui.input({ title = 'PasteGuard' })
+                PASTE_GUARD_RES = { v = v, err = err }
+            end)
+            "#,
+        )
+        .await;
+        t.until("input dialog open", |s| s.contains("PasteGuard")).await;
+
+        t.vt.send_clipboard_text_msg("background completion");
+        t.vt.drain_pending();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return type(PASTE_GUARD_RES) == 'table' and 'accepted' or 'pending'").await,
+            "accepted",
+            "background paste completion must not restart the paste guard and swallow the modal Enter"
+        );
+    })
+    .await
+}
+
 /// An async clipboard result for the draft must not modify the hidden TUI editor during an
 /// external-editor handoff (where the returned text would overwrite it), and must not land in
 /// the draft after the handoff replaced it.

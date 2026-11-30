@@ -1228,3 +1228,24 @@ async fn other_completion_source_inserting_quoted_dir_literal_keeps_cursor_at_en
     })
     .await
 }
+
+/// A terminal bracketed paste must not overtake an earlier clipboard paste that is still
+/// encoding into the same main-editor draft.
+#[tokio::test]
+async fn ordinary_paste_waits_for_earlier_clipboard_paste_on_same_target() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.capture_clipboard_target();
+        let first = t.vt.start_clipboard_paste();
+        t.vt.paste("B");
+        t.vt.drain_pending();
+        assert_eq!(t.vt.editor_text(), "", "terminal paste must not overtake the earlier clipboard paste");
+
+        t.vt.send_clipboard_text_for(first, "A");
+        t.vt.drain_pending();
+        assert_eq!(t.vt.editor_text(), "AB", "pastes into the same draft must keep their start order");
+    })
+    .await
+}

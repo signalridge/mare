@@ -42,7 +42,7 @@ use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
 use input::completion::{CompletionItem, CompletionState};
-use input::paste::{ClipboardPaste, PasteTarget, PendingClipboardPaste};
+use input::paste::{ClipboardPaste, PasteQueue, PasteTarget, PendingClipboardPaste};
 use input::prompt_history::PromptHistory;
 use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
@@ -187,14 +187,12 @@ struct App {
     clear_count: usize,
     /// Monotonic generation bumped whenever the active modal changes (open, replace, close, pop).
     modal_generation: u64,
-    /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up, clear, replace).
-    draft_generation: u64,
-    /// Next start-order sequence handed to a clipboard paste read.
-    paste_sequence: u64,
-    /// Start-order sequence of the next clipboard result to deliver.
-    paste_delivery_sequence: u64,
-    /// Clipboard reads that finished before an earlier paste, keyed by start order.
-    paste_pending: BTreeMap<u64, PendingClipboardPaste>,
+    /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up,
+    /// clear, replace), including full replacements through the synchronous editor bridge.
+    draft_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Per-target paste order: each still-valid editor/modal target has its own start/delivery
+    /// sequence so an invalidated target cannot block a new one.
+    paste_queues: std::collections::HashMap<PasteTarget, PasteQueue>,
     /// Deferred OSC 2 window title requested while the terminal was handed off
     deferred_title: Option<String>,
     /// In-flight in-band Cursor Position Report (`CSI 6n`) used to re-anchor `renderer.top`
@@ -266,6 +264,7 @@ impl App {
         if let Some(live) = synced.live_elements {
             self.attachments.retain(|(id, _, _)| live.contains(id));
             if synced.lua_text_changed {
+                self.prune_paste_queues();
                 self.history.reset();
                 self.request_completion(false);
                 if self.queue_edit_loading {
@@ -555,18 +554,21 @@ impl App {
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
         self.modal = modal;
         self.modal_generation += 1;
+        self.prune_paste_queues();
     }
 
     pub(in crate::app) fn take_modal(&mut self) -> Option<Modal> {
         let prev = self.modal.take();
         if prev.is_some() {
             self.modal_generation += 1;
+            self.prune_paste_queues();
         }
         prev
     }
 
     pub(in crate::app) fn bump_draft_generation(&mut self) {
-        self.draft_generation += 1;
+        self.draft_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.prune_paste_queues();
     }
 
     pub(in crate::app) fn activate_select_modal(&mut self, modal: Modal) {
