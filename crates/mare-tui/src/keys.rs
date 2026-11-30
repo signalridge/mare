@@ -30,9 +30,10 @@ pub fn is_ctrl_c(ev: &KeyEvent) -> bool {
     ev.code == KeyCode::Char('c') || base_layout_fallback(ev).is_some_and(|b| b.eq_ignore_ascii_case(&'c'))
 }
 
-/// Printable character without shortcut modifiers, preserving Windows AltGr as text input.
+/// Printable character without shortcut modifiers, preserving Windows AltGr and Option-generated
+/// non-ASCII Unicode characters as text input.
 pub fn printable_char(ev: &KeyEvent) -> Option<char> {
-    if ev.modifiers.contains(Modifiers::SUPER) {
+    if ev.modifiers.intersects(Modifiers::SUPER | Modifiers::HYPER | Modifiers::META) {
         return None;
     }
     let has_ctrl_or_alt = ev.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
@@ -40,8 +41,14 @@ pub fn printable_char(ev: &KeyEvent) -> Option<char> {
     let is_altgr = ev.modifiers.contains(Modifiers::CONTROL | Modifiers::ALT);
     #[cfg(not(windows))]
     let is_altgr = false;
+    let is_alt_unicode = |c: char| {
+        ev.modifiers.contains(Modifiers::ALT)
+            && !ev.modifiers.contains(Modifiers::CONTROL)
+            && !c.is_ascii()
+            && !c.is_control()
+    };
     match ev.code {
-        KeyCode::Char(c) if !has_ctrl_or_alt || is_altgr => Some(c),
+        KeyCode::Char(c) if !has_ctrl_or_alt || is_altgr || is_alt_unicode(c) => Some(c),
         _ => None,
     }
 }
@@ -267,7 +274,15 @@ mod tests {
         assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::SUPER)), None);
         assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::CONTROL)), None);
         assert_eq!(printable_char(&k(KeyCode::Char('a'), Modifiers::ALT)), None);
+        assert_eq!(printable_char(&k(KeyCode::Char('é'), Modifiers::ALT)), Some('é'));
+        assert_eq!(printable_char(&k(KeyCode::Char('Œ'), Modifiers::ALT | Modifiers::SHIFT)), Some('Œ'));
+        assert_eq!(
+            printable_char(&k(KeyCode::Char('é'), Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)),
+            None
+        );
         assert_eq!(printable_char(&k(KeyCode::Char('k'), Modifiers::SUPER | Modifiers::CONTROL)), None);
+        assert_eq!(printable_char(&k(KeyCode::Char('é'), Modifiers::META)), None);
+        assert_eq!(printable_char(&k(KeyCode::Char('é'), Modifiers::HYPER)), None);
         #[cfg(not(windows))]
         assert_eq!(printable_char(&k(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT)), None);
         #[cfg(windows)]

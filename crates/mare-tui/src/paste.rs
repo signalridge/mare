@@ -52,9 +52,7 @@ impl PasteBurst {
         }
     }
 
-    /// Enter arrived: true = insert a newline (it's part of a paste), false = submit.
-    /// A newline keeps the window open for the rest of the paste.
-    pub fn enter_is_newline(&mut self, now: Instant) -> bool {
+    fn extend_burst(&mut self, now: Instant) -> bool {
         let in_window = self.window_until.is_some_and(|t| now <= t);
         let right_after_burst =
             self.run >= MIN_CHARS && self.last_char.is_some_and(|t| now.saturating_duration_since(t) <= CHAR_INTERVAL);
@@ -65,6 +63,18 @@ impl PasteBurst {
         } else {
             false
         }
+    }
+
+    /// Enter arrived: true = insert a newline (it's part of a paste), false = submit.
+    /// A newline keeps the window open for the rest of the paste.
+    pub fn enter_is_newline(&mut self, now: Instant) -> bool {
+        self.extend_burst(now)
+    }
+
+    /// Tab arrived: true = insert literal tab (it's part of an active paste burst), false =
+    /// let normal Tab behavior (completion) run.
+    pub fn tab_is_literal(&mut self, now: Instant) -> bool {
+        self.extend_burst(now)
     }
 
     /// Inside a paste burst right now (single-key shortcuts like `?` must not fire).
@@ -206,6 +216,27 @@ mod tests {
             b.on_char(t0 + MS * i);
         }
         assert!(!b.enter_is_newline(t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn tab_inside_active_burst_is_literal_and_extends_window() {
+        let t0 = Instant::now();
+        let mut b = PasteBurst::default();
+        // Outside an active burst (typed Tab or < MIN_CHARS), Tab is not captured.
+        assert!(!b.tab_is_literal(t0));
+        b.on_char(t0 + MS);
+        b.on_char(t0 + MS * 2);
+        assert!(!b.tab_is_literal(t0 + MS * 3), "2 chars below MIN_CHARS must not swallow Tab");
+
+        // After >= MIN_CHARS fast chars, Tab is literal and keeps the burst window alive.
+        let mut b = PasteBurst::default();
+        for i in 0..4 {
+            b.on_char(t0 + MS * i);
+        }
+        assert!(b.tab_is_literal(t0 + MS * 5));
+        assert!(b.active(t0 + MS * 6));
+        assert!(b.enter_is_newline(t0 + Duration::from_millis(120)), "Tab must refresh burst window");
+        assert!(!b.tab_is_literal(t0 + Duration::from_millis(300)), "expired burst releases Tab");
     }
 
     #[test]

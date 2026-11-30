@@ -3,8 +3,14 @@
 use super::prompt_history::HistNav;
 use crate::app::*;
 
-pub(in crate::app) fn altgr_char(key: &KeyEvent) -> Option<char> {
-    if key.modifiers.contains(Modifiers::CONTROL | Modifiers::ALT) { mare_tui::keys::printable_char(key) } else { None }
+/// Modified character input (Windows AltGr `Ctrl+Alt`, Option-composed `Alt+<non-ASCII>`)
+/// that must check editor/global/modal shortcuts before falling back to text insertion.
+pub(in crate::app) fn modified_text_char(key: &KeyEvent) -> Option<char> {
+    if key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) {
+        mare_tui::keys::printable_char(key)
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -297,15 +303,15 @@ impl App {
             }
             return;
         }
-        let is_altgr = altgr_char(&key).is_some();
-        let editor_altgr = self.modal.is_none() && is_altgr;
-        let modal_altgr = self.modal.is_some() && is_altgr;
-        if !editor_altgr && !modal_altgr && self.handle_paste_burst_key(key, at) {
+        let is_modified_text = modified_text_char(&key).is_some();
+        let editor_modified_text = self.modal.is_none() && is_modified_text;
+        let modal_modified_text = self.modal.is_some() && is_modified_text;
+        if !editor_modified_text && !modal_modified_text && self.handle_paste_burst_key(key, at) {
             return;
         }
         if self.modal.is_some() {
-            if modal_altgr {
-                // Match modal shortcuts before treating a Windows AltGr character as paste text.
+            if modal_modified_text {
+                // Match modal shortcuts before treating modified composed text (AltGr/Option) as paste text.
                 // If the modal falls back to text, restore the prior burst and classify it then.
                 self.paste_guard.clear();
                 let saved_burst = std::mem::take(&mut self.burst);
@@ -332,7 +338,7 @@ impl App {
         }
         // Treat a modified key as a shortcut while resolving bindings; restore the
         // prior burst only if the key actually falls back to text.
-        let saved_burst = editor_altgr.then(|| {
+        let saved_burst = editor_modified_text.then(|| {
             self.paste_guard.clear();
             std::mem::take(&mut self.burst)
         });
@@ -353,16 +359,16 @@ impl App {
             _ => (&chain_refs[..], false),
         };
         let prev_rev = self.ed().text_revision();
-        let altgr = altgr_char(&key);
-        let printable = altgr.is_some()
+        let modified_text = modified_text_char(&key);
+        let printable = modified_text.is_some()
             || mare_tui::keys::printable_char(&key).is_some()
             || mare_shared::bindings::is_printable_key_name(&ks);
         let mut handled_in_editor = false;
         if self.dispatch_editor_bindings_stops(before_global, &ks) {
             handled_in_editor = true;
-        } else if altgr.is_none() && printable && self.keymap.should_swallow_printable(before_global) {
+        } else if modified_text.is_none() && printable && self.keymap.should_swallow_printable(before_global) {
             handled_in_editor = true;
-        } else if altgr.is_none() && self.handle_editor_key(key) {
+        } else if modified_text.is_none() && self.handle_editor_key(key) {
             handled_in_editor = true;
         }
         let is_enter = ks == "enter" || ks.ends_with("+enter");
@@ -373,7 +379,7 @@ impl App {
             return;
         }
         if has_global
-            && (altgr.is_some() || !mare_shared::bindings::is_printable_key_name(&ks))
+            && (modified_text.is_some() || !mare_shared::bindings::is_printable_key_name(&ks))
             && self.dispatch_bindings_stops(&["global"], &ks, false)
         {
             return;
@@ -475,6 +481,21 @@ impl App {
                     }
                     return true;
                 }
+            }
+            KeyCode::Tab if key.modifiers.is_empty() => {
+                self.paste_guard.clear();
+                if self.burst_enabled
+                    && (self.burst.tab_is_literal(now) || (is_approval && self.burst.in_burst_sequence(now)))
+                {
+                    if self.modal.is_none() {
+                        self.completion.invalidate();
+                        self.history.reset();
+                        self.ed().insert_str("\t");
+                        self.record_editor_activity(now);
+                    }
+                    return true;
+                }
+                self.burst.clear();
             }
             KeyCode::Char(_) if printable => {
                 self.burst.on_char(now);

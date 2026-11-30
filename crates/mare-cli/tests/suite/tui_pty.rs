@@ -686,7 +686,7 @@ fn late_terminal_probe_replies_after_timeout_are_applied_in_band() {
 #[cfg(unix)]
 #[test]
 fn terminal_decoder_keeps_utf8_text_and_routes_super_shortcut() {
-    let init_tail = "mare.keymap.set('global', '<D-z>', function() mare.ui.print('PTY_SUPER_Z') end, { desc = 'PTY Super test' })\n";
+    let init_tail = "mare.keymap.set('global', '<D-k>', function() mare.ui.print('PTY_SUPER_K') end, { desc = 'PTY Super test' })\n";
     let mut p = MareCmd::new().faux(json!([])).init_tail(init_tail).pty(100, 30);
     p.wait_text("terminal capability probe query", |s| s.contains("\x1b[c"));
     p.send(b"\x1b[?1u\x1b[1;1R\x1b[?62;4c");
@@ -694,15 +694,15 @@ fn terminal_decoder_keeps_utf8_text_and_routes_super_shortcut() {
 
     p.send("ø".as_bytes());
     p.wait_text("ordinary UTF-8 reaches the editor", |s| screen(s).contains('ø'));
-    p.send(b"\x1b[122;9u"); // Kitty CSI-u: `z` with Super
+    p.send(b"\x1b[107;9u"); // Kitty CSI-u: `k` with Super
     p.wait_text("UTF-8 text and the Super binding", |s| {
         let current = screen(s);
-        current.contains('ø') && current.contains("PTY_SUPER_Z")
+        current.contains('ø') && current.contains("PTY_SUPER_K")
     });
     let current = screen(&p.text());
     assert!(current.contains('ø'), "ordinary UTF-8 must reach the editor: {current:?}");
-    assert!(current.contains("PTY_SUPER_Z"), "decoded Super+z binding must run: {current:?}");
-    assert!(!current.contains("øz"), "Super+z must not be inserted as text: {current:?}");
+    assert!(current.contains("PTY_SUPER_K"), "decoded Super+k binding must run: {current:?}");
+    assert!(!current.contains("øk"), "Super+k must not be inserted as text: {current:?}");
 
     p.send(b"\x03");
     p.wait_text("editor cleared", |s| !screen(s).contains('ø'));
@@ -1464,4 +1464,167 @@ fn issue244_windows_csi_u_base_layout_key_clears_the_draft() {
 
     p.send(b"\x04");
     assert!(p.wait_exit(15), "timed out waiting for the PTY child to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue281_tmux_modify_other_keys_fallback_pty() {
+    let mut p = MareCmd::new()
+        .faux(json!([{ "text": "TMUX_ENTER_SUBMITTED" }]))
+        .env("TMUX", "/tmp/tmux-1000/default,1,0")
+        .pty(100, 30);
+    p.wait_text("startup probe query", |s| s.contains("\x1b[c"));
+    // Reply with CPR + DA1 without Kitty keyboard support (`CSI ? u` absent).
+    p.send(b"\x1b[1;1R\x1b[?62;4c");
+    p.wait_text("modifyOtherKeys enabled after non-Kitty probe in tmux", |s| {
+        s.contains("\x1b[>4;2m") && s.contains("Ask mare anything")
+    });
+
+    // Wait for startup completion before sending prompt keys.
+    p.prompt("/lua print('MOK_' .. 'READY')", "startup settled", |s| s.contains("MOK_READY"));
+
+    p.send(b"line1");
+    p.wait_screen("first line visible", |s| s.contains("line1"));
+    // xterm modifyOtherKeys Shift+Enter must insert a newline without submitting.
+    p.send(b"\x1b[27;2;13~line2");
+    p.wait_screen("second line after modifyOtherKeys Shift+Enter", |s| s.contains("line1") && s.contains("line2"));
+    assert!(
+        !screen(&p.text()).contains("TMUX_ENTER_SUBMITTED"),
+        "Shift+Enter must insert newline, not submit:\n{}",
+        p.screen()
+    );
+
+    // Ctrl+C clears the multiline draft.
+    p.send(b"\x03");
+    p.wait_screen("Ctrl+C clears draft", |s| !s.contains("line1") && !s.contains("line2"));
+
+    // Plain Enter submits normally.
+    p.send(b"final\r");
+    p.wait_screen("plain Enter submits prompt", |s| s.contains("TMUX_ENTER_SUBMITTED"));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for the PTY child to exit");
+    assert!(p.text().contains("\x1b[>4;0m"), "exit must disable modifyOtherKeys when enabled:\n{:?}", p.text());
+}
+
+#[cfg(unix)]
+#[test]
+fn issue281_real_tmux_extended_keys_shift_enter_pty() {
+    let has_tmux = std::process::Command::new("tmux").arg("-V").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_tmux {
+        return;
+    }
+
+    let mut cmd = MareCmd::new().faux(json!([{ "text": "REAL_TMUX_SUBMITTED" }])).env_remove("TMUX");
+    let home = cmd.home_path().to_path_buf();
+    let conf = home.join("tmux-281.conf");
+    let sock = home.join("tmux-281.sock");
+    std::fs::write(&conf, "set -g extended-keys on\nset -s escape-time 10\nset -g status off\n").unwrap();
+    let mare = mare_pty_program(&mut Vec::new()).to_string();
+    cmd = cmd.shell_wrap(
+        "sh",
+        vec![
+            "-c".to_string(),
+            "tmux -f \"$1\" -S \"$2\" -u new-session -x 100 -y 30 \"$0\" --set plugins.onboarding.plugins=false; status=$?; tmux -S \"$2\" kill-server >/dev/null 2>&1 || true; exit $status".to_string(),
+            mare,
+            conf.to_string_lossy().into_owned(),
+            sock.to_string_lossy().into_owned(),
+        ],
+    );
+    let mut p = cmd.pty(100, 30);
+    p.wait_screen("mare UI inside real tmux", |s| s.contains("Ask mare anything"));
+    p.prompt("/lua print('REAL_TMUX_' .. 'READY')", "startup settled in tmux", |s| s.contains("REAL_TMUX_READY"));
+
+    p.send(b"tmux1");
+    p.wait_screen("first tmux line visible", |s| s.contains("tmux1"));
+    // Send CSI-u Shift+Enter to the tmux client PTY; tmux only forwards it once the pane
+    // negotiates modifyOtherKeys (\x1b[>4;2m).
+    p.send(b"\x1b[13;2utmx2");
+    p.wait_screen("Shift+Enter newline forwarded by tmux", |s| s.contains("tmux1") && s.contains("tmx2"));
+    assert!(
+        !p.screen().contains("REAL_TMUX_SUBMITTED"),
+        "Shift+Enter in real tmux must insert newline, not submit:\n{}",
+        p.screen()
+    );
+
+    // Ctrl+C clears draft without killing mare, then plain Enter submits.
+    p.send(b"\x03");
+    p.wait_screen("Ctrl+C in tmux clears draft", |s| !s.contains("tmux1") && !s.contains("tmx2"));
+    p.send(b"go\r");
+    p.wait_screen("plain Enter in tmux submits", |s| s.contains("REAL_TMUX_SUBMITTED"));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for tmux session to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue282_283_pty_option_unicode_and_command_editing() {
+    let mut p = MareCmd::new().faux(json!([])).pty(100, 30);
+    p.wait_text("terminal capability probe query", |s| s.contains("\x1b[c"));
+    p.send(b"\x1b[?1u\x1b[1;1R\x1b[?62;4c");
+    p.wait_text("main UI with Kitty keyboard enabled", |s| s.contains("Ask mare anything") && s.contains("\x1b[>5u"));
+    p.prompt("/lua print('KEY_PTY_' .. 'READY')", "startup settled", |s| s.contains("KEY_PTY_READY"));
+
+    // #282: Option-composed Unicode (Alt+é via Kitty CSI-u 233;3u) inserts 'é'; Alt+x does not.
+    p.send(b"ab\x1b[233;3u\x1b[120;3u");
+    p.wait_screen("Option-composed é inserted without Alt+x", |s| s.contains("ab\u{00e9}"));
+    assert!(!p.screen().contains("ab\u{00e9}x"), "Alt+x must not insert 'x':\n{}", p.screen());
+
+    // #283: Command editing chords (<D-Left>, <D-k> unbound, <D-Right>, <D-BS>, <D-z>, <D-S-z>).
+    p.send(b"\x1b[1;9Dsay ");
+    p.wait_screen("Super+Left moved to line start", |s| s.contains("say ab\u{00e9}"));
+    p.send(b"\x1b[107;9u");
+    p.send(b"\x1b[1;9C!");
+    p.wait_screen("Super+Right moved to line end without Super+k text", |s| s.contains("say ab\u{00e9}!"));
+    assert!(!p.screen().contains("say kab\u{00e9}"), "unbound Super+k must not insert 'k':\n{}", p.screen());
+
+    p.send(b"\x1b[127;9u");
+    p.wait_screen("Super+Backspace kills to line start", |s| !s.contains("say ab\u{00e9}!"));
+    p.send(b"\x1b[122;9u");
+    p.wait_screen("Super+z undoes kill_line_start", |s| s.contains("say ab\u{00e9}!"));
+    p.send(b"\x1b[122;10u");
+    p.wait_screen("Super+Shift+z redoes kill_line_start", |s| !s.contains("say ab\u{00e9}!"));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn issue285_pty_unbracketed_paste_burst_tabs_and_newlines() {
+    let mut p = start_pty(
+        json!([{ "text": "PTY_WARMUP_DONE" }, { "text": "PTY_BURST_TAB_SUBMITTED" }]),
+        false,
+        "paste_burst = true",
+        "",
+        &[],
+    );
+    p.wait_text("the input box", |s| s.contains(INPUT_BOX));
+    // Wait past paste_burst window after typing warmup prompt so Enter submits and settles startup.
+    p.send(b"warmup");
+    std::thread::sleep(Duration::from_millis(250)); // sleep-ok: keep warmup Enter outside unbracketed PasteBurst
+    p.prompt("", "startup settled", |s| s.contains("PTY_WARMUP_DONE"));
+    p.wait_screen("editor ready after warmup turn", |s| s.contains("Ask mare anything"));
+
+    // Send a single unbracketed burst containing a Tab and an Enter.
+    p.send(b"abcd\tx\ry");
+    p.wait_screen("burst tab-expanded line and second line appear without submit", |s| {
+        s.contains("abcd    x") && s.contains("y")
+    });
+    assert!(
+        !p.screen().contains("PTY_BURST_TAB_SUBMITTED"),
+        "Enter after Tab inside unbracketed burst must not submit:\n{}",
+        p.screen()
+    );
+
+    // Expire the 200ms burst window, then Enter submits the whole multiline draft.
+    std::thread::sleep(Duration::from_millis(250)); // sleep-ok: expire the 200ms unbracketed paste burst window
+    p.send(b"\r");
+    p.wait_screen("post-burst Enter submits draft", |s| s.contains("PTY_BURST_TAB_SUBMITTED"));
+    let rendered = p.screen();
+    assert!(rendered.contains("abcd    x"), "submitted draft must retain tab indentation:\n{rendered}");
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
 }

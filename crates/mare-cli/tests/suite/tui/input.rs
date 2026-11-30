@@ -399,7 +399,7 @@ async fn an_unbracketed_paste_keeps_its_newlines() {
             &t.vt.host,
             r#"
             PASTE_SUPER_HITS = 0
-            mare.keymap.set("global", "<D-z>", function()
+            mare.keymap.set("global", "<D-k>", function()
                 PASTE_SUPER_HITS = PASTE_SUPER_HITS + 1
             end, { desc = "paste burst super test", when = "!paste_burst" })
             "#,
@@ -410,7 +410,7 @@ async fn an_unbracketed_paste_keeps_its_newlines() {
         t.step().await;
         assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "a pasted Enter submitted");
         assert!(!t.vt.busy());
-        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
         t.step().await;
         assert_eq!(eval::<i64>(&t.vt.host, "return PASTE_SUPER_HITS").await, 1);
         assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "Super shortcut must not enter paste text");
@@ -2132,7 +2132,7 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
             t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
         } else {
             t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL | Modifiers::ALT));
-            t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+            t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::ALT));
             t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
         }
         t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
@@ -2687,6 +2687,59 @@ async fn windows_idle_ctrl_q_follow_up_submits() {
         t.until_vt("turn completed", |t| t.vt.turns_ended() > ended).await;
         assert!(t.history().contains("windows idle submit"), "{}", t.history());
         assert!(t.vt.editor_text().is_empty(), "idle Ctrl+Q must submit, not keep the draft");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_285_unbracketed_paste_burst_keeps_tab_and_suppresses_enter() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "SUBMITTED_AFTER_PAUSE" }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.set_paste_burst(true);
+        tokio::time::pause();
+
+        for ch in ['a', 'b', 'c', 'd'] {
+            t.vt.key(KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE));
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('y'), Modifiers::NONE));
+        t.step().await;
+
+        assert_eq!(
+            t.vt.editor_text(),
+            "abcd    x\ny",
+            "Tab inside an unbracketed paste burst must insert a tab and preserve burst newline handling"
+        );
+        assert_eq!(t.vt.turns_ended(), 0, "Enter inside burst after Tab must not submit");
+
+        // After the burst window expires, Enter submits the full draft.
+        tokio::time::advance(Duration::from_millis(250)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("submitted after paste burst", |s| s.contains("SUBMITTED_AFTER_PAUSE")).await;
+        assert!(t.history().contains("abcd    x"), "{}", t.history());
+        assert!(t.history().contains("y"), "{}", t.history());
+
+        // An ordinary typed Tab (after typing slowly / outside burst) still invokes completion.
+        for ch in ['/', 'h', 'e', 'l'] {
+            t.vt.key(KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE));
+            t.step().await;
+            tokio::time::advance(Duration::from_millis(100)).await;
+        }
+        t.until("slash completion popup open", |s| s.contains("/help")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            t.vt.editor_text().starts_with("/help "),
+            "ordinary typed Tab must still invoke completion, got {:?}",
+            t.vt.editor_text()
+        );
     })
     .await
 }

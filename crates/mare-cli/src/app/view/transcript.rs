@@ -425,7 +425,7 @@ impl App {
             if self.dispatch_bindings_stops(&["transcript.search"], &ks, false) {
                 return;
             }
-            if crate::app::input::altgr_char(&k).is_some() {
+            if crate::app::input::modified_text_char(&k).is_some() {
                 let tail: Vec<String> = self
                     .keymap
                     .chain_for("transcript")

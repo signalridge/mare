@@ -138,6 +138,13 @@ pub fn width_method(var: &dyn Fn(&str) -> Option<String>, mode_2027_set: Option<
     }
 }
 
+/// True when running inside a tmux session (`TMUX` or `TMUX_PANE` non-empty, or `TERM` starts with `tmux`).
+pub fn is_tmux(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    let term = var("TERM").unwrap_or_default();
+    var("TMUX").is_some() || var("TMUX_PANE").is_some() || term.starts_with("tmux")
+}
+
 /// Cells kept free at the end of every row ( 字符宽度: "tmux 和 screen 有自己的宽度表，
 /// 行尾留余量"): a multiplexer measures characters with its own (often older) width table, so a
 /// row the renderer thinks fills the line exactly can wrap there and shift the live area. One

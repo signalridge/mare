@@ -91,6 +91,11 @@ impl TermGuard {
         mare_tui::modes::enable_kitty();
     }
 
+    /// Kitty keyboard is unavailable inside tmux: negotiate xterm `modifyOtherKeys` mode 2.
+    pub(in crate::app) fn enable_modify_other_keys(&self) {
+        mare_tui::modes::enable_modify_other_keys();
+    }
+
     /// Hand the terminal back in its original state (exit, Ctrl+Z, external editor).
     fn leave(&self) {
         hand_off_terminal();

@@ -3151,3 +3151,228 @@ async fn keymap_set_many_matches_set_semantics_across_runtime_config_reload_and_
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_282_option_generated_unicode_char_inserts_in_editor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("ab");
+        // Bound Alt+b moves word-left; unbound Alt+é (Option-composed Unicode) and
+        // Alt+Shift+Œ must insert, while unbound Alt+ASCII must remain non-text.
+        t.vt.key(KeyEvent::new(KeyCode::Char('b'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('é'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('Œ'), Modifiers::ALT | Modifiers::SHIFT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "éŒab",
+            "unbound Alt-modified Option-generated Unicode characters must be inserted into the editor"
+        );
+
+        // Explicit editor and global <M-ø> bindings must precede Option Unicode insertion.
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_EDITOR_HITS = 0
+            OPT_GLOBAL_HITS = 0
+            OPT_EDITOR_BINDING = mare.keymap.set("editor", "<M-ø>", function()
+                OPT_EDITOR_HITS = OPT_EDITOR_HITS + 1
+            end, { desc = "editor Option Unicode binding" })
+            mare.keymap.set("global", "<M-ø>", function()
+                OPT_GLOBAL_HITS = OPT_GLOBAL_HITS + 1
+            end, { desc = "global Option Unicode binding" })
+            "#,
+        )
+        .await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_EDITOR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_GLOBAL_HITS").await, 0);
+        assert_eq!(t.vt.editor_text(), "éŒab", "bound editor <M-ø> must not insert 'ø'");
+
+        exec(&t.vt.host, "mare.keymap.remove(OPT_EDITOR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_GLOBAL_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "éŒab", "bound global <M-ø> must not insert 'ø'");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn option_unicode_precedence_in_modals_and_paste_burst() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in transcript history" }]), 80, 24).await;
+        t.submit("make history").await;
+        t.idle().await;
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_MODAL_GLOBAL_HITS = 0
+            OPT_HELP_HITS = 0
+            OPT_SELECT_HITS = 0
+            OPT_TRANSCRIPT_HITS = 0
+            mare.keymap.set("global", "<M-ø>", function()
+                OPT_MODAL_GLOBAL_HITS = OPT_MODAL_GLOBAL_HITS + 1
+            end, { desc = "global Option binding" })
+            mare.keymap.set("help", "<M-ø>", function()
+                OPT_HELP_HITS = OPT_HELP_HITS + 1
+            end, { desc = "help Option binding" })
+            mare.keymap.set("select.search", "<M-ø>", function()
+                OPT_SELECT_HITS = OPT_SELECT_HITS + 1
+            end, { desc = "select search Option binding" })
+            mare.keymap.set("transcript.search", "<M-ø>", function()
+                OPT_TRANSCRIPT_HITS = OPT_TRANSCRIPT_HITS + 1
+            end, { desc = "transcript search Option binding" })
+            "#,
+        )
+        .await;
+
+        // Transcript search: bound <M-ø> wins, unbound Alt+é types into search.
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('é'), Modifiers::ALT));
+        t.until("unbound Option char in transcript search", |s| s.contains("/é")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_TRANSCRIPT_HITS").await, 1);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.ctrl('c');
+        t.until("transcript closed", |s| !s.contains("Transcript (expanded)")).await;
+
+        // Help filter: bound <M-ø> wins, unbound Alt+é filters.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('é'), Modifiers::ALT));
+        t.until("unbound Option char in help filter", |s| s.contains("/ é")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_HELP_HITS").await, 1);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("help closed", |s| !s.contains("─ Keys ─")).await;
+
+        // Select search: bound <M-ø> wins, unbound Alt+é updates filter.
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_PICKED_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select Option",
+                    items = { { label = "alpha" }, { label = "qé-match" } },
+                    filter = "q",
+                })
+                OPT_PICKED_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select opens", |s| s.contains("Select Option")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('é'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_SELECT_HITS").await, 1);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("select closed", |s| !s.contains("Select Option")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return OPT_PICKED_FILTER").await.as_deref(), Some("qé"));
+
+        // Input modal: input-context <M-ø> wins even during paste burst, and unbound Alt+é types into modal.
+        t.vt.set_paste_burst(true);
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_INPUT_HITS = 0
+            OPT_INPUT_RESULT = nil
+            mare.keymap.set("input", "<M-ø>", function()
+                OPT_INPUT_HITS = OPT_INPUT_HITS + 1
+            end, { desc = "input Option binding", when = "!paste_burst" })
+            mare.task.spawn(function()
+                OPT_INPUT_RESULT = mare.ui.input({ title = "Option Input" })
+            end)
+            "#,
+        )
+        .await;
+        t.until("input opens", |s| s.contains("Option Input")).await;
+        tokio::time::pause();
+        t.vt.type_str("ab");
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('é'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return OPT_INPUT_HITS").await, 1);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("input closed", |s| !s.contains("Option Input")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return OPT_INPUT_RESULT").await.as_deref(), Some("abé"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_283_forwarded_macos_command_editing_chords() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("hello world");
+        // Unbound Command+k must not insert stray 'k'.
+        t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello world", "unbound Super+k must not insert 'k'");
+
+        // Supported Command editing chords:
+        // <D-Left> -> line_start, <D-Right> -> line_end,
+        // <D-S-Left> -> select_line_start, <D-S-Right> -> select_line_end,
+        // <D-a> -> select_all, <D-BS> -> kill_line_start, <D-z> -> undo, <D-S-z> -> redo.
+        t.vt.key(KeyEvent::new(KeyCode::Left, Modifiers::SUPER));
+        t.vt.type_str("say ");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "say hello world", "Super+Left must move to line start");
+
+        t.vt.key(KeyEvent::new(KeyCode::Right, Modifiers::SUPER));
+        t.vt.type_str("!");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "say hello world!", "Super+Right must move to line end");
+
+        // <D-S-Left> selects to line start; typing replaces selection.
+        t.vt.key(KeyEvent::new(KeyCode::Left, Modifiers::SUPER | Modifiers::SHIFT));
+        t.vt.type_str("X");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "X", "Super+Shift+Left must select to line start");
+
+        // <D-z> undoes replacement, <D-S-z> redoes it.
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "say hello world!", "Super+z must undo");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER | Modifiers::SHIFT));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "X", "Super+Shift+z must redo");
+
+        // Restore text with undo, test <D-S-Right> from line start, then <D-a>, then <D-BS>.
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Left, Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Right, Modifiers::SUPER | Modifiers::SHIFT));
+        t.vt.type_str("Y");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "Y", "Super+Shift+Right must select to line end");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Char('a'), Modifiers::SUPER));
+        t.vt.type_str("all");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "all", "Super+a must select all");
+
+        t.vt.key(KeyEvent::new(KeyCode::Backspace, Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "", "Super+Backspace must kill to line start");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "all", "Super+z must undo kill_line_start");
+    })
+    .await
+}

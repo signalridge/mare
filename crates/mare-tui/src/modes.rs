@@ -27,6 +27,8 @@ const HANDOFF_COMPLETE: u8 = 2;
 static KITTY_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
 static ALT_KITTY_PUSHED: AtomicBool = AtomicBool::new(false);
+static MODIFY_OTHER_KEYS_SUPPORTED: AtomicBool = AtomicBool::new(false);
+static MODIFY_OTHER_KEYS_PUSHED: AtomicBool = AtomicBool::new(false);
 static HANDOFF_STATE: AtomicU8 = AtomicU8::new(HANDOFF_OWNED);
 static IN_ALT: AtomicBool = AtomicBool::new(false);
 static WAS_IN_ALT: AtomicBool = AtomicBool::new(false);
@@ -41,22 +43,32 @@ pub const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1002l";
 /// DISAMBIGUATE_ESCAPE_CODES (1) | REPORT_ALTERNATE_KEYS (4)
 pub const KITTY_PUSH: &[u8] = b"\x1b[>5u";
 pub const KITTY_POP: &[u8] = b"\x1b[<1u";
+/// xterm `modifyOtherKeys` mode 2 enable/reset (used inside tmux when Kitty keyboard mode is unavailable).
+pub const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;2m";
+pub const MODIFY_OTHER_KEYS_OFF: &[u8] = b"\x1b[>4;0m";
 const MODES_ON: &[u8] = b"\x1b[?2031h\x1b[?2004h\x1b[?1004h"; // theme change notifications, bracketed paste, focus reporting
 const LEAVE_IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Bytes that turn mare's modes on (`kitty`: also push our keyboard flags).
-pub fn enter_bytes(kitty: bool) -> Vec<u8> {
+/// Bytes that turn mare's modes on (`kitty`: push Kitty flags; `modify_other_keys`: enable xterm mode 2 when Kitty is off).
+pub fn enter_bytes_with(kitty: bool, modify_other_keys: bool) -> Vec<u8> {
     let mut b = MODES_ON.to_vec();
     if kitty {
         b.extend_from_slice(KITTY_PUSH);
+    } else if modify_other_keys {
+        b.extend_from_slice(MODIFY_OTHER_KEYS_ON);
     }
     b
 }
 
+/// Bytes that turn mare's modes on (`kitty`: also push our keyboard flags).
+pub fn enter_bytes(kitty: bool) -> Vec<u8> {
+    enter_bytes_with(kitty, false)
+}
+
 /// Bytes that hand the terminal back: pop alternate Kitty before leaving alt screen (if in it),
-/// reset SGR and cursor, leave alt screen, pop main Kitty (only if we pushed it), mouse, paste,
-/// focus.
-pub fn leave_bytes_full(main_kitty: bool, alt_kitty: bool, in_alt: bool) -> Vec<u8> {
+/// reset SGR and cursor, leave alt screen, pop main Kitty (only if we pushed it), reset
+/// `modifyOtherKeys` (only if we enabled it), mouse, paste, focus.
+pub fn leave_bytes_with(main_kitty: bool, alt_kitty: bool, in_alt: bool, modify_other_keys: bool) -> Vec<u8> {
     let mut b = Vec::new();
     if in_alt {
         if alt_kitty {
@@ -69,8 +81,16 @@ pub fn leave_bytes_full(main_kitty: bool, alt_kitty: bool, in_alt: bool) -> Vec<
     if main_kitty {
         b.extend_from_slice(KITTY_POP);
     }
+    if modify_other_keys {
+        b.extend_from_slice(MODIFY_OTHER_KEYS_OFF);
+    }
     b.extend_from_slice(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?2031l");
     b
+}
+
+/// Bytes that hand the terminal back (`kitty_pushed` applies to the active screen stacks).
+pub fn leave_bytes_full(main_kitty: bool, alt_kitty: bool, in_alt: bool) -> Vec<u8> {
+    leave_bytes_with(main_kitty, alt_kitty, in_alt, false)
 }
 
 /// Bytes that hand the terminal back (`kitty_pushed` applies to the active screen stacks).
@@ -83,20 +103,45 @@ pub fn enter() {
     HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     IN_ALT.store(false, Ordering::SeqCst);
     WAS_IN_ALT.store(false, Ordering::SeqCst);
+    KITTY_SUPPORTED.store(false, Ordering::SeqCst);
+    KITTY_PUSHED.store(false, Ordering::SeqCst);
     ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
+    MODIFY_OTHER_KEYS_SUPPORTED.store(false, Ordering::SeqCst);
+    MODIFY_OTHER_KEYS_PUSHED.store(false, Ordering::SeqCst);
     crate::out::write_own(enter_bytes(false));
 }
 
-/// The probe found the kitty keyboard protocol: push our flags (once).
+/// The probe found the kitty keyboard protocol: push our flags (once), and clear any fallback
+/// `modifyOtherKeys` negotiation if it was active.
 pub fn enable_kitty() {
     KITTY_SUPPORTED.store(true, Ordering::SeqCst);
+    MODIFY_OTHER_KEYS_SUPPORTED.store(false, Ordering::SeqCst);
     if HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
+        let mut b = Vec::new();
+        if MODIFY_OTHER_KEYS_PUSHED.swap(false, Ordering::SeqCst) {
+            b.extend_from_slice(MODIFY_OTHER_KEYS_OFF);
+        }
         if !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
-            crate::out::write_own(crate::kitty_marker::push_bytes());
+            b.extend_from_slice(&crate::kitty_marker::push_bytes());
         }
         if IN_ALT.load(Ordering::SeqCst) && !ALT_KITTY_PUSHED.swap(true, Ordering::SeqCst) {
-            crate::out::write_own(KITTY_PUSH.to_vec());
+            b.extend_from_slice(KITTY_PUSH);
         }
+        if !b.is_empty() {
+            crate::out::write_own(b);
+        }
+    }
+}
+
+/// Enable xterm `modifyOtherKeys` mode 2 (used in tmux when Kitty keyboard mode is unavailable)
+/// so modified Enter keys are forwarded instead of collapsed to plain CR. No-op when Kitty is active.
+pub fn enable_modify_other_keys() {
+    if KITTY_SUPPORTED.load(Ordering::SeqCst) {
+        return;
+    }
+    MODIFY_OTHER_KEYS_SUPPORTED.store(true, Ordering::SeqCst);
+    if HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED && !MODIFY_OTHER_KEYS_PUSHED.swap(true, Ordering::SeqCst) {
+        crate::out::write_own(MODIFY_OTHER_KEYS_ON.to_vec());
     }
 }
 
@@ -136,8 +181,9 @@ pub fn leave() {
     let main_kitty = KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let alt_kitty = ALT_KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let alt = IN_ALT.swap(false, Ordering::SeqCst);
+    let mok = MODIFY_OTHER_KEYS_PUSHED.swap(false, Ordering::SeqCst);
     WAS_IN_ALT.store(alt, Ordering::SeqCst);
-    crate::out::write_own(leave_bytes_full(main_kitty, alt_kitty, alt));
+    crate::out::write_own(leave_bytes_with(main_kitty, alt_kitty, alt, mok));
     if main_kitty {
         crate::kitty_marker::popped();
     }
@@ -167,7 +213,12 @@ pub fn force_leave(timeout: std::time::Duration) {
         // mode resets directly so a stalled writer cannot leave paste/mouse/focus/alt active
         // while never risk double-popping a parent Kitty stack.
         let _ = crate::out::write_direct_bounded(
-            &leave_bytes_full(false, false, WAS_IN_ALT.load(Ordering::SeqCst)),
+            &leave_bytes_with(
+                false,
+                false,
+                WAS_IN_ALT.load(Ordering::SeqCst),
+                MODIFY_OTHER_KEYS_SUPPORTED.load(Ordering::SeqCst),
+            ),
             timeout,
         );
         return;
@@ -175,23 +226,30 @@ pub fn force_leave(timeout: std::time::Duration) {
     let main_kitty = KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let alt_kitty = ALT_KITTY_PUSHED.swap(false, Ordering::SeqCst);
     let alt = IN_ALT.swap(false, Ordering::SeqCst);
+    let mok = MODIFY_OTHER_KEYS_PUSHED.swap(false, Ordering::SeqCst);
     WAS_IN_ALT.store(alt, Ordering::SeqCst);
-    let wrote = crate::out::write_direct_bounded(&leave_bytes_full(main_kitty, alt_kitty, alt), timeout);
+    let wrote = crate::out::write_direct_bounded(&leave_bytes_with(main_kitty, alt_kitty, alt, mok), timeout);
     if main_kitty && wrote {
         crate::kitty_marker::popped();
     }
 }
 
 /// Back from a handoff: every mode as before (kitty re-pushed if the terminal supports it,
-/// alternate screen and its Kitty stack restored if active before handoff).
+/// or `modifyOtherKeys` re-enabled in tmux fallback, plus alternate screen if active).
 pub fn resume() {
     HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst);
     let push_main = kitty && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
+    let push_mok = !kitty
+        && MODIFY_OTHER_KEYS_SUPPORTED.load(Ordering::SeqCst)
+        && !MODIFY_OTHER_KEYS_PUSHED.swap(true, Ordering::SeqCst);
     let mut b = enter_bytes(false);
     if push_main {
         b.extend_from_slice(&crate::kitty_marker::push_bytes());
+    }
+    if push_mok {
+        b.extend_from_slice(MODIFY_OTHER_KEYS_ON);
     }
     if WAS_IN_ALT.swap(false, Ordering::SeqCst) {
         IN_ALT.store(true, Ordering::SeqCst);
@@ -238,6 +296,7 @@ pub fn end_handoff_for_exit(leave_alt: bool) {
     }
     KITTY_PUSHED.store(false, Ordering::SeqCst);
     ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
+    MODIFY_OTHER_KEYS_PUSHED.store(false, Ordering::SeqCst);
     IN_ALT.store(false, Ordering::SeqCst);
     WAS_IN_ALT.store(false, Ordering::SeqCst);
     HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
@@ -436,5 +495,51 @@ mod tests {
             crate::out::capture(false).is_empty(),
             "force_leave must write nothing once external program owns terminal"
         );
+    }
+
+    #[test]
+    fn repro_281_tmux_modify_other_keys_negotiates_when_kitty_unavailable() {
+        assert_eq!(enter_bytes_with(false, true), b"\x1b[?2031h\x1b[?2004h\x1b[?1004h\x1b[>4;2m");
+        assert_eq!(enter_bytes_with(true, true), b"\x1b[?2031h\x1b[?2004h\x1b[?1004h\x1b[>5u");
+        let leave_mok = String::from_utf8(leave_bytes_with(false, false, false, true)).unwrap();
+        assert!(leave_mok.contains("\x1b[>4;0m"), "leave_bytes_with must reset modifyOtherKeys: {leave_mok:?}");
+
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        // Outside tmux / before negotiation: no modifyOtherKeys emitted.
+        assert!(!String::from_utf8(crate::out::capture(true)).unwrap().contains("\x1b[>4;"));
+
+        // Kitty unavailable in tmux: enable modifyOtherKeys, survive handoff/resume, and reset on leave/force_leave.
+        enable_modify_other_keys();
+        enable_modify_other_keys(); // idempotent
+        leave();
+        resume();
+        let cycle = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert_eq!(cycle.matches("\x1b[>4;2m").count(), 2, "enabled + resumed once each: {cycle:?}");
+        assert_eq!(cycle.matches("\x1b[>4;0m").count(), 1, "reset once on leave: {cycle:?}");
+        assert!(!cycle.contains("\x1b[<1u"), "must not pop unpushed kitty flags: {cycle:?}");
+
+        // force_leave resets active modifyOtherKeys.
+        force_leave(std::time::Duration::from_millis(50));
+        let forced = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert!(forced.contains("\x1b[>4;0m"), "force_leave must reset modifyOtherKeys: {forced:?}");
+
+        // Late Kitty reply disables modifyOtherKeys before pushing Kitty flags; subsequent enable_modify_other_keys is a no-op.
+        enter();
+        enable_modify_other_keys();
+        enable_kitty();
+        enable_modify_other_keys();
+        leave();
+        let upgraded = String::from_utf8(crate::out::capture(false)).unwrap();
+        let mok_on = upgraded.find("\x1b[>4;2m").unwrap();
+        let mok_off = upgraded.find("\x1b[>4;0m").unwrap();
+        let kitty_on = upgraded.find("\x1b[>5u").unwrap();
+        assert!(
+            mok_on < mok_off && mok_off < kitty_on,
+            "Kitty upgrade must disable modifyOtherKeys first: {upgraded:?}"
+        );
+        assert_eq!(upgraded.matches("\x1b[>4;2m").count(), 1);
+        assert_eq!(upgraded.matches("\x1b[>4;0m").count(), 1);
     }
 }

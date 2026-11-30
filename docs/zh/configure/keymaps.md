@@ -303,7 +303,15 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `text` | `Shift+Home` | `text.select_line_start` |  | extend selection to start of line |
 | `text` | `Shift+←` | `text.select_left` |  | extend selection one character left |
 | `text` | `Shift+→` | `text.select_right` |  | extend selection one character right |
+| `text` | `Shift+Super+←` | `text.select_line_start` |  | extend selection to start of line |
+| `text` | `Shift+Super+→` | `text.select_line_end` |  | extend selection to end of line |
+| `text` | `Shift+Super+Z` | `text.redo` |  | redo the last undone edit |
 | `text` | `Shift+↑` | `text.select_up` |  | extend selection one line up |
+| `text` | `Super+A` | `text.select_all` |  | select all text |
+| `text` | `Super+Backspace` | `text.kill_line_start` |  | delete to the start of the line |
+| `text` | `Super+←` | `text.line_start` |  | start of line |
+| `text` | `Super+→` | `text.line_end` |  | end of line |
+| `text` | `Super+Z` | `text.undo` |  | undo the last edit |
 | `text` | `↑` | `text.up` |  | line up |
 | `input` | `Enter` | `input.accept` |  | confirm input |
 | `input` | `Esc` | `input.cancel` |  | cancel input |

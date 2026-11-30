@@ -81,11 +81,11 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
-        let altgr = super::keys::altgr_char(&key);
-        if altgr.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
+        let modified_text = super::keys::modified_text_char(&key);
+        if modified_text.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
             return true;
         }
-        if let Some(c) = altgr.or_else(|| mare_tui::keys::printable_char(&key)) {
+        if let Some(c) = modified_text.or_else(|| mare_tui::keys::printable_char(&key)) {
             if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
                 filter.push(c);
                 *selected = 0;
@@ -133,7 +133,7 @@ impl App {
     fn handle_select_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let ks_folded = key_to_string(&fold_fullwidth_key(key));
-        let altgr = super::keys::altgr_char(&key).is_some();
+        let modified_text = super::keys::modified_text_char(&key).is_some();
         let (
             (prev_selected, prev_tab),
             (vim, searching, multi, allow_search, approval, drawn),
@@ -206,7 +206,7 @@ impl App {
             let eff_ks = if searching { &ks } else { &ks_folded };
             if self.complete_prefix(KeyFocus::Select, &key, eff_ks, chain) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return altgr;
+                return modified_text;
             }
         }
 
@@ -215,7 +215,7 @@ impl App {
         if multi && !searching && extra_hit.is_some() && self.key_selects_action(chain, &ks_folded, "select.toggle") {
             self.run_bindings(chain, &ks_folded, false);
             self.finish_select_key(prev_selected, prev_tab, false);
-            return altgr;
+            return modified_text;
         }
 
         // Plugin extra `keys` (`mare.ui.select{keys=...}`, ctrl keys and Tab included) win before the chain.
@@ -236,16 +236,16 @@ impl App {
 
         if searching {
             if self.try_prefix(&["select.search"], &ks, KeyFocus::Select)
-                || if altgr {
+                || if modified_text {
                     self.dispatch_bindings_stops(&["select.search"], &ks, false)
                 } else {
                     self.run_bindings(&["select.search"], &ks, false)
                 }
             {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return altgr;
+                return modified_text;
             }
-            if altgr {
+            if modified_text {
                 let parent = ["select"];
                 if self.try_prefix(&parent, &ks, KeyFocus::Select) || self.dispatch_bindings_stops(&parent, &ks, false)
                 {
@@ -264,13 +264,13 @@ impl App {
             }
             if self.try_prefix(&["select"], &ks, KeyFocus::Select) || self.run_bindings(&["select"], &ks, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return altgr;
+                return modified_text;
             }
         } else {
             let chain = select_chain(false, vim);
             if self.try_prefix(chain, &ks_folded, KeyFocus::Select) || self.run_bindings(chain, &ks_folded, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return altgr;
+                return modified_text;
             }
         }
 
