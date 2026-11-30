@@ -116,11 +116,16 @@ return {
 				if U.connected() and next(running) == nil and not (agent and agent:activity().busy) then
 					U.working(nil)
 				end
-				local cur_sid, cur_epoch = session_identity(svc.session)
-				if start_sid ~= cur_sid or start_epoch ~= cur_epoch then
+				local function is_current_session()
+					local cur_sid, cur_epoch = session_identity(svc.session)
+					return start_sid == cur_sid and start_epoch == cur_epoch
+				end
+				if not is_current_session() then
 					return
 				end
-				show(cmd, out, code, private, start_sid)
+				if not show(cmd, out, code, private, start_sid, is_current_session) or not is_current_session() then
+					return
+				end
 				if private or not agent then
 					return
 				end

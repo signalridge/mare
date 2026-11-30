@@ -69,6 +69,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
     let width = width.max(4);
     match node {
         Node::Empty => vec![],
+        Node::Shared(child) => render_node(child, width, theme, frame),
         Node::Line(l) => vec![truncate_line(&l.resolve(theme), width)],
         Node::Paragraph { line, indent, hard_wrap } => {
             let wrap = || {
@@ -375,6 +376,7 @@ pub mod cache {
         std::mem::discriminant(n).hash(h);
         match n {
             Node::Empty => {}
+            Node::Shared(child) => hash_node(child, h)?,
             Node::Line(l) => l.hash(h),
             Node::Paragraph { line, indent, hard_wrap } => (line, indent, hard_wrap).hash(h),
             Node::Lines(items) => {

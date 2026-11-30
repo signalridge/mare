@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use mare_shared::ui::{UiCmd, UiShared};
+use mare_shared::ui::{Node, UiCmd, UiShared};
 use mlua::Lua;
 
 fn install_core_table(lua: &Lua) {
@@ -19,6 +19,45 @@ fn setup_ui() -> (Lua, std::sync::Arc<UiShared>, tokio::sync::mpsc::UnboundedRec
     super::install(&lua, &mare, ui, shared.clone()).unwrap();
     lua.globals().set("mare", mare).unwrap();
     (lua, shared, rx)
+}
+
+#[test]
+fn block_patch_reuses_shared_node_backing_across_collapsed_and_expanded_views() {
+    let (lua, _shared, mut rx) = setup_ui();
+    lua.load(
+        r#"
+        local ui = mare.ui
+        local backing = { type = "shared", child = { type = "markdown", text = string.rep("output\n", 100) } }
+        ui.push("tool", {
+            node = { type = "lines", items = { { type = "clip", child = backing, max = 5 } } },
+            expanded = { type = "lines", items = { backing } },
+        })
+        "#,
+    )
+    .exec()
+    .unwrap();
+
+    let UiCmd::BlockPush { patch, .. } = rx.try_recv().unwrap() else { panic!("expected a block push") };
+    let backing = |node: Node| match node {
+        Node::Lines(mut items) => match items.remove(0) {
+            Node::Clip { max: 5, child, .. } => match *child {
+                Node::Shared(backing) => backing,
+                node => panic!("expected shared backing under clip, got {node:?}"),
+            },
+            node => panic!("expected clipped collapsed node, got {node:?}"),
+        },
+        node => panic!("expected lines node, got {node:?}"),
+    };
+
+    let collapsed = backing(patch.node.unwrap());
+    let expanded = match patch.expanded.unwrap() {
+        Node::Lines(mut items) => match items.remove(0) {
+            Node::Shared(backing) => backing,
+            node => panic!("expected shared expanded backing, got {node:?}"),
+        },
+        node => panic!("expected expanded lines node, got {node:?}"),
+    };
+    assert!(std::sync::Arc::ptr_eq(&collapsed, &expanded), "views must hold the same backing node");
 }
 
 #[test]

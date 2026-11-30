@@ -92,6 +92,7 @@ pub(super) fn cached<T: Clone>(
 /// The spans of a one-line node (a Line or Span from Lua), with deferred theme styles resolved.
 pub(super) fn node_spans(n: Node, theme: &Theme) -> Vec<Span> {
     match n {
+        Node::Shared(node) => node_spans((*node).clone(), theme),
         Node::Line(l) => l.resolve(theme).spans,
         Node::Paragraph { line, .. } => line.resolve(theme).spans,
         Node::Lines(items) => items.into_iter().flat_map(|item| node_spans(item, theme)).collect(),

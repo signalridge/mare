@@ -2,8 +2,10 @@
 return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
 	local preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
-	local function node(head, body_text, code, expanded, footer)
-		local body = U.ToolCall:result_text(body_text, code ~= 0, true)
+	local function node(head, body, code, expanded, footer)
+		if type(body) == "string" then
+			body = U.ToolCall:result_text(body, code ~= 0, true)
+		end
 		if not expanded then
 			body = ui.Clip(body, preview_lines)
 		end
@@ -55,10 +57,10 @@ return function(ctx, cfg, running, mark_end, retained)
 		end
 	end
 
-	local function show(cmd, out, code, private, owner)
+	local function show(cmd, out, code, private, owner, is_current)
 		if not U.connected() then
 			io.stderr:write(out, "\n")
-			return
+			return true
 		end
 		-- Shell mode: the command shows as "! cmd", output hangs below it
 		local head = ui.Paragraph(
@@ -81,17 +83,24 @@ return function(ctx, cfg, running, mark_end, retained)
 		if not preview_info.truncated then
 			preview = text
 		end
-		local collapsed = node(head, preview, code, false)
+		local body = { type = "shared", child = U.ToolCall:result_text(text, code ~= 0, true) }
+		local collapsed = node(head, body, code, false)
 		local max_inline = math.max(4096, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
 		local max_blocks = math.max(1, tonumber(cfg.retained_blocks) or 20)
 		local expanded, spill_ref
 		local inline = #text <= max_inline
 		if inline then
-			expanded = node(head, text, code, true)
+			expanded = node(head, body, code, true)
 		else
 			local head_text = mare.text.truncate(text, { max_bytes = max_inline, keep = "head" })
 			spill_ref = save_output(owner, text)
+			if is_current and not is_current() then
+				return false
+			end
 			expanded = node(head, head_text, code, true, output_footer(spill_ref, preview_info.total_lines, #text))
+		end
+		if is_current and not is_current() then
+			return false
 		end
 		local id = U.push("tool", { node = collapsed, expanded = expanded })
 		U.finish(id)
@@ -109,6 +118,7 @@ return function(ctx, cfg, running, mark_end, retained)
 			}
 			evict_retained(max_blocks)
 		end
+		return true
 	end
 
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that

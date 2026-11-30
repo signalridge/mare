@@ -15,6 +15,7 @@ use mlua::{Lua, Table, Value};
 
 pub use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectTab, UiCmd, UiHooks, UiShared};
 
+pub(crate) use crate::ui_node::node_from_shared;
 pub(crate) use crate::ui_node::{line_value, spans_from};
 pub use crate::ui_node::{node_from, style_from};
 pub use modals::{non_empty_str, title_first_line};
@@ -46,11 +47,12 @@ pub fn render_line_text(shared: &UiShared, v: Value) -> mlua::Result<String> {
 fn patch_from(_lua: &Lua, shared: &UiShared, t: &Table) -> mlua::Result<BlockPatch> {
     let theme = shared.theme.read().unwrap().clone();
     let mut p = BlockPatch::default();
+    let mut shared_nodes = std::collections::HashMap::new();
     if let Some(v) = t.get::<Option<Value>>("node")? {
-        p.node = Some(node_from(&theme, v)?);
+        p.node = Some(node_from_shared(&theme, v, &mut shared_nodes)?);
     }
     if let Some(v) = t.get::<Option<Value>>("expanded")? {
-        p.expanded = Some(node_from(&theme, v)?);
+        p.expanded = Some(node_from_shared(&theme, v, &mut shared_nodes)?);
     }
     p.title = t.get("title")?;
     p.markdown = t.get("markdown")?;

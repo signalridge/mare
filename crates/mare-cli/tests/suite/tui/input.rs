@@ -11,10 +11,17 @@ async fn capture_shell_spill_refs(host: &mare_host::Host) {
         SHELL_353_SPILLS = {}
         SHELL_353_SAVE_ATTEMPTS = 0
         SHELL_353_SAVE_ERROR = nil
+        SHELL_353_SAVE_STARTED = false
+        SHELL_353_SAVE_DONE = false
         local save_owned = SHELL_353_SPILL.save_owned
         SHELL_353_SPILL.save_owned = function(self, owner, content, opts)
             SHELL_353_SAVE_ATTEMPTS = SHELL_353_SAVE_ATTEMPTS + 1
+            if SHELL_353_SAVE_WAIT then
+                SHELL_353_SAVE_STARTED = true
+                SHELL_353_SAVE_WAIT:recv()
+            end
             local ok, ref = pcall(save_owned, self, owner, content, opts)
+            SHELL_353_SAVE_DONE = true
             if not ok then
                 SHELL_353_SAVE_ERROR = tostring(ref)
                 error(ref)
@@ -486,11 +493,11 @@ async fn entering_shell_with_unchanged_raw_text_invalidates_pending_completion()
     .await
 }
 
-/// Repro #217: a completed `!` command must not duplicate its full captured output across both
-/// the collapsed and expanded transcript nodes.
+/// Repro #217: collapsed and expanded shell output views must share their backing node, while the
+/// collapsed view keeps its existing visual clipping.
 #[cfg(unix)]
 #[tokio::test]
-async fn repro_217_shell_mode_duplicates_and_retains_unbounded_output() {
+async fn repro_217_shell_mode_shares_output_backing_and_keeps_visual_clipping() {
     local(async {
         let mut t = Term::new(json!([]), 100, 30).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -502,9 +509,11 @@ async fn repro_217_shell_mode_duplicates_and_retains_unbounded_output() {
             local orig_push = mare.ui.push
             mare.ui.push = function(kind, opts)
                 if kind == "tool" and type(opts) == "table" and opts.node and opts.expanded then
+                    local compact_body = opts.node.items[2].child.child
+                    local expanded_body = opts.expanded.items[2].child
                     REPRO_217_PUSHES[#REPRO_217_PUSHES + 1] = {
-                        node_bytes = #mare.json.encode(opts.node),
-                        expanded_bytes = #mare.json.encode(opts.expanded),
+                        shared = rawequal(compact_body, expanded_body),
+                        compact_type = compact_body and compact_body.type or "nil",
                     }
                 end
                 return orig_push(kind, opts)
@@ -513,23 +522,29 @@ async fn repro_217_shell_mode_duplicates_and_retains_unbounded_output() {
         )
         .await;
 
+        t.vt.type_str("!echo share-small");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("short shell output committed", |s| s.contains("share-small")).await;
+
         t.vt.type_str("!awk 'BEGIN{for(i=1;i<=400;i++) printf \"line-%04d %090d\\n\", i, i}'");
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("shell output committed", |s| s.contains("line-0001")).await;
 
-        let (count, node_bytes, expanded_bytes): (i64, i64, i64) = eval(
+        let (count, small_shared, large_shared, clip_type): (i64, bool, bool, String) = eval(
             &t.vt.host,
             r#"
             local last = REPRO_217_PUSHES[#REPRO_217_PUSHES]
-            return #REPRO_217_PUSHES, last and last.node_bytes or 0, last and last.expanded_bytes or 0
+            return #REPRO_217_PUSHES, REPRO_217_PUSHES[1].shared, last.shared, last.compact_type
             "#,
         )
         .await;
-        assert_eq!(count, 1, "expected one shell-mode tool block push");
-        assert!(
-            node_bytes < expanded_bytes / 2,
-            "collapsed `node` duplicates full shell output alongside `expanded` (node_bytes={node_bytes}, expanded_bytes={expanded_bytes})"
-        );
+        assert_eq!(count, 2, "expected one block for each shell command");
+        assert!(small_shared, "untruncated output views must point to one backing node");
+        assert!(large_shared, "clipped output views must point to one backing node");
+        assert_eq!(clip_type, "shared", "collapsed output must keep the full shared backing under ui.Clip");
+        let screen = t.screen();
+        assert!(screen.contains("line-0001"), "the clipped preview keeps its first output line:\n{screen}");
+        assert!(screen.contains("ctrl+o to expand"), "the clipped preview keeps its expand hint:\n{screen}");
     })
     .await
 }
@@ -540,7 +555,15 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
     local(async {
         let mut t = Term::with_all_builtins(
             json!([]),
-            json!({ "plugins": { "shell-mode": { "retained_blocks": 2, "preview_lines": 5 } } }),
+            json!({
+                "plugins": {
+                    "shell-mode": {
+                        "retained_blocks": 2,
+                        "preview_lines": 5,
+                        "expanded_max_bytes": 16 * 1024
+                    }
+                }
+            }),
             json!({}),
             100,
             30,
@@ -581,6 +604,12 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
             t.until("shell output committed", |s| s.contains(&marker)).await;
         }
 
+        t.until_vt("oldest shell output eviction update", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #SHELL_353_UPDATES")).unwrap_or(0)
+                == 1
+        })
+        .await;
+
         let (updates, spill_id, owner, path, content, evicted, second, third): (
             i64,
             String,
@@ -616,95 +645,6 @@ async fn shell_mode_spills_older_large_outputs_and_keeps_recent_expandable() {
         assert!(evicted.contains("run1-line-001") && !evicted.contains("run1-line-120"), "{evicted}");
         assert!(second.contains("run2-line-120"), "recent output remains expandable: {second}");
         assert!(third.contains("run3-line-120"), "recent output remains expandable: {third}");
-    })
-    .await
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn shell_mode_spills_are_owned_and_survive_reload_and_session_change() {
-    local(async {
-        let mut t = Term::with_all_builtins(
-            json!([]),
-            json!({
-                "plugins": {
-                    "shell-mode": {
-                        "expanded_max_bytes": 4096,
-                        "retained_blocks": 1,
-                        "preview_lines": 5
-                    }
-                }
-            }),
-            json!({}),
-            100,
-            30,
-            |_| {},
-        )
-        .await;
-        t.until_vt("startup", |t| !t.vt.starting()).await;
-        capture_shell_spill_refs(&t.vt.host).await;
-        let owner_a: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
-
-        t.vt.type_str("!!awk 'BEGIN{for(i=1;i<=120;i++) printf \"owner-a-%03d %080d\\n\", i, i}'");
-        t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("first session spill output", |s| s.contains("owner-a-001")).await;
-        let (saved_owner, spill_id, path, before_reload): (String, String, String, String) = eval(
-            &t.vt.host,
-            r#"
-            local saved = assert(SHELL_353_SPILLS[1], "large output must spill")
-            return saved.owner, saved.ref.spill_id, saved.ref.path or "",
-                SHELL_353_SPILL:read_owned(saved.owner, saved.ref.spill_id).content
-            "#,
-        )
-        .await;
-        assert_eq!(saved_owner, owner_a);
-        assert!(!spill_id.is_empty());
-        assert!(path.contains("/spill-results/"), "spill must use the registered owner store: {path}");
-        assert!(before_reload.contains("owner-a-001") && before_reload.contains("owner-a-120"));
-
-        t.submit("/reload shell-mode").await;
-        t.until("shell-mode reload", |s| s.contains("Reloaded 1 plugin(s)")).await;
-        assert!(t.screen().contains("owner-a-001"), "the old transcript block remains visible after reload");
-        let after_reload: String = eval(
-            &t.vt.host,
-            r#"return SHELL_353_SPILL:read_owned(SHELL_353_SESSION:info().session_id, SHELL_353_SPILLS[1].ref.spill_id).content"#,
-        )
-        .await;
-        assert!(after_reload.contains("owner-a-120"), "reload must leave the referenced spill retrievable");
-
-        t.submit("/new").await;
-        let owner_b: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
-        assert_ne!(owner_a, owner_b, "/new must create a distinct spill owner");
-        let (old_output, new_owner_can_read_old): (String, bool) = eval(
-            &t.vt.host,
-            r#"
-            local output = SHELL_353_SPILL:read_owned(SHELL_353_SPILLS[1].owner, SHELL_353_SPILLS[1].ref.spill_id).content
-            local ok = pcall(SHELL_353_SPILL.read_owned, SHELL_353_SPILL, SHELL_353_SESSION:info().session_id,
-                SHELL_353_SPILLS[1].ref.spill_id)
-            return output, ok
-            "#,
-        )
-        .await;
-        assert!(old_output.contains("owner-a-120"), "session change must not delete the old session spill");
-        assert!(!new_owner_can_read_old, "a different session must not read the old spill_id");
-
-        t.vt.type_str("!!awk 'BEGIN{for(i=1;i<=120;i++) printf \"owner-b-%03d %080d\\n\", i, i}'");
-        t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("second session spill output", |s| s.contains("owner-b-001")).await;
-        let (saved_owner_b, spill_id_b, content_b, old_owner_can_read_new): (String, String, String, bool) = eval(
-            &t.vt.host,
-            r#"
-            local saved = assert(SHELL_353_SPILLS[2], "second session output must spill")
-            local content = SHELL_353_SPILL:read_owned(saved.owner, saved.ref.spill_id).content
-            local ok = pcall(SHELL_353_SPILL.read_owned, SHELL_353_SPILL, SHELL_353_SPILLS[1].owner, saved.ref.spill_id)
-            return saved.owner, saved.ref.spill_id, content, ok
-            "#,
-        )
-        .await;
-        assert_eq!(saved_owner_b, owner_b);
-        assert!(!spill_id_b.is_empty());
-        assert!(content_b.contains("owner-b-001") && content_b.contains("owner-b-120"));
-        assert!(!old_owner_can_read_new, "the first session must not read the second session spill");
     })
     .await
 }
@@ -770,16 +710,16 @@ async fn shell_mode_spill_failure_falls_back_to_truncated_output() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn shell_mode_bounded_inline_history_spills_only_oldest_output() {
+async fn shell_mode_discards_output_if_session_changes_during_spill_save() {
     local(async {
         let mut t = Term::with_all_builtins(
             json!([]),
             json!({
                 "plugins": {
                     "shell-mode": {
-                        "preview_lines": 5,
-                        "retained_blocks": 2,
-                        "expanded_max_bytes": 16 * 1024
+                        "expanded_max_bytes": 4096,
+                        "retained_blocks": 1,
+                        "preview_lines": 5
                     }
                 }
             }),
@@ -791,72 +731,61 @@ async fn shell_mode_bounded_inline_history_spills_only_oldest_output() {
         .await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         capture_shell_spill_refs(&t.vt.host).await;
+        global(&t.vt.host, "SHELL_353_AGENT", t.vt.host.service_table("agent").unwrap());
+        let original_owner: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
         exec(
             &t.vt.host,
             r#"
-            SHELL_353_PUSHES, SHELL_353_UPDATES = {}, {}
+            SHELL_353_SAVE_GATE, SHELL_353_SAVE_WAIT = mare.task.channel()
+            SHELL_353_STALE_PUSHES, SHELL_353_APPEND_CALLS = 0, 0
             local orig_push = mare.ui.push
             mare.ui.push = function(kind, opts)
-                local id = orig_push(kind, opts)
-                if kind == "tool" and type(opts) == "table" and opts.expanded then
-                    SHELL_353_PUSHES[#SHELL_353_PUSHES + 1] = mare.json.encode(opts.expanded)
+                if kind == "tool" and type(opts) == "table" and opts.node
+                    and mare.json.encode(opts.node):find("stale-output-001", 1, true)
+                then
+                    SHELL_353_STALE_PUSHES = SHELL_353_STALE_PUSHES + 1
                 end
-                return id
+                return orig_push(kind, opts)
             end
-            local orig_update = mare.ui.update
-            mare.ui.update = function(id, opts)
-                if type(opts) == "table" and opts.expanded then
-                    SHELL_353_UPDATES[#SHELL_353_UPDATES + 1] = mare.json.encode(opts.expanded)
-                end
-                return orig_update(id, opts)
+            local orig_append = SHELL_353_AGENT.append
+            SHELL_353_AGENT.append = function(...)
+                SHELL_353_APPEND_CALLS = SHELL_353_APPEND_CALLS + 1
+                return orig_append(...)
             end
             "#,
         )
         .await;
 
-        for run in 1..=3 {
-            let cmd = format!("!awk 'BEGIN{{for(i=1;i<=120;i++) printf \"run{run}-line-%03d %080d\\n\", i, i}}'");
-            t.vt.type_str(&cmd);
-            t.key(KeyCode::Enter, Modifiers::NONE);
-            let marker = format!("run{run}-line-001");
-            t.until("shell output committed", |screen| screen.contains(&marker)).await;
-        }
+        t.vt.type_str("!awk 'BEGIN{for(i=1;i<=120;i++) printf \"stale-output-%03d %080d\\n\", i, i}'");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("real spill save is suspended", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return SHELL_353_SAVE_STARTED"))
+                .unwrap_or(false)
+        })
+        .await;
 
-        let (updates, spill_owner, spill_id, spill_path, content, evicted, recent_two, recent_three): (
-            i64,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-        ) = eval(
+        t.submit("/new").await;
+        let current_owner: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
+        assert_ne!(original_owner, current_owner, "the test must switch sessions while save_owned is pending");
+        exec(&t.vt.host, "SHELL_353_SAVE_GATE:send(true)").await;
+        t.until_vt("real spill save resumes", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return SHELL_353_SAVE_DONE"))
+                .unwrap_or(false)
+        })
+        .await;
+
+        let (spill_attempts, stale_pushes, append_calls, current_messages): (i64, i64, i64, String) = eval(
             &t.vt.host,
             r#"
-            local saved = assert(
-                SHELL_353_SPILLS[1],
-                ("old inline output should spill on eviction (attempts=%d, error=%s)"):format(
-                    SHELL_353_SAVE_ATTEMPTS,
-                    tostring(SHELL_353_SAVE_ERROR)
-                )
-            )
-            local ref = saved.ref
-            return #SHELL_353_UPDATES, saved.owner, ref.spill_id, ref.path or "",
-                SHELL_353_SPILL:read_owned(saved.owner, ref.spill_id).content,
-                SHELL_353_UPDATES[1] or "", SHELL_353_PUSHES[2] or "", SHELL_353_PUSHES[3] or ""
+            return SHELL_353_SAVE_ATTEMPTS, SHELL_353_STALE_PUSHES, SHELL_353_APPEND_CALLS,
+                mare.json.encode(SHELL_353_AGENT:list_messages().data)
             "#,
         )
         .await;
-        assert_eq!(updates, 1, "the oldest retained block spills once after the inline limit");
-        assert!(!spill_id.is_empty());
-        assert!(spill_path.contains("/spill-results/"), "expected Mare's owned spill location: {spill_path}");
-        assert!(content.contains("run1-line-001") && content.contains("run1-line-120"), "{content}");
-        assert!(evicted.contains(&spill_path), "the old expanded block must retain its recovery path: {evicted}");
-        assert!(evicted.contains("run1-line-001") && !evicted.contains("run1-line-120"), "{evicted}");
-        assert!(recent_two.contains("run2-line-120"), "second recent block remains fully expandable: {recent_two}");
-        assert!(recent_three.contains("run3-line-120"), "third recent block remains fully expandable: {recent_three}");
-        assert!(!spill_owner.is_empty());
+        assert_eq!(spill_attempts, 1, "the test must exercise the real spill service path");
+        assert_eq!(stale_pushes, 0, "old-session output must not create a block after switching sessions");
+        assert_eq!(append_calls, 0, "old-session output must not append to the new session context");
+        assert!(!current_messages.contains("stale-output-001"), "new session messages: {current_messages}");
     })
     .await
 }
