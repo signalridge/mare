@@ -791,13 +791,14 @@ fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
     let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("session/new failed: {session}"));
     assert_eq!(rpc.read()["params"]["update"]["sessionUpdate"], "available_commands_update");
 
+    let image_data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, super::core_and_media::PNG_1X1);
     let prompt_id = rpc.request(
         "session/prompt",
         json!({
             "sessionId": sid,
             "prompt": [
                 { "type": "text", "text": "/skill:img-skill inspect this screenshot" },
-                { "type": "image", "data": "AQID", "mimeType": "image/png" }
+                { "type": "image", "data": image_data.clone(), "mimeType": "image/png" }
             ]
         }),
     );
@@ -819,7 +820,7 @@ fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
         Some(1),
         "image attachment must survive expansion: {captured}"
     );
-    assert_eq!(captured["images"][0]["data"], "AQID", "provider must receive the original image data: {captured}");
+    assert_eq!(captured["images"][0]["data"], image_data, "provider must receive the original image data: {captured}");
 
     rpc.kill_and_wait();
 }
