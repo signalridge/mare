@@ -2272,6 +2272,7 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
                 local _, _, _, filter = mare.ui.select({
                     title = "Select AltGr",
                     items = { { label = "plain-one" }, { label = "tag€-match" } },
+                    filter = "",
                 })
                 PICKED_ALTGR_FILTER = filter
             end)
@@ -2279,7 +2280,6 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         )
         .await;
         t.until("select modal opens", |s| s.contains("Select AltGr")).await;
-        t.ctrl('x');
         t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
         t.step().await;
         assert_eq!(eval::<i64>(&t.vt.host, "return SELECT_ALTGR_HITS").await, 1);
