@@ -84,7 +84,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `max_turn_requests` | `agent.max_turns` に達した。 |
 | `refusal` | プロバイダーが応答を拒否またはフィルターした。 |
 
-プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。
+プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load` または `session/resume` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
 
 ### ストリーミング更新
 

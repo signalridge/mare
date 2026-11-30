@@ -84,7 +84,7 @@ A turn ends with one of these stop reasons:
 | `max_turn_requests` | The turn reached `agent.max_turns`. |
 | `refusal` | The provider refused or filtered the response. |
 
-A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id returns JSON-RPC error `-32002` (Resource not found).
+A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id returns JSON-RPC error `-32002` (Resource not found). Calling `session/load` or `session/resume` for a session that is already active in this server or locked by another mare process returns JSON-RPC error `-32602` (`Invalid params`) with structured `error.data`: `{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`.
 
 ### Streaming updates
 

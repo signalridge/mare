@@ -13,6 +13,7 @@ async fn check_patch_policy(
     patch: &str,
     cwd: &Path,
     dry: bool,
+    max_bytes: u64,
 ) -> mlua::Result<()> {
     let Some(a) = active else { return Ok(()) };
     // the dry run reads every file the patch touches: inside a tool call those reads go
@@ -20,19 +21,25 @@ async fn check_patch_policy(
     // contents (or existence, via the error text) never reach the model
     if let Ok(hunks) = apply_patch::parse_patch(patch) {
         for h in &hunks {
-            let p = match h {
-                apply_patch::Hunk::Add { path, .. }
-                | apply_patch::Hunk::Delete { path }
-                | apply_patch::Hunk::Update { path, .. } => path,
+            let (p, move_to) = match h {
+                apply_patch::Hunk::Add { path, .. } => (path, None),
+                apply_patch::Hunk::Delete { path } => (path, None),
+                apply_patch::Hunk::Update { path, move_to, .. } => (path, move_to.as_ref()),
             };
             let abs = if p.is_absolute() { p.clone() } else { cwd.join(p) };
             crate::exec_ctx::check_with(lua, &a, "read", &abs.to_string_lossy())?;
+            if let Some(dst) = move_to {
+                let dst_abs = if dst.is_absolute() { dst.clone() } else { cwd.join(dst) };
+                crate::exec_ctx::check_with(lua, &a, "read", &dst_abs.to_string_lossy())?;
+            }
         }
     }
     if !dry {
         let (p2, c2) = (patch.to_owned(), cwd.to_path_buf());
         if let Ok(changes) =
-            tokio::task::spawn_blocking(move || apply_patch::compute_changes(&p2, &c2)).await.map_err(rt_err)?
+            tokio::task::spawn_blocking(move || apply_patch::compute_changes_with_max_bytes(&p2, &c2, max_bytes))
+                .await
+                .map_err(rt_err)?
         {
             for ch in &changes {
                 crate::exec_ctx::check_with(lua, &a, "write", &ch.path.to_string_lossy())?;
@@ -43,6 +50,40 @@ async fn check_patch_policy(
         }
     }
     Ok(())
+}
+
+/// Run the dry-run patch planner with preview read policies enforced directly inside the
+/// planner's unified read entrypoint (using the resolved physical path from
+/// `check_read_with_symlink`).
+fn plan_dry_run_with_preview_policies(
+    patch: &str,
+    cwd: &Path,
+    max_bytes: u64,
+    preview_policies: &[crate::ossandbox::Policy],
+) -> Result<Vec<apply_patch::FileChange>, apply_patch::PatchError> {
+    if preview_policies.is_empty() {
+        return apply_patch::compute_changes_with_max_bytes(patch, cwd, max_bytes);
+    }
+    let changes = apply_patch::compute_changes_with_reader(patch, cwd, |path, what| {
+        let physical = crate::fs::check_read_with_symlink(preview_policies, path, cwd).map_err(|source| {
+            apply_patch::PatchError::Io {
+                context: format!("cannot {what} {}: blocked by policy", path.display()),
+                source,
+            }
+        })?;
+        apply_patch::read_file_bounded(&physical, what, max_bytes)
+    })?;
+    for ch in &changes {
+        if let Some(dst) = &ch.move_to {
+            crate::fs::check_read_with_symlink(preview_policies, dst, cwd).map_err(|source| {
+                apply_patch::PatchError::Io {
+                    context: format!("cannot move to {}: blocked by policy", dst.display()),
+                    source,
+                }
+            })?;
+        }
+    }
+    Ok(changes)
 }
 
 fn build_patch_result(lua: &Lua, changes: Vec<apply_patch::FileChange>) -> mlua::Result<MultiValue> {
@@ -69,10 +110,25 @@ async fn apply_patch_exec(
     cwd: PathBuf,
     active: mlua::Result<Option<crate::exec_ctx::Active>>,
 ) -> mlua::Result<MultiValue> {
-    let dry = opts.and_then(|o| o.get::<Option<bool>>("dry_run").ok().flatten()).unwrap_or(false);
-    check_patch_policy(&lua, active?, &patch, &cwd, dry).await?;
+    let dry = opts.as_ref().map(|o| o.get::<Option<bool>>("dry_run")).transpose()?.flatten().unwrap_or(false);
+    let max_bytes = match opts.as_ref().map(|o| o.get::<Option<i64>>("max_bytes")).transpose()?.flatten() {
+        Some(n) if n < 0 => return Err(rt_err("max_bytes must be a non-negative integer")),
+        Some(n) => n as u64,
+        None => apply_patch::DEFAULT_FILE_MAX_BYTES,
+    };
+    let has_preview_policies =
+        opts.as_ref().map(|o| o.get::<Option<Value>>("preview_policies")).transpose()?.flatten().is_some();
+    if has_preview_policies && !dry {
+        return Err(rt_err("preview_policies is only valid with dry_run = true"));
+    }
+    let preview_policies = crate::fs::resolve_policies_key(&lua, opts.as_ref(), "preview_policies", &cwd)?;
+    check_patch_policy(&lua, active?, &patch, &cwd, dry, max_bytes).await?;
     let r = tokio::task::spawn_blocking(move || {
-        if dry { apply_patch::compute_changes(&patch, &cwd) } else { apply_patch::apply_patch(&patch, &cwd) }
+        if dry {
+            plan_dry_run_with_preview_policies(&patch, &cwd, max_bytes, &preview_policies)
+        } else {
+            apply_patch::apply_patch_with_max_bytes(&patch, &cwd, max_bytes)
+        }
     })
     .await
     .map_err(rt_err)?;
@@ -205,7 +261,65 @@ mod tests {
         let policy = crate::ossandbox::Policy::from_lua(&lua, &spec, &dir).unwrap().unwrap();
         let active = crate::exec_ctx::Active { ctx: lua.create_table().unwrap(), policy, cwd: dir.clone() };
         let patch = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-hello\n+world\n*** End Patch\n";
-        check_patch_policy(&lua, Some(active), patch, &dir, false).await.unwrap();
+        check_patch_policy(&lua, Some(active), patch, &dir, false, apply_patch::DEFAULT_FILE_MAX_BYTES).await.unwrap();
+
+        // Unified preview reader denies `Add File` overwrite targeting a `deny_read` file (and
+        // symlinks resolving to it), while rejecting `preview_policies` when `dry_run` is false.
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "secret\n").unwrap();
+        let deny_spec: Value = lua
+            .load(format!(
+                "return {{ level = 'read-only', deny_read = {{ {} }} }}",
+                serde_json::to_string(&secret.to_string_lossy()).unwrap()
+            ))
+            .eval()
+            .unwrap();
+        let deny_policy = crate::ossandbox::Policy::from_lua(&lua, &deny_spec, &dir).unwrap().unwrap();
+        let add_secret = "*** Begin Patch\n*** Add File: secret.txt\n+overwrite\n*** End Patch\n";
+        let denied = plan_dry_run_with_preview_policies(
+            add_secret,
+            &dir,
+            apply_patch::DEFAULT_FILE_MAX_BYTES,
+            std::slice::from_ref(&deny_policy),
+        );
+        assert!(denied.is_err(), "preview_policies must reject Add File overwrite on deny_read file");
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("secret_link.txt");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let update_link = "*** Begin Patch\n*** Update File: secret_link.txt\n@@\n-secret\n+x\n*** End Patch\n";
+            let link_denied = plan_dry_run_with_preview_policies(
+                update_link,
+                &dir,
+                apply_patch::DEFAULT_FILE_MAX_BYTES,
+                std::slice::from_ref(&deny_policy),
+            );
+            assert!(link_denied.is_err(), "preview_policies must reject symlink targeting deny_read file");
+        }
+
+        let bad_opts = lua.create_table().unwrap();
+        let pol_list = lua.create_table().unwrap();
+        pol_list.set(1, deny_spec).unwrap();
+        bad_opts.set("preview_policies", pol_list).unwrap();
+        let non_dry =
+            apply_patch_exec(lua.clone(), add_secret.to_string(), Some(bad_opts), dir.clone(), Ok(None)).await;
+        assert!(
+            non_dry.unwrap_err().to_string().contains("preview_policies is only valid with dry_run = true"),
+            "preview_policies without dry_run = true must fail closed"
+        );
+
+        // Even an empty `preview_policies = {}` without `dry_run = true` must fail closed and leave files untouched.
+        let empty_opts = lua.create_table().unwrap();
+        empty_opts.set("preview_policies", lua.create_table().unwrap()).unwrap();
+        let update_a = "*** Begin Patch\n*** Update File: a.txt\n@@\n-hello\n+modified\n*** End Patch\n";
+        let empty_non_dry = apply_patch_exec(lua, update_a.to_string(), Some(empty_opts), dir.clone(), Ok(None)).await;
+        assert!(
+            empty_non_dry.unwrap_err().to_string().contains("preview_policies is only valid with dry_run = true"),
+            "empty preview_policies = {{}} without dry_run = true must fail closed"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

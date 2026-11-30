@@ -377,6 +377,9 @@ function mare.config_describe(keys, opts) end
 function mare.config_warnings() end
 --- Re-run init.lua and reload plugins whose options changed (`/reload config`).
 --- `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears).
+--- Raises a structured `mare.Error` (`{ code, message }`) with `code = "busy"` when a reload or
+--- model request is already active, or `code = "unavailable"` when started without user config
+--- (e.g. `--clean`).
+---@async
 ---@return {changed: string[], reloaded: string[], failures: string[], warnings: string[], pending: string[]}
 function mare.reload_config() end
---- Full reload (`/reload`): init.lua again, newly declared packages installed and their

@@ -1116,3 +1116,319 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
     })
     .await
 }
+
+/// Issue #316: `apply_patch` approval preview shows every affected file (add, update, delete,
+/// move) with proposed diffs in a scrollable preview pane, and reviewing or declining leaves all
+/// files on disk untouched.
+#[tokio::test]
+async fn apply_patch_approval_preview_shows_all_affected_files_scrolls_and_leaves_files_untouched() {
+    local(async {
+        let patch = concat!(
+            "*** Begin Patch\n",
+            "*** Add File: added.txt\n",
+            "+PREVIEW-ADD-LINE\n",
+            "*** Update File: edit.txt\n",
+            "@@\n",
+            "-before-edit\n",
+            "+after-edit\n",
+            "*** Delete File: remove.txt\n",
+            "*** Update File: old_name.txt\n",
+            "*** Move to: new_name.txt\n",
+            "@@\n",
+            "-move-before\n",
+            "+move-after\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": patch } }] },
+            { "text": "patch declined" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("edit.txt"), "before-edit\n").unwrap();
+        std::fs::write(env.cwd.join("remove.txt"), "REMOVE-LINE-1\nREMOVE-LINE-2\n").unwrap();
+        std::fs::write(env.cwd.join("old_name.txt"), "move-before\n").unwrap();
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 16).await;
+        t.submit("apply multi-file patch").await;
+        t.until("apply_patch approval dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+
+        // Collect all visible preview frames while scrolling with Shift+Down so every affected
+        // file and diff is reachable in a compact scrollable viewport.
+        let mut frames = vec![t.screen()];
+        for _ in 0..16 {
+            t.key(KeyCode::Down, Modifiers::SHIFT);
+            t.step().await;
+            frames.push(t.screen());
+        }
+        let combined = frames.join("\n---\n");
+        for expected in [
+            "Add added.txt",
+            "PREVIEW-ADD-LINE",
+            "Update edit.txt",
+            "before-edit",
+            "after-edit",
+            "Delete remove.txt",
+            "REMOVE-LINE-1",
+            "REMOVE-LINE-2",
+            "Move old_name.txt → new_name.txt",
+            "move-before",
+            "move-after",
+        ] {
+            assert!(
+                combined.contains(expected),
+                "apply_patch approval preview must show {expected:?} across scrollable preview:\n{combined}"
+            );
+        }
+
+        // Reviewing the preview must not modify any file on disk.
+        assert!(!t._env.cwd.join("added.txt").exists(), "reviewing preview must not create added.txt");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("edit.txt")).unwrap(), "before-edit\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("remove.txt")).unwrap(), "REMOVE-LINE-1\nREMOVE-LINE-2\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("old_name.txt")).unwrap(), "move-before\n");
+        assert!(!t._env.cwd.join("new_name.txt").exists(), "reviewing preview must not create new_name.txt");
+
+        // Declining the patch leaves every file untouched.
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt apply_patch", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        assert!(!t._env.cwd.join("added.txt").exists(), "declined patch must not create added.txt");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("edit.txt")).unwrap(), "before-edit\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("remove.txt")).unwrap(), "REMOVE-LINE-1\nREMOVE-LINE-2\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("old_name.txt")).unwrap(), "move-before\n");
+        assert!(!t._env.cwd.join("new_name.txt").exists(), "declined patch must not create new_name.txt");
+    })
+    .await
+}
+
+/// Issue #316: `apply_patch` approval preview obeys read policy (`deny_read`), even on an
+/// `Add File` overwrite targeting an existing read-denied file.
+#[tokio::test]
+async fn apply_patch_approval_preview_obeys_deny_read_on_add_overwrite() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.cwd.join("secret.txt");
+        std::fs::write(&secret, "TOP-SECRET-ON-DISK-LINE\n").unwrap();
+
+        let secret_overwrite_patch =
+            concat!("*** Begin Patch\n", "*** Add File: secret.txt\n", "+OVERWRITE-ATTEMPT\n", "*** End Patch\n");
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": {
+                    "enabled": true,
+                    "preset": "read-only",
+                    "deny_read": [secret.to_string_lossy().to_string()],
+                    "accept_partial": ["fs_deny_read", "fs_protect", "network"]
+                }
+            }
+        });
+
+        let t = Term::in_env(env, json!([]), cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (secret_node_type, leaked_secret): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type), encoded:find("TOP-SECRET-ON-DISK-LINE", 1, true) ~= nil
+                "#,
+                serde_json::to_string(secret_overwrite_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(secret_node_type, "code", "deny_read Add overwrite must fall back instead of dry-running");
+        assert!(!leaked_secret, "apply_patch preview must not read or leak deny_read file contents on Add overwrite");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "TOP-SECRET-ON-DISK-LINE\n");
+    })
+    .await
+}
+
+/// Issue #316: `apply_patch` approval preview rejects a single oversized file exceeding
+/// `plugins.tools.edit_max_bytes` before dry-run reading it into a diff.
+#[tokio::test]
+async fn apply_patch_approval_preview_rejects_oversized_file_over_edit_max_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let big = env.cwd.join("big.txt");
+        std::fs::write(
+            &big,
+            "HEAD-LINE\nUNMENTIONED-MIDDLE-CONTEXT-DATA-EXCEEDING-LIMIT-1234567890-ABCDEFGH\nTAIL-LINE\n",
+        )
+        .unwrap();
+
+        let big_update_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Update File: big.txt\n",
+            "@@\n",
+            "-HEAD-LINE\n",
+            "+NEW-HEAD-LINE\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": big_update_patch } }] },
+            { "text": "big denied" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch", "edit_max_bytes": 48 },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (big_node_type, big_leaked): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type), encoded:find("UNMENTIONED-MIDDLE-CONTEXT", 1, true) ~= nil
+                "#,
+                serde_json::to_string(big_update_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(big_node_type, "code", "oversized file (> edit_max_bytes) must not produce a dry-run diff preview");
+        assert!(!big_leaked, "oversized file contents must never appear in preview node");
+
+        t.submit("update big").await;
+        t.until("big apply_patch dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+        let big_screen = t.screen();
+        assert!(
+            !big_screen.contains("UNMENTIONED-MIDDLE-CONTEXT"),
+            "apply_patch preview must enforce edit_max_bytes before dry-run reading:\n{big_screen}"
+        );
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt big", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+    })
+    .await
+}
+
+/// Issue #316: `edit_max_bytes` is strictly per-file, so a multi-file patch whose individual files
+/// each fit under the limit still produces dry-run diffs even when their combined size exceeds it.
+#[tokio::test]
+async fn apply_patch_approval_preview_allows_multifile_patch_within_per_file_edit_max_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Each file fits under the 48-byte per-file edit_max_bytes while their combined size exceeds 48.
+        let small_a = "alpha-before-line-0123456789!\n";
+        let small_b = "bravo-before-line-0123456789!\n";
+        assert!(small_a.len() <= 48 && small_b.len() <= 48 && small_a.len() + small_b.len() > 48);
+        std::fs::write(env.cwd.join("small_a.txt"), small_a).unwrap();
+        std::fs::write(env.cwd.join("small_b.txt"), small_b).unwrap();
+
+        let two_small_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Update File: small_a.txt\n",
+            "@@\n",
+            "-alpha-before-line-0123456789!\n",
+            "+alpha-after-line-0123456789!!\n",
+            "*** Update File: small_b.txt\n",
+            "@@\n",
+            "-bravo-before-line-0123456789!\n",
+            "+bravo-after-line-0123456789!!\n",
+            "*** End Patch\n"
+        );
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch", "edit_max_bytes": 48 },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let t = Term::in_env(env, json!([]), cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (two_small_type, has_both_small): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type),
+                    encoded:find("Update small_a.txt", 1, true) ~= nil
+                        and encoded:find("Update small_b.txt", 1, true) ~= nil
+                        and encoded:find("alpha-after-line", 1, true) ~= nil
+                        and encoded:find("bravo-after-line", 1, true) ~= nil
+                "#,
+                serde_json::to_string(two_small_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(
+            two_small_type, "lines",
+            "edit_max_bytes must be enforced per file, not summed across files in a patch"
+        );
+        assert!(has_both_small, "multi-file patch with files each <= edit_max_bytes must preview both diffs");
+    })
+    .await
+}
+
+/// Issue #316: Chained hunks (`Add File` followed by `Update File` on the same new path) render
+/// structured dry-run diffs in the TUI approval dialog without touching disk on decline.
+#[tokio::test]
+async fn apply_patch_approval_preview_renders_chained_hunks_via_dry_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let chained_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Add File: chained.txt\n",
+            "+chain-v1\n",
+            "*** Update File: chained.txt\n",
+            "@@\n",
+            "-chain-v1\n",
+            "+chain-v2\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": chained_patch } }] },
+            { "text": "chained denied" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 22).await;
+        t.submit("chained patch").await;
+        t.until("chained apply_patch dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+        let chained_screen = t.screen();
+        assert!(
+            chained_screen.contains("Add chained.txt")
+                && chained_screen.contains("Update chained.txt")
+                && chained_screen.contains("chain-v2")
+                && chained_screen.contains("+1 −1"),
+            "chained hunks must render structured dry-run diffs:\n{chained_screen}"
+        );
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt chained", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(!t._env.cwd.join("chained.txt").exists(), "declined chained patch must not create chained.txt");
+    })
+    .await
+}

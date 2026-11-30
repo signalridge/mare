@@ -18,6 +18,7 @@ pub use lua_api::{install, resolve_policy_path};
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, open_no_follow_beneath, opened_path};
 #[cfg(any(test, debug_assertions))]
 pub use read::testing;
+pub(crate) use read::{check_read_with_symlink, resolve_policies_key};
 pub use read::{read_capped, read_file_capped};
 pub use watch::{MAX_WATCHES_PER_CONN, active_watch_count, check_policy};
 #[cfg(target_os = "linux")]

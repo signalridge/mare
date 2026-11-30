@@ -269,61 +269,70 @@ return {
 				if type(a) ~= "table" or type(a.input) ~= "string" or a.input == "" then
 					return nil
 				end
+				local project = mare.projection and mare.projection.project or function(s)
+					return s
+				end
 				local policy = mare.proc
 					and mare.proc.sandbox
 					and mare.proc.sandbox.current
 					and mare.proc.sandbox.current()
-				local policies = policy and { policy } or nil
-				local parsed = mare.text.patch_paths(a.input, { resolve = true })
-				if type(parsed) == "table" then
-					local readable = true
-					for _, item in ipairs(parsed) do
-						local check_path = item.path
-						if item.kind ~= "add" then
-							local st = mare.fs.stat(check_path, { policies = policies })
-							if not st or st.kind ~= "file" then
-								readable = false
-								break
-							end
+				local edit_max = (
+					mare.config
+					and mare.config.plugins
+					and mare.config.plugins.tools
+					and mare.config.plugins.tools.edit_max_bytes
+				) or (10 * 1024 * 1024)
+				local ok, sim = pcall(mare.text.apply_patch, a.input, {
+					dry_run = true,
+					max_bytes = edit_max,
+					preview_policies = policy and { policy } or nil,
+				})
+				if ok and type(sim) == "table" and type(sim.changes) == "table" and #sim.changes > 0 then
+					local out = {}
+					for _, ch in ipairs(sim.changes) do
+						local target = ch.move_to or ch.path
+						local display_path = mare.fs.relative(target)
+						if ch.kind == "delete" then
+							out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = "",
+								path = display_path,
+								full_path = target,
+							})
+						elseif ch.move_to and ch.move_to ~= ch.path then
+							local src_display = mare.fs.relative(ch.path)
+							out[#out + 1] = ui.Line({
+								ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareToolName"),
+							})
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+							})
+						elseif ch.kind == "add" then
+							out[#out + 1] = ui.Line({ ui.Span("Add " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+								is_new = ch.old == nil or nil,
+							})
+						else
+							out[#out + 1] = ui.Line({ ui.Span("Update " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+							})
 						end
 					end
-					if readable then
-						local ok, sim = pcall(mare.text.apply_patch, a.input, { dry_run = true })
-						if ok and type(sim) == "table" and type(sim.changes) == "table" and #sim.changes > 0 then
-							local out = {}
-							for _, ch in ipairs(sim.changes) do
-								local target = ch.move_to or ch.path
-								local display_path = mare.fs.relative(target)
-								local project = mare.projection and mare.projection.project
-									or function(s)
-										return s
-									end
-								if ch.kind == "delete" then
-									out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareMuted") })
-								else
-									if ch.move_to and ch.move_to ~= ch.path then
-										local src_display = mare.fs.relative(ch.path)
-										out[#out + 1] = ui.Line({
-											ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareMuted"),
-										})
-									end
-									out[#out + 1] = ui.Diff({
-										old = project(ch.old or ""),
-										new = project(ch.new or ""),
-										path = display_path,
-										full_path = target,
-										is_new = ch.kind == "add" or nil,
-									})
-								end
-							end
-							if #out > 0 then
-								return ui.Lines(out)
-							end
-						end
+					if #out > 0 then
+						return ui.Lines(out)
 					end
-				end
-				local project = mare.projection and mare.projection.project or function(s)
-					return s
 				end
 				return ui.Code(project(a.input), "diff")
 			end,
@@ -373,7 +382,7 @@ return {
 					end
 					-- simulate again under the lock: the plan is computed from what is on disk now,
 					-- not from before another edit of these files finished
-					local res, err = mare.text.apply_patch(a.input, { dry_run = true })
+					local res, err = mare.text.apply_patch(a.input, { dry_run = true, max_bytes = edit_max })
 					if not res then
 						return rejected(err)
 					end

@@ -793,8 +793,8 @@ Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `
 | `mare.config_cli(path)` | Validated value of `path` supplied via a dedicated startup CLI flag such as `--permission`, `--yolo`, or `--approval-policy` (unaffected by runtime writes), or `nil` when `path` was not pinned by a CLI flag. |
 | `mare.config_describe(keys, opts)` | Describe configuration options and dotted paths with redacted effective/default values and provenance. |
 | `mare.config_warnings()` | Config warnings (unknown names, wrong types) with file:line. |
-| `mare.reload_config()` | Re-run init.lua and reload plugins whose options changed (`/reload config`). `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears). |
-| `mare.reload()` | plugins started, plugins of removed packages disposed, everything else reloaded (a plugin whose new definition fails keeps the old one), packages' config() again. Also emitted as `reload/completed`. |
+| `mare.reload_config()` | Re-run init.lua and reload plugins whose options changed (`/reload config`). `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears). Raises a structured `mare.Error` (`{ code, message }`) with `code = "busy"` when a reload or model request is already active, or `code = "unavailable"` when started without user config (e.g. `--clean`). |
+| `mare.reload()` | Full reload (`/reload`): re-run init.lua, install newly declared packages, start their plugins, dispose plugins of removed packages, reload everything else (a plugin whose new definition fails keeps its old one), and re-run packages' `config()`. Also emitted as `reload/completed`. Raises a structured `mare.Error` (`{ code, message }`) with `code = "busy"` when a reload or model request is already active, or `code = "unavailable"` when a required host or service reload dependency is unavailable. |
 | `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone. |
 | `mare.is_shutting_down()` | Whether the host has begun shutting down (true as soon as shutdown starts, before subagent tree draining and `app/shutdown`). |
 | `mare.log(level, msg)` | Write a log line attributed to the running plugin. |
@@ -1426,7 +1426,7 @@ Defined in `types/mare/text.lua`.
 | `mare.text.closest(word, candidates)` | Nearest candidate to `word` within a small optimal-string-alignment edit distance, or nil. `candidates` may be a string list or a table whose string keys are candidate names. |
 | `mare.text.replace(content, old, new, all)` |  |
 | `mare.text.patch_paths(patch, opts)` | Parse patch paths without opening any of the named files. With `opts.resolve = true`, relative paths are resolved literally against cwd (matching `apply_patch`). |
-| `mare.text.apply_patch(patch, opts)` |  |
+| `mare.text.apply_patch(patch, opts)` | Parse and apply a patch (or compute changes in memory with `dry_run = true`). `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview and is only valid when `dry_run = true`. |
 | `mare.text.diff(old, new, opts)` | Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and `b/<path>` headers), with the added and removed line counts (as `diff_stats`) and the longer side's line count (`ui.Diff{unified=, lines=}`) from the same diff. |
 | `mare.text.diff_stats(old, new)` |  |
 | `mare.text.split_lines(s, from, to)` | Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their count. With `from` only lines from..to (1-based, inclusive, `to` default the last) are returned, so a window of a big text builds only its own strings; `total` counts all. |

@@ -103,15 +103,24 @@ pub(super) fn resolve_policies(
     opts: Option<&mlua::Table>,
     cwd: &Path,
 ) -> mlua::Result<Vec<crate::ossandbox::Policy>> {
+    resolve_policies_key(lua, opts, "policies", cwd)
+}
+
+pub(crate) fn resolve_policies_key(
+    lua: &mlua::Lua,
+    opts: Option<&mlua::Table>,
+    key: &str,
+    cwd: &Path,
+) -> mlua::Result<Vec<crate::ossandbox::Policy>> {
     let mut out = Vec::new();
     let Some(opts) = opts else {
         return Ok(out);
     };
-    let Some(val) = opts.get::<Option<mlua::Value>>("policies")? else {
+    let Some(val) = opts.get::<Option<mlua::Value>>(key)? else {
         return Ok(out);
     };
     let mlua::Value::Table(t) = val else {
-        return Err(mlua::Error::RuntimeError("policies must be a table".into()));
+        return Err(mlua::Error::RuntimeError(format!("{key} must be a table")));
     };
     for item in t.sequence_values::<mlua::Value>() {
         if let Some(pol) = crate::ossandbox::Policy::from_lua(lua, &item?, cwd)? {
@@ -165,7 +174,7 @@ pub(super) fn check_read_resolved(
     check_with_resolved(path, physical, |target| check_policies_read(policies, target, cwd))
 }
 
-pub(super) fn check_read_with_symlink(
+pub(crate) fn check_read_with_symlink(
     policies: &[crate::ossandbox::Policy],
     path: &Path,
     cwd: &Path,

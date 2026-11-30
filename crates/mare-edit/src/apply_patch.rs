@@ -428,31 +428,40 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
 /// Default maximum file size read by `apply_patch` (matches `tools.edit_max_bytes`, 10 MiB).
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-fn read(path: &Path, what: &str) -> Result<String, PatchError> {
+/// Read a regular UTF-8 file up to `max_bytes`, returning `Ok(None)` when absent (`NotFound`).
+pub fn read_file_bounded(path: &Path, what: &str, max_bytes: u64) -> Result<Option<String>, PatchError> {
     use std::io::Read;
     let map_io = |source: std::io::Error| PatchError::Io {
         context: format!("failed to read file to {what} {}", path.display()),
         source,
     };
-    let meta = std::fs::metadata(path).map_err(map_io)?;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(map_io(e)),
+    };
     if !meta.is_file() {
         return Err(PatchError::Io {
             context: format!("cannot {what} {}: not a regular file", path.display()),
             source: std::io::Error::other("not a regular file"),
         });
     }
-    if meta.len() > DEFAULT_FILE_MAX_BYTES {
+    if meta.len() > max_bytes {
         return Err(PatchError::Io {
             context: format!(
                 "cannot {what} {}: {} bytes exceeds {}-byte limit (too_large)",
                 path.display(),
                 meta.len(),
-                DEFAULT_FILE_MAX_BYTES
+                max_bytes
             ),
             source: std::io::Error::other("file too large"),
         });
     }
-    let file = std::fs::File::open(path).map_err(map_io)?;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(map_io(e)),
+    };
     let fmeta = file.metadata().map_err(map_io)?;
     if !fmeta.is_file() {
         return Err(PatchError::Io {
@@ -460,19 +469,15 @@ fn read(path: &Path, what: &str) -> Result<String, PatchError> {
             source: std::io::Error::other("not a regular file"),
         });
     }
-    let mut buf = Vec::with_capacity(fmeta.len().min(DEFAULT_FILE_MAX_BYTES) as usize);
-    file.take(DEFAULT_FILE_MAX_BYTES + 1).read_to_end(&mut buf).map_err(map_io)?;
-    if buf.len() as u64 > DEFAULT_FILE_MAX_BYTES {
+    let mut buf = Vec::with_capacity(fmeta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf).map_err(map_io)?;
+    if buf.len() as u64 > max_bytes {
         return Err(PatchError::Io {
-            context: format!(
-                "cannot {what} {}: content exceeds {}-byte limit (too_large)",
-                path.display(),
-                DEFAULT_FILE_MAX_BYTES
-            ),
+            context: format!("cannot {what} {}: content exceeds {}-byte limit (too_large)", path.display(), max_bytes),
             source: std::io::Error::other("file too large"),
         });
     }
-    String::from_utf8(buf).map_err(|_| PatchError::Io {
+    String::from_utf8(buf).map(Some).map_err(|_| PatchError::Io {
         // a non-UTF-8 text file is a typed refusal, not an I/O mystery
         context: format!("cannot {what} {}: invalid UTF-8 text (not_text)", path.display()),
         source: std::io::Error::from(std::io::ErrorKind::InvalidData),
@@ -484,21 +489,49 @@ fn read(path: &Path, what: &str) -> Result<String, PatchError> {
 /// Hunks apply in order against an in-memory view of the files,
 /// so a later hunk sees the effect of an earlier one on the same path.
 pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
+    compute_changes_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
+}
+
+/// Dry-run with an explicit per-file maximum read size (`max_bytes`).
+pub fn compute_changes_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
+    compute_changes_with_reader(text, cwd, |path, what| read_file_bounded(path, what, max_bytes))
+}
+
+fn read_existing<F>(
+    view: &std::collections::HashMap<PathBuf, Option<String>>,
+    abs: &Path,
+    what: &str,
+    read_file: &mut F,
+) -> Result<String, PatchError>
+where
+    F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
+{
+    let not_found = || PatchError::Io {
+        context: format!("failed to read file to {what} {}", abs.display()),
+        source: std::io::Error::from(std::io::ErrorKind::NotFound),
+    };
+    match view.get(abs) {
+        Some(Some(s)) => Ok(s.clone()),
+        Some(None) => Err(not_found()),
+        None => read_file(abs, what)?.ok_or_else(not_found),
+    }
+}
+
+/// Dry-run with a caller-supplied file reader callback so policy resolution, symlink checks, and
+/// bounded reads execute through a single unified read entrypoint.
+///
+/// `read_file(abs_path, what)` returns `Ok(Some(text))` for an existing readable file, `Ok(None)`
+/// when the file does not exist (`NotFound`), or `Err(PatchError)` to abort planning.
+pub fn compute_changes_with_reader<F>(text: &str, cwd: &Path, mut read_file: F) -> Result<Vec<FileChange>, PatchError>
+where
+    F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
+{
     let hunks = parse_patch(text)?;
     if hunks.is_empty() {
         return Err(PatchError::Invalid("patch contains no file operations".into()));
     }
     // path -> current contents (None = deleted by an earlier hunk)
     let mut view: std::collections::HashMap<PathBuf, Option<String>> = std::collections::HashMap::new();
-    let current =
-        |view: &std::collections::HashMap<PathBuf, Option<String>>, abs: &Path, what: &str| match view.get(abs) {
-            Some(Some(s)) => Ok(s.clone()),
-            Some(None) => Err(PatchError::Io {
-                context: format!("failed to read file to {what} {}", abs.display()),
-                source: std::io::Error::from(std::io::ErrorKind::NotFound),
-            }),
-            None => read(abs, what),
-        };
     let mut out = Vec::new();
     for h in hunks {
         match h {
@@ -506,33 +539,20 @@ pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchE
                 let abs = resolve(cwd, &path);
                 let old = match view.get(&abs) {
                     Some(v) => v.clone(),
-                    None => match std::fs::metadata(&abs) {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                        _ => read(&abs, "overwrite").ok(),
-                    },
+                    None => read_file(&abs, "overwrite")?,
                 };
-                if let Err(e) = std::fs::metadata(&abs) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        return Err(PatchError::Io {
-                            context: format!("failed to inspect file to overwrite {}", abs.display()),
-                            source: e,
-                        });
-                    }
-                } else if old.is_none() {
-                    read(&abs, "overwrite")?;
-                }
                 view.insert(abs.clone(), Some(contents.clone()));
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(contents) });
             }
             Hunk::Delete { path } => {
                 let abs = resolve(cwd, &path);
-                let old = current(&view, &abs, "delete")?;
+                let old = read_existing(&view, &abs, "delete", &mut read_file)?;
                 view.insert(abs.clone(), None);
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
             }
             Hunk::Update { path, move_to, chunks } => {
                 let abs = resolve(cwd, &path);
-                let old = current(&view, &abs, "update")?;
+                let old = read_existing(&view, &abs, "update", &mut read_file)?;
                 let new = derive_update(&old, &path, &chunks)?;
                 let dest = move_to.map(|m| resolve(cwd, &m));
                 match &dest {
@@ -572,7 +592,12 @@ fn write(path: &Path, data: &str) -> Result<(), PatchError> {
 
 /// Compute all changes first (so a failing hunk writes nothing), then write them.
 pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
-    let changes = compute_changes(text, cwd)?;
+    apply_patch_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
+}
+
+/// Compute and apply all changes with an explicit per-file maximum read size (`max_bytes`).
+pub fn apply_patch_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
+    let changes = compute_changes_with_max_bytes(text, cwd, max_bytes)?;
     for c in &changes {
         match c.kind {
             ChangeKind::Add => write(&c.path, c.new.as_deref().unwrap_or_default())?,
@@ -896,5 +921,25 @@ mod tests {
         let tail_patch = wrap("*** Update File: tail.txt\n@@\n-second\n+SECOND\n ");
         apply_patch(&tail_patch, dir.path()).unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("tail.txt")).unwrap(), "first\nSECOND\n");
+    }
+
+    #[test]
+    fn compute_changes_with_max_bytes_enforces_limit_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "alpha-01234567890123456789\n").unwrap(); // 27 bytes
+        fs::write(dir.path().join("b.txt"), "bravo-01234567890123456789\n").unwrap(); // 27 bytes
+        fs::write(dir.path().join("big.txt"), "0123456789".repeat(6) + "\n").unwrap(); // 61 bytes
+
+        // Sum is 54 bytes (> 40), but each file is 27 bytes (<= 40), so dry-run succeeds.
+        let both = wrap(
+            "*** Update File: a.txt\n@@\n-alpha-01234567890123456789\n+ALPHA\n*** Update File: b.txt\n@@\n-bravo-01234567890123456789\n+BRAVO",
+        );
+        let changes = compute_changes_with_max_bytes(&both, dir.path(), 40).unwrap();
+        assert_eq!(changes.len(), 2);
+
+        // Single file > 40 bytes fails with too_large without mutating disk.
+        let too_big = wrap("*** Update File: big.txt\n@@\n-0123456789\n+X");
+        let err = compute_changes_with_max_bytes(&too_big, dir.path(), 40).unwrap_err().to_string();
+        assert!(err.contains("(too_large)"), "{err}");
     }
 }
