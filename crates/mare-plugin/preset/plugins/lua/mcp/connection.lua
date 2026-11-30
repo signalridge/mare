@@ -385,7 +385,12 @@ return function(D)
 		end
 		registered_detach[e.name] = registered_detach[e.name] or {}
 		registered_detach[e.name][tname] = function(old_client)
-			if source == old_client and source:tools_generation() == generation then
+			-- Detach if this registration still belongs to the disconnected client and has not
+			-- been superseded by a newer applied catalog (`e.list_generation == generation`).
+			-- Even if `tools/list_changed` bumped `old_client:tools_generation()` right before
+			-- a transient 429 refresh failure, `apply_tools` re-verifies the exact definition
+			-- fingerprint on reconnect before dispatch.
+			if source == old_client and e.registered[tname] == remove and e.list_generation == generation then
 				source, generation = nil, nil
 			end
 		end

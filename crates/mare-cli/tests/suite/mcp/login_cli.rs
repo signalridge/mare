@@ -1382,13 +1382,13 @@ async fn mcp_typed_refresh_errors_propagate_for_resources_prompts_and_list_chang
 }
 
 /// Regression (#277): in `prefetch`, OAuth refresh errors (`429` throttling or `invalid_grant`)
-/// on `resources/list`, `resources/templates/list`, or `prompts/list` must propagate cleanly to
-/// the unified error handler even when `tools/list` succeeds — while ordinary unsupported-list
-/// JSON-RPC errors still degrade gracefully to empty lists.
+/// on each optional list method (`resources/list`, `resources/templates/list`, `prompts/list`)
+/// must propagate independently even when `tools/list` and the other optional list methods
+/// succeed — while ordinary unsupported-list JSON-RPC errors still degrade gracefully to empty.
 #[tokio::test]
 async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_list() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use tokio::io::AsyncWriteExt;
     use tokio::sync::Notify;
 
@@ -1403,9 +1403,13 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
         // 0 = normal, 1 = 429 Retry-After: 30, 2 = 400 invalid_grant
         let token_mode = Arc::new(AtomicU8::new(0));
         let token_mode_srv = token_mode.clone();
-        // When true, tools/list still returns 200 OK while resources/list & prompts/list return 401.
-        let reject_optional_lists = Arc::new(AtomicBool::new(false));
-        let reject_optional_lists_srv = reject_optional_lists.clone();
+        // When Some(method), ONLY that optional list method returns 401 while tools/list and the
+        // other two optional list methods return 200 OK.
+        let fail_method: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+        let fail_method_srv = fail_method.clone();
+        // Verify ordinary -32601 on templates degrades gracefully during initial connect.
+        let templates_unsupported = Arc::new(AtomicBool::new(true));
+        let templates_unsupported_srv = templates_unsupported.clone();
         let token_hits = Arc::new(AtomicUsize::new(0));
         let token_hits_srv = token_hits.clone();
         let sse_ready = Arc::new(AtomicUsize::new(0));
@@ -1418,7 +1422,8 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
                 let Ok((mut s, _)) = listener.accept().await else { break };
                 let origin_conn = origin_srv.clone();
                 let token_mode = token_mode_srv.clone();
-                let reject_optional_lists = reject_optional_lists_srv.clone();
+                let fail_method = fail_method_srv.clone();
+                let templates_unsupported = templates_unsupported_srv.clone();
                 let token_hits = token_hits_srv.clone();
                 let sse_ready = sse_ready_srv.clone();
                 let send_list_changed = send_list_changed_srv.clone();
@@ -1478,64 +1483,68 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
                             let rpc: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
                             let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
                             let id = rpc.get("id").cloned().unwrap_or(json!(1));
-                            let fail_opt = reject_optional_lists.load(Ordering::SeqCst);
-                            match method {
-                                "initialize" => (
-                                    "200 OK",
-                                    "Content-Type: application/json\r\nMCP-Session-Id: sess-pref\r\n".to_string(),
-                                    json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "result": {
-                                            "protocolVersion": "2025-03-26",
-                                            "capabilities": {
-                                                "tools": {},
-                                                "resources": { "listChanged": true },
-                                                "prompts": {}
-                                            },
-                                            "serverInfo": { "name": "mock-pref", "version": "1.0" }
-                                        }
-                                    })
-                                    .to_string(),
-                                ),
-                                "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
-                                "tools/list" => (
-                                    "200 OK",
-                                    "Content-Type: application/json\r\n".to_string(),
-                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }).to_string(),
-                                ),
-                                "resources/list" if fail_opt => (
+                            let failing = *fail_method.lock().unwrap();
+                            if failing == Some(method) {
+                                (
                                     "401 Unauthorized",
                                     "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".to_string(),
                                     String::new(),
-                                ),
-                                "resources/list" => (
-                                    "200 OK",
-                                    "Content-Type: application/json\r\n".to_string(),
-                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "resources": [] } }).to_string(),
-                                ),
-                                // Ordinary unsupported method on templates must degrade gracefully to empty.
-                                "resources/templates/list" => (
-                                    "200 OK",
-                                    "Content-Type: application/json\r\n".to_string(),
-                                    json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "error": { "code": -32601, "message": "Method not found" }
-                                    })
-                                    .to_string(),
-                                ),
-                                "prompts/list" if fail_opt => (
-                                    "401 Unauthorized",
-                                    "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".to_string(),
-                                    String::new(),
-                                ),
-                                "prompts/list" => (
-                                    "200 OK",
-                                    "Content-Type: application/json\r\n".to_string(),
-                                    json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [] } }).to_string(),
-                                ),
-                                _ => ("202 Accepted", String::new(), String::new()),
+                                )
+                            } else {
+                                match method {
+                                    "initialize" => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\nMCP-Session-Id: sess-pref\r\n".to_string(),
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "protocolVersion": "2025-03-26",
+                                                "capabilities": {
+                                                    "tools": {},
+                                                    "resources": { "listChanged": true },
+                                                    "prompts": {}
+                                                },
+                                                "serverInfo": { "name": "mock-pref", "version": "1.0" }
+                                            }
+                                        })
+                                        .to_string(),
+                                    ),
+                                    "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
+                                    "tools/list" => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }).to_string(),
+                                    ),
+                                    "resources/list" => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "resources": [] } })
+                                            .to_string(),
+                                    ),
+                                    "resources/templates/list" if templates_unsupported.load(Ordering::SeqCst) => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": { "code": -32601, "message": "Method not found" }
+                                        })
+                                        .to_string(),
+                                    ),
+                                    "resources/templates/list" => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "resourceTemplates": [] } })
+                                            .to_string(),
+                                    ),
+                                    "prompts/list" => (
+                                        "200 OK",
+                                        "Content-Type: application/json\r\n".to_string(),
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [] } }).to_string(),
+                                    ),
+                                    _ => ("202 Accepted", String::new(), String::new()),
+                                }
                             }
                         }
                         _ => ("404 Not Found", String::new(), String::new()),
@@ -1580,7 +1589,7 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
         global(&h, "M", h.service_table("mcp").unwrap());
 
         // Initial connect succeeds even though `resources/templates/list` returns JSON-RPC -32601.
-        wait_until(15, "pref_srv connects cleanly", || {
+        wait_until(15, "pref_srv connects cleanly despite -32601 templates", || {
             let h = h.clone();
             async move {
                 eval::<bool>(
@@ -1594,24 +1603,323 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
             }
         })
         .await;
-        wait_until(10, "GET /mcp SSE stream established for pref_srv (429)", || {
+        templates_unsupported.store(false, Ordering::SeqCst);
+
+        let mut cred_seq = 2usize;
+        for target_method in ["resources/list", "resources/templates/list", "prompts/list"] {
+            // 1. Reconnect cleanly (all 4 list methods return 200 OK), then fail ONLY `target_method`
+            // with 401 -> /token 429 (Retry-After: 30).
+            *fail_method.lock().unwrap() = None;
+            let sse_before = sse_ready.load(Ordering::SeqCst);
+            write_creds(cred_seq);
+            cred_seq += 1;
+            let rc: String = eval(&h, r#"return M:reconnect("pref_srv").state"#).await;
+            assert_eq!(rc, "connected", "{target_method} (429 setup) must reconnect cleanly");
+            wait_until(10, &format!("SSE stream established for {target_method} (429)"), || {
+                let sse_ready = sse_ready.clone();
+                async move { sse_ready.load(Ordering::SeqCst) > sse_before }
+            })
+            .await;
+
+            let hits_before_429 = token_hits.load(Ordering::SeqCst);
+            *fail_method.lock().unwrap() = Some(target_method);
+            token_mode.store(1, Ordering::SeqCst);
+            send_list_changed.notify_waiters();
+            wait_until(15, &format!("{target_method} 429 refresh transitions pref_srv to error"), || {
+                let h = h.clone();
+                async move {
+                    eval::<bool>(
+                        &h,
+                        r#"for _, s in ipairs(M:list_servers().data) do
+                             if s.name == "pref_srv" and s.state == "error" then return true end
+                           end
+                           return false"#,
+                    )
+                    .await
+                }
+            })
+            .await;
+            let hits_after_429 = token_hits.load(Ordering::SeqCst);
+            assert!(hits_after_429 > hits_before_429, "{target_method} 429 must attempt /token");
+            eval::<()>(
+                &h,
+                r#"local orig_clock = mare.task.clock
+                   mare.task.clock = function() return orig_clock() + 5000 end
+                   M:list_tools({ server = "pref_srv", connect = true })
+                   mare.task.clock = orig_clock"#,
+            )
+            .await;
+            assert_eq!(
+                token_hits.load(Ordering::SeqCst),
+                hits_after_429,
+                "{target_method} 429 must propagate Retry-After: 30 backoff (not swallowed)"
+            );
+
+            // 2. Reconnect cleanly, then fail ONLY `target_method` with 401 -> /token invalid_grant.
+            *fail_method.lock().unwrap() = None;
+            let sse_before_2 = sse_ready.load(Ordering::SeqCst);
+            write_creds(cred_seq);
+            cred_seq += 1;
+            let rc2: String = eval(&h, r#"return M:reconnect("pref_srv").state"#).await;
+            assert_eq!(rc2, "connected", "{target_method} (invalid_grant setup) must reconnect cleanly");
+            wait_until(10, &format!("SSE stream established for {target_method} (invalid_grant)"), || {
+                let sse_ready = sse_ready.clone();
+                async move { sse_ready.load(Ordering::SeqCst) > sse_before_2 }
+            })
+            .await;
+
+            *fail_method.lock().unwrap() = Some(target_method);
+            token_mode.store(2, Ordering::SeqCst);
+            send_list_changed.notify_waiters();
+            wait_until(15, &format!("{target_method} invalid_grant transitions pref_srv to needs_login"), || {
+                let h = h.clone();
+                async move {
+                    eval::<bool>(
+                        &h,
+                        r#"for _, s in ipairs(M:list_servers().data) do
+                             if s.name == "pref_srv" and s.state == "needs_login" then return true end
+                           end
+                           return false"#,
+                    )
+                    .await
+                }
+            })
+            .await;
+            let creds_left: bool =
+                eval(&h, &format!(r#"return mare.mcp.has_credentials("pref_srv", {:?})"#, mcp_url)).await;
+            assert!(!creds_left, "{target_method} invalid_grant must invalidate stored credentials");
+        }
+
+        srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#277): when a connected direct OAuth MCP server emits `notifications/tools/list_changed`
+/// (which immediately bumps `client:tools_generation()`) and the triggered `refresh()` hits HTTP 429
+/// (`Retry-After: 30`), the server enters backoff without stranding registered tools as permanently
+/// stale; once backoff expires, a normal `T:execute` pipeline call auto-reconnects and succeeds
+/// without manual `/mcp reconnect`.
+#[tokio::test]
+async fn mcp_list_changed_refresh_429_auto_recovers_via_tool_pipeline_after_backoff() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::Notify;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let mcp_url = format!("{origin}/mcp");
+        let origin_srv = origin.clone();
+
+        let expire_tok1 = Arc::new(AtomicBool::new(false));
+        let expire_tok1_srv = expire_tok1.clone();
+        let recover = Arc::new(AtomicBool::new(false));
+        let recover_srv = recover.clone();
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let sse_ready = Arc::new(AtomicUsize::new(0));
+        let sse_ready_srv = sse_ready.clone();
+        let send_list_changed = Arc::new(Notify::new());
+        let send_list_changed_srv = send_list_changed.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let origin_conn = origin_srv.clone();
+                let expire_tok1 = expire_tok1_srv.clone();
+                let recover = recover_srv.clone();
+                let token_hits = token_hits_srv.clone();
+                let sse_ready = sse_ready_srv.clone();
+                let send_list_changed = send_list_changed_srv.clone();
+                tokio::spawn(async move {
+                    let (req, body_str) = read_http_request(&mut s).await;
+                    let first = req.lines().next().unwrap_or("");
+                    let method_http = first.split_whitespace().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
+                    let meta_body = format!(
+                        r#"{{"issuer":"{origin_conn}","authorization_endpoint":"{origin_conn}/authorize","token_endpoint":"{origin_conn}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    );
+                    let has_tok1 = req.contains("Bearer lc-tok-1");
+                    let has_tok2 = req.contains("Bearer lc-tok-2");
+                    let authed = has_tok2 || (has_tok1 && !expire_tok1.load(Ordering::SeqCst));
+
+                    if path == "/mcp" && method_http == "GET" && authed {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                        if s.write_all(head.as_bytes()).await.is_ok() {
+                            let _ = s.flush().await;
+                            sse_ready.fetch_add(1, Ordering::SeqCst);
+                            send_list_changed.notified().await;
+                            let ev = "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\n\r\n";
+                            let _ = s.write_all(ev.as_bytes()).await;
+                            let _ = s.flush().await;
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        }
+                        return;
+                    }
+
+                    let (status, headers, body) = match path {
+                        "/.well-known/oauth-authorization-server" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            meta_body,
+                        ),
+                        "/token" => {
+                            token_hits.fetch_add(1, Ordering::SeqCst);
+                            if recover.load(Ordering::SeqCst) {
+                                (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    r#"{"access_token":"lc-tok-2","token_type":"Bearer","expires_in":3600,"refresh_token":"lc-rt-2"}"#
+                                        .to_string(),
+                                )
+                            } else {
+                                (
+                                    "429 Too Many Requests",
+                                    "Content-Type: application/json\r\nRetry-After: 30\r\n".to_string(),
+                                    r#"{"error":"temporarily_unavailable","error_description":"rate limited"}"#
+                                        .to_string(),
+                                )
+                            }
+                        }
+                        "/mcp" if !authed => (
+                            "401 Unauthorized",
+                            "WWW-Authenticate: Bearer realm=\"mcp\"\r\n".to_string(),
+                            String::new(),
+                        ),
+                        "/mcp" => {
+                            let rpc: serde_json::Value = serde_json::from_str(&body_str).unwrap_or_default();
+                            let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                            let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                            match method {
+                                "initialize" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\nMCP-Session-Id: sess-lc\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "protocolVersion": "2025-03-26",
+                                            "capabilities": { "tools": { "listChanged": true } },
+                                            "serverInfo": { "name": "mock-lc", "version": "1.0" }
+                                        }
+                                    })
+                                    .to_string(),
+                                ),
+                                "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
+                                "tools/list" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "tools": [{
+                                                "name": "ping",
+                                                "description": "ping tool",
+                                                "inputSchema": { "type": "object", "properties": {} }
+                                            }]
+                                        }
+                                    })
+                                    .to_string(),
+                                ),
+                                "tools/call" => (
+                                    "200 OK",
+                                    "Content-Type: application/json\r\n".to_string(),
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "content": [{ "type": "text", "text": "lc-pong" }], "isError": false }
+                                    })
+                                    .to_string(),
+                                ),
+                                _ => ("202 Accepted", String::new(), String::new()),
+                            }
+                        }
+                        _ => ("404 Not Found", String::new(), String::new()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let cred_path = mare_binding::mcp::oauth_file("lc_srv", &mcp_url);
+        std::fs::create_dir_all(cred_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cred_path,
+            serde_json::json!({
+                "client_id": "test-client",
+                "token_response": {
+                    "access_token": "lc-tok-1",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "lc-rt-1"
+                },
+                "granted_scopes": [],
+                "token_received_at": now
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cfg = servers(json!({
+            "lc_srv": { "url": mcp_url, "oauth": { "client_id": "test-client" }, "tier": "direct" }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "M", h.service_table("mcp").unwrap());
+        global(&h, "T", h.service_table("tools").unwrap());
+
+        wait_until(15, "lc_srv connects and registers ping", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"local ok = false
+                       for _, s in ipairs(M:list_servers().data) do
+                         if s.name == "lc_srv" and s.state == "connected" then ok = true end
+                       end
+                       return ok and T:get("mcp__lc_srv__ping") ~= nil"#,
+                )
+                .await
+            }
+        })
+        .await;
+        wait_until(10, "GET /mcp SSE stream established for lc_srv", || {
             let sse_ready = sse_ready.clone();
             async move { sse_ready.load(Ordering::SeqCst) >= 1 }
         })
         .await;
 
-        // 1. tools/list succeeds while resources/list & prompts/list hit 401 -> /token 429 (Retry-After: 30):
-        // must propagate `mcp.refresh_transient` instead of swallowing into empty lists.
-        reject_optional_lists.store(true, Ordering::SeqCst);
-        token_mode.store(1, Ordering::SeqCst);
+        let first: String = eval(
+            &h,
+            r#"local r = T:execute({ id = "lc1", name = "mcp__lc_srv__ping", arguments = {} }, {})
+               assert(not r.is_error, mare.json.encode(r))
+               return mare.json.encode(r.content)"#,
+        )
+        .await;
+        assert!(first.contains("lc-pong"), "{first}");
+
+        // Expire tok-1 and emit `notifications/tools/list_changed`: client:tools_generation()
+        // bumps before refresh() hits 429 Retry-After: 30.
+        expire_tok1.store(true, Ordering::SeqCst);
         send_list_changed.notify_waiters();
-        wait_until(15, "resources/prompts 429 refresh transitions pref_srv to error", || {
+        wait_until(15, "list_changed refresh 429 transitions lc_srv to error", || {
             let h = h.clone();
             async move {
                 eval::<bool>(
                     &h,
                     r#"for _, s in ipairs(M:list_servers().data) do
-                         if s.name == "pref_srv" and s.state == "error" then return true end
+                         if s.name == "lc_srv" and s.state == "error" then return true end
                        end
                        return false"#,
                 )
@@ -1619,54 +1927,44 @@ async fn mcp_prefetch_propagates_oauth_refresh_errors_on_resources_and_prompts_l
             }
         })
         .await;
-        let hits_after_429 = token_hits.load(Ordering::SeqCst);
-        assert!(hits_after_429 >= 1);
-        eval::<()>(
+        let hits_after_lc = token_hits.load(Ordering::SeqCst);
+        assert_eq!(hits_after_lc, 1, "list_changed 429 must attempt /token once");
+
+        // During backoff (+5s), pipeline call fails via backoff (not refused as stale) with 0 extra /token hits.
+        let (mid_err, mid_refused): (bool, bool) = eval(
             &h,
             r#"local orig_clock = mare.task.clock
                mare.task.clock = function() return orig_clock() + 5000 end
-               M:list_tools({ server = "pref_srv", connect = true })
-               mare.task.clock = orig_clock"#,
+               local r = T:execute({ id = "lc2", name = "mcp__lc_srv__ping", arguments = {} }, {})
+               mare.task.clock = orig_clock
+               return r.is_error == true, r.refused == true"#,
         )
         .await;
-        assert_eq!(
-            token_hits.load(Ordering::SeqCst),
-            hits_after_429,
-            "resources/prompts 429 must propagate Retry-After: 30 backoff (not swallowed)"
-        );
+        assert!(mid_err);
+        assert!(!mid_refused, "tool call during backoff must not be refused by pipeline_guard is_current");
+        assert_eq!(token_hits.load(Ordering::SeqCst), hits_after_lc);
 
-        // 2. tools/list succeeds while resources/list & prompts/list hit 401 -> /token invalid_grant:
-        // must propagate `mcp.auth_required`, invalidate credentials, and transition to `needs_login`.
-        let sse_before = sse_ready.load(Ordering::SeqCst);
-        reject_optional_lists.store(false, Ordering::SeqCst);
-        write_creds(2);
-        let rc: String = eval(&h, r#"return M:reconnect("pref_srv").state"#).await;
-        assert_eq!(rc, "connected");
-        wait_until(10, "GET /mcp SSE stream established for pref_srv (invalid_grant)", || {
-            let sse_ready = sse_ready.clone();
-            async move { sse_ready.load(Ordering::SeqCst) > sse_before }
-        })
+        // After 30s backoff expires (+31s) and /token recovers, normal T:execute auto-reconnects
+        // and succeeds WITHOUT manual `/mcp reconnect`.
+        recover.store(true, Ordering::SeqCst);
+        let (rec_state, rec_out, rec_refused): (String, String, bool) = eval(
+            &h,
+            r#"local orig_clock = mare.task.clock
+               mare.task.clock = function() return orig_clock() + 31000 end
+               local r = T:execute({ id = "lc3", name = "mcp__lc_srv__ping", arguments = {} }, {})
+               mare.task.clock = orig_clock
+               assert(not r.is_error, mare.json.encode(r))
+               local st = ""
+               for _, s in ipairs(M:list_servers().data) do
+                 if s.name == "lc_srv" then st = s.state end
+               end
+               return st, mare.json.encode(r.content), r.refused == true"#,
+        )
         .await;
-
-        reject_optional_lists.store(true, Ordering::SeqCst);
-        token_mode.store(2, Ordering::SeqCst);
-        send_list_changed.notify_waiters();
-        wait_until(15, "resources/prompts invalid_grant transitions pref_srv to needs_login", || {
-            let h = h.clone();
-            async move {
-                eval::<bool>(
-                    &h,
-                    r#"for _, s in ipairs(M:list_servers().data) do
-                         if s.name == "pref_srv" and s.state == "needs_login" then return true end
-                       end
-                       return false"#,
-                )
-                .await
-            }
-        })
-        .await;
-        let creds_left: bool = eval(&h, &format!(r#"return mare.mcp.has_credentials("pref_srv", {:?})"#, mcp_url)).await;
-        assert!(!creds_left, "resources/prompts invalid_grant must invalidate stored credentials");
+        assert_eq!(rec_state, "connected", "T:execute after list_changed 429 backoff expiry must auto-reconnect");
+        assert!(!rec_refused, "tool call after backoff expiry must not be refused as stale");
+        assert!(rec_out.contains("lc-pong"), "{rec_out}");
+        assert_eq!(token_hits.load(Ordering::SeqCst), hits_after_lc + 1);
 
         srv.abort();
         h.shutdown().await;
