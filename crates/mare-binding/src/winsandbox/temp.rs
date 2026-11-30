@@ -1,10 +1,25 @@
 //! The private temp directory and how it gets its write access.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 #[cfg(windows)]
 use super::win;
+
+#[derive(Default)]
+struct SessionTempState {
+    /// Cached `(raw_temp, canonical_base_key, session_dir)` entries for this process.
+    /// Production keeps a constant `%TEMP%` and reuses one entry for the process lifetime;
+    /// single-process test runs (`cargo test`) that switch or delete `%TEMP%` between tests get
+    /// a valid directory under the active `%TEMP%`.
+    entries: Vec<(PathBuf, String, PathBuf)>,
+    /// Every session directory created by this process, cleaned up at exit.
+    created: Vec<PathBuf>,
+    at_exit_registered: bool,
+}
+
+static SESSION_TEMP: Mutex<SessionTempState> =
+    Mutex::new(SessionTempState { entries: Vec::new(), created: Vec::new(), at_exit_registered: false });
 
 /// Is a process with this pid still running? (Also the peer registry's check on Windows.)
 pub(crate) fn pid_alive(pid: u32) -> bool {
@@ -30,42 +45,68 @@ pub(crate) fn pid_start_time(pid: u32) -> Option<u64> {
 }
 
 /// This process's private temp directory (`<temp>/mare-sbx/<pid>-<random>`), created on first
-/// use. Directories left by processes that are gone are removed then (with them goes the grant
-/// their ACL carried).
+/// use per active temp root. Directories left by processes that are gone are removed then (with
+/// them goes the grant their ACL carried).
 pub fn session_temp_dir() -> Result<PathBuf, String> {
-    static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let base = std::env::temp_dir().join("mare-sbx");
-        std::fs::create_dir_all(&base).map_err(|e| format!("create {}: {e}", base.display()))?;
-        if let Ok(rd) = std::fs::read_dir(&base) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let pid = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
-                if pid.is_some_and(|p| p != std::process::id() && !pid_alive(p))
-                    && let Err(error) = std::fs::remove_dir_all(e.path())
-                {
-                    eprintln!("mare: remove stale sandbox temp {}: {error}", e.path().display());
-                }
+    let raw_temp = std::env::temp_dir();
+    let mut state = SESSION_TEMP.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, dir)) = state.entries.iter().find(|(t, _, _)| t == &raw_temp)
+        && dir.is_dir()
+    {
+        return Ok(dir.clone());
+    }
+
+    let base = raw_temp.join("mare-sbx");
+    std::fs::create_dir_all(&base).map_err(|e| format!("create {}: {e}", base.display()))?;
+    let key = crate::realpath::canonical_path_key(&base).map_err(|e| format!("cannot resolve sandbox path: {e}"))?;
+    if let Some(entry) = state.entries.iter_mut().find(|(_, k, _)| k == &key)
+        && entry.2.is_dir()
+    {
+        entry.0 = raw_temp;
+        return Ok(entry.2.clone());
+    }
+
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let pid = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
+            if pid.is_some_and(|p| p != std::process::id() && !pid_alive(p))
+                && let Err(error) = std::fs::remove_dir_all(e.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("mare: remove stale sandbox temp {}: {error}", e.path().display());
             }
         }
-        let dir = base.join(format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let dir = dunce_canonical(&dir)?;
+    }
+    let dir = base.join(format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let dir = dunce_canonical(&dir)?;
+    state.entries.retain(|(t, k, _)| t != &raw_temp && k != &key);
+    state.entries.push((raw_temp, key, dir.clone()));
+    state.created.push(dir.clone());
+    if !state.at_exit_registered {
         <crate::platform::Process as crate::platform::ProcessBackend>::at_exit(remove_session_temp);
-        Ok(dir)
-    })
-    .clone()
+        state.at_exit_registered = true;
+    }
+    Ok(dir)
 }
 
 extern "C" fn remove_session_temp() {
-    if let Ok(dir) = session_temp_dir() {
+    let dirs = {
+        let mut state = SESSION_TEMP.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.clear();
+        std::mem::take(&mut state.created)
+    };
+    for dir in dirs {
         remove_session_dir(&dir);
     }
 }
 
 fn remove_session_dir(dir: &Path) {
     if let Err(error) = std::fs::remove_dir_all(dir) {
-        eprintln!("mare: remove sandbox temp {}: {error}", dir.display());
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("mare: remove sandbox temp {}: {error}", dir.display());
+        }
         return;
     }
     // Another process may own a child: only remove an empty shared container.
@@ -113,6 +154,102 @@ mod cleanup_tests {
             );
             root.close().unwrap();
         }
+    }
+
+    #[test]
+    fn session_temp_dir_recovers_when_temp_changes_and_previous_root_is_deleted() {
+        const CHILD_PARENT: &str = "MARE_TEST_SESSION_TEMP_SWITCH_PARENT";
+        if let Some(parent_raw) = std::env::var_os(CHILD_PARENT) {
+            let parent = dunce_canonical(Path::new(&parent_raw)).unwrap();
+            let root_a = parent.join("a");
+            let root_b = parent.join("b");
+            std::fs::create_dir_all(&root_a).unwrap();
+            std::fs::create_dir_all(&root_b).unwrap();
+
+            // Phase 1: create session temp under root_a, then delete root_a (simulating TestEnv drop).
+            // SAFETY: this `--exact` child subprocess is single-threaded here.
+            unsafe {
+                for key in ["TMPDIR", "TEMP", "TMP"] {
+                    std::env::set_var(key, &root_a);
+                }
+            }
+            let dir_a = session_temp_dir().unwrap();
+            assert!(dir_a.starts_with(&root_a), "{dir_a:?} not under {root_a:?}");
+            assert_eq!(session_temp_dir().unwrap(), dir_a);
+            std::fs::remove_dir_all(&root_a).unwrap();
+
+            // Phase 2: switch TEMP to sibling root_b; must create a valid dir under root_b instead
+            // of returning the deleted dir_a.
+            // SAFETY: this `--exact` child subprocess is single-threaded here.
+            unsafe {
+                for key in ["TMPDIR", "TEMP", "TMP"] {
+                    std::env::set_var(key, &root_b);
+                }
+            }
+            let dir_b = session_temp_dir().unwrap();
+            assert!(dir_b.starts_with(&root_b), "{dir_b:?} not under {root_b:?}");
+            assert!(dir_b.is_dir(), "new session temp dir does not exist: {dir_b:?}");
+            assert_ne!(dir_b, dir_a);
+            assert_eq!(session_temp_grant(&[]), Ok(TempGrant::Isolated));
+
+            // Phase 3: switch TEMP inside a workspace, verify TempGrant::Shared, then delete the
+            // workspace before process exit so at_exit must ignore the already-deleted dir_ws.
+            let ws = parent.join("ws");
+            let ws_tmp = ws.join("tmp");
+            std::fs::create_dir_all(&ws_tmp).unwrap();
+            // SAFETY: this `--exact` child subprocess is single-threaded here.
+            unsafe {
+                for key in ["TMPDIR", "TEMP", "TMP"] {
+                    std::env::set_var(key, &ws_tmp);
+                }
+            }
+            let dir_ws = session_temp_dir().unwrap();
+            assert!(dir_ws.starts_with(&ws_tmp), "{dir_ws:?} not under {ws_tmp:?}");
+            assert_eq!(session_temp_grant(std::slice::from_ref(&ws)), Ok(TempGrant::Shared(ws.clone())));
+            std::fs::remove_dir_all(&ws).unwrap();
+
+            // Phase 4: switch back to root_b and confirm dir_b is reused cleanly; then delete
+            // dir_b while TEMP still points to root_b and confirm a fresh dir is created.
+            // SAFETY: this `--exact` child subprocess is single-threaded here.
+            unsafe {
+                for key in ["TMPDIR", "TEMP", "TMP"] {
+                    std::env::set_var(key, &root_b);
+                }
+            }
+            assert_eq!(session_temp_dir().unwrap(), dir_b);
+            std::fs::remove_dir_all(&dir_b).unwrap();
+            let dir_b2 = session_temp_dir().unwrap();
+            assert!(dir_b2.starts_with(&root_b), "{dir_b2:?} not under {root_b:?}");
+            assert!(dir_b2.is_dir());
+            assert_ne!(dir_b2, dir_b);
+            return;
+        }
+
+        let parent = tempfile::tempdir().unwrap();
+        let parent_canon = dunce_canonical(parent.path()).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "winsandbox::temp::cleanup_tests::session_temp_dir_recovers_when_temp_changes_and_previous_root_is_deleted",
+                "--nocapture",
+            ])
+            .env(CHILD_PARENT, &parent_canon)
+            .env("TMPDIR", &parent_canon)
+            .env("TEMP", &parent_canon)
+            .env("TMP", &parent_canon)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "child failed: {result:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !stderr.contains("mare: remove sandbox temp"),
+            "unexpected exit cleanup error for already-deleted test temp: {stderr}"
+        );
+        assert!(
+            std::fs::read_dir(parent_canon.join("b")).unwrap().next().is_none(),
+            "exit callback left temp resources in root_b: {result:?}"
+        );
+        parent.close().unwrap();
     }
 
     #[test]
@@ -196,5 +333,6 @@ pub fn temp_grant(roots: &[PathBuf], temp_base: &Path, private: &Path) -> Result
 
 /// [`temp_grant`] for this process's %TEMP% and private temp directory.
 pub fn session_temp_grant(roots: &[PathBuf]) -> Result<TempGrant, String> {
-    temp_grant(roots, &dunce_canonical(&std::env::temp_dir())?, &session_temp_dir()?)
+    let private = session_temp_dir()?;
+    temp_grant(roots, &dunce_canonical(&std::env::temp_dir())?, &private)
 }

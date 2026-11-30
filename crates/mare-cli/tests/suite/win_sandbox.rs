@@ -400,7 +400,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         std::fs::create_dir_all(&temp).unwrap();
         env.set_var("TMP", &temp);
         env.set_var("TEMP", &temp);
-        // the private temp directory is chosen once per process (nextest: one process per test)
+        // the private temp directory follows the active %TEMP%
         let private = mare_binding::winsandbox::session_temp_dir().unwrap();
         assert!(private.starts_with(&temp), "{} is not under TEMP={}", private.display(), temp.display());
         assert!(matches!(
@@ -522,6 +522,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
 fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     use mare_binding::{winsandbox, winsandbox_user as wsu};
     use std::process::Stdio;
+    let _env_guard = lock_env_blocking();
     let required = std::env::var_os("MARE_REQUIRE_ENHANCED_SANDBOX").is_some();
     let unavailable_station = std::env::var("MARE_EXPECT_ENHANCED_UNAVAILABLE").ok();
     let dir = wsu::sandbox_dir();
@@ -759,4 +760,66 @@ async fn a_long_powershell_script_runs_through_the_default_tier() {
         h.shutdown().await;
     })
     .await
+}
+
+/// Regression test for #553: running multiple sandboxed tests in the same process (`cargo test`)
+/// where an earlier test points `TEMP`/`TMP` at a temporary directory and deletes it on drop
+/// must not leave `session_temp_dir()` pointing at the deleted directory.
+#[tokio::test]
+async fn sequential_sandbox_runs_with_changing_and_deleted_temp_succeed_in_one_process() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let (deleted_temp, deleted_private) = {
+            let mut env1 = TestEnv::new().await;
+            env1.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+            let temp1 = env1.cwd.join("tmp");
+            std::fs::create_dir_all(&temp1).unwrap();
+            env1.set_var("TMP", &temp1);
+            env1.set_var("TEMP", &temp1);
+            let private1 = mare_binding::winsandbox::session_temp_dir().unwrap();
+            assert!(private1.starts_with(&temp1), "{} is not under TEMP={}", private1.display(), temp1.display());
+            let h1 = env1.host().no_session().build().await;
+            let (code, failed): (i64, Option<String>) = eval(
+                &h1,
+                r#"
+                local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "echo first> %TEMP%\\first.txt && type %TEMP%\\first.txt" },
+                    cwd = mare.cwd, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
+                return r.code, r.sandbox_failed
+                "#,
+            )
+            .await;
+            assert_eq!(failed, None, "first sandboxed run failed to start");
+            assert_eq!(code, 0, "first sandboxed run failed");
+            assert!(private1.join("first.txt").exists());
+            h1.shutdown().await;
+            (temp1, private1)
+        };
+        assert!(!deleted_temp.exists(), "TestEnv drop must delete phase-1 TEMP");
+        assert!(!deleted_private.exists(), "TestEnv drop must delete phase-1 private temp");
+
+        let mut env2 = TestEnv::new().await;
+        env2.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let private2 = mare_binding::winsandbox::session_temp_dir().unwrap();
+        assert_ne!(private2, deleted_private);
+        assert!(private2.is_dir(), "phase-2 session temp dir must exist: {}", private2.display());
+        let h2 = env2.host().no_session().build().await;
+        let (code, out, failed): (i64, String, Option<String>) = eval(
+            &h2,
+            r#"
+            local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "echo second> %TEMP%\\second.txt && type %TEMP%\\second.txt" },
+                cwd = mare.cwd, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
+            return r.code, r.stdout or "", r.sandbox_failed
+            "#,
+        )
+        .await;
+        assert_eq!(failed, None, "second sandboxed run failed to start: {out}");
+        assert_eq!(code, 0, "second sandboxed run failed: {out}");
+        assert!(out.contains("second"), "unexpected output: {out:?}");
+        assert!(private2.join("second.txt").exists());
+        h2.shutdown().await;
+    })
+    .await;
 }

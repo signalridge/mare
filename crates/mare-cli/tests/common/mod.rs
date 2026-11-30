@@ -44,6 +44,11 @@ fn env_lock() -> Arc<tokio::sync::Mutex<()>> {
     LOCK.get_or_init(Default::default).clone()
 }
 
+/// Acquire the process-wide environment lock from a synchronous `#[test]`.
+pub fn lock_env_blocking() -> tokio::sync::OwnedMutexGuard<()> {
+    env_lock().blocking_lock_owned()
+}
+
 /// A temp MARE_HOME + workspace, holding the process-wide environment lock for its lifetime.
 pub struct TestEnv {
     pub home: tempfile::TempDir,
