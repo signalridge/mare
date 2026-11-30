@@ -2635,4 +2635,65 @@ mod tests {
         assert!(calls[1].iter().any(|a| a == "HEAD"));
         assert_eq!(calls[2], ["status"], "only diff/show need the quotePath override");
     }
+
+    #[test]
+    fn review_split_files_keeps_ambiguous_rename_sections_separate() {
+        let lua = mlua::Lua::new();
+        let git_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/review/git.lua"),
+        )
+        .unwrap();
+        let (count, paths, adds, dels, texts): (usize, Vec<String>, Vec<usize>, Vec<usize>, Vec<String>) = lua
+            .load(format!(
+                r###"
+                local git = (function() {git_src} end)()
+                local diff = table.concat({{
+                    "diff --git a/docs/part b/old.md b/docs/part b/new.md",
+                    "similarity index 80%",
+                    "rename from docs/part b/old.md",
+                    "rename to docs/part b/new.md",
+                    "--- a/docs/part b/old.md",
+                    "+++ b/docs/part b/new.md",
+                    "@@ -1,2 +1,2 @@",
+                    "-old",
+                    "+new",
+                    " context",
+                    "diff --git a/README.md b/README.md",
+                    "--- a/README.md",
+                    "+++ b/README.md",
+                    "@@ -1 +1 @@",
+                    "-old readme",
+                    "+new readme",
+                    "diff --git a/lib/part b/old.lua b/lib/part b/new.lua",
+                    "similarity index 70%",
+                    "rename from lib/part b/old.lua",
+                    "rename to lib/part b/new.lua",
+                    "--- a/lib/part b/old.lua",
+                    "+++ b/lib/part b/new.lua",
+                    "@@ -1 +1,2 @@",
+                    "-old",
+                    "+new",
+                    "+more",
+                }}, "\n")
+                local files = git.split_files(diff)
+                local paths, adds, dels, texts = {{}}, {{}}, {{}}, {{}}
+                for i, f in ipairs(files) do
+                    paths[i] = f.path
+                    adds[i] = f.adds
+                    dels[i] = f.dels
+                    texts[i] = f.text
+                end
+                return #files, paths, adds, dels, texts
+                "###
+            ))
+            .eval()
+            .unwrap();
+        assert_eq!(count, 3, "ambiguous rename headers must still start separate file entries");
+        assert_eq!(paths, ["docs/part b/new.md", "README.md", "lib/part b/new.lua"]);
+        assert_eq!(adds, [1, 1, 2], "each section keeps its own additions");
+        assert_eq!(dels, [1, 1, 1], "each section keeps its own deletions");
+        assert!(texts[0].contains("+new") && !texts[0].contains("new readme"), "first rename keeps its hunks");
+        assert!(texts[1].contains("+new readme") && !texts[1].contains("rename to"), "README keeps only its hunks");
+        assert!(texts[2].contains("+more"), "last rename keeps its hunks");
+    }
 }

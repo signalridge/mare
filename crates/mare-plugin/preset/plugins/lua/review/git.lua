@@ -106,6 +106,8 @@ local function split_unquoted(rest)
 end
 
 --- The `b/…` side of a `diff --git` line, whether git quoted either side or not.
+--- A rename inside a directory whose name ends in ` b` makes this ambiguous; callers
+--- then take the path from `rename to` / `+++` metadata instead.
 local function header_path(line)
 	local rest = line:match("^diff %-%-git (.+)$")
 	if not rest then
@@ -130,16 +132,52 @@ local function header_path(line)
 	return split_unquoted(rest)
 end
 
+--- A quoted or verbatim path token (no side prefix).
+local function path_token(raw)
+	if raw:sub(1, 1) == '"' then
+		return (read_quoted(raw, 1))
+	end
+	return raw ~= "" and raw or nil
+end
+
+--- A `---` / `+++` marker path: drop git's optional timestamp and the `a/` / `b/` side.
+local function marker_path(raw, prefix)
+	raw = raw:match("^[^\t]*") or raw
+	local p = path_token(raw)
+	if not p or p == "/dev/null" then
+		return nil
+	end
+	if p:sub(1, #prefix) == prefix then
+		p = p:sub(#prefix + 1)
+	end
+	return p ~= "" and p or nil
+end
+
 --- split `git diff` output per file: { {path, text, adds, dels} }
 function M.split_files(diff)
 	local files, cur = {}, nil
 	for line in string.gmatch(diff .. "\n", "(.-)\n") do
-		local p = header_path(line)
-		if p and p:sub(1, 2) == "b/" then
-			cur = { path = p:sub(3), lines = { line }, adds = 0, dels = 0 }
+		if line:sub(1, 11) == "diff --git " then
+			-- every section starts a file entry even when its header alone is ambiguous
+			cur = { header = header_path(line), lines = { line }, adds = 0, dels = 0, metadata = true }
 			files[#files + 1] = cur
 		elseif cur then
 			cur.lines[#cur.lines + 1] = line
+			if line:sub(1, 2) == "@@" or line == "GIT binary patch" then
+				cur.metadata = false
+			elseif cur.metadata then
+				-- rename/+++/--- metadata resolves headers whose `a/… b/…` split is ambiguous
+				local to = line:match("^rename to (.+)$")
+				if to then
+					cur.new_path = path_token(to)
+				elseif line:sub(1, 12) == "rename from " then
+					cur.old_path = path_token(line:sub(13))
+				elseif line:sub(1, 4) == "+++ " then
+					cur.new_path = marker_path(line:sub(5), "b/")
+				elseif line:sub(1, 4) == "--- " then
+					cur.old_path = marker_path(line:sub(5), "a/")
+				end
+			end
 			if string.find(line, "^%+") and not string.find(line, "^%+%+%+") then
 				cur.adds = cur.adds + 1
 			elseif string.find(line, "^%-") and not string.find(line, "^%-%-%-") then
@@ -148,6 +186,12 @@ function M.split_files(diff)
 		end
 	end
 	for _, f in ipairs(files) do
+		local p = f.new_path or f.header or f.old_path or ""
+		if p:sub(1, 2) == "b/" then
+			p = p:sub(3)
+		end
+		f.path = p
+		f.header, f.new_path, f.old_path, f.metadata = nil, nil, nil, nil
 		f.text = table.concat(f.lines, "\n")
 		f.lines = nil
 	end
