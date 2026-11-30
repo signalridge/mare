@@ -110,7 +110,7 @@ fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &
     hints
 }
 
-fn render_clipped_diff_lines(
+fn render_diff_fold_lines(
     items: &[Node],
     budget: usize,
     width: usize,
@@ -121,37 +121,43 @@ fn render_clipped_diff_lines(
     let rendered: Vec<Vec<Line>> = items.iter().map(|c| render_inner(c, width, theme, frame, expand_key)).collect();
     let mut remaining = budget;
     let mut diffs_left = items.iter().filter(|c| is_diff_node(c)).count();
+    let mut omitted_diff_lines = 0usize;
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < items.len() {
-        if remaining == 0 {
-            let hidden: usize = rendered[i..].iter().map(Vec::len).sum();
-            if hidden > 0 {
-                out.extend(clip_hints(hidden, 0, expand_key, theme));
+    for (i, item) in items.iter().enumerate() {
+        let is_header_before_diff = !is_diff_node(item) && i + 1 < items.len() && is_diff_node(&items[i + 1]);
+        if is_header_before_diff {
+            if remaining > 0 {
+                out.extend(rendered[i].iter().cloned());
+            } else {
+                omitted_diff_lines += rendered[i].len();
             }
-            break;
-        }
-        if !is_diff_node(&items[i]) && i + 1 < items.len() && is_diff_node(&items[i + 1]) {
-            out.extend(rendered[i].iter().cloned());
-            i += 1;
             continue;
         }
-        if is_diff_node(&items[i]) {
-            let allow = if remaining >= diffs_left { remaining - (diffs_left - 1) } else { 1 };
-            let lines = &rendered[i];
-            let used = lines.len().min(allow);
-            remaining = remaining.saturating_sub(used);
+        if is_diff_node(item) {
             diffs_left -= 1;
-            let clipped = lines.len().saturating_sub(allow);
-            out.extend(lines.iter().take(allow).cloned());
-            if clipped > 0 {
-                out.extend(clip_hints(clipped, 0, expand_key, theme));
+            if remaining == 0 {
+                omitted_diff_lines += rendered[i].len();
+            } else {
+                let allow = if remaining > diffs_left { remaining - diffs_left } else { 1 };
+                let lines = &rendered[i];
+                let used = lines.len().min(allow);
+                remaining = remaining.saturating_sub(used);
+                let clipped = lines.len().saturating_sub(allow);
+                out.extend(lines.iter().take(allow).cloned());
+                if clipped > 0 {
+                    out.extend(clip_hints(clipped, 0, expand_key, theme));
+                }
             }
-            i += 1;
             continue;
+        }
+        if omitted_diff_lines > 0 {
+            out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme));
+            omitted_diff_lines = 0;
         }
         out.extend(rendered[i].iter().cloned());
-        i += 1;
+    }
+    if omitted_diff_lines > 0 {
+        out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme));
     }
     out
 }
@@ -318,14 +324,6 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content (an animated spinner inside can't be cached)
             let clip = || {
-                if !*tail
-                    && *omitted == 0
-                    && let Node::Lines(items) = unwrap_shared(child)
-                    && items.len() > 1
-                    && items.iter().any(is_diff_node)
-                {
-                    return render_clipped_diff_lines(items, *max, width, theme, frame, expand_key);
-                }
                 let lines = render_inner(child, width, theme, frame, expand_key);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 && *omitted == 0 {
@@ -347,6 +345,29 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
             match cache::node_key_with_expand_key(node, width, expand_key) {
                 Some(k) => cache::PREVIEW.get_or_insert(k, clip),
                 None => clip(),
+            }
+        }
+        Node::DiffFold { max, child } => {
+            let fold = || {
+                if let Node::Lines(items) = unwrap_shared(child)
+                    && items.len() > 1
+                    && items.iter().any(is_diff_node)
+                {
+                    return render_diff_fold_lines(items, *max, width, theme, frame, expand_key);
+                }
+                let lines = render_inner(child, width, theme, frame, expand_key);
+                let clipped = lines.len().saturating_sub(*max);
+                if clipped == 0 {
+                    return lines;
+                }
+                let mut out = lines;
+                out.truncate(*max);
+                out.extend(clip_hints(clipped, 0, expand_key, theme));
+                out
+            };
+            match cache::node_key_with_expand_key(node, width, expand_key) {
+                Some(k) => cache::PREVIEW.get_or_insert(k, fold),
+                None => fold(),
             }
         }
     }
@@ -513,6 +534,10 @@ pub mod cache {
                 (max, tail, omitted).hash(h);
                 hash_node(child, h)?;
             }
+            Node::DiffFold { max, child } => {
+                max.hash(h);
+                hash_node(child, h)?;
+            }
             Node::Block { title, footer, border_style, border, child } => {
                 (title, footer, border_style, border).hash(h);
                 hash_node(child, h)?;
@@ -662,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn multifile_diff_clip_enforces_total_budget_across_many_files() {
+    fn diff_fold_enforces_total_budget_preserves_status_and_keeps_generic_clip_strict() {
         let theme = Theme::default();
         let mut items = Vec::new();
         for i in 1..=10 {
@@ -673,18 +698,35 @@ mod tests {
                 path: Some(format!("file_{i:02}.txt")),
             });
         }
-        let clipped = render_node_with_expand_key(
-            &Node::Clip { max: 8, tail: false, omitted: 0, child: Box::new(Node::Lines(items)) },
+        // Generic Node::Clip must strictly cap total content lines at `max` (8 content + 1 hint = 9).
+        let generic_clipped = render_node_with_expand_key(
+            &Node::Clip { max: 8, tail: false, omitted: 0, child: Box::new(Node::Lines(items.clone())) },
             60,
             &theme,
             0,
             Some("Ctrl+X"),
         );
-        let plain: Vec<String> = clipped.iter().map(Line::plain).collect();
-        let stats_count = plain.iter().filter(|l| l.starts_with("+5 ")).count();
-        assert_eq!(stats_count, 8, "total diff rows across 10 files must not exceed budget 8: {plain:?}");
+        assert_eq!(generic_clipped.len(), 9, "generic Clip must emit max(8) content lines + 1 hint");
+        assert!(generic_clipped.last().unwrap().plain().contains("more lines (Ctrl+X to expand)"));
+
+        // Node::DiffFold shares total diff budget (8 diff rows) and preserves status lines after exhaustion.
+        items.push(Node::Line(Line::raw("Deleted legacy.txt")));
+        let folded = render_node_with_expand_key(
+            &Node::DiffFold { max: 8, child: Box::new(Node::Lines(items)) },
+            60,
+            &theme,
+            0,
+            Some("Ctrl+X"),
+        );
+        let plain: Vec<String> = folded.iter().map(Line::plain).collect();
+        let diff_rows = plain
+            .iter()
+            .filter(|l| !l.starts_with("file_") && !l.starts_with("Deleted ") && !l.contains("more line"))
+            .count();
+        assert_eq!(diff_rows, 8, "total rendered diff rows across 10 files must stay <= 8: {plain:?}");
         assert!(!plain.iter().any(|l| l == "file_09.txt" || l == "file_10.txt"), "{plain:?}");
-        assert!(plain.last().is_some_and(|l| l.contains("more lines (Ctrl+X to expand)")), "{plain:?}");
+        assert!(plain.iter().any(|l| l == "Deleted legacy.txt"), "Deleted status must stay visible: {plain:?}");
+        assert!(plain.iter().any(|l| l.contains("more lines (Ctrl+X to expand)")), "{plain:?}");
     }
 
     #[test]

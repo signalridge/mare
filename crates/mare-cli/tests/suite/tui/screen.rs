@@ -1235,15 +1235,77 @@ async fn repro_434_multifile_diff_fold_budget_is_total_and_uses_configured_expan
         let head_idx = lines.iter().position(|l| l.contains("Patched m01.txt")).unwrap();
         let end_idx = lines[head_idx + 1..].iter().position(|l| l.contains("ten patch done")).unwrap() + head_idx + 1;
         let body: Vec<&str> = lines[head_idx + 1..end_idx].iter().copied().filter(|l| !l.trim().is_empty()).collect();
-        let stats_rows = body.iter().filter(|l| l.contains("+5")).count();
+        let diff_rows = body
+            .iter()
+            .filter(|l| {
+                let trimmed = l.trim().trim_start_matches('⎿').trim();
+                !trimmed.starts_with("m") && !trimmed.contains("more line")
+            })
+            .count();
         assert!(
-            stats_rows <= 8,
-            "10-file diff fold with default budget 8 must not allocate 1+ row per file ({stats_rows} > 8):\n{h}"
+            diff_rows <= 8,
+            "10-file diff fold with default budget 8 must cap total rendered diff rows ({diff_rows} > 8):\n{h}"
         );
         assert!(
             h.contains("Ctrl+X to expand") && !h.contains("ctrl+o to expand"),
             "folded diff Clip hint must use rebound toggle-expand key Ctrl+X:\n{h}"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn apply_patch_diff_fold_keeps_deleted_status_visible_and_expands_in_transcript() {
+    local(async {
+        use std::fmt::Write;
+        let mut patch = String::from("*** Begin Patch\n*** Update File: big.txt\n@@\n-old_01\n");
+        for i in 1..=20 {
+            let _ = writeln!(patch, "+new_{i:02}");
+        }
+        patch.push_str("*** Delete File: gone.txt\n*** End Patch\n");
+
+        let script = json!([
+            { "tool_calls": [
+                { "name": "read", "arguments": { "path": "big.txt" } },
+                { "name": "read", "arguments": { "path": "gone.txt" } }
+            ] },
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": patch } }] },
+            { "text": "mixed patch done" }
+        ]);
+        let mut t = Term::build(
+            script,
+            json!({ "plugins": {
+                "permissions": { "enabled": false },
+                "tools": { "edit_mode": "apply_patch" }
+            } }),
+            json!({}),
+            90,
+            30,
+            |env| {
+                std::fs::write(env.cwd.join("big.txt"), "old_01\n").unwrap();
+                std::fs::write(env.cwd.join("gone.txt"), "bye\n").unwrap();
+            },
+        )
+        .await;
+        t.vt.dismiss_notices();
+
+        t.submit("mixed patch").await;
+        t.idle().await;
+        t.until("mixed patch done", |s| s.contains("mixed patch done")).await;
+        let compact = t.history();
+        assert!(compact.contains("big.txt"), "modified file header must stay visible:\n{compact}");
+        assert!(compact.contains("more line"), "20-line diff must fold in compact view:\n{compact}");
+        assert!(!compact.contains("new_20"), "20-line diff tail must fold in compact view:\n{compact}");
+        assert!(
+            compact.contains("Deleted gone.txt"),
+            "Deleted <path> status line must remain visible when prior diff exhausts budget:\n{compact}"
+        );
+
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("expanded transcript shows full diff and deleted file", |s| {
+            s.contains("new_20") && s.contains("Deleted gone.txt")
+        })
+        .await;
     })
     .await;
 }

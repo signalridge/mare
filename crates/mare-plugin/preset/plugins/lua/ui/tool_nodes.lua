@@ -117,32 +117,20 @@ return function(D)
 				ui.Span(ascii and "* " or "● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
 				table.unpack(head_spans),
 			})
-		local max_cmd = expanded and #cmd_lines or math.min(#cmd_lines, cfg.preview_lines)
-		for i = 2, max_cmd do
-			out[#out + 1] =
-				ui.Line({ ui.Span(ascii and "  | " or "  │ "):hl("MareToolGutter"), ui.Span(cmd_lines[i]) })
-		end
-		if max_cmd < #cmd_lines then
-			local key = (mare.keymap.hint("toggle-expand", "editor") or {})[1]
-			if key then
-				local snapshot = D.service.service.get_keymap(nil, nil, "editor")
-				for _, binding in ipairs(snapshot.bindings or {}) do
-					if binding.key == key then
-						key = binding.key_label or key
-						break
-					end
+		if #cmd_lines > 1 then
+			local gutter = ui.Span(ascii and "  | " or "  │ "):hl("MareToolGutter")
+			local rest = {}
+			for i = 2, #cmd_lines do
+				rest[#rest + 1] = ui.Line({ ui.Span(cmd_lines[i]) })
+			end
+			local tail = ui.Lines(rest)
+			if not expanded then
+				local keep = math.max(0, (tonumber(cfg.preview_lines) or 1) - 1)
+				if #rest > keep then
+					tail = ui.Clip(tail, keep, false)
 				end
 			end
-			out[#out + 1] = ui.Line({
-				ui.Span(ascii and "  | " or "  │ "):hl("MareToolGutter"),
-				ui.Span(
-					((ascii and "... %d more line%s%s" or "… %d more line%s%s")):format(
-						#cmd_lines - max_cmd,
-						#cmd_lines - max_cmd == 1 and "" or "s",
-						key and (" (" .. key .. " to expand)") or ""
-					)
-				):hl("MareDim"),
-			})
+			out[#out + 1] = ui.Indent({ gutter }, tail, { gutter })
 		end
 		local text
 		if live ~= nil then

@@ -346,6 +346,10 @@ pub(crate) fn node_from_shared(
             tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
             child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
         },
+        "diff_fold" => Node::DiffFold {
+            max: t.get::<Option<usize>>("max")?.unwrap_or(8),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
+        },
         _ => Node::Empty,
     })
 }

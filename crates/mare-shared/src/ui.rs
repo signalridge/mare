@@ -115,6 +115,11 @@ pub enum Node {
         omitted: usize,
         child: Box<Self>,
     },
+    /// Fold multi-file diffs across a shared total diff-line budget while keeping headers/status lines visible.
+    DiffFold {
+        max: usize,
+        child: Box<Self>,
+    },
     /// A bordered panel: title embedded in the top border, footer (`3 of 42`) at
     /// the right of the bottom border; `border_style` is a named style (focus / search colors are
     /// chosen by the Lua component), the charset comes from the theme unless `border` is set.
@@ -171,9 +176,10 @@ impl Node {
             Self::PresentedMarkdown { text, blocks } => {
                 crate::markdown::has_images(text) || blocks.values().any(Self::contains_images)
             }
-            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => {
-                child.contains_images()
-            }
+            Self::Indent { child, .. }
+            | Self::Clip { child, .. }
+            | Self::DiffFold { child, .. }
+            | Self::Block { child, .. } => child.contains_images(),
             Self::Frames { frames, still, .. } => frames.iter().any(Self::contains_images) || still.contains_images(),
             Self::Split { left, right, .. } => left.contains_images() || right.contains_images(),
             _ => false,
@@ -196,7 +202,10 @@ impl Node {
             }
             Self::Lines(items) | Self::Row(items) => items.iter().any(Self::has_animation),
             Self::PresentedMarkdown { blocks, .. } => blocks.values().any(Self::has_animation),
-            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => child.has_animation(),
+            Self::Indent { child, .. }
+            | Self::Clip { child, .. }
+            | Self::DiffFold { child, .. }
+            | Self::Block { child, .. } => child.has_animation(),
             Self::Split { left, right, .. } => left.has_animation() || right.has_animation(),
             Self::Image { fallback, .. } => fallback.as_deref().is_some_and(Self::has_animation),
             _ => false,
@@ -704,7 +713,7 @@ impl UiShared {
             if km.is_unconfigured() {
                 Some("ctrl+o".to_string())
             } else {
-                km.hint("toggle-expand", &["editor"]).first().map(|k| crate::bindings::key_label(k))
+                km.action_key_label("toggle-expand", "editor")
             }
         };
         match HOOKS.get() {

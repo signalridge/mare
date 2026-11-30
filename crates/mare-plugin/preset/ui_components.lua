@@ -501,11 +501,15 @@ function ui.ToolCall:render(call, result, expanded, info)
 	-- a long diff folds like command output (`diff_fold` rows, then "… N more lines"; nil keeps
 	-- today's full diff). The expanded view (ctrl+o, the Ctrl+T transcript) always shows it all.
 	-- Multi-item `ui.Lines` (e.g. multi-file apply_patch) shares the total `fold_lines` budget
-	-- in the Rust renderer so per-file headers stay visible without re-estimating rows in Lua.
+	-- in the Rust renderer so per-file headers and status lines stay visible without re-estimating rows in Lua.
 	if node ~= nil and not expanded and self.diff_fold and self:has_diff(node) then
 		local fold_lines = self.diff_fold == true and 8 or self.diff_fold
 		if type(fold_lines) == "number" and fold_lines > 0 then
-			node = ui.Clip(node, fold_lines, false)
+			if node.type == "lines" and type(node.items) == "table" and #node.items > 1 then
+				node = { type = "diff_fold", child = node, max = fold_lines }
+			else
+				node = ui.Clip(node, fold_lines, false)
+			end
 		end
 	end
 	if node == nil then
