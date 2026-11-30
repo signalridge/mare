@@ -1,5 +1,6 @@
 //! Regression tests for metadata-only debug logging controlled by `MARE_LOG`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -9,6 +10,86 @@ use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
 use crate::common::*;
+
+#[derive(Debug, Clone)]
+struct LogRecord {
+    level: String,
+    target: String,
+    fields: BTreeMap<String, String>,
+    raw: String,
+}
+
+impl LogRecord {
+    fn field(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(String::as_str)
+    }
+
+    fn has(&self, pairs: &[(&str, &str)]) -> bool {
+        pairs.iter().all(|(k, v)| self.field(k) == Some(*v))
+    }
+}
+
+fn parse_log_records(text: &str) -> Vec<LogRecord> {
+    let mut records = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((head, rest)) = trimmed.split_once(": ") else {
+            continue;
+        };
+        let mut head_parts = head.split_whitespace();
+        let Some(_ts) = head_parts.next() else { continue };
+        let Some(level) = head_parts.next() else { continue };
+        let Some(target) = head_parts.next() else { continue };
+        let mut fields = BTreeMap::new();
+        let bytes = rest.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'=' {
+                let key = rest[start..i].to_owned();
+                i += 1;
+                let val = if i < bytes.len() && bytes[i] == b'"' {
+                    i += 1;
+                    let v_start = i;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    let v = rest[v_start..i].to_owned();
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        i += 1;
+                    }
+                    v
+                } else {
+                    let v_start = i;
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    rest[v_start..i].to_owned()
+                };
+                fields.insert(key, val);
+            } else {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+            }
+        }
+        records.push(LogRecord { level: level.to_owned(), target: target.to_owned(), fields, raw: line.to_owned() });
+    }
+    records
+}
 
 #[derive(Clone, Default)]
 struct BufWriter(Arc<Mutex<Vec<u8>>>);
@@ -120,27 +201,88 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
         assert_eq!(file_mode, 0o600, "log file permissions must stay 0600");
     }
 
-    assert!(log.contains("DEBUG"), "expected DEBUG records in mare.log:\n{log}");
+    let records = parse_log_records(&log);
+    assert!(!records.is_empty(), "expected DEBUG records in mare.log:\n{log}");
     assert!(
-        log.contains("mare::dispatch") && log.contains("session_id=") && log.contains("session_epoch="),
-        "expected shared kernel dispatch debug records with correlation fields:\n{log}"
+        records.iter().any(|r| {
+            r.level == "DEBUG"
+                && r.target == "mare::dispatch"
+                && r.field("phase") == Some("dispatch")
+                && r.field("session_id").is_some_and(|s| s != "-")
+                && r.field("session_epoch").is_some_and(|s| s != "-")
+                && r.field("seq").is_some()
+                && r.field("outcome").is_some()
+        }),
+        "expected shared kernel dispatch debug records with per-record correlation fields:\n{log}"
+    );
+
+    let read_lua_start = records
+        .iter()
+        .find(|r| {
+            r.target == "mare::exec" && r.raw.contains("tool_exec") && r.has(&[("phase", "start"), ("tool", "read")])
+        })
+        .unwrap_or_else(|| panic!("expected Lua tool_exec start record for read:\n{log}"));
+    let read_call_id = read_lua_start.field("tool_call_id").unwrap();
+    let read_sid = read_lua_start.field("session_id").unwrap();
+    let read_epoch = read_lua_start.field("session_epoch").unwrap();
+    assert!(
+        records.iter().any(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("tool_exec")
+                && r.has(&[
+                    ("phase", "finish"),
+                    ("tool", "read"),
+                    ("tool_call_id", read_call_id),
+                    ("session_id", read_sid),
+                    ("session_epoch", read_epoch),
+                    ("outcome", "ok"),
+                    ("error_code", "-"),
+                ])
+        }),
+        "expected correlated Lua tool_exec finish record for read:\n{log}"
     );
     assert!(
-        log.contains("tool=read") && log.contains("outcome=ok"),
-        "expected successful tool execution debug record:\n{log}"
+        records.iter().any(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("exec context started")
+                && r.has(&[("phase", "start"), ("tool", "read"), ("tool_call_id", read_call_id)])
+        }) && records.iter().any(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("exec context finished")
+                && r.has(&[("phase", "finish"), ("tool", "read"), ("tool_call_id", read_call_id), ("outcome", "ok")])
+        }),
+        "expected correlated Rust mare::exec boundary records for read:\n{log}"
     );
+
+    let missing_lua_start = records
+        .iter()
+        .find(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("tool_exec")
+                && r.has(&[("phase", "start"), ("tool", "missing_tool_probe")])
+        })
+        .unwrap_or_else(|| panic!("expected Lua tool_exec start record for missing_tool_probe:\n{log}"));
+    let missing_call_id = missing_lua_start.field("tool_call_id").unwrap();
     assert!(
-        log.contains("tool=missing_tool_probe") && log.contains("outcome=error"),
-        "expected failing tool execution debug record:\n{log}"
+        records.iter().any(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("tool_exec")
+                && r.has(&[
+                    ("phase", "finish"),
+                    ("tool", "missing_tool_probe"),
+                    ("tool_call_id", missing_call_id),
+                    ("outcome", "error"),
+                ])
+        }),
+        "expected correlated Lua tool_exec error record for missing_tool_probe:\n{log}"
     );
-    assert!(log.contains("mare::exec"), "expected Rust exec boundary debug records:\n{log}");
-    assert!(
-        log.contains("mare::plugin_lifecycle")
-            && log.contains("startup_start")
-            && log.contains("startup_finish")
-            && log.contains("shutdown_finish"),
-        "expected plugin lifecycle debug records:\n{log}"
-    );
+
+    for lifecycle_phase in ["startup_start", "startup_finish", "shutdown_finish"] {
+        assert!(
+            records.iter().any(|r| r.target == "mare::plugin_lifecycle" && r.field("phase") == Some(lifecycle_phase)),
+            "expected plugin lifecycle debug record phase={lifecycle_phase}:\n{log}"
+        );
+    }
     for forbidden in [
         "RAW_PROMPT_SECRET",
         "SECRET_FILE_BODY_SHOULD_NOT_LOG",
@@ -149,6 +291,102 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
         "sk-secret-1234567890abcdefghij",
     ] {
         assert!(!log.contains(forbidden), "debug log must not leak {forbidden}:\n{log}");
+    }
+}
+
+#[test]
+fn narrow_exec_filter_captures_lua_tool_success_denial_and_failure_without_unrelated_targets() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(work.path()).unwrap();
+    std::fs::write(cwd.join("note.txt"), "NARROW_FILTER_FILE_SECRET\n").unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([
+            {
+                "tool_calls": [
+                    { "name": "read", "arguments": { "path": "note.txt" } },
+                    { "name": "write", "arguments": { "path": "blocked.txt", "content": "DENIED_BODY_SECRET" } },
+                    { "name": "missing_tool_probe", "arguments": { "secret_arg": "FAIL_ARG_SECRET" } }
+                ]
+            },
+            { "text": "done" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = mare_cmd()
+        .current_dir(&cwd)
+        .args([
+            "--trust",
+            "--permission",
+            "read-only",
+            "--approval-policy",
+            "never",
+            "--model",
+            "faux/echo",
+            "-p",
+            "NARROW_PROMPT_SECRET",
+        ])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .env("MARE_LOG", "info,mare::exec=debug")
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out.status.success(), "narrow exec filter run failed: {out:?}");
+    assert!(!cwd.join("blocked.txt").exists(), "read-only write must be denied");
+
+    let log = std::fs::read_to_string(home.path().join("state/log/mare.log")).unwrap();
+    let records = parse_log_records(&log);
+
+    assert!(
+        records.iter().all(|r| r.level != "DEBUG" || r.target == "mare::exec"),
+        "narrow filter MARE_LOG=info,mare::exec=debug must not emit DEBUG records for other targets:\n{log}"
+    );
+
+    let assert_tool_pair = |tool: &str, expected_outcome: &str| {
+        let starts: Vec<&LogRecord> = records
+            .iter()
+            .filter(|r| {
+                r.target == "mare::exec" && r.raw.contains("tool_exec") && r.has(&[("phase", "start"), ("tool", tool)])
+            })
+            .collect();
+        let finishes: Vec<&LogRecord> = records
+            .iter()
+            .filter(|r| {
+                r.target == "mare::exec"
+                    && r.raw.contains("tool_exec")
+                    && r.has(&[("phase", "finish"), ("tool", tool), ("outcome", expected_outcome)])
+            })
+            .collect();
+        assert_eq!(starts.len(), 1, "expected 1 Lua start record for tool={tool}:\n{log}");
+        assert_eq!(
+            finishes.len(),
+            1,
+            "expected 1 Lua finish record for tool={tool} outcome={expected_outcome}:\n{log}"
+        );
+        assert_eq!(starts[0].field("tool_call_id"), finishes[0].field("tool_call_id"));
+        assert_eq!(starts[0].field("session_id"), finishes[0].field("session_id"));
+        assert_eq!(starts[0].field("session_epoch"), finishes[0].field("session_epoch"));
+    };
+
+    assert_tool_pair("read", "ok");
+    assert_tool_pair("write", "refused");
+    assert_tool_pair("missing_tool_probe", "error");
+
+    assert!(
+        records.iter().any(|r| {
+            r.target == "mare::exec"
+                && r.raw.contains("exec context finished")
+                && r.has(&[("phase", "finish"), ("tool", "read"), ("outcome", "ok")])
+        }),
+        "expected Rust mare::exec finish record for allowed read tool:\n{log}"
+    );
+
+    for forbidden in ["NARROW_FILTER_FILE_SECRET", "DENIED_BODY_SECRET", "FAIL_ARG_SECRET", "NARROW_PROMPT_SECRET"] {
+        assert!(!log.contains(forbidden), "narrow exec log must not leak {forbidden}:\n{log}");
     }
 }
 
@@ -173,23 +411,75 @@ fn mare_log_debug_records_rpc_requests_and_errors_without_payloads() {
     let err_resp = rpc.call_raw("unknown.method", json!({ "secret_field": "RPC_RAW_PAYLOAD_SECRET" }), |_| json!(null));
     assert!(err_resp.get("error").is_some(), "{err_resp}");
 
-    let created = rpc.call("session.create", json!({}));
-    assert!(created.get("session_id").is_some(), "{created}");
+    // Send two concurrent `session.create` calls with distinct IDs so request_id correlation is required.
+    let req_a = rpc.request("session.create", json!({}));
+    let req_b = rpc.request("session.create", json!({}));
+    let mut got_a = false;
+    let mut got_b = false;
+    while !got_a || !got_b {
+        let msg = rpc.read();
+        if msg["id"] == req_a {
+            assert!(msg.get("result").and_then(|r| r.get("session_id")).is_some(), "{msg}");
+            got_a = true;
+        } else if msg["id"] == req_b {
+            assert!(msg.get("result").and_then(|r| r.get("session_id")).is_some(), "{msg}");
+            got_b = true;
+        }
+    }
 
     let _ = rpc.call("shutdown", json!({}));
     rpc.kill_and_wait();
 
     let log = std::fs::read_to_string(home.path().join("state/log/mare.log")).unwrap();
-    assert!(
-        log.contains("mare::rpc") && log.contains("method=initialize") && log.contains("outcome=ok"),
-        "expected initialize rpc debug log:\n{log}"
-    );
-    assert!(
-        log.contains("method=unknown.method") && log.contains("outcome=error") && log.contains("error_code="),
-        "expected failing rpc debug log with error code:\n{log}"
-    );
-    assert!(log.contains("method=session.create"), "expected session.create rpc debug log:\n{log}");
     assert!(!log.contains("RPC_RAW_PAYLOAD_SECRET"), "rpc debug log must not leak raw payload:\n{log}");
+
+    let records = parse_log_records(&log);
+    let rpc_records: Vec<&LogRecord> = records.iter().filter(|r| r.target == "mare::rpc").collect();
+    assert!(
+        rpc_records.iter().any(|r| { r.has(&[("request_id", "1"), ("phase", "start"), ("method", "initialize")]) })
+            && rpc_records.iter().any(|r| {
+                r.has(&[("request_id", "1"), ("phase", "finish"), ("method", "initialize"), ("outcome", "ok")])
+            }),
+        "expected correlated start+finish records for initialize:\n{log}"
+    );
+    assert!(
+        rpc_records.iter().any(|r| { r.has(&[("request_id", "2"), ("phase", "start"), ("method", "unknown.method")]) })
+            && rpc_records.iter().any(|r| {
+                r.has(&[
+                    ("request_id", "2"),
+                    ("phase", "finish"),
+                    ("method", "unknown.method"),
+                    ("outcome", "error"),
+                    ("error_code", "method_not_found"),
+                ])
+            }),
+        "expected correlated error record with error_code for unknown.method:\n{log}"
+    );
+    for req_id in [req_a.to_string(), req_b.to_string()] {
+        assert_eq!(
+            rpc_records
+                .iter()
+                .filter(|r| r.has(&[("request_id", req_id.as_str()), ("phase", "start"), ("method", "session.create")]))
+                .count(),
+            1,
+            "expected 1 start record for concurrent session.create request_id={req_id}:\n{log}"
+        );
+        assert_eq!(
+            rpc_records
+                .iter()
+                .filter(|r| {
+                    r.has(&[
+                        ("request_id", req_id.as_str()),
+                        ("phase", "finish"),
+                        ("method", "session.create"),
+                        ("outcome", "ok"),
+                    ])
+                })
+                .count(),
+            1,
+            "expected 1 finish record for concurrent session.create request_id={req_id}:\n{log}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -207,22 +497,35 @@ async fn shared_dispatch_avoids_duplicates_preserves_semantics_and_gates_by_filt
                         owner = "dispatch-probe",
                         events = {
                             emit = { doc = "emit", mode = "emit", expose = "process" },
+                            ["emit-degraded"] = { doc = "emit degraded", mode = "emit", expose = "process" },
+                            ["get-seen"] = { doc = "get seen", mode = "bail", expose = "process" },
                             ["checked-ok"] = { doc = "checked ok", mode = "emit", expose = "process" },
                             ["checked-err"] = { doc = "checked err", mode = "emit", expose = "process" },
                             bail = { doc = "bail", mode = "bail", expose = "process" },
                             ["bail-empty"] = { doc = "bail empty", mode = "bail", expose = "process" },
+                            ["bail-all-fail"] = { doc = "bail all fail", mode = "bail", expose = "process" },
+                            ["bail-degraded"] = { doc = "bail degraded", mode = "bail", expose = "process" },
                             wf = { doc = "wf", mode = "waterfall", expose = "process" },
+                            ["wf-degraded"] = { doc = "wf degraded", mode = "waterfall", expose = "process" },
                             ["wf-err"] = { doc = "wf err", mode = "waterfall", expose = "process" },
                         },
                     },
                 },
                 apply = function(ctx)
-                    _G.DISPATCH_SEEN = {}
-                    ctx:on("probe/emit", function(d) DISPATCH_SEEN[#DISPATCH_SEEN + 1] = "emit:" .. tostring(d.secret or "") end)
-                    ctx:on("probe/checked-ok", function() DISPATCH_SEEN[#DISPATCH_SEEN + 1] = "checked-ok" end)
+                    local seen = {}
+                    ctx:on("probe/emit", function(d) seen[#seen + 1] = "emit:" .. tostring(d.secret or "") end)
+                    ctx:on("probe/emit-degraded", function() error("EMIT_BOOM_SECRET") end)
+                    ctx:on("probe/emit-degraded", function() seen[#seen + 1] = "emit-degraded-second" end)
+                    ctx:on("probe/get-seen", function() return table.concat(seen, ",") end)
+                    ctx:on("probe/checked-ok", function() seen[#seen + 1] = "checked-ok" end)
                     ctx:on("probe/checked-err", function() error("CHECKED_BOOM_SECRET") end)
                     ctx:on("probe/bail", function(d) return "winner:" .. tostring(d.k) end)
+                    ctx:on("probe/bail-all-fail", function() error("BAIL_FAIL_SECRET") end)
+                    ctx:on("probe/bail-degraded", function() error("BAIL_FIRST_SECRET") end)
+                    ctx:on("probe/bail-degraded", function() return "second-wins" end)
                     ctx:on("probe/wf", function(v, next) return next(v .. "+a") end)
+                    ctx:on("probe/wf-degraded", function() error("WF_UNCHECKED_SECRET") end)
+                    ctx:on("probe/wf-degraded", function(v, next) return next(v .. "+b") end)
                     ctx:on("probe/wf-err", function() error("WATERFALL_BOOM_SECRET") end)
                 end,
             }"#,
@@ -249,7 +552,7 @@ async fn shared_dispatch_avoids_duplicates_preserves_semantics_and_gates_by_filt
             info_buf.contents()
         );
 
-        // 2. `debug` filter captures 1 record per dispatch, with correlation and no payload leaks.
+        // 2. `debug` filter captures 1 record per dispatch, with correlation, non-checked failure accuracy, and no payload leaks.
         let dbg_buf = BufWriter::default();
         let dbg_sub = tracing_subscriber::fmt()
             .with_env_filter(EnvFilter::new("info,mare::dispatch=debug,mare::plugin_lifecycle=debug"))
@@ -259,6 +562,7 @@ async fn shared_dispatch_avoids_duplicates_preserves_semantics_and_gates_by_filt
         {
             let _guard = tracing::subscriber::set_default(dbg_sub);
             k.emit_json("probe/emit", json!({ "secret": "DBG_PAYLOAD_SECRET", "turn_id": "t-dbg-1" })).await;
+            k.emit("probe/emit-degraded", MultiValue::new()).await;
             k.emit_checked("probe/checked-ok", MultiValue::new()).await.unwrap();
             let err_checked = k.emit_checked("probe/checked-err", MultiValue::new()).await.unwrap_err();
             assert!(err_checked.to_string().contains("CHECKED_BOOM_SECRET"), "{err_checked}");
@@ -267,10 +571,18 @@ async fn shared_dispatch_avoids_duplicates_preserves_semantics_and_gates_by_filt
             assert_eq!(bailed, Some(json!("winner:BAIL_SECRET")));
             let missed = k.bail("probe/bail-empty", MultiValue::new()).await;
             assert!(matches!(missed, Value::Nil));
+            let bail_failed = k.bail("probe/bail-all-fail", MultiValue::new()).await;
+            assert!(matches!(bail_failed, Value::Nil));
+            let bail_degraded = k.bail("probe/bail-degraded", MultiValue::new()).await;
+            assert_eq!(bail_degraded.as_string().and_then(|s| s.to_str().ok()).as_deref(), Some("second-wins"));
 
             let wf_in = Value::String(k.lua().create_string("seed").unwrap());
             let wf_out = k.waterfall("probe/wf", wf_in, MultiValue::new()).await;
             assert_eq!(wf_out.as_string().and_then(|s| s.to_str().ok()).as_deref(), Some("seed+a"));
+
+            let wf_deg_in = Value::String(k.lua().create_string("seed").unwrap());
+            let wf_deg_out = k.waterfall("probe/wf-degraded", wf_deg_in, MultiValue::new()).await;
+            assert_eq!(wf_deg_out.as_string().and_then(|s| s.to_str().ok()).as_deref(), Some("seed+b"));
 
             let wf_err_in = Value::String(k.lua().create_string("seed").unwrap());
             let wf_err = k.waterfall_checked("probe/wf-err", wf_err_in, MultiValue::new()).await.unwrap_err();
@@ -282,35 +594,277 @@ async fn shared_dispatch_avoids_duplicates_preserves_semantics_and_gates_by_filt
             assert!(reload_err.to_string().contains("unknown plugin"), "{reload_err}");
         }
 
-        let out = dbg_buf.contents();
-        let dispatch_lines: Vec<&str> = out.lines().filter(|l| l.contains("mare::dispatch")).collect();
-        // Exactly 7 dispatches above (emit, emit_checked ok, emit_checked err, bail handled,
-        // bail unhandled, waterfall, waterfall_checked err) -> 7 lines, zero duplicates.
-        assert_eq!(dispatch_lines.len(), 7, "expected 7 dispatch lines without duplicates:\n{out}");
-        assert!(out.contains("mode=emit event=probe/emit") && out.contains("turn_id=\"t-dbg-1\""), "{out}");
-        assert!(out.contains("mode=emit_checked event=probe/checked-ok") && out.contains("outcome=ok"), "{out}");
-        assert!(out.contains("mode=emit_checked event=probe/checked-err") && out.contains("outcome=error"), "{out}");
-        assert!(out.contains("mode=bail event=probe/bail") && out.contains("outcome=handled"), "{out}");
-        assert!(out.contains("mode=bail event=probe/bail-empty") && out.contains("outcome=unhandled"), "{out}");
-        assert!(out.contains("mode=waterfall event=probe/wf") && out.contains("outcome=ok"), "{out}");
+        let seen_str = k.bail("probe/get-seen", MultiValue::new()).await;
         assert!(
-            out.contains("mode=waterfall_checked event=probe/wf-err") && out.contains("outcome=error"),
-            "{out}"
+            seen_str.as_string().and_then(|s| s.to_str().ok()).is_some_and(|s| s.contains("emit-degraded-second")),
+            "non-checked emit failure must still run subsequent listeners: {seen_str:?}"
         );
+
+        let out = dbg_buf.contents();
+        let records = parse_log_records(&out);
+        let dispatch_records: Vec<&LogRecord> = records.iter().filter(|r| r.target == "mare::dispatch").collect();
+        // Exactly 11 dispatches above -> 11 lines, zero duplicates.
+        assert_eq!(dispatch_records.len(), 11, "expected 11 dispatch lines without duplicates:\n{out}");
+
+        let expected = [
+            ("emit", "probe/emit", Some("t-dbg-1"), "ok", "-", "0"),
+            ("emit", "probe/emit-degraded", None, "degraded", "listener_failed", "1"),
+            ("emit_checked", "probe/checked-ok", None, "ok", "-", "0"),
+            ("emit_checked", "probe/checked-err", None, "error", "listener_failed", "1"),
+            ("bail", "probe/bail", None, "handled", "-", "0"),
+            ("bail", "probe/bail-empty", None, "unhandled", "-", "0"),
+            ("bail", "probe/bail-all-fail", None, "error", "listener_failed", "1"),
+            ("bail", "probe/bail-degraded", None, "degraded", "listener_failed", "1"),
+            ("waterfall", "probe/wf", None, "ok", "-", "0"),
+            ("waterfall", "probe/wf-degraded", None, "degraded", "listener_failed", "1"),
+            ("waterfall_checked", "probe/wf-err", None, "error", "listener_failed", "1"),
+        ];
+        for (mode, event, turn_id, outcome, error_code, failed) in expected {
+            let matches: Vec<&&LogRecord> = dispatch_records
+                .iter()
+                .filter(|r| {
+                    r.has(&[
+                        ("phase", "dispatch"),
+                        ("mode", mode),
+                        ("event", event),
+                        ("outcome", outcome),
+                        ("error_code", error_code),
+                        ("failed", failed),
+                    ]) && turn_id.is_none_or(|t| r.field("turn_id") == Some(t))
+                })
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "expected exactly 1 record for mode={mode} event={event} outcome={outcome} failed={failed}:\n{out}"
+            );
+        }
+
         assert!(
-            out.contains("mare::plugin_lifecycle")
-                && out.contains("phase=\"reload_finish\"")
-                && out.contains("error_code=\"unknown_plugin\""),
-            "{out}"
+            records.iter().any(|r| {
+                r.target == "mare::plugin_lifecycle"
+                    && r.has(&[("phase", "reload_finish"), ("error_code", "unknown_plugin")])
+            }),
+            "expected reload_finish lifecycle record:\n{out}"
         );
         for forbidden in ["DBG_PAYLOAD_SECRET", "BAIL_SECRET"] {
             assert!(!out.contains(forbidden), "dispatch debug log must not leak {forbidden}:\n{out}");
         }
-        for line in &dispatch_lines {
-            for forbidden in ["CHECKED_BOOM_SECRET", "WATERFALL_BOOM_SECRET"] {
-                assert!(!line.contains(forbidden), "mare::dispatch must not leak listener error text {forbidden}: {line}");
+        for rec in &dispatch_records {
+            for forbidden in [
+                "EMIT_BOOM_SECRET",
+                "CHECKED_BOOM_SECRET",
+                "BAIL_FAIL_SECRET",
+                "BAIL_FIRST_SECRET",
+                "WF_UNCHECKED_SECRET",
+                "WATERFALL_BOOM_SECRET",
+            ] {
+                assert!(
+                    !rec.raw.contains(forbidden),
+                    "mare::dispatch must not leak listener error text {forbidden}: {}",
+                    rec.raw
+                );
             }
         }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("meta-probe.lua"),
+            r#"return {
+                name = "meta-probe",
+                inject = { "tools" },
+                apply = function(ctx)
+                    _G.KEEP_META_SECRET_LEASE = mare.projection.register("META_SECRET_TOKEN_99")
+                    ctx.tools:register("probe_tool", {
+                        description = "probe",
+                        parameters = { type = "object", properties = {} },
+                        side_effect = "read",
+                        idempotent = true,
+                        execute = function(args)
+                            if args.mode == "bad_result_code" then
+                                return { content = "nope", is_error = true, error_code = "SECRET_UNLISTED_CODE" }
+                            elseif args.mode == "valid_result_code" then
+                                return { content = "persist err", is_error = true, error_code = "persist_failed" }
+                            elseif args.mode == "domain_result_code" then
+                                return { content = "domain err", is_error = true, error_code = "probe.bad_input" }
+                            elseif args.mode == "bad_exec_error" then
+                                error(mare.Error("RAW_LEAK/bad", "RAW_ERR_MSG_SECRET"))
+                            elseif args.mode == "valid_exec_error" then
+                                error(mare.Error("denied", "DENIED_MSG_SECRET"))
+                            end
+                            return { content = "ok" }
+                        end,
+                    })
+                    ctx.tools:register("unsafe/name secret", {
+                        description = "unsafe",
+                        parameters = { type = "object", properties = {} },
+                        side_effect = "read",
+                        idempotent = true,
+                        execute = function() return { content = "ok" } end,
+                    })
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+
+        let buf = BufWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("info,mare::exec=debug"))
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(sub);
+            let count: usize = h
+                .lua()
+                .load(
+                    r#"
+                    local tools = C.cordis:get("tools")
+                    local results = {}
+                    local calls = {
+                        { id = "id META_SECRET_TOKEN_99 /bad", name = "unsafe/name secret", arguments = {} },
+                        { id = "call_bad_res", name = "probe_tool", arguments = { mode = "bad_result_code" } },
+                        { id = "call_valid_res", name = "probe_tool", arguments = { mode = "valid_result_code" } },
+                        { id = "call_domain_res", name = "probe_tool", arguments = { mode = "domain_result_code" } },
+                    }
+                    for _, c in ipairs(calls) do
+                        local r = tools:execute(c, { on_state = function() return true end })
+                        results[#results + 1] = { id = c.id, is_error = r.is_error == true, error_code = r.error_code }
+                    end
+                    local ok_bad = pcall(mare.exec.run, {
+                        tool = "bad/tool",
+                        tool_call_id = "call_bad_exec",
+                        session_id = "sid=secret",
+                        session_generation = "1",
+                        execution_id = "exec_bad_1",
+                        unconfined = true,
+                    }, function()
+                        error(mare.error("RAW_LEAK/bad", "RAW_ERR_MSG_SECRET"), 0)
+                    end)
+                    assert(not ok_bad)
+                    local ok_valid = pcall(mare.exec.run, {
+                        tool = "probe_tool",
+                        tool_call_id = "call_valid_exec",
+                        session_id = "sid_ok",
+                        session_generation = "1",
+                        execution_id = "exec_valid_1",
+                        unconfined = true,
+                    }, function()
+                        error(mare.error("denied", "DENIED_MSG_SECRET"), 0)
+                    end)
+                    assert(not ok_valid)
+                    return #results
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(count, 4);
+        }
+
+        let log = buf.contents();
+        let records = parse_log_records(&log);
+        let exec_records: Vec<&LogRecord> = records.iter().filter(|r| r.target == "mare::exec").collect();
+
+        for forbidden in [
+            "META_SECRET_TOKEN_99",
+            "unsafe/name",
+            "bad/tool",
+            "sid=secret",
+            "SECRET_UNLISTED_CODE",
+            "RAW_LEAK/bad",
+            "RAW_ERR_MSG_SECRET",
+            "DENIED_MSG_SECRET",
+        ] {
+            assert!(!log.contains(forbidden), "allowlist/projection must strip {forbidden}:\n{log}");
+        }
+
+        // Disallowed tool name & projected call id normalize cleanly to "-".
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("tool_exec")
+                    && r.has(&[("phase", "finish"), ("tool", "-"), ("tool_call_id", "-"), ("outcome", "ok")])
+            }),
+            "expected allowlist-normalized tool='-' and tool_call_id='-':\n{log}"
+        );
+
+        // Result error_code allowlist: unlisted -> "-", core -> "persist_failed", domain -> "probe.bad_input".
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("tool_exec")
+                    && r.has(&[
+                        ("phase", "finish"),
+                        ("tool_call_id", "call_bad_res"),
+                        ("outcome", "error"),
+                        ("error_code", "-"),
+                    ])
+            }),
+            "expected unlisted result error_code sanitized to '-':\n{log}"
+        );
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("tool_exec")
+                    && r.has(&[
+                        ("phase", "finish"),
+                        ("tool_call_id", "call_valid_res"),
+                        ("outcome", "error"),
+                        ("error_code", "persist_failed"),
+                    ])
+            }),
+            "expected valid core result error_code preserved:\n{log}"
+        );
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("tool_exec")
+                    && r.has(&[
+                        ("phase", "finish"),
+                        ("tool_call_id", "call_domain_res"),
+                        ("outcome", "error"),
+                        ("error_code", "probe.bad_input"),
+                    ])
+            }),
+            "expected valid domain result error_code preserved:\n{log}"
+        );
+
+        // Rust exec_ctx recalled structured mare.Error: invalid code falls back to "tool_error", valid vocabulary code kept.
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("exec context failed")
+                    && r.has(&[
+                        ("phase", "finish"),
+                        ("tool", "-"),
+                        ("session_id", "-"),
+                        ("tool_call_id", "call_bad_exec"),
+                        ("outcome", "error"),
+                        ("error_code", "tool_error"),
+                    ])
+            }),
+            "expected Rust exec_ctx to reject unlisted mare.Error code and unsafe meta:\n{log}"
+        );
+        assert!(
+            exec_records.iter().any(|r| {
+                r.raw.contains("exec context failed")
+                    && r.has(&[
+                        ("phase", "finish"),
+                        ("tool_call_id", "call_valid_exec"),
+                        ("outcome", "error"),
+                        ("error_code", "denied"),
+                    ])
+            }),
+            "expected Rust exec_ctx to retain valid mare.Error code 'denied':\n{log}"
+        );
+
         h.shutdown().await;
     })
     .await;

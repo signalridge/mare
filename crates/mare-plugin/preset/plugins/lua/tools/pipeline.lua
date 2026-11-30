@@ -462,14 +462,75 @@ return function(D)
 		return D.results.report_partial(project_result(res), deny_read_partial), frozen, program_out
 	end
 
+	local CORE_ERROR_CODES = {
+		parse_error = true,
+		invalid_request = true,
+		method_not_found = true,
+		invalid_arguments = true,
+		already_provided = true,
+		invalid_result = true,
+		internal = true,
+		cancelled = true,
+		inactive_ctx = true,
+		timed_out = true,
+		disconnected = true,
+		denied = true,
+		unavailable = true,
+		unknown_session = true,
+		stale_session = true,
+		overloaded = true,
+		busy = true,
+		unsupported = true,
+		unsupported_version = true,
+		request_id_conflict = true,
+		persist_failed = true,
+		invalid_namespace = true,
+		invalid_value = true,
+		read_only = true,
+		lock_timeout = true,
+		corrupt = true,
+		revision_exhausted = true,
+		io = true,
+		unknown_state = true,
+	}
+	local TOOL_ERROR_CODES = {
+		tool_timeout = true,
+		presentation_failed = true,
+		tool_result_failed = true,
+		postprocessing_failed = true,
+		execution_error = true,
+		fs_guard = true,
+		binary_file = true,
+		not_text = true,
+		ambiguous_edit = true,
+		edit_not_found = true,
+		sandbox_write = true,
+		sandbox_read = true,
+		sandbox_network = true,
+		sandbox_unavailable = true,
+		sandbox_insufficient = true,
+	}
 	local function safe_meta(v)
-		if type(v) ~= "string" or v == "" or v:find("[/\\\r\n]") then
+		if type(v) ~= "string" or v == "" or #v > 128 or not v:match("^[A-Za-z0-9_%-%.%:]+$") then
 			return "-"
 		end
 		return v
 	end
+	local function is_domain_error_code(v)
+		local service, name = v:match("^(.-)%.([^.]+)$")
+		if not service or service == "" or not service:match("^[a-z0-9_%.%-]+$") then
+			return false
+		end
+		return name:match("^[a-z][a-z0-9_]*$") ~= nil
+	end
 	local function safe_code(v)
-		if type(v) == "string" and v:match("^[%w_%.%-]+$") then
+		if type(v) ~= "string" or #v > 128 then
+			return "-"
+		end
+		if CORE_ERROR_CODES[v] or TOOL_ERROR_CODES[v] or is_domain_error_code(v) then
+			return v
+		end
+		if v:match("^sandbox_[a-z][a-z0-9_]*$") then
 			return v
 		end
 		return "-"
@@ -501,9 +562,9 @@ return function(D)
 				update(partial)
 			end
 		end
-		local tool_name = safe_meta(type(call) == "table" and call.name or nil)
-		local call_id = safe_meta(type(call) == "table" and call.id or nil)
-		local sess = D.svc.session and D.svc.session:info() or {}
+		local tool_name = safe_meta(type(safe) == "table" and safe.name or nil)
+		local call_id = safe_meta(type(safe) == "table" and safe.id or nil)
+		local sess = mare.projection.project(D.svc.session and D.svc.session:info() or {})
 		local sid = safe_meta(type(sess) == "table" and sess.session_id or nil)
 		local sepoch = safe_meta(type(sess) == "table" and sess.session_epoch or nil)
 		local started_ms = clock_ms()

@@ -459,27 +459,25 @@ pub(crate) async fn serve_with_io<R>(
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
                 if conn.shutdown_requested.get() && method != methods::SHUTDOWN {
-                    tracing::debug!(
-                        target: "mare::rpc",
-                        phase = "reject",
-                        conn_id = conn.id.0,
-                        method = %method,
-                        outcome = "error",
-                        error_code = "invalid_request",
-                        "rpc request rejected during shutdown"
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "invalid_request",
+                        "rpc request rejected during shutdown",
                     );
                     conn.send(&Message::error(Some(id), proto::ErrorCode::InvalidRequest, "server is shutting down"));
                     continue;
                 }
                 if conn.inflight.get() >= MAX_INFLIGHT {
-                    tracing::debug!(
-                        target: "mare::rpc",
-                        phase = "reject",
-                        conn_id = conn.id.0,
-                        method = %method,
-                        outcome = "error",
-                        error_code = "overloaded",
-                        "rpc request rejected: server overloaded"
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "overloaded",
+                        "rpc request rejected: server overloaded",
                     );
                     conn.send(&Message::rpc_error(
                         Some(id),
@@ -491,14 +489,13 @@ pub(crate) async fn serve_with_io<R>(
                     continue;
                 }
                 if conn.requests.borrow().contains_key(&id) {
-                    tracing::debug!(
-                        target: "mare::rpc",
-                        phase = "reject",
-                        conn_id = conn.id.0,
-                        method = %method,
-                        outcome = "error",
-                        error_code = "invalid_request",
-                        "rpc request rejected: duplicate request id"
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "invalid_request",
+                        "rpc request rejected: duplicate request id",
                     );
                     conn.send(&Message::error(
                         Some(id),
@@ -513,6 +510,7 @@ pub(crate) async fn serve_with_io<R>(
                 let c = conn.clone();
                 tokio::task::spawn_local(async move {
                     let guard = RequestGuard { connection: c.clone(), id: id.clone() };
+                    let trace = dispatch::RpcTrace::start(&c, &id, &method, &params);
                     let is_shutdown = method == methods::SHUTDOWN;
                     // A request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
@@ -528,12 +526,15 @@ pub(crate) async fn serve_with_io<R>(
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                        trace.finish(&outcome, activations.len());
                         let reply = match outcome {
                             Ok(v) => Message::response(id.clone(), v),
                             Err(e) => Message::rpc_error(Some(id.clone()), e),
                         };
                         c.send(&reply);
                         c.activate_subscriptions(activations);
+                    } else {
+                        trace.finish(&outcome, activations.len());
                     }
                     if is_shutdown {
                         c.shutdown.set(true);
@@ -798,6 +799,34 @@ mod policy_hooks_nonpolicy_tests;
 #[cfg(test)]
 #[path = "policy_hooks_request_build_tests.rs"]
 mod policy_hooks_request_build_tests;
+fn log_rpc_reject(
+    conn: &Conn,
+    id: &RequestId,
+    method: &str,
+    params: &Option<J>,
+    error_code: &str,
+    message: &'static str,
+) {
+    if !tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG) {
+        return;
+    }
+    let request_id = dispatch::safe_request_id(id);
+    let session_id = dispatch::safe_param_id(params, "session_id");
+    let turn_id = dispatch::safe_param_id(params, "turn_id");
+    tracing::debug!(
+        target: "mare::rpc",
+        phase = "reject",
+        conn_id = conn.id.0,
+        request_id = %request_id,
+        method = %method,
+        session_id = %session_id,
+        turn_id = %turn_id,
+        outcome = "error",
+        error_code = %error_code,
+        "{message}"
+    );
+}
+
 #[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;

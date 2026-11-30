@@ -52,8 +52,9 @@ impl Kernel {
     /// and never throw an error back to the emitter.
     pub async fn emit(&self, event: &str, args: MultiValue) {
         let (ev, trace) = self.begin_dispatch("emit", event, &args).await;
-        self.tree_emit(event, &ev, args).await;
-        trace.finish(&ev, "ok", None);
+        let failed = self.tree_emit(event, &ev, args).await;
+        let (outcome, error_code) = if failed == 0 { ("ok", None) } else { ("degraded", Some("listener_failed")) };
+        trace.finish(&ev, outcome, error_code, failed);
     }
 
     /// Like `emit`, but stop and return an error when a listener fails. Use this for preparation
@@ -67,10 +68,10 @@ impl Kernel {
         let (ev, trace) = self.begin_dispatch("emit_checked", event, &args).await;
         let res = self.tree_emit_checked(event, &ev, args).await;
         match &res {
-            Ok(()) => trace.finish(&ev, "ok", None),
+            Ok(()) => trace.finish(&ev, "ok", None, 0),
             Err(err) => {
                 let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
-                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")));
+                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")), 1);
             }
         }
         res
@@ -79,9 +80,14 @@ impl Kernel {
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
         let (ev, trace) = self.begin_dispatch("bail", event, &args).await;
-        let out = self.tree_bail(event, &ev, None, args).await;
-        let outcome = if matches!(out, Value::Nil) { "unhandled" } else { "handled" };
-        trace.finish(&ev, outcome, None);
+        let (out, failed) = self.tree_bail(event, &ev, None, args).await;
+        let (outcome, error_code) = match (!matches!(out, Value::Nil), failed) {
+            (true, 0) => ("handled", None),
+            (false, 0) => ("unhandled", None),
+            (true, _) => ("degraded", Some("listener_failed")),
+            (false, _) => ("error", Some("listener_failed")),
+        };
+        trace.finish(&ev, outcome, error_code, failed);
         out
     }
 
@@ -113,13 +119,14 @@ impl Kernel {
         let (ev, trace) = self.begin_dispatch(mode, event, &tapped).await;
         let res = self.tree_waterfall(event, &ev, value, extra, checked).await;
         match &res {
-            Ok(_) => trace.finish(&ev, "ok", None),
+            Ok((_, 0)) => trace.finish(&ev, "ok", None, 0),
+            Ok((_, failed)) => trace.finish(&ev, "degraded", Some("listener_failed"), *failed),
             Err(err) => {
                 let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
-                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")));
+                trace.finish(&ev, "error", code.as_deref().or(Some("listener_failed")), 1);
             }
         }
-        res
+        res.map(|(v, _)| v)
     }
 
     pub(crate) async fn begin_dispatch(
@@ -167,7 +174,13 @@ impl DispatchTrace {
         Self { mode, event: event.to_owned(), started, finished: false }
     }
 
-    pub(crate) fn finish(mut self, ev: &crate::dispatch::tap::EventEnvelope, outcome: &str, error_code: Option<&str>) {
+    pub(crate) fn finish(
+        mut self,
+        ev: &crate::dispatch::tap::EventEnvelope,
+        outcome: &str,
+        error_code: Option<&str>,
+        failed: usize,
+    ) {
         self.finished = true;
         if let Some(started) = self.started {
             tracing::debug!(
@@ -181,6 +194,7 @@ impl DispatchTrace {
                 turn_id = ev.turn_id.as_deref().unwrap_or("-"),
                 outcome = %outcome,
                 error_code = error_code.unwrap_or("-"),
+                failed = failed,
                 duration_ms = started.elapsed().as_millis() as u64,
                 "kernel event dispatched"
             );

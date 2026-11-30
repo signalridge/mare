@@ -547,7 +547,11 @@ fn safe_meta_field(ctx: &Table, key: &str) -> String {
     ctx.get::<Option<String>>(key)
         .ok()
         .flatten()
-        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\r', '\n']))
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        })
         .unwrap_or_else(|| "-".to_owned())
 }
 
@@ -649,7 +653,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 }
                 Err(error) => match mare_shared::lua_error::recall_mlua_error(&lua, &error) {
                     Some(value) => {
-                        let code = value.get::<Option<String>>("code").ok().flatten();
+                        let code = mare_shared::lua_error::recall_table_error_code(&value);
                         tracing::debug!(
                             target: "mare::exec",
                             phase = "finish",

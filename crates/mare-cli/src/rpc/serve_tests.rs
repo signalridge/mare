@@ -5465,3 +5465,240 @@ async fn multi_session_load_and_fork_reject_deleted_header_cwd() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_cancels() {
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::EnvFilter;
+
+    #[derive(Clone, Default)]
+    struct RpcLogBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for RpcLogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RpcLogBuf {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn parse_rpc_records(text: &str) -> Vec<BTreeMap<String, String>> {
+        text.lines()
+            .filter(|line| line.contains("mare::rpc:"))
+            .map(|line| {
+                let mut fields = BTreeMap::new();
+                let rest = line.split_once("mare::rpc:").map(|(_, r)| r.trim()).unwrap_or("");
+                let bytes = rest.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let start = i;
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'=' {
+                        let key = rest[start..i].to_owned();
+                        i += 1;
+                        let val = if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            let v_start = i;
+                            while i < bytes.len() && bytes[i] != b'"' {
+                                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                    i += 2;
+                                } else {
+                                    i += 1;
+                                }
+                            }
+                            let s = rest[v_start..i].to_owned();
+                            if i < bytes.len() && bytes[i] == b'"' {
+                                i += 1;
+                            }
+                            s
+                        } else {
+                            let v_start = i;
+                            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                                i += 1;
+                            }
+                            rest[v_start..i].to_owned()
+                        };
+                        fields.insert(key, val);
+                    } else {
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                    }
+                }
+                fields
+            })
+            .collect()
+    }
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let buf = RpcLogBuf::default();
+            let sub = tracing_subscriber::fmt()
+                .with_env_filter(EnvFilter::new("info,mare::rpc=debug"))
+                .with_ansi(false)
+                .with_writer(buf.clone())
+                .finish();
+            let _sub_guard = tracing::subscriber::set_default(sub);
+
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path()).await;
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "init-1",
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, "init-1").await;
+            assert!(init.get("result").is_some(), "{init}");
+
+            // Concurrent `session.create` calls share conn_id/method and empty session/turn params,
+            // so `request_id` must correlate each start and finish record distinctly.
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "sess-a", "method": "session.create", "params": {} }))
+                .await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "sess-b", "method": "session.create", "params": {} }))
+                .await;
+            let rep_a = read_reply(&mut cr, "sess-a").await;
+            let rep_b = read_reply(&mut cr, "sess-b").await;
+            assert!(rep_a.get("result").is_some(), "{rep_a}");
+            assert!(rep_b.get("result").is_some(), "{rep_b}");
+
+            // Hold reload barrier so a request stalls inside `envelope::reload_settled` before
+            // `handle_with_activations`, then cancel it via `$/cancel_request`.
+            let hold = host.kernel.reload_hold();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "reload-cancel-1",
+                    "method": "session.list",
+                    "params": { "secret_leak_probe": "RELOAD_SECRET_PAYLOAD" }
+                }),
+            )
+            .await;
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "id": "reload-cancel-1" } }),
+            )
+            .await;
+            let cancel_rep = read_reply(&mut cr, "reload-cancel-1").await;
+            assert_eq!(cancel_rep["error"]["data"]["code"].as_str(), Some("cancelled"), "{cancel_rep}");
+            drop(hold);
+
+            // Duplicate request ID rejection also carries `request_id` (while blocking unsafe ID payloads).
+            let hold2 = host.kernel.reload_hold();
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
+                .await;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
+                .await;
+            let dup_err = rpc_read(&mut cr).await;
+            assert_eq!(dup_err["id"], "dup-id", "{dup_err}");
+            assert!(dup_err.get("error").is_some(), "{dup_err}");
+            drop(hold2);
+            let dup_ok = read_reply(&mut cr, "dup-id").await;
+            assert!(dup_ok.get("result").is_some(), "{dup_ok}");
+
+            // Raw path/secret characters inside request_id are redacted cleanly.
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": "bad/req secret=1", "method": "unknown.probe", "params": {} }),
+            )
+            .await;
+            let bad_rep = read_reply(&mut cr, "bad/req secret=1").await;
+            assert!(bad_rep.get("error").is_some(), "{bad_rep}");
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "shutdown-1", "method": "shutdown", "params": {} }))
+                .await;
+            let _ = read_reply(&mut cr, "shutdown-1").await;
+            drop((cw, cr));
+            let _ = server_task.await;
+
+            let raw_logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            assert!(!raw_logs.contains("RELOAD_SECRET_PAYLOAD"), "{raw_logs}");
+            assert!(!raw_logs.contains("bad/req secret=1"), "{raw_logs}");
+
+            let records = parse_rpc_records(&raw_logs);
+            let for_req = |req_id: &str| -> Vec<&BTreeMap<String, String>> {
+                records.iter().filter(|r| r.get("request_id").map(String::as_str) == Some(req_id)).collect()
+            };
+
+            for (req_id, method) in [
+                ("init-1", "initialize"),
+                ("sess-a", "session.create"),
+                ("sess-b", "session.create"),
+                ("shutdown-1", "shutdown"),
+            ] {
+                let req_recs = for_req(req_id);
+                assert_eq!(req_recs.len(), 2, "expected exact start+finish pair for {req_id}:\n{raw_logs}");
+                assert_eq!(req_recs[0].get("phase").map(String::as_str), Some("start"));
+                assert_eq!(req_recs[0].get("method").map(String::as_str), Some(method));
+                assert_eq!(req_recs[1].get("phase").map(String::as_str), Some("finish"));
+                assert_eq!(req_recs[1].get("method").map(String::as_str), Some(method));
+                assert_eq!(req_recs[1].get("outcome").map(String::as_str), Some("ok"));
+            }
+
+            let cancel_recs = for_req("reload-cancel-1");
+            assert_eq!(cancel_recs.len(), 2, "expected start+finish for reload-wait cancel:\n{raw_logs}");
+            assert_eq!(cancel_recs[0].get("phase").map(String::as_str), Some("start"));
+            assert_eq!(cancel_recs[0].get("method").map(String::as_str), Some("session.list"));
+            assert_eq!(cancel_recs[1].get("phase").map(String::as_str), Some("finish"));
+            assert_eq!(cancel_recs[1].get("outcome").map(String::as_str), Some("cancelled"));
+            assert_eq!(cancel_recs[1].get("error_code").map(String::as_str), Some("cancelled"));
+
+            let dup_recs = for_req("dup-id");
+            assert!(
+                dup_recs.iter().any(|r| {
+                    r.get("phase").map(String::as_str) == Some("reject")
+                        && r.get("error_code").map(String::as_str) == Some("invalid_request")
+                }),
+                "expected duplicate id reject record with request_id:\n{raw_logs}"
+            );
+            assert!(
+                dup_recs.iter().any(|r| {
+                    r.get("phase").map(String::as_str) == Some("finish")
+                        && r.get("outcome").map(String::as_str) == Some("ok")
+                }),
+                "expected first in-flight dup-id request to finish ok:\n{raw_logs}"
+            );
+
+            let redacted_recs = for_req("redacted_16");
+            assert_eq!(redacted_recs.len(), 2, "expected redacted request_id records:\n{raw_logs}");
+            assert_eq!(redacted_recs[1].get("outcome").map(String::as_str), Some("error"));
+            assert_eq!(redacted_recs[1].get("error_code").map(String::as_str), Some("method_not_found"));
+        })
+        .await;
+}

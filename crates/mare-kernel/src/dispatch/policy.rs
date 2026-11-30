@@ -74,11 +74,11 @@ impl Kernel {
         match &res {
             Ok(tbl) => {
                 let decision = tbl.get::<Option<String>>("decision").ok().flatten();
-                trace.finish(&ev, decision.as_deref().unwrap_or("ok"), None);
+                trace.finish(&ev, decision.as_deref().unwrap_or("ok"), None, 0);
             }
             Err(err) => {
                 let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
-                trace.finish(&ev, "error", code.as_deref().or(Some("policy_failed")));
+                trace.finish(&ev, "error", code.as_deref().or(Some("policy_failed")), 1);
             }
         }
         res
@@ -100,11 +100,11 @@ impl Kernel {
         let rewriters = super::policy_prims::service_list(self, "rewriters", event)?;
         let res = self.rewrite_chain(event, rewriters, call, &ev).await;
         match &res {
-            Ok(Ok(_)) => trace.finish(&ev, "ok", None),
-            Ok(Err(_)) => trace.finish(&ev, "error", Some("rewrite_failed")),
+            Ok(Ok(_)) => trace.finish(&ev, "ok", None, 0),
+            Ok(Err(_)) => trace.finish(&ev, "error", Some("rewrite_failed"), 1),
             Err(err) => {
                 let code = mare_shared::lua_error::recall_error_code(self.lua(), err);
-                trace.finish(&ev, "error", code.as_deref().or(Some("rewrite_failed")));
+                trace.finish(&ev, "error", code.as_deref().or(Some("rewrite_failed")), 1);
             }
         }
         res

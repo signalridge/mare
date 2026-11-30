@@ -28,13 +28,115 @@ pub(super) async fn read_policy_image(
     })
 }
 
-fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
-    params
-        .as_ref()
-        .and_then(|v| v.get(key))
-        .and_then(J::as_str)
-        .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\r', '\n']))
-        .unwrap_or("-")
+pub(super) fn is_safe_meta_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
+    params.as_ref().and_then(|v| v.get(key)).and_then(J::as_str).filter(|s| is_safe_meta_id(s)).unwrap_or("-")
+}
+
+pub(super) fn safe_request_id(id: &RequestId) -> String {
+    match id {
+        RequestId::Number(n) => n.to_string(),
+        RequestId::String(s) if is_safe_meta_id(s) => s.clone(),
+        RequestId::String(s) => format!("redacted_{}", s.len()),
+    }
+}
+
+pub(super) struct RpcTrace {
+    conn_id: u64,
+    request_id: String,
+    method: String,
+    session_id: String,
+    turn_id: String,
+    started: Option<std::time::Instant>,
+    finished: bool,
+}
+
+impl RpcTrace {
+    pub(super) fn start(conn: &Conn, id: &RequestId, method: &str, params: &Option<J>) -> Self {
+        let request_id = safe_request_id(id);
+        let session_id = safe_param_id(params, "session_id").to_owned();
+        let turn_id = safe_param_id(params, "turn_id").to_owned();
+        let started = tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG).then(std::time::Instant::now);
+        if started.is_some() {
+            tracing::debug!(
+                target: "mare::rpc",
+                phase = "start",
+                conn_id = conn.id.0,
+                role = if conn.is_owner() { "owner" } else { "peer" },
+                remote = conn.is_remote_transport(),
+                request_id = %request_id,
+                method = %method,
+                session_id = %session_id,
+                turn_id = %turn_id,
+                "rpc request started"
+            );
+        }
+        Self {
+            conn_id: conn.id.0,
+            request_id,
+            method: method.to_owned(),
+            session_id,
+            turn_id,
+            started,
+            finished: false,
+        }
+    }
+
+    pub(super) fn finish(mut self, outcome: &Result<J, proto::RpcError>, activations: usize) {
+        self.finished = true;
+        if let Some(started) = self.started {
+            let (outcome_label, error_code) = match outcome {
+                Ok(_) => ("ok", "-"),
+                Err(err) => match err.error_code() {
+                    Some("cancelled") => ("cancelled", "cancelled"),
+                    Some(code) => ("error", code),
+                    None => ("error", "internal"),
+                },
+            };
+            tracing::debug!(
+                target: "mare::rpc",
+                phase = "finish",
+                conn_id = self.conn_id,
+                request_id = %self.request_id,
+                method = %self.method,
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                outcome = %outcome_label,
+                error_code = %error_code,
+                activations = activations,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "rpc request finished"
+            );
+        }
+    }
+}
+
+impl Drop for RpcTrace {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some(started) = self.started
+        {
+            tracing::debug!(
+                target: "mare::rpc",
+                phase = "finish",
+                conn_id = self.conn_id,
+                request_id = %self.request_id,
+                method = %self.method,
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                outcome = "cancelled",
+                error_code = "cancelled",
+                activations = 0usize,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "rpc request finished"
+            );
+        }
+    }
 }
 
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
@@ -43,39 +145,8 @@ pub(super) async fn handle_with_activations(
     method: &str,
     p: &Option<J>,
 ) -> (Result<J, proto::RpcError>, Vec<PendingActivation>) {
-    let started = std::time::Instant::now();
-    let session_id = safe_param_id(p, "session_id");
-    let turn_id = safe_param_id(p, "turn_id");
-    tracing::debug!(
-        target: "mare::rpc",
-        phase = "start",
-        conn_id = conn.id.0,
-        role = if conn.is_owner() { "owner" } else { "peer" },
-        remote = conn.is_remote_transport(),
-        method = %method,
-        session_id = %session_id,
-        turn_id = %turn_id,
-        "rpc request started"
-    );
     let mut activations = Vec::new();
     let res = handle(conn, method, p, &mut activations).await;
-    let (outcome, error_code) = match &res {
-        Ok(_) => ("ok", "-"),
-        Err(err) => ("error", err.error_code().unwrap_or("internal")),
-    };
-    tracing::debug!(
-        target: "mare::rpc",
-        phase = "finish",
-        conn_id = conn.id.0,
-        method = %method,
-        session_id = %session_id,
-        turn_id = %turn_id,
-        outcome = %outcome,
-        error_code = %error_code,
-        activations = activations.len(),
-        duration_ms = started.elapsed().as_millis() as u64,
-        "rpc request finished"
-    );
     (res, activations)
 }
 
