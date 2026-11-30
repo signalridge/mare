@@ -170,16 +170,17 @@ function mare.snapshot.configure(opts) end
 function mare.snapshot.begin_turn(id) end
 --- Record that the active turn ran a shell command (whose file changes cannot be snapshotted).
 function mare.snapshot.mark_shell() end
----@return {turn: string, shell?: boolean, files: {path: string, before?: string|false, after?: string|false, missing?: boolean}[]}[]|nil
+---@return {turn: string, shell?: boolean, files: {path: string, before?: string|false, after?: string|false, missing?: boolean, deleted?: boolean, unavailable?: boolean}[]}[]|nil
 function mare.snapshot.turns() end
 ---@param hash string a backup's hash
 ---@return string|nil content nil when trimmed
 function mare.snapshot.content(hash) end
 --- Restore files touched in `turn` or later to their content before it. Files changed outside
 --- mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed
---- backups are `missing`.
+--- backups are `missing`; files whose changes interleave with another turn are `interleaved`
+--- and are never restored (even with `force`).
 ---@async
 ---@param turn string
 ---@param opts? {force?: boolean}
----@return {restored: string[], conflicts: string[], missing: string[], refused: string[], failed: {path: string, error: string}[]}
+---@return {restored: string[], conflicts: string[], missing: string[], refused: string[], interleaved: string[], failed: {path: string, error: string}[]}
 function mare.snapshot.restore(turn, opts) end

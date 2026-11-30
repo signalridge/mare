@@ -151,6 +151,7 @@
 ---@class mare.event.changes__rewound
 ---@field conflicts? string[]
 ---@field failed? table<string, any>[]
+---@field interleaved? string[]
 ---@field missing? string[]
 ---@field refused? string[]
 ---@field restored? string[]

@@ -210,6 +210,7 @@ impl SnapshotJournal {
     /// an older turn after a later turn already touched the file, so `/diff` must be able to
     /// show that turn's own result even when no later `before` backs it up.
     fn write_after(j: &mut Journal, turn: &str, path: &Path) {
+        let mut unreadable = false;
         let after = match std::fs::read(path) {
             Ok(b) => {
                 let h = crate::hash::sha256_hex(&b);
@@ -223,9 +224,18 @@ impl SnapshotJournal {
                 }
                 J::String(h)
             }
-            Err(_) => J::Null,
+            // the write deleted the path: `after: null` with no marker means absent afterwards
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => J::Null,
+            Err(_) => {
+                unreadable = true;
+                J::Null
+            }
         };
-        if let Err(e) = append(&j.dir, &json!({ "turn": turn, "path": path, "after": after })) {
+        let mut rec = json!({ "turn": turn, "path": path, "after": after });
+        if unreadable {
+            rec["unavailable"] = J::Bool(true);
+        }
+        if let Err(e) = append(&j.dir, &rec) {
             tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
         }
         trim(j);
@@ -323,18 +333,51 @@ fn trim(j: &mut Journal) {
     }
     let idx = read_index(&j.dir);
     let order = turn_order(&idx);
+    // What a rewind or `/diff` can still need: every turn's backup and its final result per
+    // path. Intermediate results are superseded, so recycle their blobs before trimming whole
+    // turns (otherwise repeated edits of one file grow the journal past its cap).
+    let mut keep: HashSet<String> = HashSet::new();
+    let mut last_after: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    for r in &idx {
+        let Some(t) = r["turn"].as_str() else { continue };
+        let Some(p) = r["path"].as_str() else { continue };
+        if let Some(b) = r["before"].as_str() {
+            keep.insert(b.to_string());
+        }
+        if r.get("after").is_some() {
+            last_after.insert((t.to_string(), p.to_string()), r["after"].as_str().map(str::to_string));
+        }
+    }
+    keep.extend(last_after.values().flatten().cloned());
+    let mut total = 0u64;
+    for e in std::fs::read_dir(&blobs).into_iter().flatten().flatten() {
+        let p = e.path();
+        let s = size(&p);
+        if !keep.contains(&e.file_name().to_string_lossy().into_owned()) && std::fs::remove_file(&p).is_ok() {
+            continue;
+        }
+        total += s;
+    }
+    j.blob_bytes = Some(total);
+    if total <= j.cap {
+        cap_records(&j.dir, &idx, &order, &mut j.state);
+        return;
+    }
     let mut by_turn: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for r in &idx {
         let Some(t) = r["turn"].as_str() else { continue };
         let Some(i) = order.iter().position(|x| x == t) else { continue };
-        // both the backup and the turn's own result are content-addressed blobs
-        for key in ["before", "after"] {
-            if let Some(h) = r[key].as_str() {
-                by_turn.entry(i).or_default().push(h.to_string());
-            }
+        if let Some(b) = r["before"].as_str() {
+            by_turn.entry(i).or_default().push(b.to_string());
         }
     }
-    let mut total = total;
+    for ((t, _), h) in last_after {
+        if let Some(h) = h
+            && let Some(i) = order.iter().position(|x| x == &t)
+        {
+            by_turn.entry(i).or_default().push(h);
+        }
+    }
     let newest = order.len().saturating_sub(1);
     let keep_newest: HashSet<String> = by_turn.get(&newest).cloned().unwrap_or_default().into_iter().collect();
     for (i, hashes) in &by_turn {
@@ -448,6 +491,12 @@ fn turns(dir: &Path) -> Vec<TurnRecord> {
         }
         if let Some(a) = r.get("after") {
             e.insert("after".into(), a.clone());
+            if a.is_null() {
+                // a null `after` is a deletion, unless the result existed but could not be read
+                let key =
+                    if r.get("unavailable").and_then(J::as_bool) == Some(true) { "unavailable" } else { "deleted" };
+                e.insert(key.into(), J::Bool(true));
+            }
         }
     }
     out
@@ -1193,6 +1242,117 @@ mod tests {
         assert!(o.conflicts.is_empty(), "{o:?}");
         assert_eq!(o.restored, vec![f.to_string_lossy().to_string()]);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "A");
+    }
+
+    /// A successful delete is a completed write: it is recorded as `after: null`, so rewinding
+    /// a later turn sees the earlier-turn deletion as interleaved and leaves the file gone.
+    #[test]
+    fn deletion_is_a_completed_write_for_interleaved_rewinds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        std::fs::write(&f, "A").unwrap();
+        let parent_lua = Lua::new();
+        let parent = handle(&parent_lua);
+        setup(&parent, &j, DEFAULT_CAP);
+
+        begin(&parent, "t1");
+        let child_lua = Lua::new();
+        child_lua.set_app_data(parent.pinned_to_current());
+
+        begin(&parent, "t2");
+        let parent_cap = capture_context(&parent_lua, Some("parent-call")).unwrap();
+        parent_cap.capture(&f);
+        std::fs::write(&f, "B").unwrap();
+        parent_cap.after(&f);
+
+        // the apply_patch delete path: capture, remove, then record the absent result
+        let child_cap = capture_context(&child_lua, Some("delete-call")).unwrap();
+        child_cap.capture(&f);
+        std::fs::remove_file(&f).unwrap();
+        child_cap.after(&f);
+        let last = read_index(&j).into_iter().rfind(|r| r["turn"] == "t1").unwrap();
+        assert!(last.get("after").is_some_and(J::is_null), "the delete must be recorded as a completed write: {last}");
+
+        for force in [false, true] {
+            let o = restore(&j, "t2", force).unwrap();
+            assert!(o.conflicts.is_empty(), "not an outside edit: {o:?}");
+            assert_eq!(o.interleaved, vec![f.to_string_lossy().to_string()], "force={force}: {o:?}");
+            assert!(o.restored.is_empty(), "force={force}: {o:?}");
+            assert!(!f.exists(), "force={force}: the subagent's delete must stay");
+        }
+        // rewinding t1 covers both turns and recreates the original
+        let o = restore(&j, "t1", false).unwrap();
+        assert!(o.conflicts.is_empty() && o.interleaved.is_empty(), "{o:?}");
+        assert_eq!(o.restored, vec![f.to_string_lossy().to_string()]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "A");
+    }
+
+    /// The reverse: the later turn deletes, the earlier-turn subagent recreates. Rewinding the
+    /// later turn cannot remove the recreated file it did not itself write.
+    #[test]
+    fn recreation_after_a_later_deletion_is_interleaved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        std::fs::write(&f, "A").unwrap();
+        let parent_lua = Lua::new();
+        let parent = handle(&parent_lua);
+        setup(&parent, &j, DEFAULT_CAP);
+
+        begin(&parent, "t1");
+        let child_lua = Lua::new();
+        child_lua.set_app_data(parent.pinned_to_current());
+
+        begin(&parent, "t2");
+        let parent_cap = capture_context(&parent_lua, Some("delete-call")).unwrap();
+        parent_cap.capture(&f);
+        std::fs::remove_file(&f).unwrap();
+        parent_cap.after(&f);
+
+        let child_cap = capture_context(&child_lua, Some("create-call")).unwrap();
+        child_cap.capture(&f);
+        std::fs::write(&f, "B").unwrap();
+        child_cap.after(&f);
+
+        for force in [false, true] {
+            let o = restore(&j, "t2", force).unwrap();
+            assert!(o.conflicts.is_empty(), "not an outside edit: {o:?}");
+            assert_eq!(o.interleaved, vec![f.to_string_lossy().to_string()], "force={force}: {o:?}");
+            assert!(o.restored.is_empty(), "force={force}: {o:?}");
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "B", "force={force}");
+        }
+        let o = restore(&j, "t1", false).unwrap();
+        assert!(o.conflicts.is_empty() && o.interleaved.is_empty(), "{o:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "A");
+    }
+
+    /// Repeated edits of one file within a turn keep only the original and the latest result;
+    /// intermediate result blobs are recycled, so the journal stays near its cap.
+    #[test]
+    fn repeated_writes_recycle_superseded_result_blobs() {
+        let journal = SnapshotJournal::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        let body = |i: usize| format!("{i:0>1000}");
+        std::fs::write(&f, body(0)).unwrap();
+        setup(&journal, &j, 4096);
+        begin(&journal, "t1");
+        let lua = Lua::new();
+        lua.set_app_data(journal.clone());
+        for i in 0..22 {
+            let cap = capture_context(&lua, Some("call")).unwrap();
+            cap.capture(&f);
+            std::fs::write(&f, body(i + 1)).unwrap();
+            cap.after(&f);
+        }
+        let blobs: Vec<_> = std::fs::read_dir(j.join("blobs")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(blobs.len(), 2, "only the first backup and the last result stay: {blobs:?}");
+        let total: u64 =
+            std::fs::read_dir(j.join("blobs")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+        assert_eq!(total, 2000, "one backup plus one current result, not every intermediate");
+        assert_eq!(journal.0.lock().unwrap().as_ref().unwrap().blob_bytes, Some(total));
     }
 
     /// Rewinding a later turn must not mistake an earlier-turn subagent write that happened

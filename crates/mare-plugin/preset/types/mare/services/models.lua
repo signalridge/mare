@@ -389,8 +389,10 @@
 ---@field before? string|false backup hash before this turn
 ---@field after? string|false backup hash after this turn
 ---@field missing? boolean the backup was trimmed
+---@field deleted? boolean the file was absent after this turn
+---@field unavailable? boolean the result or its backup cannot be read (trimmed)
 ---@field old? string content before this turn (diffs only)
----@field new? string content after this turn (diffs only)
+---@field new? string content after this turn (diffs only; empty when deleted)
 ---@field adds? integer added lines (diffs only)
 ---@field dels? integer removed lines (diffs only)
 

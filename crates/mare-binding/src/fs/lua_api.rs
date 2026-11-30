@@ -559,12 +559,22 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 checked?;
                 let policy = policy?;
                 tokio::task::spawn_blocking(move || {
+                    let mut captured = false;
                     if let Some(s) = &snap
                         && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
                     {
                         s.capture(&path);
+                        captured = true;
                     }
-                    anchored_remove(&path, recursive.unwrap_or(false), policy.as_ref())
+                    let r = anchored_remove(&path, recursive.unwrap_or(false), policy.as_ref());
+                    // a successful delete is a completed write: record that the path is gone
+                    if r.is_ok()
+                        && captured
+                        && let Some(s) = &snap
+                    {
+                        s.after(&path);
+                    }
+                    r
                 })
                 .await
                 .map_err(rt_err)?

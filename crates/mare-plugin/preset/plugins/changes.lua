@@ -249,36 +249,62 @@ return {
 			for i, t in ipairs(list) do
 				for _, f in ipairs(t.files) do
 					if not f.missing then
-						f.old = f.before and mare.snapshot.content(f.before) or ""
-						-- what this turn's writes left behind: a subagent writes under the turn
-						-- that started it even after a later turn touched the file, so the next
-						-- turn's baseline is not necessarily this turn's result
-						local own = after_content(f)
-						if own ~= nil then
-							f.new = own
-						elseif f.after ~= nil then
-							-- the turn recorded a result but its backup is gone (trimmed or
-							-- damaged): say so instead of showing another turn's content
-							f.unavailable = true
+						-- the turn's own baseline must still be readable; a trimmed backup is
+						-- reported, never shown as an empty file (a whole-file addition)
+						if type(f.before) == "string" then
+							local before = mare.snapshot.content(f.before)
+							if before == nil then
+								f.unavailable = true
+							else
+								f.old = before
+							end
 						else
-							-- no completed write was recorded: the next turn's baseline,
-							-- else the file as it is now
-							local nxt
-							for j = i + 1, #list do
-								for _, g in ipairs(list[j].files) do
-									if g.path == f.path then
-										nxt = g
+							f.old = ""
+						end
+						if not f.unavailable then
+							-- what this turn's writes left behind: a subagent writes under the
+							-- turn that started it even after a later turn touched the file, so
+							-- the next turn's baseline is not necessarily this turn's result
+							if f.deleted then
+								f.new = ""
+							elseif f.after ~= nil then
+								local own = after_content(f)
+								if own == nil then
+									-- recorded but trimmed or unreadable: say so instead of
+									-- showing another turn's content
+									f.unavailable = true
+								else
+									f.new = own
+								end
+							else
+								-- no completed write was recorded: the next turn's baseline,
+								-- else the file as it is now
+								local nxt
+								for j = i + 1, #list do
+									for _, g in ipairs(list[j].files) do
+										if g.path == f.path then
+											nxt = g
+											break
+										end
+									end
+									if nxt then
 										break
 									end
 								end
 								if nxt then
-									break
+									if type(nxt.before) == "string" then
+										local before = mare.snapshot.content(nxt.before)
+										if before == nil then
+											f.unavailable = true
+										else
+											f.new = before
+										end
+									else
+										f.new = ""
+									end
+								else
+									f.new = mare.fs.read(f.path) or ""
 								end
-							end
-							if nxt then
-								f.new = nxt.before and mare.snapshot.content(nxt.before) or ""
-							else
-								f.new = mare.fs.read(f.path) or ""
 							end
 						end
 						if not f.unavailable then
@@ -386,7 +412,7 @@ return {
 				end
 				parts[#parts + 1] = "failed: " .. table.concat(f, ", ")
 			end
-			local bad = #(r.missing or {}) + #(r.refused or {}) + #(r.failed or {}) > 0
+			local bad = #(r.missing or {}) + #(r.refused or {}) + #(r.interleaved or {}) + #(r.failed or {}) > 0
 			ui.notify(table.concat(parts, "; "), bad and "warning" or "info")
 		end
 
