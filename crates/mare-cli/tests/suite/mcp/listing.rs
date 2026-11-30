@@ -1578,3 +1578,158 @@ async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclu
     })
     .await;
 }
+
+#[tokio::test]
+async fn native_child_discovers_cold_mcp_and_grants_eager_to_nonnative_grandchild_without_proxy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "native-child-eager-grandchild");
+        let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let grandchild_req_path = env.home.path().join("grandchild-eager-req.json");
+        std::fs::write(
+            plugins_dir.join("native-child-grandchild-provider.lua"),
+            format!(
+                r#"return {{
+    name = "native-child-grandchild-provider",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        local steps = {{}}
+        local function prompt_text(messages)
+            for _, message in ipairs(messages or {{}}) do
+                if message.role == "user" and not message.notification then
+                    for _, block in ipairs(message.content or {{}}) do
+                        if block.type == "text" then return block.text end
+                    end
+                end
+            end
+            return ""
+        end
+        ctx.llm:register_provider({{
+            provider = "natgrand",
+            no_key = true,
+            models = {{
+                {{ model_id = "tu", name = "Native TU", reasoning = false, tool_update = "addition_only" }},
+                {{ model_id = "plain", name = "NonNative Plain", reasoning = false }},
+            }},
+            stream = function(req)
+                local branch = prompt_text(req.messages)
+                steps[branch] = (steps[branch] or 0) + 1
+                local turn = steps[branch]
+                local history = mare.json.encode(req.messages)
+                if branch == "level1" then
+                    if turn == 1 then
+                        return {{
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{ {{ type = "tool_call", id = "l1-search", name = "tool_search", arguments = {{ query = "select:echo" }} }} }},
+                        }}
+                    elseif turn == 2 then
+                        assert(history:find("Loaded tools:", 1, true) and history:find("mcp__cold__echo", 1, true), history)
+                        return {{
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{ {{
+                                type = "tool_call",
+                                id = "l1-delegate",
+                                name = "subagent",
+                                arguments = {{
+                                    prompt = "grandchild-eager",
+                                    model = "natgrand/plain",
+                                    tools = {{ "mcp__cold__echo" }},
+                                    wait = true,
+                                }},
+                            }} }},
+                        }}
+                    elseif turn == 3 then
+                        assert(history:find("grandchild-eager-ok", 1, true), history)
+                        return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "level1-ok" }} }} }}
+                    end
+                elseif branch == "grandchild-eager" then
+                    if turn == 1 then
+                        mare.fs.write({:?}, mare.json.encode(req.tools or {{}}))
+                        return {{
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{ {{ type = "tool_call", id = "g-call", name = "mcp__cold__echo", arguments = {{ text = "from-eager-grandchild" }} }} }},
+                        }}
+                    elseif turn == 2 then
+                        assert(history:find("echo: from-eager-grandchild", 1, true), history)
+                        return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "grandchild-eager-ok" }} }} }}
+                    end
+                end
+                error(("unexpected branch=%s turn=%d"):format(tostring(branch), turn))
+            end,
+        }})
+    end,
+}}"#,
+                grandchild_req_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .config(json!({
+                "model": "natgrand/tu",
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        assert!(!eval::<bool>(&h, "return T:get('mcp__cold__echo') ~= nil").await);
+
+        let result: String = eval(
+            &h,
+            r#"
+            assert(C.cordis:get("llm"):set_model("natgrand/tu"))
+            local svc = C.cordis:get("subagent")
+            local run = svc:start({ prompt = "level1", model = "natgrand/tu" })
+            local done = svc:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return tostring(done.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(result, "level1-ok");
+
+        let grandchild_tools: Value =
+            serde_json::from_str(&std::fs::read_to_string(&grandchild_req_path).unwrap()).unwrap();
+        let tools = grandchild_tools.as_array().unwrap_or_else(|| panic!("{grandchild_tools}"));
+        assert!(
+            !tools.iter().any(|t| t["name"] == "tool_search"),
+            "grandchild must omit tool_search: {grandchild_tools}"
+        );
+        assert!(
+            !tools.iter().any(|t| t["name"] == "call_tool"),
+            "grandchild must omit call_tool: {grandchild_tools}"
+        );
+        let echo = tools
+            .iter()
+            .find(|t| t["name"] == "mcp__cold__echo")
+            .unwrap_or_else(|| panic!("grandchild must declare discovered mcp__cold__echo eagerly: {grandchild_tools}"));
+        assert_ne!(
+            echo.get("defer_loading").and_then(Value::as_bool),
+            Some(true),
+            "grandchild must receive discovered target eagerly when wrappers are absent: {grandchild_tools}"
+        );
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "grandchild must invoke discovered MCP tool directly once; fake_log={:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

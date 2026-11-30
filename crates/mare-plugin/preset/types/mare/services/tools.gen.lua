@@ -29,10 +29,10 @@ function M:concurrency_safe(call) end
 ---@return string
 function M:cwd() end
 
---- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`. Pass `explicit_declarations` when filtering against a synthesized child tool ceiling.
+--- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`. Pass `explicit_declarations` and `inherited_discovered` when filtering against a synthesized child tool ceiling.
 ---@param model? mare.Model
 ---@param names? string[]
----@param opts? {explicit_declarations?: string[], include_deferred_candidates?: boolean, step_id?: string}
+---@param opts? {explicit_declarations?: string[], include_deferred_candidates?: boolean, inherited_discovered?: string[], step_id?: string}
 ---@return table<string, any>[]
 function M:definitions(model, names, opts) end
 

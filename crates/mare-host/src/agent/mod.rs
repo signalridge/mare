@@ -546,11 +546,6 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         }
         Some(_) => return Err(StartError::coded("invalid_arguments", "tool_ceiling_denied must be an array")),
     }
-    let inherited_discovered_names: std::collections::HashSet<String> = inherited_ceiling
-        .as_ref()
-        .and_then(|ceiling| ceiling.discovered.lock().ok())
-        .map(|pairs| pairs.iter().map(|(name, _)| name.clone()).collect())
-        .unwrap_or_default();
     match spec.get("tool_explicit_declarations") {
         None | Some(serde_json::Value::Null) => {}
         Some(serde_json::Value::Array(values)) => {
@@ -582,7 +577,6 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
                 .collect::<Result<Vec<_>, _>>()?;
             explicit.retain(|name| {
                 !denied.contains(name.as_str())
-                    && !inherited_discovered_names.contains(name.as_str())
                     && (!has_tools_ceiling || allowed.contains(name.as_str()))
                     && inherited_ceiling.as_ref().is_none_or(|ceiling| ceiling.allows_name(name))
             });

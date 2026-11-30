@@ -633,7 +633,10 @@ return function(D)
 		if native_tool_update(model) then
 			return record.explicit_allow and not search and "eager" or "defer"
 		end
-		if record.named or (record.explicit_allow and not (search and call)) then
+		if
+			record.named
+			or (record.explicit_allow and (not call or (not search and not record.inherited_discovered)))
+		then
 			return "eager"
 		end
 		return "omit"
@@ -651,6 +654,15 @@ return function(D)
 			for _, name in ipairs(opts.explicit_declarations) do
 				if type(name) == "string" then
 					explicit_set[name] = true
+				end
+			end
+		end
+		local discovered_set
+		if type(opts) == "table" and type(opts.inherited_discovered) == "table" then
+			discovered_set = {}
+			for _, name in ipairs(opts.inherited_discovered) do
+				if type(name) == "string" then
+					discovered_set[name] = true
 				end
 			end
 		end
@@ -702,6 +714,7 @@ return function(D)
 					definition = d,
 					version = d._version,
 					explicit_allow = explicitly_allowed,
+					inherited_discovered = discovered_set ~= nil and discovered_set[n] == true or false,
 					named = (not has_explicit_declarations) and names ~= nil,
 					model = model,
 					edit_mode = mode,

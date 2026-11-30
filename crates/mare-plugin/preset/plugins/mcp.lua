@@ -239,6 +239,10 @@ return {
 		ctx:effect(function()
 			return flush_cache
 		end, "cleanup")
+		ctx:on("request/build", function(_, ev)
+			flush_cache()
+			return ev.next()
+		end)
 
 		D.load_cache, D.pending_cache = load_cache, pending_cache
 		D.connection = require("mcp.connection")(D)

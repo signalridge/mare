@@ -175,7 +175,7 @@ return {
 				doc = "Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). "
 					.. "Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines "
 					.. "that run hooks/constraints and immediately finalize via `bind_declarations`. "
-					.. "Pass `explicit_declarations` when filtering against a synthesized child tool ceiling.",
+					.. "Pass `explicit_declarations` and `inherited_discovered` when filtering against a synthesized child tool ceiling.",
 				poisoned = "allow",
 				lua_unchecked = true,
 				params = object({
@@ -183,6 +183,7 @@ return {
 					step_id = string,
 					include_deferred_candidates = boolean,
 					explicit_declarations = { type = "array", items = string },
+					inherited_discovered = { type = "array", items = string },
 				}),
 				lua = { model = "mare.Model?" },
 				order = { "model", "names", "..." },
