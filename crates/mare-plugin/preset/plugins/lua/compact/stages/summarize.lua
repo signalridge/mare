@@ -641,10 +641,16 @@ return function(D)
 
 	local function too_large_message(units, need, input_budget)
 		local last = units[1]
-		local last_m = last[1]
-		local t = last_m and msg_tokens(trim_result(last_m)) or need
+		local last_m = last and last[1]
+		if not last_m then
+			return ("the summary request is %d tokens; the summary model's window allows %d — nothing replaced"):format(
+				need or 0,
+				input_budget
+			)
+		end
+		local t = msg_tokens(trim_result(last_m)) or need
 		return ("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
-			(last_m and id_of(last_m)) or ("(" .. ((last_m and last_m.role) or "unit") .. ")"),
+			id_of(last_m) or ("(" .. (last_m.role or "unit") .. ")"),
 			t,
 			input_budget
 		)
@@ -702,6 +708,8 @@ return function(D)
 				if dropped then
 					dropped[#dropped + 1] = unit
 				end
+			elseif #units == 0 then
+				return nil, limit_or_err, need_or_kind
 			else
 				return nil, too_large_message(units, need_val, input_budget), "too_large"
 			end

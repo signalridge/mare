@@ -507,66 +507,14 @@ return function(D)
 		}
 	end
 
-	local function select_prepared_candidate(st)
-		while true do
-			local cand, err, action = prepare_candidate(st)
-			if cand or action ~= "retry" then
-				return cand, err, action
-			end
-		end
-	end
-
-	local function reusable_probe_candidate(st)
-		local probe = S.prepared and S.prepared.probe_candidate
-		if
-			not probe
-			or st.local_attempt ~= nil
-			or probe.version ~= S.version
-			or st.reason ~= "auto"
-			or (st.instructions or "") ~= ""
-			or st.cached_prefix_snapshot ~= nil
-		then
-			return nil
-		end
-		local now = D.messages()
-		if #now ~= #probe.raw then
-			return nil
-		end
-		for i, m in ipairs(probe.raw) do
-			if now[i] ~= m then
-				return nil
-			end
-		end
-		S.prepared.probe_candidate = nil
-		st.local_attempt = probe.candidate.plan.attempt
-		return probe.candidate
-	end
-
-	function D.probe_length_cap(record)
-		if type(record) ~= "table" or type(record.legs) ~= "table" or #record.legs == 0 then
+	local function candidate_legs_match(cand, prev_text_check, recorded_legs)
+		if prev_text_check ~= nil and cand.prev_text ~= prev_text_check then
 			return false
 		end
-		local cand = select_prepared_candidate({ reason = "auto", over = true })
-		if not cand then
+		if #cand.legs < #recorded_legs then
 			return false
 		end
-		if S.prepared then
-			S.prepared.probe_candidate = {
-				candidate = cand,
-				raw = cand.plan.raw,
-				version = S.version,
-			}
-		end
-		if cand.plan.attempt ~= record.attempt then
-			return false
-		end
-		if record.prev_text ~= nil and cand.prev_text ~= record.prev_text then
-			return false
-		end
-		if #cand.legs < #record.legs then
-			return false
-		end
-		for i, rec in ipairs(record.legs) do
+		for i, rec in ipairs(recorded_legs) do
 			local leg = cand.legs[i]
 			if leg.name ~= rec.name then
 				return false
@@ -579,9 +527,58 @@ return function(D)
 		return true
 	end
 
+	local function matches_length_cap(record)
+		if type(record) ~= "table" or type(record.legs) ~= "table" or #record.legs == 0 then
+			return false
+		end
+		local attempt_cap = tonumber(record.attempt) or 1
+		local prior_tiers = record.prior_tiers or {}
+		local first_cand = nil
+		for idx = 1, attempt_cap do
+			local cand, _, action = prepare_candidate({ reason = "auto", over = true, local_attempt = idx })
+			if idx == 1 and cand then
+				first_cand = cand
+			end
+			if idx < attempt_cap then
+				local pt = prior_tiers[idx]
+				if pt then
+					if not cand or not candidate_legs_match(cand, pt.prev_text, pt.legs) then
+						return false, first_cand
+					end
+					if pt.non_kept_tokens then
+						local msgs = cand.plan.msgs
+						local kept = {}
+						for i = cand.plan.cut, #msgs do
+							kept[#kept + 1] = msgs[i]
+						end
+						local live_candidate = pt.non_kept_tokens + estimate(kept)
+						local tokens_before = estimate(msgs)
+						if
+							(cand.plan.force_portable_remote or live_candidate < tokens_before)
+							and live_candidate + D.overhead() <= D.threshold() * 0.9
+						then
+							return false, first_cand
+						end
+					end
+				elseif action ~= "retry" then
+					return false, first_cand
+				end
+			else
+				if not cand or cand.plan.attempt ~= attempt_cap then
+					return false, first_cand
+				end
+				if not candidate_legs_match(cand, record.prev_text, record.legs) then
+					return false, first_cand
+				end
+				return true
+			end
+		end
+		return false, first_cand
+	end
+
 	--- Evaluate one retention tier. The outer loop selects or retries tiers without
 	--- recursively re-entering the stage.
-	local function local_candidate(st)
+	local function local_candidate(st, prebuilt_cand)
 		local function failed(err, kind)
 			if kind == "cancelled" or kind == "policy" then
 				st.stop = err
@@ -594,7 +591,7 @@ return function(D)
 			-- The auto-compaction caller applies its normal backoff before trying again.
 			return false, err
 		end
-		local cand = reusable_probe_candidate(st)
+		local cand = prebuilt_cand
 		if not cand then
 			local err, action
 			cand, err, action = prepare_candidate(st)
@@ -661,15 +658,14 @@ return function(D)
 				end
 			end
 		end
+		local recorded_legs, main_leg, turn_leg = {}, nil, nil
 		if same then
 			summary, dropped = cached.summary, cached.dropped
 		else
-			local recorded_legs = {}
 			if S.prepared then
 				S.prepared.length_cap_record = nil
 				S.prepared.last_summary_attempt = nil
 			end
-			local main_leg, turn_leg
 			for _, leg in ipairs(cand.legs) do
 				if leg.name == "main" then
 					main_leg = leg
@@ -691,10 +687,19 @@ return function(D)
 						S.prepared.length_cap_record = {
 							attempt = attempt,
 							legs = recorded_legs,
+							prior_tiers = S.prepared.prior_tiers,
 						}
 					end
 					if kind == "nonshrinking" then
 						if attempt < 3 and cut <= #msgs then
+							if S.prepared and #recorded_legs > 0 then
+								local prior = S.prepared.prior_tiers or {}
+								prior[attempt] = {
+									attempt = attempt,
+									legs = recorded_legs,
+								}
+								S.prepared.prior_tiers = prior
+							end
 							st.local_attempt = attempt + 1
 							return nil, nil, "retry"
 						end
@@ -722,6 +727,7 @@ return function(D)
 							attempt = attempt,
 							prev_text = (not main_leg) and prev_text or nil,
 							legs = recorded_legs,
+							prior_tiers = S.prepared.prior_tiers,
 						}
 					end
 					return failed(e, k)
@@ -964,6 +970,17 @@ return function(D)
 				return false, "summary cannot reduce the context even with minimal retained user text"
 			end
 			if attempt < 3 then
+				if S.prepared and #recorded_legs > 0 then
+					local prior = S.prepared.prior_tiers or {}
+					prior[attempt] = {
+						attempt = attempt,
+						prev_text = (not main_leg) and prev_text or nil,
+						legs = recorded_legs,
+						non_kept_tokens = estimate(preserved)
+							+ msg_tokens({ content = { { type = "text", text = wrapped } } }),
+					}
+					S.prepared.prior_tiers = prior
+				end
 				st.local_attempt = attempt + 1
 				return nil, nil, "retry"
 			end
@@ -1000,8 +1017,29 @@ return function(D)
 
 	--- local: choose a retention tier, request a summary, then validate before commit.
 	function stage_impl.local_(st)
+		if S.prepared then
+			S.prepared.prior_tiers = {}
+			S.prepared.length_cap_record = nil
+		end
+		local first_cand = nil
+		if
+			st.reason == "auto"
+			and S.length_cap_key
+			and st.local_attempt == nil
+			and (st.instructions or "") == ""
+			and st.cached_prefix_snapshot == nil
+		then
+			local matched
+			matched, first_cand = matches_length_cap(S.length_cap_key)
+			if matched then
+				st.length_suppressed = true
+				return false, "summary skipped: input and cap unchanged"
+			end
+			S.length_cap_key = nil
+		end
 		while true do
-			local ok, err, action = local_candidate(st)
+			local ok, err, action = local_candidate(st, first_cand)
+			first_cand = nil
 			if action ~= "retry" and action ~= "restart" then
 				return ok, err
 			end

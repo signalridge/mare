@@ -174,21 +174,19 @@ return {
 			end
 			return metrics_mod
 		end
-		local svc_mod, run_compact_fn, probe_length_cap_fn
+		local svc_mod, run_compact_fn
 		local function get_service()
 			if not svc_mod then
-				svc_mod, run_compact_fn, probe_length_cap_fn =
-					require("compact.service").create(ctx, cfg, S, get_metrics())
+				svc_mod, run_compact_fn = require("compact.service").create(ctx, cfg, S, get_metrics())
 			end
-			return svc_mod, run_compact_fn, probe_length_cap_fn
+			return svc_mod, run_compact_fn
 		end
 		local hooks_mod
 		local compact = {}
 		local function get_hooks()
 			if not hooks_mod then
-				local _, run_compact, probe_length_cap = get_service()
-				hooks_mod =
-					require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact, probe_length_cap)
+				local _, run_compact = get_service()
+				hooks_mod = require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact)
 			end
 			return hooks_mod
 		end

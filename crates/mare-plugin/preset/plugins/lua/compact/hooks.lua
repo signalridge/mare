@@ -111,7 +111,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 	end
 end
 
-local function make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_length_cap)
+local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	return function(req, history)
 		local msgs, model = req.messages, req.model
@@ -165,12 +165,6 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_len
 						S.prepared = nil
 					end,
 				})
-				if S.length_cap_key then
-					if probe_length_cap and probe_length_cap(S.length_cap_key) then
-						return { messages = msgs, compacted = false }
-					end
-					S.length_cap_key = nil
-				end
 				local version = S.version
 				local called, res = pcall(run_compact, nil, { reason = "auto", cancel = req.cancel })
 				local after = ctx.agent:messages()
@@ -197,6 +191,8 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_len
 						level = "warning",
 						text = "Automatic compaction paused: " .. tostring(msg),
 					})
+				elseif res_kind == "length_suppressed" then
+					S.fail_backoff, S.retry_at = nil, 0
 				else
 					S.length_cap_key = nil
 					S.fail_backoff =
@@ -216,9 +212,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_len
 	end
 end
 
-function M.create(ctx, cfg, S, metrics, compact, run_compact, probe_length_cap)
+function M.create(ctx, cfg, S, metrics, compact, run_compact)
 	local on_model_changing = make_model_admission(ctx, S, metrics, run_compact)
-	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact, probe_length_cap)
+	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact)
 
 	local function on_overflow(req)
 		local called, res = pcall(run_compact, nil, {
@@ -232,6 +228,9 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, probe_length_cap)
 		if ev.reason ~= "auto" and ev.status == "completed" then
 			S.reset_compaction_guard()
 			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
+		end
+		if ev.length_suppressed and not ev.changed then
+			return
 		end
 		if not mare.ui.connected() then
 			return
