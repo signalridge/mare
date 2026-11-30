@@ -1365,40 +1365,56 @@ async fn oauth_discovery_normalizes_challenge_and_ignores_lookalike_resource_met
 
 // ---- configured CA roots on the OAuth path (#234) ----------------------------------------
 
-/// A test CA and a server certificate for `127.0.0.1` / `localhost` signed by it.
-const OAUTH_TEST_CA_PEM: &str = "\
------BEGIN CERTIFICATE-----\n\
-MIIBqjCCAU+gAwIBAgIUGIp8lxJ/XKOcI5Cpn7+MkmbEZUYwCgYIKoZIzj0EAwIw\n\
-ITEfMB0GA1UEAwwWbWFyZSB0ZXN0IG9hdXRoIENBIDIzNDAgFw0yNjExMzAxMDI0\n\
-MzVaGA8yMTI2MTEwNjEwMjQzNVowITEfMB0GA1UEAwwWbWFyZSB0ZXN0IG9hdXRo\n\
-IENBIDIzNDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFX11ByGQgRZ6Aja7L3E\n\
-gacyGnBWgxmL3NEk5hu5cnA6W3tbPyv7P32r+A0eeAcB/VXUE9G6s9ZHsKxAyrpL\n\
-AVCjYzBhMB0GA1UdDgQWBBSERNchnKmroQG8tcFjDWBbXtg2qDAfBgNVHSMEGDAW\n\
-gBSERNchnKmroQG8tcFjDWBbXtg2qDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB\n\
-/wQEAwIBBjAKBggqhkjOPQQDAgNJADBGAiEAi06PbC5cQpwYNsiK+8RinzHh/P4q\n\
-MvH8jnSGo2Z0+rICIQD4G50fFE0EInITGY2vaVccMAsb5alm1TgFHlAdalrruA==\n\
------END CERTIFICATE-----\n";
+/// A test CA and the leaf certificates it signs, generated once per test process. Apple platforms
+/// reject TLS server certificates whose validity exceeds 825 days, so these live 30 days from the
+/// run instead of being long-lived fixtures.
+struct TestTls {
+    ca_pem: String,
+    loopback: TestLeaf,
+    private_as: TestLeaf,
+}
 
-const OAUTH_TEST_SERVER_CERT_PEM: &str = "\
------BEGIN CERTIFICATE-----\n\
-MIIBzDCCAXKgAwIBAgIUddwpWKXfDv/xavoFdMj2FqyGBrswCgYIKoZIzj0EAwIw\n\
-ITEfMB0GA1UEAwwWbWFyZSB0ZXN0IG9hdXRoIENBIDIzNDAgFw0yNjExMzAxMDI0\n\
-MzVaGA8yMTI2MTEwNjEwMjQzNVowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYH\n\
-KoZIzj0CAQYIKoZIzj0DAQcDQgAEjjwssLmx90wU+aKKOOQc8eMKYXdij69wDPqS\n\
-3iW9TIfHDY2wnyghDITVW8mvnfLTVGGwhNwcelu+kNphMZRUg6OBkjCBjzAaBgNV\n\
-HREEEzARhwR/AAABgglsb2NhbGhvc3QwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8E\n\
-BAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFMYWDeZlwA8yGKN8\n\
-NDVaXCuHKxLgMB8GA1UdIwQYMBaAFIRE1yGcqauhAby1wWMNYFte2DaoMAoGCCqG\n\
-SM49BAMCA0gAMEUCIAh5/5pB0vdm00k7FfsqSNkMIYNRHPi7Obb4Qt70eNCOAiEA\n\
-qCHy55zw2bnHtxabhUF65evVvU4nIPKxlVvGUZmSFjc=\n\
------END CERTIFICATE-----\n";
+struct TestLeaf {
+    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+}
 
-const OAUTH_TEST_SERVER_KEY_PEM: &str = "\
------BEGIN PRIVATE KEY-----\n\
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgaNzTmmBiFlOycM3V\n\
-qtmV09yl2koHZTlwky62HperYI6hRANCAASOPCywubH3TBT5ooo45Bzx4wphd2KP\n\
-r3AM+pLeJb1Mh8cNjbCfKCEMhNVbya+d8tNUYbCE3Bx6W76Q2mExlFSD\n\
------END PRIVATE KEY-----\n";
+fn test_tls() -> &'static TestTls {
+    static TLS: std::sync::OnceLock<TestTls> = std::sync::OnceLock::new();
+    TLS.get_or_init(|| {
+        let now = time::OffsetDateTime::now_utc();
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.distinguished_name.push(rcgen::DnType::CommonName, "mare test oauth CA");
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign, rcgen::KeyUsagePurpose::CrlSign];
+        ca.not_before = now - time::Duration::days(1);
+        ca.not_after = now + time::Duration::days(30);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+        let issuer = rcgen::Issuer::from_params(&ca, ca_key);
+        TestTls {
+            ca_pem,
+            loopback: test_leaf(&issuer, &["127.0.0.1", "localhost"]),
+            private_as: test_leaf(&issuer, &["10.9.8.7"]),
+        }
+    })
+}
+
+fn test_leaf(issuer: &rcgen::Issuer<'_, rcgen::KeyPair>, sans: &[&str]) -> TestLeaf {
+    let now = time::OffsetDateTime::now_utc();
+    let mut params = rcgen::CertificateParams::new(sans.iter().map(|san| san.to_string()).collect::<Vec<_>>()).unwrap();
+    params.distinguished_name.push(rcgen::DnType::CommonName, sans[0]);
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = now + time::Duration::days(30);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, issuer).unwrap();
+    TestLeaf {
+        certs: vec![cert.der().clone()],
+        key: rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    }
+}
 
 /// One HTTPS request answered by [`tls_server`].
 struct TlsRequest<'a> {
@@ -1411,22 +1427,20 @@ struct TlsRequest<'a> {
 /// The answer to one [`TlsRequest`]: status line, extra headers, body.
 type TlsAnswer = dyn Fn(u16, &TlsRequest<'_>) -> (String, String, String) + Send + Sync + 'static;
 
-fn tls_acceptor(cert_pem: &str, key_pem: &str) -> tokio_rustls::TlsAcceptor {
-    use rustls::pki_types::pem::PemObject;
-
-    let certs =
-        rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap();
-    let config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).unwrap();
+fn tls_acceptor(leaf: &TestLeaf) -> tokio_rustls::TlsAcceptor {
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(leaf.certs.clone(), leaf.key.clone_key())
+        .unwrap();
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
 /// A one-request-per-connection HTTPS server. The whole request head and its `Content-Length`
 /// body are read before `answer` runs.
-async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u16, tokio::task::JoinHandle<()>) {
+async fn tls_server(leaf: &TestLeaf, answer: Arc<TlsAnswer>) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let acceptor = tls_acceptor(cert_pem, key_pem);
+    let acceptor = tls_acceptor(leaf);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -1483,7 +1497,7 @@ async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u
     (port, server)
 }
 
-/// A local HTTPS OAuth fixture signed by [`OAUTH_TEST_CA_PEM`]: `/mcp` challenges with a
+/// A local HTTPS OAuth fixture signed by the [`test_tls`] CA: `/mcp` challenges with a
 /// same-origin `resource_metadata` pointer, and `/prm` names this server as the authorization
 /// server.
 async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
@@ -1499,8 +1513,7 @@ async fn https_oauth_fixture_with(
     let token_endpoint = Arc::new(token_endpoint);
     let registration_endpoint = Arc::new(registration_endpoint);
     tls_server(
-        OAUTH_TEST_SERVER_CERT_PEM,
-        OAUTH_TEST_SERVER_KEY_PEM,
+        &test_tls().loopback,
         Arc::new(move |port, req| {
             let origin = format!("https://127.0.0.1:{port}");
             let token = token_endpoint.clone().as_deref().map(str::to_string).unwrap_or_else(|| format!("{origin}/token"));
@@ -1551,7 +1564,7 @@ async fn https_oauth_fixture_with(
 
 fn write_test_ca(dir: &tempfile::TempDir) -> String {
     let ca = dir.path().join("oauth-test-ca.pem");
-    std::fs::write(&ca, OAUTH_TEST_CA_PEM).unwrap();
+    std::fs::write(&ca, &test_tls().ca_pem).unwrap();
     ca.to_string_lossy().into_owned()
 }
 
@@ -1670,35 +1683,12 @@ async fn oauth_refresh_uses_mare_ca_certificate() {
 
 // ---- private-IP authorization server on a loopback resource (#234 must-fix) --------------
 
-/// Server certificate for the private address `10.9.8.7`, signed by [`OAUTH_TEST_CA_PEM`].
-const OAUTH_TEST_PRIVATE_AS_CERT_PEM: &str = "\
------BEGIN CERTIFICATE-----\n\
-MIIBwDCCAWagAwIBAgIUddwpWKXfDv/xavoFdMj2FqyGBrwwCgYIKoZIzj0EAwIw\n\
-ITEfMB0GA1UEAwwWbWFyZSB0ZXN0IG9hdXRoIENBIDIzNDAgFw0yNjExMzAxMTA4\n\
-NDBaGA8yMTI2MTEwNjExMDg0MFowEzERMA8GA1UEAwwIMTAuOS44LjcwWTATBgcq\n\
-hkjOPQIBBggqhkjOPQMBBwNCAAQxFcEgL3GUH3n7tBkp7kfdY2IsjUufJxtJfGTu\n\
-c6tcfHGunAiSllfl46RIVteyjJAEAWCn8irMDWfnrIkiaFywo4GHMIGEMA8GA1Ud\n\
-EQQIMAaHBAoJCAcwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0l\n\
-BAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFLy9ng510YGfRKpoaaXR49yFWQC5MB8G\n\
-A1UdIwQYMBaAFIRE1yGcqauhAby1wWMNYFte2DaoMAoGCCqGSM49BAMCA0gAMEUC\n\
-ID8rLPrx6NaVK4zz3Khca07XZ59On9GZ4oul49L/wenuAiEA8VoKHPTTnWvuEvvQ\n\
-nSzaisJsKdvuwOTCtJYAOnY5zhk=\n\
------END CERTIFICATE-----\n";
-
-const OAUTH_TEST_PRIVATE_AS_KEY_PEM: &str = "\
------BEGIN PRIVATE KEY-----\n\
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgscxUxzkx7TlLlVR9\n\
-2IieS/P4U0HmIgf8kjR8qO7DsS6hRANCAAQxFcEgL3GUH3n7tBkp7kfdY2IsjUuf\n\
-JxtJfGTuc6tcfHGunAiSllfl46RIVteyjJAEAWCn8irMDWfnrIkiaFyw\n\
------END PRIVATE KEY-----\n";
-
 /// A loopback MCP resource (certificate for `127.0.0.1`) whose protected resource metadata
 /// names `as_servers` as the authorization servers, in order.
 async fn https_loopback_fixture_naming(as_servers: Vec<String>) -> (u16, tokio::task::JoinHandle<()>) {
     let as_servers = Arc::new(as_servers);
     tls_server(
-        OAUTH_TEST_SERVER_CERT_PEM,
-        OAUTH_TEST_SERVER_KEY_PEM,
+        &test_tls().loopback,
         Arc::new(move |port, req| {
             let origin = format!("https://127.0.0.1:{port}");
             match (req.method, req.path) {
@@ -1726,14 +1716,12 @@ async fn https_loopback_fixture_naming(as_servers: Vec<String>) -> (u16, tokio::
 /// `host`); records the `resource` form parameter of every token request.
 async fn https_as_fixture(
     host: &'static str,
-    cert_pem: &'static str,
-    key_pem: &'static str,
+    leaf: &TestLeaf,
     token_resources: Arc<std::sync::Mutex<Vec<String>>>,
     requests: Arc<std::sync::atomic::AtomicUsize>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     tls_server(
-        cert_pem,
-        key_pem,
+        leaf,
         Arc::new(move |port, req| {
             use std::sync::atomic::Ordering;
             requests.fetch_add(1, Ordering::SeqCst);
@@ -1820,8 +1808,7 @@ async fn https_mcp_fixture(state: Arc<McpFixtureState>) -> (u16, tokio::task::Jo
     use std::sync::atomic::Ordering;
 
     tls_server(
-        OAUTH_TEST_SERVER_CERT_PEM,
-        OAUTH_TEST_SERVER_KEY_PEM,
+        &test_tls().loopback,
         Arc::new(move |port, req| {
             let origin = format!("https://127.0.0.1:{port}");
             let authenticated = req.headers.to_ascii_lowercase().contains("authorization:");
@@ -1943,14 +1930,8 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let ca = write_test_ca(&dir);
     let token_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
     let as_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (as_port, as_srv) = https_as_fixture(
-        "10.9.8.7",
-        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
-        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
-        token_resources.clone(),
-        as_requests.clone(),
-    )
-    .await;
+    let (as_port, as_srv) =
+        https_as_fixture("10.9.8.7", &test_tls().private_as, token_resources.clone(), as_requests.clone()).await;
     let (base_port, base_srv) = https_loopback_fixture_naming(vec![format!("https://10.9.8.7:{as_port}")]).await;
     let (proxy_port, proxy) = connect_proxy().await;
     // SAFETY: this child process runs this one test, before any client is built.
@@ -1988,22 +1969,10 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let public_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
     let private_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let public_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (private_port, private_srv) = https_as_fixture(
-        "10.9.8.7",
-        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
-        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
-        private_resources.clone(),
-        private_requests.clone(),
-    )
-    .await;
-    let (public_port, public_srv) = https_as_fixture(
-        "127.0.0.1",
-        OAUTH_TEST_SERVER_CERT_PEM,
-        OAUTH_TEST_SERVER_KEY_PEM,
-        public_resources.clone(),
-        public_requests.clone(),
-    )
-    .await;
+    let (private_port, private_srv) =
+        https_as_fixture("10.9.8.7", &test_tls().private_as, private_resources.clone(), private_requests.clone()).await;
+    let (public_port, public_srv) =
+        https_as_fixture("127.0.0.1", &test_tls().loopback, public_resources.clone(), public_requests.clone()).await;
     let (base_port, base_srv) = https_loopback_fixture_naming(vec![
         format!("https://10.9.8.7:{private_port}"),
         format!("https://127.0.0.1:{public_port}"),
