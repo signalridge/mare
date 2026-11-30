@@ -689,3 +689,154 @@ async fn subagent_tool_empty_string_overrides_match_omitted_and_keep_non_empty_o
     })
     .await;
 }
+
+/// Issue #429: whitespace-only optional `type` and `model` overrides (ASCII and Unicode
+/// whitespace) passed to the model-callable `subagent` tool must behave identically to omitting
+/// those fields, while `effort`/`system` preserve existing exact-`""` omission semantics and
+/// non-empty overrides continue to apply.
+#[tokio::test]
+async fn subagent_tool_whitespace_only_overrides_match_omitted_and_keep_non_empty_overrides() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                // Parent turn 1: omitted optional fields
+                Step::Reply(vec![Part::ToolCall {
+                    id: "c_omitted".into(),
+                    name: "subagent".into(),
+                    args: json!({ "prompt": "check defaults", "wait": true }),
+                }]),
+                Step::Reply(vec![Part::Text("child-omitted-ok".into())]),
+                Step::Reply(vec![Part::Text("parent-1-done".into())]),
+                // Parent turn 2: ASCII whitespace-only `type` and `model`
+                Step::Reply(vec![Part::ToolCall {
+                    id: "c_ascii_ws".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "check defaults",
+                        "type": "   \t\n ",
+                        "model": " \r\n ",
+                        "wait": true
+                    }),
+                }]),
+                Step::Reply(vec![Part::Text("child-ascii-ws-ok".into())]),
+                Step::Reply(vec![Part::Text("parent-2-done".into())]),
+                // Parent turn 3: Unicode whitespace-only `type` and `model` (NBSP + ideographic space)
+                Step::Reply(vec![Part::ToolCall {
+                    id: "c_unicode_ws".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "check defaults",
+                        "type": "\u{00A0}\u{3000}",
+                        "model": "\u{3000} ",
+                        "wait": true
+                    }),
+                }]),
+                Step::Reply(vec![Part::Text("child-unicode-ws-ok".into())]),
+                Step::Reply(vec![Part::Text("parent-3-done".into())]),
+                // Parent turn 4: `type = "explore"` with whitespace-only `model` and exact `""` effort/system
+                Step::Reply(vec![Part::ToolCall {
+                    id: "c_explore_ws".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "inspect code",
+                        "type": "explore",
+                        "model": "  \t ",
+                        "effort": "",
+                        "system": "",
+                        "wait": true
+                    }),
+                }]),
+                Step::Reply(vec![Part::Text("child-explore-ws-ok".into())]),
+                Step::Reply(vec![Part::Text("parent-4-done".into())]),
+                // Parent turn 5: whitespace-only `system` is NOT stripped (stays explicit override)
+                Step::Reply(vec![Part::ToolCall {
+                    id: "c_ws_system_kept".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "inspect with blank system",
+                        "type": "explore",
+                        "model": "  \t ",
+                        "system": "   ",
+                        "wait": true
+                    }),
+                }]),
+                Step::Reply(vec![Part::Text("child-ws-system-ok".into())]),
+                Step::Reply(vec![Part::Text("parent-5-done".into())]),
+            ],
+        )
+        .await;
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .config(model.host_config())
+            .args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            llm:set_model("openai/gpt-6.1-sol", { target = "session", save = false })
+            llm:set_effort("high", { target = "session", save = false })
+            "#,
+        )
+        .await;
+
+        for (i, prompt) in ["run 1", "run 2", "run 3", "run 4", "run 5"].iter().enumerate() {
+            let res = h.prompt(prompt, json!({})).await.unwrap();
+            assert_eq!(res["text"], format!("parent-{}-done", i + 1), "{res}");
+        }
+
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 15, "expected 15 total requests (5 parent turns * 3), got {}", reqs.len());
+
+        let child_omitted: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        let child_ascii_ws: Value = serde_json::from_str(&reqs[4].body).unwrap();
+        let child_unicode_ws: Value = serde_json::from_str(&reqs[7].body).unwrap();
+        let child_explore_ws: Value = serde_json::from_str(&reqs[10].body).unwrap();
+        let child_ws_system_kept: Value = serde_json::from_str(&reqs[13].body).unwrap();
+
+        assert_eq!(child_omitted["model"], "gpt-6.1-sol", "{child_omitted}");
+        assert_eq!(child_omitted["reasoning"]["effort"], "high", "{child_omitted}");
+
+        for (label, child) in [("ascii-ws", &child_ascii_ws), ("unicode-ws", &child_unicode_ws)] {
+            assert_eq!(child["model"], child_omitted["model"], "{label} model must inherit like omitted: {child}");
+            assert_eq!(
+                child["reasoning"]["effort"], child_omitted["reasoning"]["effort"],
+                "{label} effort must inherit like omitted: {child}"
+            );
+            assert_eq!(
+                child["instructions"], child_omitted["instructions"],
+                "{label} type must inherit the exact same instructions as omitted"
+            );
+        }
+
+        assert_eq!(child_explore_ws["model"], "gpt-6.1-sol", "{child_explore_ws}");
+        assert_eq!(child_explore_ws["reasoning"]["effort"], "high", "{child_explore_ws}");
+        assert!(
+            child_explore_ws["instructions"]
+                .as_str()
+                .is_some_and(|s| s.contains("Inspect the repository without modifying it")),
+            "empty system must preserve explore's default system instruction: {child_explore_ws}"
+        );
+
+        assert_eq!(child_ws_system_kept["model"], "gpt-6.1-sol", "{child_ws_system_kept}");
+        assert!(
+            !child_ws_system_kept["instructions"]
+                .as_str()
+                .is_some_and(|s| s.contains("Inspect the repository without modifying it")),
+            "whitespace-only system must stay an explicit override (only type/model strip whitespace): {child_ws_system_kept}"
+        );
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}

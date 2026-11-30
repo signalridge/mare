@@ -132,8 +132,27 @@ pub fn read_entries_bound(path: &Path, lenient: bool) -> Result<(Vec<Value>, usi
     Ok((entries, skipped))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static READ_HEADER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn reset_read_header_calls() {
+    READ_HEADER_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn read_header_calls() -> usize {
+    READ_HEADER_CALLS.with(std::cell::Cell::get)
+}
+
 /// Read only the first entry (session header) cheaply.
 pub fn read_header(path: &Path) -> Option<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    READ_HEADER_CALLS.with(|c| c.set(c.get() + 1));
     let resolved = crate::compression::resolve_read_path(path);
     let mut f = File::open(resolved.as_ref()).ok()?;
     let line =

@@ -155,7 +155,16 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
             assert_ne!(line.get("id").and_then(Value::as_u64), Some(wid), "invalid event did not fail: {line}");
         }
     }
-    c.kill_and_wait();
+    // Keep stdin open and assert the server closes stdout (true server-side EOF) after `stream.failed`,
+    // then exits cleanly.
+    let eof = c.read_deadline(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    assert_eq!(
+        eof,
+        Err("connection closed (EOF)".to_string()),
+        "server must close stdout (EOF) after stream.failed: {eof:?}"
+    );
+    let status = c.wait_exit_status().expect("child exit status after stream.failed");
+    assert!(status.success(), "server exited non-zero after stream.failed: {status}");
 }
 
 /// 条: `options.set` validates the whole candidate before anything is committed

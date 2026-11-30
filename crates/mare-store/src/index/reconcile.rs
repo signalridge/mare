@@ -176,6 +176,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let mut ix = lock();
     ix.unsupported = unsupported;
     out.unsupported = ix.unsupported();
+    ix.migrate_pending_classification()?;
     kv_set(&ix.conn, "reconciled_at", mare_shared::time::now_ms())?;
     Ok(out)
 }

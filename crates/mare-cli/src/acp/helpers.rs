@@ -703,13 +703,26 @@ fn parse_completed_tool_call(p: &J) -> Option<CompletedToolCall<'_>> {
 }
 
 async fn fetch_full_tool_result_content(host: &Host, call_id: &str) -> Option<J> {
-    let msgs = call_service(host, "agent", "messages", vec![]).await.ok()?;
-    msgs.as_array()?.iter().rev().find_map(|msg| {
-        (msg.get("role").and_then(J::as_str) == Some("tool_result")
-            && msg.get("tool_call_id").and_then(J::as_str) == Some(call_id))
-        .then(|| msg.get("content").cloned())
-        .flatten()
-    })
+    let res = host.call_service("agent", "messages", mlua::MultiValue::new()).await.ok()?;
+    let Some(mlua::Value::Table(tbl)) = res.into_iter().next() else {
+        return None;
+    };
+    let len = tbl.len().ok()?;
+    for i in (1..=len).rev() {
+        let Ok(mlua::Value::Table(msg)) = tbl.get::<mlua::Value>(i) else {
+            continue;
+        };
+        let is_match = msg.get::<Option<String>>("role").ok().flatten().as_deref() == Some("tool_result")
+            && msg.get::<Option<String>>("tool_call_id").ok().flatten().as_deref() == Some(call_id);
+        if is_match {
+            let content: mlua::Value = msg.get("content").ok()?;
+            if matches!(content, mlua::Value::Nil) {
+                return None;
+            }
+            return mare_shared::lua::lua_to_json(host.lua(), content).ok();
+        }
+    }
+    None
 }
 
 /// Resolve an `item/completed` event into an ACP `tool_call_update`, reading the full tool result
@@ -1242,7 +1255,6 @@ struct SessionMeta {
     id: String,
     cwd: PathBuf,
     title: Option<String>,
-    path: PathBuf,
     updated_at_ms: i64,
 }
 
@@ -1250,46 +1262,40 @@ fn format_updated_at(ms: i64) -> Option<String> {
     (ms > 0).then(|| jiff::Timestamp::from_millisecond(ms).ok().map(|ts| ts.to_string())).flatten()
 }
 
-fn collect_session_metas() -> Vec<SessionMeta> {
-    let root = mare_shared::paths::sessions_dir();
+fn query_session_rows(root: &Path, query: &mare_store::index::Query) -> Vec<mare_store::index::Row> {
     if !root.is_dir() {
         return Vec::new();
     }
     // Reuse mare-store's shared SQLite index (falling back to scan_list if unavailable) so user
-    // `fork` sessions (`kind = "fork"`) are included, sub-agent sessions (`kind = "agent"`) are
-    // excluded, and `{type = "archive", archived = true}` records + legacy `archive/` dirs are
-    // consistently respected without re-reading every file on disk.
+    // `fork` sessions (`kind = "fork"`) are included, sub-agent sessions (`kind = "agent"`,
+    // including any stray files with `origin = "subagent"`) are excluded, and
+    // `{type = "archive", archived = true}` records + legacy `archive/` dirs are consistently
+    // respected without re-reading every file on disk.
+    let rows = match mare_store::index::ready(root) {
+        Ok(shared) => {
+            let _ = mare_store::index::reconcile(&shared);
+            match shared.lock() {
+                Ok(ix) => ix
+                    .list(query)
+                    .map(|(rows, _)| rows)
+                    .or_else(|_| mare_store::index::scan_list(root, query).map(|(rows, _)| rows)),
+                Err(_) => mare_store::index::scan_list(root, query).map(|(rows, _)| rows),
+            }
+        }
+        Err(_) => mare_store::index::scan_list(root, query).map(|(rows, _)| rows),
+    };
+    rows.unwrap_or_default()
+}
+
+fn collect_session_metas_in(root: &Path) -> Vec<SessionMeta> {
     let query = mare_store::index::Query {
         kinds: mare_store::index::Kinds::Sessions,
         archived: Some(false),
         ..Default::default()
     };
-    let rows = match mare_store::index::ready(&root) {
-        Ok(shared) => {
-            let _ = mare_store::index::reconcile(&shared);
-            match shared.lock() {
-                Ok(ix) => ix
-                    .list(&query)
-                    .map(|(rows, _)| rows)
-                    .or_else(|_| mare_store::index::scan_list(&root, &query).map(|(rows, _)| rows)),
-                Err(_) => mare_store::index::scan_list(&root, &query).map(|(rows, _)| rows),
-            }
-        }
-        Err(_) => mare_store::index::scan_list(&root, &query).map(|(rows, _)| rows),
-    };
-    let Ok(rows) = rows else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for row in rows {
+    for row in query_session_rows(root, &query) {
         if row.session_id.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(&row.path);
-        // Guard against stray subagent files not stored under `agents/<run_id>/`.
-        if let Some(header) = mare_store::read_header(&path)
-            && header.get("origin").and_then(|v| v.as_str()) == Some("subagent")
-        {
             continue;
         }
         let cwd = PathBuf::from(&row.cwd);
@@ -1306,16 +1312,38 @@ fn collect_session_metas() -> Vec<SessionMeta> {
             0
         };
         let title = row.title.filter(|t| !t.is_empty());
-        out.push(SessionMeta { id: row.session_id, cwd, title, path, updated_at_ms });
+        out.push(SessionMeta { id: row.session_id, cwd, title, updated_at_ms });
     }
     out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
     out
 }
 
+fn find_session_in(root: &Path, session_id: &str) -> Option<PersistedSession> {
+    if session_id.is_empty() {
+        return None;
+    }
+    let query = mare_store::index::Query {
+        kinds: mare_store::index::Kinds::Sessions,
+        archived: Some(false),
+        session_id: Some(session_id.to_string()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    query_session_rows(root, &query).into_iter().find_map(|row| {
+        if row.session_id != session_id {
+            return None;
+        }
+        let cwd = PathBuf::from(&row.cwd);
+        if !cwd.is_absolute() {
+            return None;
+        }
+        Some(PersistedSession { cwd, path: PathBuf::from(&row.path) })
+    })
+}
+
 /// Find a persisted non-subagent session by id.
 pub(super) fn find_session(session_id: &str) -> Option<PersistedSession> {
-    let meta = collect_session_metas().into_iter().find(|s| s.id == session_id)?;
-    Some(PersistedSession { cwd: meta.cwd, path: meta.path })
+    find_session_in(&mare_shared::paths::sessions_dir(), session_id)
 }
 
 fn parse_list_cursor(cursor: Option<&str>) -> Result<Option<(i64, &str)>, String> {
@@ -1372,8 +1400,8 @@ fn paginate_sessions(
     resp
 }
 
-/// List persisted non-subagent sessions (excluding `active_ids`), with optional `cwd` filter and cursor.
-pub(super) fn list_sessions(
+fn list_sessions_in(
+    root: &Path,
     cwd_filter: Option<&Path>,
     cursor: Option<&str>,
     active_ids: &HashSet<String>,
@@ -1384,7 +1412,16 @@ pub(super) fn list_sessions(
         return Err(format!("cwd must be an absolute path: {}", c.display()));
     }
     let after = parse_list_cursor(cursor)?;
-    Ok(paginate_sessions(collect_session_metas(), cwd_filter, after, active_ids, DEFAULT_PAGE_SIZE))
+    Ok(paginate_sessions(collect_session_metas_in(root), cwd_filter, after, active_ids, DEFAULT_PAGE_SIZE))
+}
+
+/// List persisted non-subagent sessions (excluding `active_ids`), with optional `cwd` filter and cursor.
+pub(super) fn list_sessions(
+    cwd_filter: Option<&Path>,
+    cursor: Option<&str>,
+    active_ids: &HashSet<String>,
+) -> Result<ListSessionsResponse, String> {
+    list_sessions_in(&mare_shared::paths::sessions_dir(), cwd_filter, cursor, active_ids)
 }
 
 #[cfg(test)]
@@ -1548,7 +1585,6 @@ mod tests {
             id: id.to_string(),
             cwd: cwd.clone(),
             title: None,
-            path: PathBuf::from(format!("/tmp/ws/{id}.jsonl")),
             updated_at_ms,
         };
         let mut metas = vec![make("s-a", 200), make("s-b", 100), make("s-c", 100), make("s-d", 100), make("s-e", 50)];
@@ -1665,23 +1701,15 @@ mod tests {
                 id: "s-new".into(),
                 cwd: cwd.clone(),
                 title: Some("Newer".into()),
-                path: PathBuf::from("/tmp/new.jsonl"),
                 updated_at_ms: 1_700_000_002_500,
             },
             SessionMeta {
                 id: "s-old".into(),
                 cwd: cwd.clone(),
                 title: Some("Older".into()),
-                path: PathBuf::from("/tmp/old.jsonl"),
                 updated_at_ms: 1_700_000_001_000,
             },
-            SessionMeta {
-                id: "s-zero".into(),
-                cwd: cwd.clone(),
-                title: None,
-                path: PathBuf::from("/tmp/zero.jsonl"),
-                updated_at_ms: 0,
-            },
+            SessionMeta { id: "s-zero".into(), cwd: cwd.clone(), title: None, updated_at_ms: 0 },
         ];
         let active = HashSet::new();
         let page1 = paginate_sessions(metas.clone(), Some(&cwd), None, &active, 1);
@@ -2109,5 +2137,300 @@ mod tests {
                 serde_json::from_value::<SessionNotification>(json!({ "sessionId": "s1", "update": update })).is_ok()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn hydrate_tool_result_update_does_not_serialize_prior_history_messages() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let host = mare_host::Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                // Populate `agent.messages` with an earlier message whose `content` contains a
+                // non-UTF-8 object key (unserializable by `lua_to_json`), plus a trailing
+                // `tool_result` containing full image data. Hydration of `c_last` must scan
+                // backwards in Lua and never serialize earlier messages' `content`.
+                let lua = host.lua();
+                let res = host.call_service("agent", "messages", mlua::MultiValue::new()).await.unwrap();
+                let tbl = match res.into_iter().next().unwrap() {
+                    mlua::Value::Table(t) => t,
+                    other => panic!("expected table, got {other:?}"),
+                };
+                lua.load(
+                    r#"
+                    local msgs = ...
+                    msgs[1] = { role = "user", content = { ["\255"] = 1 } }
+                    msgs[2] = {
+                        role = "tool_result",
+                        tool_call_id = "c_last",
+                        content = { { type = "image", data = "AQID", mime = "image/png" } },
+                        is_error = false,
+                    }
+                    "#,
+                )
+                .call::<()>(tbl)
+                .unwrap();
+
+                let payload = json!({
+                    "turn_id": "t1",
+                    "item_id": "c_last",
+                    "status": "completed",
+                    "item": {
+                        "type": "tool_call",
+                        "tool_call_id": "c_last",
+                        "name": "read",
+                        "status": "completed",
+                        "message": {
+                            "role": "tool_result",
+                            "tool_call_id": "c_last",
+                            "content": [{ "type": "image", "mime": "image/png", "bytes": 3, "truncated": true }],
+                            "is_error": false
+                        }
+                    }
+                });
+                let update = hydrate_tool_result_update(&host, &payload, None).await.expect("tool_call_update");
+                assert_eq!(
+                    update["content"],
+                    json!([{ "type": "content", "content": { "type": "image", "data": "AQID", "mimeType": "image/png" } }])
+                );
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[test]
+    fn find_session_and_list_sessions_skip_origin_subagent_and_do_not_read_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        let ws_str = ws.to_string_lossy().into_owned();
+        let slug_dir = root.join("proj");
+        std::fs::create_dir_all(&slug_dir).unwrap();
+
+        let write_sess = |file: &Path, lines: &[J]| {
+            let text: String = lines.iter().map(|v| format!("{v}\n")).collect();
+            std::fs::write(file, text).unwrap();
+        };
+
+        let s1_path = slug_dir.join("s1.jsonl");
+        let s2_path = slug_dir.join("s2.jsonl");
+        let stray_path = slug_dir.join("stray-subagent.jsonl");
+
+        write_sess(
+            &s1_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"s1","cwd":ws_str,"created_at_ms":1000}),
+                json!({"type":"message","entry_id":"m1","created_at_ms":1001,"message":{"role":"user","content":[{"type":"text","text":"one"}]}}),
+            ],
+        );
+        write_sess(
+            &s2_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"s2","cwd":ws_str,"created_at_ms":2000}),
+                json!({"type":"message","entry_id":"m2","created_at_ms":2002,"message":{"role":"user","content":[{"type":"text","text":"two"}]}}),
+            ],
+        );
+        write_sess(
+            &stray_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"stray-sub","origin":"subagent","cwd":ws_str,"created_at_ms":3000}),
+                json!({"type":"message","entry_id":"m3","created_at_ms":3003,"message":{"role":"user","content":[{"type":"text","text":"child"}]}}),
+            ],
+        );
+
+        let ix = mare_store::index::ready(&root).unwrap();
+        mare_store::index::reconcile(&ix).unwrap();
+        drop(ix);
+
+        // Verify both `list_sessions_in` and `find_session_in` resolve purely from the index
+        // with zero `mare_store::read_header` calls across every platform.
+        mare_store::reset_read_header_calls();
+        let listed = list_sessions_in(&root, Some(&ws), None, &HashSet::new()).unwrap();
+        assert_eq!(mare_store::read_header_calls(), 0, "list_sessions must not re-read session headers");
+        let ids: Vec<&str> = listed.sessions.iter().map(|s| s.session_id.0.as_ref()).collect();
+        assert_eq!(ids, vec!["s2", "s1"], "stray origin=subagent must be excluded via index: {ids:?}");
+
+        mare_store::reset_read_header_calls();
+        let found_s1 = find_session_in(&root, "s1").expect("s1 found via index");
+        assert_eq!(mare_store::read_header_calls(), 0, "find_session must not re-read session headers");
+        assert_eq!(found_s1.path, s1_path);
+
+        mare_store::reset_read_header_calls();
+        assert!(find_session_in(&root, "stray-sub").is_none(), "stray origin=subagent must not be found");
+        assert_eq!(mare_store::read_header_calls(), 0, "missing/subagent find_session must not read headers");
+        mare_store::index::close_idle(&root).unwrap();
+    }
+
+    #[test]
+    fn pre_upgrade_sqlite_index_migrates_origin_subagent_and_preserves_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        let ws_str = ws.to_string_lossy().into_owned();
+        let slug_dir = root.join("proj");
+        std::fs::create_dir_all(&slug_dir).unwrap();
+
+        let write_sess = |file: &Path, lines: &[J]| {
+            let text: String = lines.iter().map(|v| format!("{v}\n")).collect();
+            std::fs::write(file, text).unwrap();
+        };
+
+        let s1_path = slug_dir.join("s1.jsonl");
+        let stray_path = slug_dir.join("stray-subagent.jsonl");
+        write_sess(
+            &s1_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"s1","cwd":ws_str,"created_at_ms":1000}),
+                json!({"type":"message","entry_id":"m1","created_at_ms":1001,"message":{"role":"user","content":[{"type":"text","text":"one"}]}}),
+            ],
+        );
+        write_sess(
+            &stray_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"stray-sub","origin":"subagent","cwd":ws_str,"created_at_ms":2000}),
+                json!({"type":"message","entry_id":"m2","created_at_ms":2002,"message":{"role":"user","content":[{"type":"text","text":"child"}]}}),
+            ],
+        );
+
+        // Build index, then downgrade its rows/kv in place without touching session files to
+        // simulate an existing pre-upgrade `index.sqlite` containing index-only metadata.
+        {
+            let ix = mare_store::index::ready(&root).unwrap();
+            mare_store::index::reconcile(&ix).unwrap();
+        }
+        mare_store::index::close_idle(&root).unwrap();
+        {
+            let conn = rusqlite::Connection::open(root.join(mare_store::index::DB_NAME)).unwrap();
+            conn.execute(
+                "UPDATE sessions SET git_branch = 'feat/keep', verified_len = 123, verified_mtime = 456 WHERE session_id = 's1'",
+                [],
+            )
+            .unwrap();
+            conn.execute("UPDATE sessions SET kind = 'main' WHERE session_id = 'stray-sub'", []).unwrap();
+            conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+        }
+
+        // Upgrading via `list_sessions_in` / `find_session_in` must exclude `stray-sub` without
+        // touching the session files, preserve `s1`'s index-only metadata, and avoid re-reading
+        // headers on subsequent calls.
+        let listed = list_sessions_in(&root, Some(&ws), None, &HashSet::new()).unwrap();
+        let ids: Vec<&str> = listed.sessions.iter().map(|s| s.session_id.0.as_ref()).collect();
+        assert_eq!(ids, vec!["s1"], "migrated index must exclude stray origin=subagent: {ids:?}");
+        assert!(find_session_in(&root, "stray-sub").is_none(), "migrated index must exclude stray-sub on lookup");
+        assert_eq!(find_session_in(&root, "s1").expect("s1 found").path, s1_path);
+
+        mare_store::reset_read_header_calls();
+        let listed_again = list_sessions_in(&root, Some(&ws), None, &HashSet::new()).unwrap();
+        assert_eq!(listed_again.sessions.len(), 1);
+        assert!(find_session_in(&root, "s1").is_some());
+        assert_eq!(
+            mare_store::read_header_calls(),
+            0,
+            "post-migration list and lookup must make zero read_header calls"
+        );
+        mare_store::index::close_idle(&root).unwrap();
+
+        let conn = rusqlite::Connection::open(root.join(mare_store::index::DB_NAME)).unwrap();
+        let (branch, vlen, vmtime): (Option<String>, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT git_branch, verified_len, verified_mtime FROM sessions WHERE session_id = 's1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(branch.as_deref(), Some("feat/keep"));
+        assert_eq!(vlen, Some(123));
+        assert_eq!(vmtime, Some(456));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_upgrade_acp_queries_retry_classification_after_transient_read_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let ws = dunce::canonicalize(dir.path()).unwrap();
+        let ws_str = ws.to_string_lossy().into_owned();
+        let slug_dir = root.join("proj");
+        std::fs::create_dir_all(&slug_dir).unwrap();
+
+        let write_sess = |file: &Path, lines: &[J]| {
+            let text: String = lines.iter().map(|v| format!("{v}\n")).collect();
+            std::fs::write(file, text).unwrap();
+        };
+
+        let s1_path = slug_dir.join("s1.jsonl");
+        let stray_path = slug_dir.join("blocked-subagent.jsonl");
+        write_sess(
+            &s1_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"s1","cwd":ws_str,"created_at_ms":1000}),
+                json!({"type":"message","entry_id":"m1","created_at_ms":1001,"message":{"role":"user","content":[{"type":"text","text":"one"}]}}),
+            ],
+        );
+        write_sess(
+            &stray_path,
+            &[
+                json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"blocked-sub","origin":"subagent","cwd":ws_str,"created_at_ms":2000}),
+                json!({"type":"message","entry_id":"m2","created_at_ms":2002,"message":{"role":"user","content":[{"type":"text","text":"child"}]}}),
+            ],
+        );
+
+        {
+            let ix = mare_store::index::ready(&root).unwrap();
+            mare_store::index::reconcile(&ix).unwrap();
+        }
+        mare_store::index::close_idle(&root).unwrap();
+        {
+            let conn = rusqlite::Connection::open(root.join(mare_store::index::DB_NAME)).unwrap();
+            conn.execute(
+                "UPDATE sessions SET git_branch = 'feat/keep', verified_len = 123, verified_mtime = 456 WHERE session_id = 's1'",
+                [],
+            )
+            .unwrap();
+            conn.execute("UPDATE sessions SET kind = 'main' WHERE session_id = 'blocked-sub'", []).unwrap();
+            conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+        }
+
+        // Block header reads on `blocked-sub` during the first ACP listing query without changing its watermark.
+        std::fs::set_permissions(&stray_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let first_list = list_sessions_in(&root, Some(&ws), None, &HashSet::new()).unwrap();
+        assert!(first_list.sessions.iter().any(|s| s.session_id.0.as_ref() == "s1"));
+
+        // Restore readability without modifying file content/watermark, then query ACP list & lookup again.
+        std::fs::set_permissions(&stray_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let retried = list_sessions_in(&root, Some(&ws), None, &HashSet::new()).unwrap();
+        let ids: Vec<&str> = retried.sessions.iter().map(|s| s.session_id.0.as_ref()).collect();
+        assert_eq!(ids, vec!["s1"], "retried ACP list must exclude recovered origin=subagent: {ids:?}");
+        assert!(find_session_in(&root, "blocked-sub").is_none(), "retried ACP lookup must exclude blocked-sub");
+        assert_eq!(find_session_in(&root, "s1").expect("s1 found").path, s1_path);
+        mare_store::index::close_idle(&root).unwrap();
+
+        let conn = rusqlite::Connection::open(root.join(mare_store::index::DB_NAME)).unwrap();
+        let (branch, vlen, vmtime): (Option<String>, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT git_branch, verified_len, verified_mtime FROM sessions WHERE session_id = 's1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(branch.as_deref(), Some("feat/keep"));
+        assert_eq!(vlen, Some(123));
+        assert_eq!(vmtime, Some(456));
     }
 }

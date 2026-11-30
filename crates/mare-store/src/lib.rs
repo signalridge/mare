@@ -42,6 +42,8 @@ pub use entries::{
     check_file, read_entries, read_entries_bound, read_entries_lenient, read_entries_lenient_stable,
     read_entries_stable, read_fork_snapshot, read_header,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use entries::{read_header_calls, reset_read_header_calls};
 pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
 pub use format::{CURRENT_VERSION, check_header};
 pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, rollback_path, sync_dir};

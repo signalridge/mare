@@ -237,7 +237,7 @@ fn read_from_opened() {
 /// Read a complete header and its handle identity, retrying if the path was replaced mid-read.
 /// Bind bytes and metadata to one physical
 /// generation rather than trusting a path, size, or modification time alone.
-fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
+pub(super) fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
     let is_gz = crate::compression::is_compressed_path(path);
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -393,6 +393,9 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             row.created_at_ms = l.created_at_ms.unwrap_or(0);
             row.parent_session_id = l.parent_session_id;
             row.run_id = l.run_id;
+            if l.extra.get("origin").and_then(Value::as_str) == Some("subagent") {
+                row.kind = "agent".into();
+            }
             if row.kind == "agent" {
                 row.title = l.label.map(|s| one_line(&s));
             }
@@ -529,7 +532,7 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
     row.indexed_lock_dev = scanned.rollback_after.0;
     row.indexed_lock_ino = scanned.rollback_after.1;
     row.indexed_lock_len = scanned.rollback_after.2;
-    if !agent && row.parent_session_id.is_some() {
+    if !agent && row.kind != "agent" && row.parent_session_id.is_some() {
         row.kind = "fork".into();
     }
     row.labels = acc.labels.into_iter().map(|(_, l)| l).collect();

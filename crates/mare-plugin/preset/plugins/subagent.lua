@@ -991,17 +991,38 @@ return {
 				return {}
 			end,
 		})
-		-- Treat exact empty-string optional overrides at the model-callable `subagent` tool entry
-		-- as omitted so empty `type`/`model`/`effort`/`system` inherit defaults instead of
-		-- bypassing them; invalid non-empty values stay rejected by schema/type validation.
+		local non_whitespace_re
+		local function has_non_whitespace(s)
+			if type(s) ~= "string" or s == "" then
+				return false
+			end
+			if non_whitespace_re == nil then
+				non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
+			end
+			if non_whitespace_re then
+				return non_whitespace_re:is_match(s)
+			end
+			return s:match("%S") ~= nil
+		end
+		-- Treat omitted-like optional overrides at the model-callable `subagent` tool entry as nil:
+		-- `type` and `model` treat empty or whitespace-only strings as omitted, while `effort` and
+		-- `system` treat only exact empty strings (`""`) as omitted; invalid non-empty values stay
+		-- rejected by schema/type validation.
+		local WHITESPACE_OMITTED_FIELDS = { type = true, model = true }
 		local OPTIONAL_OVERRIDE_FIELDS = { "type", "model", "effort", "system" }
+		local function should_omit_override(key, value)
+			if value == "" then
+				return true
+			end
+			return WHITESPACE_OMITTED_FIELDS[key] == true and type(value) == "string" and not has_non_whitespace(value)
+		end
 		local function strip_empty_overrides(args)
 			if type(args) ~= "table" then
 				return nil
 			end
 			local changed = false
 			for _, key in ipairs(OPTIONAL_OVERRIDE_FIELDS) do
-				if args[key] == "" then
+				if should_omit_override(key, args[key]) then
 					changed = true
 					break
 				end
@@ -1014,7 +1035,7 @@ return {
 				out[k] = v
 			end
 			for _, key in ipairs(OPTIONAL_OVERRIDE_FIELDS) do
-				if out[key] == "" then
+				if should_omit_override(key, out[key]) then
 					out[key] = nil
 				end
 			end
