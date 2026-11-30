@@ -468,6 +468,137 @@ async fn nonnative_subagent_executes_explicit_registered_deferred_tool_without_p
 }
 
 #[tokio::test]
+async fn nonnative_agent_with_call_tool_and_explicit_deferred_tool_without_search_runs_eager() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let req_capture = env.home.path().join("nonnative-call-only-explicit-req.json");
+        std::fs::write(
+            plugins_dir.join("nonnative-call-only-explicit-provider.lua"),
+            format!(
+                r#"return {{
+  name = "nonnative-call-only-explicit-provider",
+  inject = {{ "llm", "tools" }},
+  apply = function(ctx)
+    ctx.llm:register_provider({{
+      provider = "nat",
+      no_key = true,
+      models = {{
+        {{ model_id = "plain", name = "Plain", reasoning = false, context_window = 128000, max_output = 4096 }},
+      }},
+      stream = function(req)
+        local converted = require("provider-anthropic.wire").convert_tools(req.tools or {{}})
+        local ping
+        for _, tool in ipairs(converted) do
+          if tool.name == "mcp__srv__ping" then ping = tool end
+        end
+        local has_result = false
+        for _, message in ipairs(req.messages or {{}}) do
+          if message.role == "tool_result" then has_result = true end
+        end
+        if not has_result then
+          mare.fs.write({:?}, mare.json.encode({{ raw = req.tools or {{}}, converted = converted }}))
+        end
+        if not has_result and ping and ping.defer_loading ~= true then
+          return {{
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{{{ type = "tool_call", id = "ping-1", name = "mcp__srv__ping", arguments = {{}} }}}},
+          }}
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+      end,
+    }})
+    ctx.tools:register("mcp__srv__ping", {{
+      description = "deferred MCP ping tool",
+      exposure = "deferred",
+      side_effect = "read",
+      parameters = {{ type = "object", properties = {{}}, additionalProperties = false }},
+      execute = function() return {{ content = "mcp__srv__ping executed" }} end,
+    }})
+  end,
+}}"#,
+                req_capture.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env.host().builtins(&["subagent", "provider-anthropic"]).no_session();
+        b.opts.config = json!({
+            "model": "nat/plain",
+            "tools_enabled": ["call_tool", "mcp__srv__ping"]
+        });
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        // 1. Non-native main agent with `--tools call_tool,mcp__srv__ping` (no `tool_search`):
+        let main_res = h.prompt("call ping directly on main agent", json!({})).await.unwrap();
+        assert!(main_res["error"].is_null(), "main prompt failed: {main_res}");
+        assert_eq!(main_res["text"], "done", "{main_res}");
+        let main_captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let main_tools = main_captured["converted"].as_array().unwrap_or_else(|| panic!("{main_captured}"));
+        assert!(!main_tools.iter().any(|t| t["name"] == "tool_search"), "main must omit tool_search: {main_captured}");
+        assert!(main_tools.iter().any(|t| t["name"] == "call_tool"), "main keeps call_tool: {main_captured}");
+        let main_ping = main_tools
+            .iter()
+            .find(|t| t["name"] == "mcp__srv__ping")
+            .unwrap_or_else(|| panic!("main must declare mcp__srv__ping eagerly without tool_search: {main_captured}"));
+        assert_ne!(main_ping.get("defer_loading").and_then(Value::as_bool), Some(true), "{main_captured}");
+        let main_ping_results: Vec<_> = main_res["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "tool_result" && m["content"].to_string().contains("mcp__srv__ping executed"))
+            .collect();
+        assert_eq!(main_ping_results.len(), 1, "main must execute mcp__srv__ping directly once: {main_res}");
+
+        // 2. Non-native child started with `tools = { "call_tool", "mcp__srv__ping" }` (no `tool_search`):
+        let _ = std::fs::remove_file(&req_capture);
+        let child_json: String = eval(
+            &h,
+            r#"
+            local subagent = C.cordis:get("subagent")
+            local run = subagent:start({
+              prompt = "call ping directly on child agent",
+              model = "nat/plain",
+              tools = { "call_tool", "mcp__srv__ping" },
+            })
+            local done = subagent:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return mare.json.encode(done)
+            "#,
+        )
+        .await;
+        let child_captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let child_tools = child_captured["converted"].as_array().unwrap_or_else(|| panic!("{child_captured}"));
+        assert!(
+            !child_tools.iter().any(|t| t["name"] == "tool_search"),
+            "child must omit tool_search: {child_captured}"
+        );
+        assert!(child_tools.iter().any(|t| t["name"] == "call_tool"), "child keeps call_tool: {child_captured}");
+        let child_ping = child_tools.iter().find(|t| t["name"] == "mcp__srv__ping").unwrap_or_else(|| {
+            panic!("child must declare mcp__srv__ping eagerly without tool_search: {child_captured}")
+        });
+        assert_ne!(child_ping.get("defer_loading").and_then(Value::as_bool), Some(true), "{child_captured}");
+        let child: Value = serde_json::from_str(&child_json).unwrap();
+        let child_ping_results: Vec<_> = child["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "tool_result" && m["content"].to_string().contains("mcp__srv__ping executed"))
+            .collect();
+        assert_eq!(child_ping_results.len(), 1, "child must execute mcp__srv__ping directly once: {child}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn type_registrations_do_not_cross_same_host_session_replacement() {
     local(async {
         let env = TestEnv::new().await;

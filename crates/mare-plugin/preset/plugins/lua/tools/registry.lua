@@ -633,7 +633,7 @@ return function(D)
 		if native_tool_update(model) then
 			return record.explicit_allow and not search and "eager" or "defer"
 		end
-		if record.named or (record.explicit_allow and not call) then
+		if record.named or (record.explicit_allow and not (search and call)) then
 			return "eager"
 		end
 		return "omit"
@@ -657,10 +657,13 @@ return function(D)
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
-			local explicitly_allowed = (
-				has_explicit_declarations and explicit_set[n] == true
-				or (not has_explicit_declarations and names ~= nil and table.find(names, n) ~= nil)
-			) or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
+			local explicitly_allowed
+			if has_explicit_declarations then
+				explicitly_allowed = explicit_set[n] == true
+			else
+				explicitly_allowed = (names ~= nil and table.find(names, n) ~= nil)
+					or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
+			end
 			local ok = not excluded(n) and ceiling_allows(n, d)
 			if d.exposure == "nested" and not names then
 				ok = false
