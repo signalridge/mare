@@ -239,6 +239,136 @@ async fn input_too_long_model_limit_classifies_as_context_overflow() {
     .await
 }
 
+/// #557: llama.cpp / local OpenAI-compatible servers return HTTP 400
+/// `{"error":{"message":"Context size has been exceeded.","type":"invalid_request_error"}}`.
+/// Follow oh-my-pi's generic local-server pattern so it classifies as `context_overflow`,
+/// triggers auto-compaction, and does not misclassify non-overflow context-size parameter errors.
+#[tokio::test]
+async fn repro_557_llamacpp_context_size_exceeded_classifies_and_compacts() {
+    local(async {
+        // Part A: LLM:stream classifies llama.cpp and oh-my-pi local-server overflow variants
+        // without retrying, while excluding rate limits and non-overflow parameter errors.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let exact_llamacpp = json!({
+                "error": {
+                    "message": "Context size has been exceeded.",
+                    "type": "invalid_request_error"
+                }
+            })
+            .to_string();
+            server.route(
+                "/compat",
+                vec![
+                    Resp::status(400, exact_llamacpp),
+                    Resp::status(400, json!({"error":{"message":"context length overflow"}}).to_string()),
+                    Resp::status(400, json!({"error":{"message":"context size is too small"}}).to_string()),
+                    Resp::status(
+                        400,
+                        json!({"error":{"message":"Invalid context size parameter: must be positive"}}).to_string(),
+                    ),
+                    Resp::status(
+                        429,
+                        json!({"error":{"message":"Rate limit exceeded: Context size has been exceeded."}}).to_string(),
+                    )
+                    .header("retry-after", "0"),
+                    Resp::sse(fixture("openai-compat.sse")),
+                ],
+            );
+
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({
+                    "fallback_models": [],
+                    "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+                }),
+            )
+            .await;
+
+            let m_exact = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_exact["error_kind"], "context_overflow",
+                "#557 exact llama.cpp body must classify as context_overflow: {m_exact}"
+            );
+
+            let m_len_ov = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_len_ov["error_kind"], "context_overflow",
+                "#557 'context length overflow' must classify as context_overflow: {m_len_ov}"
+            );
+
+            let m_too_small = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_too_small["error_kind"], "context_overflow",
+                "#557 'context size is too small' must classify as context_overflow: {m_too_small}"
+            );
+
+            let m_param = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_param["error_kind"], "invalid",
+                "#557 non-overflow context size parameter error must remain invalid: {m_param}"
+            );
+
+            let m_rate = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                m_rate["stop_reason"], "error",
+                "#557 429 rate-limit exclusion must retry and succeed: {m_rate}"
+            );
+
+            assert_eq!(server.count("/compat"), 6, "only the 429 rate-limit case should be retried");
+            h.shutdown().await;
+        }
+
+        // Part B: Agent loop compacts and retries once on the exact llama.cpp 400 error.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let exact_llamacpp = json!({
+                "error": {
+                    "message": "Context size has been exceeded.",
+                    "type": "invalid_request_error"
+                }
+            })
+            .to_string();
+            let recovered = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "recovered after compaction" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::status(400, exact_llamacpp), Resp::sse(recovered)]);
+
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({ "model": "compat/chat-model" }),
+            )
+            .await;
+            expose(&h);
+            exec(
+                &h,
+                r#"COMPACTED = 0
+                   C.cordis:on("compact/overflow", function()
+                     COMPACTED = COMPACTED + 1
+                     return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } }
+                   end, { prepend = true })"#,
+            )
+            .await;
+
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let compacted: i64 = eval(&h, "return COMPACTED").await;
+            assert_eq!(compacted, 1, "#557 exact llama.cpp 400 must trigger compact/overflow: {result}");
+            assert_eq!(server.count("/compat"), 2, "#557 must retry once after compaction");
+            assert!(
+                result.to_string().contains("recovered after compaction"),
+                "#557 prompt must recover after compaction: {result}"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// PROV-E1 / others #2: Silent overflow (z.ai stop with input+cache_read > context_window;
 /// Xiaomi MiMo length stop with output==0 and input >= 99% context_window) triggers compaction
 /// (pi `overflow.ts:159-175`, `overflow.test.ts:192-234`).

@@ -18,6 +18,7 @@ return function(D)
 			return mare.http.listen_once({
 				ports = cfg.callback_ports or { 1455, 1457 },
 				path = "/auth/callback",
+				host = "127.0.0.1",
 				timeout_ms = 600000,
 				on_bound = function(port)
 					bound_tx:send(port)
@@ -27,7 +28,7 @@ return function(D)
 		local redirect
 		local idx, a, b = mare.task.select(wait_callback, function()
 			local port = bound_rx:recv()
-			redirect = ("http://localhost:%d/auth/callback"):format(port)
+			redirect = ("http://127.0.0.1:%d/auth/callback"):format(port)
 			local url = mare.http.build_url(base .. "/oauth/authorize", {
 				response_type = "code",
 				client_id = CLIENT_ID,
@@ -44,7 +45,7 @@ return function(D)
 				"Opening the browser for ChatGPT login. If it doesn't open, visit:\n"
 					.. url
 					.. "\n\nOn another machine (SSH)? Sign in there, then paste the address the browser ends up on"
-					.. " (http://localhost:"
+					.. " (http://127.0.0.1:"
 					.. port
 					.. "/auth/callback?code=…)."
 			)
@@ -64,7 +65,7 @@ return function(D)
 				require("mare_lib").fail("llm.login_failed", "the pasted URL belongs to another login (state mismatch)")
 			end
 			code = a.query.code
-			redirect = redirect or ("http://localhost:%d/auth/callback"):format(a.port or 1455)
+			redirect = redirect or ("http://127.0.0.1:%d/auth/callback"):format(a.port or 1455)
 		else
 			local s2 = a or ""
 			-- a pasted redirect URL must carry our state; a bare code is accepted

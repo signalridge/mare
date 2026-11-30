@@ -1087,10 +1087,10 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
                      say = function(msg) url_seen = tostring(msg) end,
                      ask = function()
                        local st = assert(url_seen:match("state=([^&%s]+)"))
-                       return "http://localhost:{p2}/auth/callback?code=pasted-1&state=" .. st
+                       return "http://127.0.0.1:{p2}/auth/callback?code=pasted-1&state=" .. st
                      end,
                    }})
-                   local used_fallback = url_seen ~= nil and url_seen:find("localhost:{p2}/auth/callback", 1, true) ~= nil
+                   local used_fallback = url_seen ~= nil and url_seen:find("127.0.0.1:{p2}/auth/callback", 1, true) ~= nil
                    return used_fallback, tostring((LLM:auth_get("openai-codex") or {{}}).account_id)"#
             ),
         )
@@ -1106,7 +1106,7 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
                      method = "oauth",
                      say = function() end,
                      ask = function()
-                       return "http://localhost:{p2}/auth/callback?code=bad&state=wrong-state"
+                       return "http://127.0.0.1:{p2}/auth/callback?code=bad&state=wrong-state"
                      end,
                    }})
                    assert(not ok)
@@ -1115,6 +1115,150 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
         )
         .await;
         assert!(mismatch_err.contains("state mismatch"), "{mismatch_err}");
+
+        drop(occupied);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #560: OpenAI browser OAuth uses `http://127.0.0.1:<port>/auth/callback` (matching the
+/// `127.0.0.1` loopback listener) in the authorize URL, user hints, and token exchange, while
+/// preserving port fallback and completing via direct `127.0.0.1` callback request.
+#[tokio::test]
+async fn repro_560_openai_oauth_uses_127_0_0_1_redirect_matching_bound_listener() {
+    local(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(
+                200,
+                json!({
+                    "access_token": ACCESS,
+                    "refresh_token": "ref-loopback",
+                    "expires_in": 3600,
+                    "id_token": ID_TOKEN,
+                })
+                .to_string(),
+            )],
+        );
+
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p1 = occupied.local_addr().unwrap().port();
+        let free_probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p2 = free_probe.local_addr().unwrap().port();
+        drop(free_probe);
+
+        let h = host(
+            &env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "callback_ports": [p1, p2] } } }),
+        )
+        .await;
+
+        exec(
+            &h,
+            r#"
+            OPENED_URL = nil
+            SAID_MSG = nil
+            PROMPT_PLACEHOLDER = nil
+            LOGIN_DONE = false
+            LOGIN_OK = false
+            LOGIN_ERR = nil
+            mare.proc.open = function(u) OPENED_URL = tostring(u) end
+            mare.task.spawn(function()
+              LOGIN_OK, LOGIN_ERR = pcall(LLM.login, LLM, "openai", {
+                method = "oauth",
+                say = function(msg) SAID_MSG = tostring(msg) end,
+                ask = function(_prompt, opts)
+                  PROMPT_PLACEHOLDER = opts and opts.placeholder or ""
+                  -- Keep ask pending until the loopback HTTP callback wins task.select.
+                  mare.task.sleep(5000)
+                  return ""
+                end,
+              })
+              LOGIN_DONE = true
+            end)
+            "#,
+        )
+        .await;
+
+        wait_until(5, "openai oauth login opened browser URL", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return OPENED_URL ~= nil and SAID_MSG ~= nil").await }
+        })
+        .await;
+
+        let (opened_url, said_msg, placeholder): (String, String, String) = eval(
+            &h,
+            "return tostring(OPENED_URL), tostring(SAID_MSG), tostring(PROMPT_PLACEHOLDER)",
+        )
+        .await;
+
+        let expected_redirect = format!("http://127.0.0.1:{p2}/auth/callback");
+        let parsed_auth = url::Url::parse(&opened_url).unwrap();
+        let redirect_param = parsed_auth
+            .query_pairs()
+            .find_map(|(k, v)| (k == "redirect_uri").then(|| v.into_owned()))
+            .unwrap();
+        let state = parsed_auth
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .unwrap();
+
+        assert_eq!(
+            redirect_param, expected_redirect,
+            "#560 authorize redirect_uri must match bound 127.0.0.1:{p2} listener: {opened_url}"
+        );
+        assert!(
+            said_msg.contains(&format!("{expected_redirect}?code=")),
+            "#560 user hint must show 127.0.0.1 redirect URI: {said_msg}"
+        );
+        assert!(
+            !said_msg.contains(&format!("localhost:{p2}")),
+            "#560 user hint must not advertise localhost: {said_msg}"
+        );
+        assert!(
+            placeholder.starts_with(&expected_redirect),
+            "#560 input placeholder must use 127.0.0.1 redirect URI: {placeholder}"
+        );
+
+        // Deliver the browser callback directly to the bound 127.0.0.1:<p2> listener.
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", p2)).await.unwrap();
+        let req = format!(
+            "GET /auth/callback?code=cb-code-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{p2}\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+
+        wait_until(5, "openai oauth login completed after callback", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return LOGIN_DONE == true").await }
+        })
+        .await;
+
+        let (ok, err, acct): (bool, String, String) = eval(
+            &h,
+            r#"return LOGIN_OK == true, tostring(LOGIN_ERR), tostring((LLM:auth_get("openai-codex") or {}).account_id)"#,
+        )
+        .await;
+        assert!(ok, "login must succeed: {err}");
+        assert_eq!(acct, "acct-1");
+
+        let tok = server.requests().into_iter().find(|r| r.path.starts_with("/auth/oauth/token")).unwrap();
+        let form: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(tok.body.as_bytes()).into_owned().collect();
+        assert_eq!(
+            form.get("redirect_uri").map(String::as_str),
+            Some(expected_redirect.as_str()),
+            "#560 token exchange redirect_uri must match 127.0.0.1:{p2}: {}",
+            tok.body
+        );
 
         drop(occupied);
         h.shutdown().await;

@@ -4,7 +4,7 @@
 
 local CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 local AUTH_BASE = "https://auth.openai.com"
-local REDIRECT_URI = "http://localhost:1455/auth/callback"
+local REDIRECT_URI = "http://127.0.0.1:1455/auth/callback"
 
 return {
 	name = "provider-openai",

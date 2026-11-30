@@ -439,6 +439,10 @@ local NON_OVERFLOW_CODES = {
 	usage_limit_reached = true,
 }
 
+-- Generic local-server overflow phrasing (oh-my-pi flags.ts): `context (window|length|size).*(exceeded|overflow|too small)`
+local CONTEXT_SUBJECTS = { "context window", "context length", "context size" }
+local CONTEXT_OVERFLOW_STATES = { "exceeded", "overflow", "too small" }
+
 local QUOTA_CODES = {
 	insufficient_quota = true,
 	exceeded_current_quota_error = true,
@@ -465,6 +469,16 @@ local function is_overflow(msg, opts)
 	for _, pat in ipairs(OVERFLOW_PATTERNS) do
 		if m:find(pat) then
 			return true
+		end
+	end
+	for _, subj in ipairs(CONTEXT_SUBJECTS) do
+		local _, subj_end = m:find(subj, 1, true)
+		if subj_end then
+			for _, state in ipairs(CONTEXT_OVERFLOW_STATES) do
+				if m:find(state, subj_end + 1, true) then
+					return true
+				end
+			end
 		end
 	end
 	if opts.extra and opts.extra(msg, opts.code) then
