@@ -10,6 +10,7 @@ pub struct Vt {
     startup: Option<tokio::task::JoinHandle<()>>,
     taps: mare_kernel::EventCursor,
     turns_ended: usize,
+    completion_reply_labels: std::collections::HashSet<String>,
     loop_state: Option<Box<super::event_loop::LoopState>>,
     event_tx: Option<mpsc::Sender<tty::TimedEvent>>,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -52,6 +53,7 @@ impl Vt {
             startup: None,
             taps,
             turns_ended: 0,
+            completion_reply_labels: Default::default(),
             loop_state: None,
             event_tx: None,
             _lock: lock,
@@ -125,6 +127,16 @@ impl Vt {
         self.drain();
     }
 
+    /// The popup's internal and rendered visibility, respectively.
+    pub fn completion_popup_state(&self) -> (bool, bool) {
+        (self.app.completion.is_open(), self.app.completion.is_rendered_visible())
+    }
+
+    /// Whether the frame driver has delivered a completion response containing this label.
+    pub fn completion_reply_seen(&self, label: &str) -> bool {
+        self.completion_reply_labels.contains(label)
+    }
+
     /// Whether a modal is currently open.
     pub fn has_modal(&self) -> bool {
         self.app.modal.is_some()
@@ -140,6 +152,11 @@ impl Vt {
             self.app.handle_cmd(c);
         }
         while let Ok(msg) = self.app_rx.try_recv() {
+            // Record the actual response that this frame delivers to the app, including
+            // responses rejected as stale by its completion sequence check.
+            if let AppMsg::Completions(_, items, _) = &msg {
+                self.completion_reply_labels.extend(items.iter().map(|item| item.label.clone()));
+            }
             super::event_loop::handle_app_msg(&mut self.app, msg);
         }
     }

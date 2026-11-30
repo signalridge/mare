@@ -805,7 +805,7 @@ async fn enter_does_not_accept_stale_completion_popup_after_typing() {
             &t.vt.host,
             r#"
             GATE, WAIT = mare.task.channel()
-            EXPORT_STARTED, EXPORT_FINISHED = false, false
+            EXPORT_STARTED = false
             SUBMITTED = {}
             C.cordis:on("input/submit", function(ev)
                 SUBMITTED[#SUBMITTED + 1] = ev.text
@@ -823,8 +823,7 @@ async fn enter_does_not_accept_stale_completion_popup_after_typing() {
                     if ev.token == "/export" then
                         EXPORT_STARTED = true
                         WAIT:recv()
-                        EXPORT_FINISHED = true
-                        return { { label = "/export", insert = "/export", auto_execute = true } }
+                        return { { label = "late-export-result", insert = "/export", auto_execute = true } }
                     end
                     return {}
                 end,
@@ -865,14 +864,11 @@ async fn enter_does_not_accept_stale_completion_popup_after_typing() {
         assert_eq!(submitted, "/export", "Enter after closing popup must submit /export rather than stale /exit");
 
         exec(&t.vt.host, "GATE:send(true)").await;
-        t.until_vt("late completion finished", |t| {
-            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return EXPORT_FINISHED")).unwrap_or(false)
-        })
-        .await;
-        t.step().await;
+        t.until_vt("late completion processed by TUI", |t| t.vt.completion_reply_seen("late-export-result")).await;
+        assert_eq!(t.vt.completion_popup_state(), (false, false));
         assert_eq!(t.vt.editor_text(), "");
         assert_eq!(eval::<i64>(&t.vt.host, "return #SUBMITTED").await, 1);
-        assert!(!t.screen().contains("/export"), "old response must not reopen popup");
+        assert!(!t.screen().contains("late-export-result"), "old response must not reopen popup");
 
         // Positive case: when the popup matches the current token, Enter still accepts and runs it.
         t.vt.type_str("/ex");
@@ -893,7 +889,7 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
     local(async {
         // Small terminal height (6 rows): a 4-line multiline draft + borders + status fills max_h,
         // causing `fit_live_regions` to clip `StackRegion::Completion` to 0 lines.
-        let mut t = Term::new(json!([]), 80, 6).await;
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 6).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         t.vt.dismiss_notices();
         expose(&t.vt.host);
@@ -901,8 +897,7 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
             &t.vt.host,
             r#"
             GATE_CLIP, WAIT_CLIP = mare.task.channel()
-            CLIP_INITIAL_DONE = false
-            CLIP_REFRESH_STARTED, REFRESH_FINISHED = false, false
+            CLIP_REFRESH_STARTED = false
             SUBMITTED_CLIP = {}
             C.cordis:on("input/submit", function(ev)
                 SUBMITTED_CLIP[#SUBMITTED_CLIP + 1] = ev.text
@@ -915,7 +910,6 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
                 timeout_ms = 5000,
                 complete = function(ev)
                     if ev.token == "@s" then
-                        CLIP_INITIAL_DONE = true
                         return { { label = "@src/", insert = "@src/" } }
                     end
                     if ev.token == "@sr" then
@@ -938,13 +932,11 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
         t.vt.type_str("line 3");
         t.key(KeyCode::Enter, Modifiers::SHIFT);
         t.vt.type_str("@s");
-        t.until_vt("initial completion computed", |t| {
-            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return CLIP_INITIAL_DONE")).unwrap_or(false)
+        t.until_vt("initial completion processed", |t| {
+            t.vt.completion_reply_seen("@src/") && t.vt.completion_popup_state().0
         })
         .await;
-        for _ in 0..4 {
-            t.step().await;
-        }
+        assert_eq!(t.vt.completion_popup_state(), (true, false), "popup must exist but be clipped");
         assert!(
             !t.screen().contains("@src/"),
             "completion popup should be clipped to 0 lines in small viewport:\n{}",
@@ -958,7 +950,7 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
                 .unwrap_or(false)
         })
         .await;
-        t.step().await;
+        assert_eq!(t.vt.completion_popup_state(), (true, false));
 
         // Because nothing is visibly rendered for completion, Enter must submit immediately.
         t.key(KeyCode::Enter, Modifiers::NONE);
@@ -968,7 +960,9 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
         .await;
         let submitted: String = eval(&t.vt.host, "return SUBMITTED_CLIP[1]").await;
         exec(&t.vt.host, "GATE_CLIP:send(true)").await;
-        t.step().await;
+        t.until_vt("clipped refresh processed", |t| t.vt.completion_reply_seen("@src/main.rs")).await;
+        assert_eq!(t.vt.completion_popup_state(), (false, false));
+        assert_eq!(eval::<i64>(&t.vt.host, "return #SUBMITTED_CLIP").await, 1);
         assert_eq!(
             submitted, "line 1\nline 2\nline 3\n@sr",
             "Enter must submit when completion popup was clipped to 0 lines"
@@ -1016,7 +1010,7 @@ async fn visible_completion_with_changed_cursor_does_not_submit() {
 #[tokio::test]
 async fn repro_249_enter_does_not_submit_draft_while_visible_completion_refreshing() {
     local(async {
-        let mut t = Term::new(json!([]), 80, 24).await;
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         t.vt.dismiss_notices();
         expose(&t.vt.host);
@@ -1042,7 +1036,6 @@ async fn repro_249_enter_does_not_submit_draft_while_visible_completion_refreshi
                     if ev.token == "@sr" then
                         REFRESH_STARTED = true
                         WAIT249:recv()
-                        REFRESH_FINISHED = true
                         return { { label = "@src/main.rs", insert = "@src/main.rs " } }
                     end
                     return {}
@@ -1067,11 +1060,8 @@ async fn repro_249_enter_does_not_submit_draft_while_visible_completion_refreshi
         assert_eq!(eval::<i64>(&t.vt.host, "return #SUBMITTED249").await, 0, "draft must not submit");
         assert!(!t.screen().contains("@src/"), "stale popup must close");
         exec(&t.vt.host, "GATE249:send(true)").await;
-        t.until_vt("late completion finished", |t| {
-            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return REFRESH_FINISHED")).unwrap_or(false)
-        })
-        .await;
-        t.step().await;
+        t.until_vt("late completion processed by TUI", |t| t.vt.completion_reply_seen("@src/main.rs")).await;
+        assert_eq!(t.vt.completion_popup_state(), (false, false));
         assert_eq!(t.vt.editor_text(), "check @sr");
         assert!(!t.screen().contains("@src/main.rs"), "late response must not reopen popup");
         assert_eq!(
