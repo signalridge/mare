@@ -273,7 +273,19 @@ pub async fn run(
     output_schema: Option<serde_json::Value>,
 ) -> Result<i32> {
     let output = crate::headless_output::Output::new(mare_shared::wire_projection::hook(host.lua()))?;
-    let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, &output);
+    run_with_output(host, prompt, json, stream_deltas, timeout, output_schema, &output).await
+}
+
+async fn run_with_output(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    timeout: Option<std::time::Duration>,
+    output_schema: Option<serde_json::Value>,
+    output: &crate::headless_output::Output,
+) -> Result<i32> {
+    let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, output);
     if let Some(timeout) = timeout {
         match tokio::time::timeout(timeout, run).await {
             Ok(result) => result,
@@ -289,13 +301,13 @@ pub async fn run(
                 if json && !output.has_error() {
                     let err = event_error("timed_out", "timeout; event delivery interrupted", None);
                     write_line(
-                        &output,
+                        output,
                         "turn.failed",
                         serde_json::to_value(headless::TurnFailed { error: err.clone() })?,
                     )
                     .await;
                     write_line(
-                        &output,
+                        output,
                         "settled",
                         serde_json::to_value(headless::Settled {
                             error: Some(err),
@@ -306,7 +318,7 @@ pub async fn run(
                     )
                     .await;
                 }
-                if let Some(code) = settle_stdout_error(&output) {
+                if let Some(code) = settle_stdout_error(output) {
                     return Ok(code);
                 }
                 Ok(4)
@@ -1111,5 +1123,95 @@ mod tests {
         let slave_file = unsafe { std::fs::File::from_raw_fd(slave) };
         drop(master_file);
         assert!(!super::fifo_or_socket_reader_gone_on_fd(slave_file.as_raw_fd()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_cancelling_in_flight_write_reports_stdout_io_error_and_exits_1() {
+        struct GatedFailingWriter {
+            entered: Option<oneshot::Sender<()>>,
+            release: Option<mpsc::Receiver<()>>,
+        }
+        impl std::io::Write for GatedFailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                if let Some(tx) = self.entered.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.take() {
+                    let _ = rx.recv();
+                }
+                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _lock = crate::HOST_TEST_LOCK.lock().await;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let script = serde_json::json!([{ "text": "delayed", "delay_ms": 5000 }]);
+                let host = mare_host::Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": { "script_json": script.to_string() },
+                        },
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (entered_tx, entered_rx) = oneshot::channel();
+                let (release_tx, release_rx) = mpsc::sync_channel(1);
+                let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+                let output = crate::headless_output::Output::from_writer_with_stderr(
+                    GatedFailingWriter { entered: Some(entered_tx), release: Some(release_rx) },
+                    None,
+                    stderr_buf.clone(),
+                )
+                .unwrap();
+
+                // Release the blocked writer only once `--timeout` enters `host.shutdown()` and
+                // emits `app/shutdown`, proving the writer thread error is preserved across
+                // cancellation of `run_inner`'s `Output::line` future.
+                let release_cb = host
+                    .lua()
+                    .create_function(move |_, ()| {
+                        let _ = release_tx.send(());
+                        Ok(())
+                    })
+                    .unwrap();
+                let mare = host.lua().globals().get::<mlua::Table>("mare").unwrap();
+                let on = mare.get::<mlua::Function>("on").unwrap();
+                on.call::<mlua::Value>(("app/shutdown", release_cb)).unwrap();
+
+                let run = Box::pin(super::run_with_output(
+                    host,
+                    "hello".into(),
+                    true,
+                    false,
+                    Some(std::time::Duration::from_millis(50)),
+                    None,
+                    &output,
+                ));
+                let (entered_res, code) = tokio::join!(entered_rx, run);
+                assert!(entered_res.is_ok(), "writer must enter gated write before timeout fires");
+                let code = code.unwrap();
+                let stderr = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
+                assert_eq!(code, 1, "stdout I/O error across --timeout must exit 1, not 4; stderr={stderr:?}");
+                assert!(
+                    stderr.contains("failed to write stdout: No space left on device"),
+                    "expected raw stdout I/O diagnostic on stderr, got: {stderr:?}"
+                );
+            })
+            .await;
     }
 }

@@ -748,77 +748,149 @@ async fn repro_262_budget_or_model_change_clears_length_cap_and_keeps_transient_
         let env = TestEnv::new().await;
         let base = overhead(&env).await;
         let limit = (base + 400) * 10 / 9;
-        let cfg = json!({
-            "plugins": {
-                "compact": {
-                    "threshold_tokens": limit,
-                    "summary_max_tokens": 256,
-                    "keep_recent_tokens": 1,
-                    "recent_user_tokens": 0,
-                    "stages": ["local"]
+
+        // 1. With an explicit `summary_max_tokens = 256`, changing an unused catalog `max_output`
+        //    (4096 -> 2048) leaves the effective summary budget at 256 and must NOT retry.
+        {
+            let cfg = json!({
+                "models": {
+                    "faux/echo": { "context_window": 128000, "max_output": 4096 }
+                },
+                "plugins": {
+                    "compact": {
+                        "threshold_tokens": limit,
+                        "summary_max_tokens": 256,
+                        "keep_recent_tokens": 1,
+                        "recent_user_tokens": 0,
+                        "stages": ["local"]
+                    }
                 }
-            }
-        });
-        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
-        expose(&h);
-        global(&h, "K", h.service_table("compact").unwrap());
-        global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, PREPARE_REQUEST).await;
+            });
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
 
-        let (calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait): (i64, i64, i64, i64) = eval(
-            &h,
-            r###"local now = 1000000
-               local orig_clock = mare.task.clock
-               mare.task.clock = function() return now end
-               local calls, mode = 0, "length"
-               L.complete = function(self, req)
-                   calls = calls + 1
-                   if mode == "length" then
+            let (calls_first, calls_after_unused_max_output, max_tokens_seen): (i64, i64, Vec<i64>) = eval(
+                &h,
+                r###"local now = 1000000
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return now end
+                   local calls, max_tokens_seen = 0, {}
+                   L.complete = function(self, req)
+                       calls = calls + 1
+                       max_tokens_seen[#max_tokens_seen + 1] = req.max_tokens
                        return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
-                   elseif mode == "server" then
-                       error({ message = "transient server failure", kind = "server" })
-                   else
-                       return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "## Goal\nRecovered summary" } } }
                    end
-               end
-               A:set_messages({
-                   { role = "user", content = { { type = "text", text = string.rep("history ", 400) } } },
-                   { role = "assistant", content = { { type = "text", text = string.rep("answer ", 400) } } },
-                   { role = "user", content = { { type = "text", text = "tail" } } },
-               })
-               -- 1. Hit deterministic length cap once; advancing clock alone must not retry.
-               PREPARE_REQUEST()
-               local calls_length = calls
-               now = now + 700000
-               PREPARE_REQUEST()
-               local calls_after_backoff = calls
+                   A:set_messages({
+                       { role = "user", content = { { type = "text", text = string.rep("history ", 400) } } },
+                       { role = "assistant", content = { { type = "text", text = string.rep("answer ", 400) } } },
+                       { role = "user", content = { { type = "text", text = "tail" } } },
+                   })
+                   PREPARE_REQUEST()
+                   local calls_first = calls
+                   local cur = L:current()
+                   cur.max_output = 2048
+                   now = now + 700000
+                   PREPARE_REQUEST()
+                   local calls_after_unused_max_output = calls
+                   mare.task.clock = orig_clock
+                   return calls_first, calls_after_unused_max_output, max_tokens_seen"###,
+            )
+            .await;
+            assert_eq!(calls_first, 1);
+            assert_eq!(
+                calls_after_unused_max_output, 1,
+                "changing unused max_output while summary_max_tokens=256 is fixed must NOT retry"
+            );
+            assert_eq!(max_tokens_seen, vec![256]);
+            h.shutdown().await;
+        }
 
-               -- 2. Raising the summary budget allows a fresh attempt; have it fail transiently
-               --    and verify normal backoff still schedules a retry after 30s.
-               mode = "server"
-               local cur = L:current()
-               cur.max_output = 2048
-               local old_resolve = L.resolve
-               -- Also verify cfg/budget change via summary_max_tokens / model max_output change.
-               cur.max_output = 2048
-               PREPARE_REQUEST()
-               local calls_after_budget = calls
-               now = now + 29999
-               PREPARE_REQUEST()
-               assert(calls == calls_after_budget, "transient error must respect 30s backoff")
-               mode = "ok"
-               now = now + 1
-               PREPARE_REQUEST()
-               local calls_after_transient_wait = calls
-               mare.task.clock = orig_clock
-               return calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait"###,
-        )
-        .await;
-        assert_eq!(calls_length, 1);
-        assert_eq!(calls_after_backoff, 1);
-        assert_eq!(calls_after_budget, 2, "model max_output change must allow a fresh attempt");
-        assert_eq!(calls_after_transient_wait, 3, "transient failure after budget change must still retry after backoff");
-        h.shutdown().await;
+        // 2. When `summary_max_tokens` is unset and model `max_output` IS the effective cap
+        //    (256 -> 2048), raising `max_output` changes the request's `max_tokens` and allows a
+        //    fresh attempt, while transient errors still obey the 30s backoff independently.
+        {
+            let cfg = json!({
+                "models": {
+                    "faux/echo": { "context_window": 128000, "max_output": 256 }
+                },
+                "plugins": {
+                    "compact": {
+                        "threshold_tokens": limit,
+                        "keep_recent_tokens": 1,
+                        "recent_user_tokens": 0,
+                        "stages": ["local"]
+                    }
+                }
+            });
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
+
+            let (calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait, max_tokens_seen): (
+                i64,
+                i64,
+                i64,
+                i64,
+                Vec<i64>,
+            ) = eval(
+                &h,
+                r###"local now = 1000000
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return now end
+                   local calls, mode, max_tokens_seen = 0, "length", {}
+                   L.complete = function(self, req)
+                       calls = calls + 1
+                       max_tokens_seen[#max_tokens_seen + 1] = req.max_tokens
+                       if mode == "length" then
+                           return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+                       elseif mode == "server" then
+                           error({ message = "transient server failure", kind = "server" })
+                       else
+                           return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "## Goal\nRecovered summary" } } }
+                       end
+                   end
+                   A:set_messages({
+                       { role = "user", content = { { type = "text", text = string.rep("history ", 400) } } },
+                       { role = "assistant", content = { { type = "text", text = string.rep("answer ", 400) } } },
+                       { role = "user", content = { { type = "text", text = "tail" } } },
+                   })
+                   PREPARE_REQUEST()
+                   local calls_length = calls
+                   now = now + 700000
+                   PREPARE_REQUEST()
+                   local calls_after_backoff = calls
+
+                   mode = "server"
+                   local cur = L:current()
+                   cur.max_output = 2048
+                   PREPARE_REQUEST()
+                   local calls_after_budget = calls
+                   now = now + 29999
+                   PREPARE_REQUEST()
+                   assert(calls == calls_after_budget, "transient error must respect 30s backoff")
+                   mode = "ok"
+                   now = now + 1
+                   PREPARE_REQUEST()
+                   local calls_after_transient_wait = calls
+                   mare.task.clock = orig_clock
+                   return calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait, max_tokens_seen"###,
+            )
+            .await;
+            assert_eq!(calls_length, 1);
+            assert_eq!(calls_after_backoff, 1);
+            assert_eq!(calls_after_budget, 2, "raising effective summary budget must allow a fresh attempt");
+            assert_eq!(
+                calls_after_transient_wait, 3,
+                "transient failure after budget change must still retry after backoff"
+            );
+            assert_eq!(max_tokens_seen, vec![256, 2048, 2048]);
+            h.shutdown().await;
+        }
     })
     .await
 }

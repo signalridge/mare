@@ -32,6 +32,8 @@ pub(crate) struct Output {
     sender: mpsc::Sender<Record>,
     projector: Option<WireProjector>,
     first_error: Arc<Mutex<Option<StdoutError>>>,
+    #[cfg(test)]
+    stderr_sink: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
 pub(crate) enum Line {
@@ -50,8 +52,30 @@ impl Output {
     }
 
     pub(crate) fn from_writer<W: Write + Send + 'static>(
+        file: W,
+        projector: Option<WireProjector>,
+    ) -> io::Result<Self> {
+        Self::from_writer_inner(
+            file,
+            projector,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_writer_with_stderr<W: Write + Send + 'static>(
+        file: W,
+        projector: Option<WireProjector>,
+        stderr_sink: Arc<Mutex<Vec<u8>>>,
+    ) -> io::Result<Self> {
+        Self::from_writer_inner(file, projector, Some(stderr_sink))
+    }
+
+    fn from_writer_inner<W: Write + Send + 'static>(
         mut file: W,
         projector: Option<WireProjector>,
+        #[cfg(test)] stderr_sink: Option<Arc<Mutex<Vec<u8>>>>,
     ) -> io::Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Record>(1);
         let first_error = Arc::new(Mutex::new(None));
@@ -68,7 +92,13 @@ impl Output {
                 let _ = done.send(result);
             }
         })?;
-        Ok(Self { sender, projector, first_error })
+        Ok(Self {
+            sender,
+            projector,
+            first_error,
+            #[cfg(test)]
+            stderr_sink,
+        })
     }
 
     pub fn record_error(&self, err: &io::Error) {
@@ -115,6 +145,12 @@ impl Output {
     }
 
     pub fn stderr(&self, text: &str) {
+        #[cfg(test)]
+        if let Some(sink) = &self.stderr_sink {
+            let mut guard = sink.lock().unwrap();
+            let _ = self.write_stderr(text, &mut *guard);
+            return;
+        }
         let _ = self.write_stderr(text, io::stderr().lock());
     }
 

@@ -112,7 +112,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 end
 
 local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
-	local function length_cap_key(req, history)
+	local function length_cap_key(req, history, budget)
 		local sm = req.model
 		if cfg.summary_model then
 			local ok_r, resolved = pcall(ctx.llm.resolve, ctx.llm, cfg.summary_model)
@@ -122,19 +122,22 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 		end
 		local sb = sm and metrics.budgets(sm)
 		local out_cap = sb and math.min(cfg.summary_max_tokens or sb.headroom, (sm and sm.max_output) or sb.headroom)
+		local input_budget = sb and out_cap and (sb.window - out_cap) or nil
+		local msg_budget = budget and budget.message or nil
+		local keep_recent = msg_budget and math.min(cfg.keep_recent_tokens, math.floor(msg_budget * cfg.retain_ratio))
+			or cfg.keep_recent_tokens
+		local recent_user = msg_budget and math.min(cfg.recent_user_tokens, math.floor(msg_budget * cfg.retain_ratio))
+			or cfg.recent_user_tokens
 		local ok, key = pcall(function()
 			return mare.crypto.sha256(mare.json.encode({
 				history = history,
 				model = req.model and req.model.ref or nil,
 				summary_model = sm and sm.ref or nil,
-				summary_max_output = sm and sm.max_output or nil,
-				summary_window = sm and sm.context_window or nil,
-				summary_max_tokens = cfg.summary_max_tokens,
-				headroom_tokens = cfg.headroom_tokens,
 				out_cap = out_cap,
-				keep_recent_tokens = cfg.keep_recent_tokens,
-				recent_user_tokens = cfg.recent_user_tokens,
-				retain_ratio = cfg.retain_ratio,
+				input_budget = input_budget,
+				threshold = budget and budget.limit or nil,
+				keep_recent = keep_recent,
+				recent_user = recent_user,
 				system = req.system,
 				tools = req.tools,
 				stages = cfg.stages,
@@ -164,7 +167,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
 			end
-			local cap_key = S.length_cap_key and length_cap_key(req, history) or nil
+			local cap_key = S.length_cap_key and length_cap_key(req, history, budget) or nil
 			if S.length_cap_key and cap_key ~= S.length_cap_key then
 				S.length_cap_key = nil
 			end
@@ -220,7 +223,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 					S.fail_backoff, S.retry_at, S.length_cap_key = nil, 0, nil
 					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
 				elseif res_kind == "length" then
-					S.length_cap_key = length_cap_key(req, history)
+					S.length_cap_key = length_cap_key(req, history, budget)
 					S.fail_backoff, S.retry_at = nil, 0
 					local msg = type(res) == "table" and res.message or "summary hit the token cap and is incomplete"
 					ctx.bus:emit("host/notice", {

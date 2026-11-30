@@ -2845,26 +2845,4 @@ fn repro_406_headless_json_resume_unknown_to_dev_full_reports_stdout_error_and_s
         Some(141),
         "closed Unix socket stdout under --json must exit 141 promptly (elapsed={elapsed:?}); stderr={err2:?}"
     );
-
-    // 3. `--timeout` + `--json` with `/dev/full` stdout must report the stdout error and exit 1
-    //    rather than dropping the error when `--timeout` runs.
-    let home3 = tempfile::tempdir().unwrap();
-    let slow3 = home3.path().join("slow3.json");
-    std::fs::write(&slow3, json!([{ "text": "delayed", "delay_ms": 10000 }]).to_string()).unwrap();
-    let dev_full3 = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let mut cmd3 = mare_cmd();
-    cmd3.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "3000ms", "go"])
-        .env("MARE_HOME", home3.path())
-        .env("MARE_FAUX_SCRIPT", &slow3)
-        .current_dir(home3.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(dev_full3))
-        .stderr(Stdio::piped());
-    let out3 = wait_output_timeout(ChildGroup::spawn(&mut cmd3).unwrap(), Duration::from_secs(15));
-    let err3 = String::from_utf8_lossy(&out3.stderr);
-    assert_eq!(out3.status.code(), Some(1), "`--timeout --json` to /dev/full must exit 1; stderr={err3:?}");
-    assert!(
-        err3.contains("failed to write stdout"),
-        "`--timeout --json` to /dev/full must report failed stdout write diagnostic; stderr={err3:?}"
-    );
 }

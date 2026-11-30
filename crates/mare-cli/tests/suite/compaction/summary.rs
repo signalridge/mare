@@ -1663,8 +1663,8 @@ async fn repro_445_trim_result_respects_per_result_budget_and_never_grows_just_o
         .await;
         assert!(ok2);
         assert!(
-            has_trunc && retry2_len < 2200,
-            "multi-block tool_result (3000 chars) must be budgeted across the whole tool_result, not per block (len={retry2_len}, has_trunc={has_trunc})"
+            has_trunc && retry2_len <= 2000,
+            "multi-block tool_result (3000 chars) must be budgeted across the whole tool_result <= 2000 chars (len={retry2_len}, has_trunc={has_trunc})"
         );
 
         // 3. Non-error tool_result just over 2000 chars (2001 chars) must never grow longer
