@@ -2673,7 +2673,11 @@ async fn windows_idle_ctrl_q_follow_up_submits() {
         let mut t = Term::new(json!([{ "text": "idle ctrl q reply" }]), 80, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         t.vt.dismiss_notices();
+        // On Windows the default keymap already has the unconditional binding; elsewhere use
+        // the same shape to exercise the Windows behavior on this platform.
+        #[cfg(not(windows))]
         exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-q>", "follow-up")"#).await;
+        #[cfg(not(windows))]
         t.step().await;
 
         t.vt.type_str("windows idle submit");

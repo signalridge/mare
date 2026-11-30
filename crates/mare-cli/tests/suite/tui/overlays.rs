@@ -538,8 +538,12 @@ async fn hotkeys_shows_capability_condition_at_narrow_width() {
             t.submit("/hotkeys").await;
             t.until("the key list", |s| s.contains("Input editor")).await;
             let s = t.screen();
-            assert!(s.contains("Alt+Enter"), "width {width}: {s}");
-            assert!(s.contains("[needs kitty]"), "width {width}: capability condition truncated: {s}");
+            let line =
+                s.lines().find(|line| line.contains("Alt+Enter")).unwrap_or_else(|| panic!("width {width}: {s}"));
+            assert!(
+                line.contains("[needs kitty]"),
+                "width {width}: capability condition truncated on the Alt+Enter line: {line:?}"
+            );
         }
     })
     .await
