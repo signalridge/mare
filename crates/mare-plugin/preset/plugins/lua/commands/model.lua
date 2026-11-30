@@ -2,6 +2,7 @@
 -- layer); loaded on the first /model. Runs in the commands plugin's env.
 return function(ctx, args)
 	local llm = ctx:get("llm")
+	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
 	local filter = nil
 	if args ~= "" then
 		-- Resolve through the single shared llm setter: exact ref, alias, or unambiguous bare id
@@ -17,7 +18,7 @@ return function(ctx, args)
 		end
 		local err = type(res) == "table" and res.message or tostring(res)
 		if
-			not (ui.connected and ui.connected())
+			headless_client
 			or err:find("ambiguous model", 1, true)
 			or args:find("/", 1, true)
 			or not err:find("unknown model", 1, true)
@@ -62,7 +63,7 @@ return function(ctx, args)
 		end)
 		return list, can_use
 	end
-	if not (ui.connected and ui.connected()) then
+	if headless_client then
 		local cur = llm:current()
 		local list, can_use = sorted_models()
 		local out = { "Current model: " .. (cur and cur.ref or "none") }

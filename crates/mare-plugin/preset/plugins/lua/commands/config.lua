@@ -159,7 +159,8 @@ return function(ctx, args)
 	})
 	if filter or not (ui.connected and ui.connected()) then
 		local node = ui.Lines(lines)
-		if ui.connected and ui.connected() then
+		local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+		if not headless_client then
 			ui.overlay("Configuration", node)
 		end
 		return ui.render_text(node, 120)

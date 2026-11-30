@@ -14,7 +14,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/clone` | Duplicate this session into a new one |  |
 | `/commands` | Browse slash commands; Enter runs one |  |
 | `/compact` | Compact the conversation (/compact [focus]) |  |
-| `/config` | Show options, their values and where each was set | `/settings` |
+| `/config [filter]` | Show options, their values and where each was set | `/settings` |
 | `/context [all]` | Show what the context is made of (/context all: per item) |  |
 | `/continue` | Continue an interrupted turn (after a crash or kill) |  |
 | `/copy` | Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown |  |

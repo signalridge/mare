@@ -39,7 +39,7 @@ return function(ctx, args)
 		return msg
 	end
 	local cur = ctx:get("llm"):effort()
-	if not (ui.connected and ui.connected()) then
+	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
 		return ("Effort: %s (%s)\nAvailable: %s"):format(cur or "default", m.ref, table.concat(levels, ", "))
 	end
 	local items, sel = {}, 1

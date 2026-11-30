@@ -44,7 +44,8 @@ return function(ctx)
 		lines[#lines + 1] = ui.Line({ ui.Span("no crash reports (" .. mare.paths.crashes .. ")"):hl("MareDim") })
 	end
 	local node = ui.Lines(lines)
-	if ui.connected and ui.connected() then
+	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+	if not headless_client then
 		ui.overlay("Debug", node)
 	end
 	return ui.render_text(node, 120)

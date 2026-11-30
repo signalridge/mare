@@ -93,7 +93,7 @@ return function(ctx, args)
 		items[#items + 1] = { label = ui.display_path(root .. "/AGENTS.md", 60), detail = "project · not created yet" }
 		nodes[#nodes + 1] = { path = root .. "/AGENTS.md", missing = true }
 	end
-	if not (ui.connected and ui.connected()) then
+	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
 		local out = { "Memory (instruction files):" }
 		for _, it in ipairs(items) do
 			out[#out + 1] = ("- %s (%s)"):format(it.label, it.detail)
