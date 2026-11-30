@@ -99,7 +99,7 @@ local function parse_google_duration_ms(raw)
 	return nil
 end
 
-local function google_error_details(raw, api_err, body)
+local function google_error_details(api_err, body)
 	if type(api_err) == "table" and type(api_err.details) == "table" then
 		return api_err.details
 	end
@@ -114,20 +114,6 @@ local function google_error_details(raw, api_err, body)
 			return body[1].error.details
 		end
 	end
-	if type(raw) == "table" and type(raw.body) == "string" and raw.body:find("details", 1, true) then
-		local ok, decoded = pcall(mare.json.decode, raw.body)
-		if ok and type(decoded) == "table" then
-			if type(decoded.error) == "table" and type(decoded.error.details) == "table" then
-				return decoded.error.details
-			elseif
-				type(decoded[1]) == "table"
-				and type(decoded[1].error) == "table"
-				and type(decoded[1].error.details) == "table"
-			then
-				return decoded[1].error.details
-			end
-		end
-	end
 	return nil
 end
 
@@ -135,7 +121,7 @@ end
 -- short-window per-minute throttles retry with the server's `retryDelay` while account,
 -- zero-entitlement, and daily/long-window exhaustions stay terminal `quota`.
 local function google_error_map(raw, api_err, body)
-	local details = google_error_details(raw, api_err, body)
+	local details = google_error_details(api_err, body)
 	if type(details) ~= "table" or #details == 0 then
 		return nil
 	end
@@ -180,9 +166,6 @@ local function google_error_map(raw, api_err, body)
 		end
 	end
 
-	local msg_l = string.lower(tostring(raw.raw_message or raw.message or ""))
-	local prose_long_or_billing = has_any_word(msg_l, GOOGLE_LONG_QUOTA_WORDS)
-
 	-- 2. `QuotaFailure`: scan all violations before returning a short-window verdict so any
 	-- zero-entitlement (`quotaValue == 0`) or daily/long-window violation dominates.
 	local saw_quota_failure = false
@@ -218,8 +201,10 @@ local function google_error_map(raw, api_err, body)
 		end
 	end
 
+	-- Explicit structured short-window `QuotaFailure` / `ErrorInfo(RATE_LIMIT_EXCEEDED)` takes
+	-- precedence over generic "check your plan and billing details" prose (cf. oh-my-pi rate-limit.ts).
 	if saw_short_window or saw_rate_limit_info then
-		if prose_long_or_billing then
+		if retry_ms ~= nil and retry_ms >= GOOGLE_LONG_DELAY_MS then
 			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
 		end
 		return { kind = "rate_limit", retryable = true, retry_after_ms = retry_ms }
@@ -228,7 +213,8 @@ local function google_error_map(raw, api_err, body)
 	-- 3. Standalone `RetryInfo` without `ErrorInfo`/`QuotaFailure`: short delays are throttles
 	-- unless prose indicates billing/plan/long-window exhaustion.
 	if not saw_quota_failure and retry_ms ~= nil then
-		if prose_long_or_billing or msg_l:find("check your plan", 1, true) ~= nil then
+		local msg_l = string.lower(tostring(raw.raw_message or raw.message or ""))
+		if has_any_word(msg_l, GOOGLE_LONG_QUOTA_WORDS) or msg_l:find("check your plan", 1, true) ~= nil then
 			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
 		end
 		if retry_ms >= GOOGLE_LONG_DELAY_MS then

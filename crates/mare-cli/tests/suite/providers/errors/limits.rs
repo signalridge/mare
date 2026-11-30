@@ -326,6 +326,10 @@ async fn repro_417_silent_stop_empty_reply_triggers_context_overflow() {
             let compacted: i64 = eval(&h, "return COMPACTED").await;
             assert_eq!(compacted, 1, "#417 silent stop empty reply must trigger compaction: {result}");
             assert_eq!(server.count("/compat"), 2, "#417 should retry after compaction");
+            assert!(
+                result.to_string().contains("recovered"),
+                "#417 agent prompt must return the recovered reply after compaction: {result}"
+            );
             h.shutdown().await;
         }
 
@@ -937,8 +941,9 @@ async fn repro_271_zhipu_five_hour_1308_quota_does_not_retry() {
     .await
 }
 
-/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with prose "Quota exceeded", per-minute `QuotaFailure`,
-/// and `RetryInfo.retryDelay = "0.05s"` must classify as `rate_limit` and honor the server delay.
+/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with generic quota/billing prose (OpenCode #66045),
+/// per-minute `QuotaFailure`, and `RetryInfo.retryDelay = "0.05s"` must classify as `rate_limit`
+/// and honor the server delay.
 #[tokio::test]
 async fn repro_312_gemini_retry_info_short_window_quota_honors_delay() {
     local(async {
@@ -947,7 +952,7 @@ async fn repro_312_gemini_retry_info_short_window_quota_honors_delay() {
         let body = json!({
             "error": {
                 "code": 429,
-                "message": "Quota exceeded",
+                "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.",
                 "status": "RESOURCE_EXHAUSTED",
                 "details": [
                     {
@@ -975,15 +980,29 @@ async fn repro_312_gemini_retry_info_short_window_quota_honors_delay() {
             json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
         )
         .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RETRY_DELAYS = {}
+            C.cordis:on("llm/retry", function(ev) RETRY_DELAYS[#RETRY_DELAYS + 1] = ev.delay_ms end)"#,
+        )
+        .await;
 
         let started = std::time::Instant::now();
         let msg = stream(&h, "google/gemini-2.5-pro").await;
         let elapsed = started.elapsed();
+        let (retry_count, first_delay_ms): (i64, i64) =
+            eval(&h, "return #RETRY_DELAYS, RETRY_DELAYS[1] or -1").await;
         assert_ne!(
             msg["stop_reason"], "error",
-            "short-window Gemini per-minute QuotaFailure + RetryInfo should retry and succeed, got: {msg}"
+            "short-window Gemini per-minute QuotaFailure + RetryInfo should retry and succeed even with generic billing prose, got: {msg}"
         );
         assert_eq!(server.count("/google"), 2, "Gemini short-window 429 must retry: {msg}");
+        assert_eq!(
+            (retry_count, first_delay_ms),
+            (1, 50),
+            "llm/retry event must report exact RetryInfo delay (50ms)"
+        );
         assert!(
             elapsed >= std::time::Duration::from_millis(40),
             "retry must honor RetryInfo.retryDelay (0.05s = 50ms), elapsed: {elapsed:?}"
@@ -1132,6 +1151,21 @@ async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
         })
         .to_string();
 
+        let spending_cap_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Your project has exceeded its monthly spending cap.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "reason": "QUOTA_EXHAUSTED"
+                    }
+                ]
+            }
+        })
+        .to_string();
+
         let over_budget_body = json!({
             "error": {
                 "code": 429,
@@ -1175,6 +1209,7 @@ async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
             vec![
                 Resp::status(429, daily_body),
                 Resp::status(429, zero_quota_body),
+                Resp::status(429, spending_cap_body),
                 Resp::status(429, over_budget_body),
                 Resp::sse(sse_short_window),
                 Resp::sse(fixture("google.sse")),
@@ -1194,6 +1229,13 @@ async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
         let zero = stream(&h, "google/gemini-2.5-pro").await;
         assert_eq!(zero["stop_reason"], "error", "{zero}");
         assert_eq!(zero["error_kind"], "quota", "zero-entitlement QuotaFailure must remain terminal: {zero}");
+
+        let spending_cap = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(spending_cap["stop_reason"], "error", "{spending_cap}");
+        assert_eq!(
+            spending_cap["error_kind"], "quota",
+            "ErrorInfo QUOTA_EXHAUSTED spending cap must remain terminal: {spending_cap}"
+        );
 
         let started_cap = std::time::Instant::now();
         let over_budget = stream(&h, "google/gemini-2.5-pro").await;
@@ -1217,8 +1259,8 @@ async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
             started_sse.elapsed() >= std::time::Duration::from_millis(40),
             "mid-stream SSE retry must honor RetryInfo.retryDelay"
         );
-        // 3 non-retried errors + 2 attempts for the retried SSE = 5 total requests.
-        assert_eq!(server.count("/google"), 5);
+        // 4 non-retried errors + 2 attempts for the retried SSE = 6 total requests.
+        assert_eq!(server.count("/google"), 6);
         h.shutdown().await;
     })
     .await
