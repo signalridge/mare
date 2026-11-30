@@ -215,6 +215,9 @@ return function(D)
 			over = before > limit,
 			force_prune = reason == "overflow",
 		}
+		if S.prepared then
+			S.prepared.length_suppressed = nil
+		end
 		local version_before = S.version
 		local local_before = estimate(messages())
 		local did, summarized, errs, skips = false, false, {}, {}

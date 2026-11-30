@@ -229,10 +229,11 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			S.reset_compaction_guard()
 			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
 		end
-		if not mare.ui.connected() then
-			return
+		local suppressed = S.prepared and S.prepared.length_suppressed or false
+		if S.prepared then
+			S.prepared.length_suppressed = nil
 		end
-		if S.prepared and S.prepared.length_suppressed then
+		if not mare.ui.connected() then
 			return
 		end
 		if ev.cancelled then
@@ -244,7 +245,7 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
 				ui.notify("Compaction incomplete: " .. msg, "warning")
-			else
+			elseif not suppressed then
 				ui.notify("Compaction failed: " .. msg, "error")
 			end
 			return

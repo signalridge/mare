@@ -1244,7 +1244,11 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
             local orig_clock = mare.task.clock
             mare.task.clock = function() return now end
             local calls, notices, caps, candidates = 0, 0, {}, 0
-            local compact_events, item_events = {}, {}
+            local compact_events, item_events, ui_notifies = {}, {}, {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                ui_notifies[#ui_notifies + 1] = { msg = tostring(msg), level = level }
+            end
             C.cordis:emit("turn/started", { turn_id = "turn-pure-dedup" })
             C.cordis:on("host/notice", function(ev)
                 if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
@@ -1298,10 +1302,12 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
             PREPARE_REQUEST()
             local calls_first, notices_first = calls, notices
             local cand_first = candidates
+            local ui_after_first = #ui_notifies
 
             now = now + 700000
             PREPARE_REQUEST()
             local calls_second, notices_second = calls, notices
+            local ui_after_second = #ui_notifies
             assert(candidates == cand_first, "suppressed multi-tier prepare must not re-run tier 1 or tier 2")
 
             local cur = L:current()
@@ -1320,6 +1326,9 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
                 caps = caps,
                 dedup_compact = compact_events[2],
                 dedup_item = item_events[2],
+                ui_after_first = ui_after_first,
+                ui_after_second = ui_after_second,
+                ui_notifies = ui_notifies,
             })
             "###,
         )
@@ -1333,6 +1342,12 @@ async fn repro_262_multi_tier_length_cap_suppresses_repeats_after_tier1_nonconve
             "unchanged re-prepare after tier 2 length cap must NOT re-run tier 1 or tier 2"
         );
         assert_eq!(v["notices_second"], 1, "suppressed multi-tier prepare must not emit a duplicate notice");
+        assert_eq!(v["ui_after_first"], 1, "first length cap must emit 1 Compaction failed toast");
+        assert_eq!(
+            v["ui_after_second"], 1,
+            "pure-dedup prepare must NOT emit a duplicate Compaction failed toast: {}",
+            v["ui_notifies"]
+        );
         assert!(v["calls_after_budget"].as_i64().unwrap() > 2, "raising effective summary cap must retry cleanly");
         let caps: Vec<i64> = serde_json::from_value(v["caps"].clone()).unwrap();
         assert_eq!(&caps[..2], &[256, 256]);
@@ -1385,7 +1400,11 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
             local orig_clock = mare.task.clock
             mare.task.clock = function() return now end
             local calls, notices, offloads = 0, 0, 0
-            local compact_events, item_events = {}, {}
+            local compact_events, item_events, ui_notifies = {}, {}, {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                ui_notifies[#ui_notifies + 1] = { msg = tostring(msg), level = level }
+            end
             C.cordis:emit("turn/started", { turn_id = "turn-partial-offload" })
             C.cordis:on("host/notice", function(ev)
                 if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
@@ -1447,6 +1466,7 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
                 messages2 = out2.messages,
                 offload_compact = compact_events[2],
                 offload_item = item_events[2],
+                ui_notifies = ui_notifies,
             })
             "###,
         )
@@ -1467,6 +1487,16 @@ async fn repro_262_suppressed_local_summary_still_runs_image_offload_stage() {
             "duplicate local summary LLM call must stay suppressed when cut/input did not change"
         );
         assert_eq!(v["notices_second"], 1, "suppressed local stage must not emit a duplicate pause notice");
+        let ui_notifies = v["ui_notifies"].as_array().unwrap();
+        assert_eq!(ui_notifies.len(), 2, "expected initial failed + partial offload warning: {ui_notifies:?}");
+        assert_eq!(ui_notifies[0]["level"], "error");
+        assert!(ui_notifies[0]["msg"].as_str().unwrap().starts_with("Compaction failed: "));
+        assert_eq!(ui_notifies[1]["level"], "warning");
+        assert!(
+            ui_notifies[1]["msg"].as_str().unwrap().starts_with("Compaction incomplete: "),
+            "partial offload must still emit Compaction incomplete warning: {:?}",
+            ui_notifies[1]
+        );
 
         let msgs2 = v["messages2"].as_array().unwrap();
         let remaining_images: usize = msgs2
@@ -1614,6 +1644,120 @@ async fn repro_262_tier2_cache_reuse_before_tier3_length_cap_suppresses_repeats(
         assert_eq!(v["calls_after_cap"], 4, "raising max_output must retry (tier 1 + cached tier 2 + tier 3 at 2048)");
         assert_eq!(v["caps"], json!([256, 256, 2048, 2048]));
         assert_eq!(v["msg_counts"], json!([3, 4, 3, 4]));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_262_suppressed_local_before_succeeding_prune_stage_emits_success_ui() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 15000;
+        let cfg = json!({
+            "models": {
+                "faux/echo": { "context_window": 128000, "max_output": 4096 }
+            },
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "keep_recent_tokens": 10000,
+                    "recent_user_tokens": 0,
+                    "summary_max_tokens": 256,
+                    "prune_protect_tokens": 5000,
+                    "prune_min_saving_tokens": 100,
+                    "prune_tool_result_chars": 1000,
+                    "prune_head_chars": 200,
+                    "prune_tail_chars": 200,
+                    "stages": ["local", "prune"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let out_json: String = eval(
+            &h,
+            r###"
+            local now = 1000000
+            local orig_clock = mare.task.clock
+            mare.task.clock = function() return now end
+            local calls, ui_notifies, ui_pushes, ui_finishes = 0, {}, {}, 0
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                ui_notifies[#ui_notifies + 1] = { msg = tostring(msg), level = level }
+            end
+            mare.ui.push = function(kind, opts)
+                ui_pushes[#ui_pushes + 1] = { kind = kind, text = mare.json.encode(opts) }
+                return #ui_pushes
+            end
+            mare.ui.finish = function()
+                ui_finishes = ui_finishes + 1
+            end
+            L.complete = function()
+                calls = calls + 1
+                return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+            end
+
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = string.rep("a ", 6000) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("b ", 6000) } } },
+                { role = "user", content = { { type = "text", text = string.rep("c ", 12000) } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "foo.rs" } } } },
+                { role = "tool_result", tool_call_id = "c1", content = { { type = "text", text = string.rep("d ", 6000) } } },
+                { role = "assistant", content = { { type = "text", text = "noted" } } },
+                { role = "user", content = { { type = "text", text = string.rep("e ", 2000) } } },
+            })
+            PREPARE_REQUEST()
+            local calls_first = calls
+            local pushes_first = #ui_pushes
+
+            -- Adding a recent user message pushes the old tool_result past prune_protect_tokens
+            -- while keeping local summary's cut (messages 1..2) unchanged; prune runs AFTER local
+            -- suppresses and reduces tokens below threshold -> success UI push must fire.
+            local msgs = A:list_messages().data
+            msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = string.rep("f ", 2400) } } }
+            A:set_messages(msgs)
+            now = now + 700000
+            local out2 = PREPARE_REQUEST()
+
+            mare.task.clock = orig_clock
+            return mare.json.encode({
+                calls_first = calls_first,
+                calls_second = calls,
+                pushes_first = pushes_first,
+                ui_pushes = ui_pushes,
+                ui_finishes = ui_finishes,
+                ui_notifies = ui_notifies,
+                compacted2 = out2.compacted,
+                after_measure = K:measure(),
+                threshold = K:threshold(),
+            })
+            "###,
+        )
+        .await;
+
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(v["calls_first"], 1);
+        assert_eq!(v["calls_second"], 1, "local summary call must remain suppressed");
+        assert_eq!(v["compacted2"], true);
+        assert!(
+            v["after_measure"].as_i64().unwrap() <= v["threshold"].as_i64().unwrap(),
+            "prune after suppressed local must bring tokens below threshold: {v}"
+        );
+        assert_eq!(v["pushes_first"], 0);
+        let pushes = v["ui_pushes"].as_array().unwrap();
+        assert_eq!(pushes.len(), 1, "succeeding prune after suppressed local must emit success UI: {v}");
+        assert!(
+            pushes[0]["text"].as_str().unwrap().contains("Compacted conversation"),
+            "expected Compacted conversation push: {:?}",
+            pushes[0]
+        );
+        assert_eq!(v["ui_finishes"], 1);
         h.shutdown().await;
     })
     .await
