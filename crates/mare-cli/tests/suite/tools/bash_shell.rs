@@ -4,7 +4,7 @@ use super::host;
 #[cfg(unix)]
 use super::{call, text};
 #[cfg(windows)]
-use super::{call, text};
+use super::{call_with_ctx, text};
 use crate::common::*;
 use serde_json::json;
 
@@ -1350,6 +1350,7 @@ async fn long_one_shot_scripts_use_the_environment_transport_without_jobs() {
         assert!(out.contains("len=40000"), "the whole script must run: {out}");
         let argv = argv_lines(&argv_log);
         assert_eq!(argv.len(), 2, "only `-c` and the runner stay in argv: {argv:?}");
+        assert_eq!(argv[0], "-c");
         assert!(argv[1].starts_with("__mare_command=\"") && argv[1].len() < 1_000, "{}", argv[1]);
         h.shutdown().await;
     })
@@ -1478,7 +1479,8 @@ async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
             "a ".repeat(4_500),
             "b".repeat(9_000)
         );
-        let r = call_windows(&h, "bash", json!({ "command": script, "workdir": cwd, "timeout_ms": 30000 })).await;
+        let r = call_with_ctx(&h, "bash", json!({ "command": script, "workdir": cwd, "timeout_ms": 30000 }), ALLOW_CTX)
+            .await;
         let out = text(&r);
         assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
         assert!(
@@ -1492,7 +1494,7 @@ async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
             (format!("$p = '{}'; Write-Output $p.Length", "\\\"".repeat(11_000)), "22000"),
         ] {
             eprintln!("step: powershell jobs ({want})");
-            let r = call_windows(&h, "powershell", json!({ "command": script, "timeout_ms": 30000 })).await;
+            let r = call_with_ctx(&h, "powershell", json!({ "command": script, "timeout_ms": 30000 }), ALLOW_CTX).await;
             let out = text(&r);
             assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
             assert!(out.contains(want), "powershell must run the whole script: {out}");
@@ -1509,13 +1511,15 @@ async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
             "a ".repeat(4_500),
             "b".repeat(9_000)
         );
-        let r = call_windows(&h2, "bash", json!({ "command": script, "workdir": cwd2, "timeout_ms": 30000 })).await;
+        let r =
+            call_with_ctx(&h2, "bash", json!({ "command": script, "workdir": cwd2, "timeout_ms": 30000 }), ALLOW_CTX)
+                .await;
         let out = text(&r);
         assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
         assert!(out.contains("DONE") && out.contains("len=9000"), "direct bash must run the whole script: {out}");
         eprintln!("step: powershell direct");
         let script = format!("$p = '{}'; Write-Output $p.Length", "e".repeat(40_000));
-        let r = call_windows(&h2, "powershell", json!({ "command": script, "timeout_ms": 30000 })).await;
+        let r = call_with_ctx(&h2, "powershell", json!({ "command": script, "timeout_ms": 30000 }), ALLOW_CTX).await;
         let out = text(&r);
         assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
         assert!(out.contains("40000"), "direct powershell must run the whole script: {out}");
@@ -1537,38 +1541,46 @@ async fn long_one_shot_scripts_keep_stdin_on_windows() {
             "c".repeat(40_000)
         );
         eprintln!("step: background");
-        let r = call_windows(&h, "bash", json!({ "command": script, "run_in_background": true, "stdin": true })).await;
+        let r = call_with_ctx(
+            &h,
+            "bash",
+            json!({ "command": script, "run_in_background": true, "stdin": true }),
+            ALLOW_CTX,
+        )
+        .await;
         let id = r["details"]["job_id"].as_str().unwrap_or_default().to_string();
         assert!(!id.is_empty(), "expected a background job: {r}");
         let out = text(
-            &call_windows(&h, "job_output", json!({ "job_id": id, "until": "ready:", "timeout_ms": 30000 })).await,
+            &call_with_ctx(
+                &h,
+                "job_output",
+                json!({ "job_id": id, "until": "ready:", "timeout_ms": 30000 }),
+                ALLOW_CTX,
+            )
+            .await,
         );
         assert!(out.contains("ready:40000"), "{out}");
         eprintln!("step: write stdin");
         let out = text(
-            &call_windows(&h, "job_write", json!({ "job_id": id, "input": "hello\r\n", "timeout_ms": 30000 })).await,
+            &call_with_ctx(
+                &h,
+                "job_write",
+                json!({ "job_id": id, "input": "hello\r\n", "timeout_ms": 30000 }),
+                ALLOW_CTX,
+            )
+            .await,
         );
         assert!(out.contains("got:hello"), "interactive stdin must reach the command: {out}");
         // never leave a job for shutdown to wait on
-        let _ = call_windows(&h, "job_kill", json!({ "job_id": id })).await;
+        let _ = call_with_ctx(&h, "job_kill", json!({ "job_id": id }), ALLOW_CTX).await;
         h.shutdown().await;
     })
     .await
 }
 
-/// A tool call that pre-approves: the Windows default tier asks before shell commands, and this
-/// test has no approval UI.
+/// The Windows default tier asks before shell commands, and these tests have no approval UI.
 #[cfg(windows)]
-async fn call_windows(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
-    global(
-        h,
-        "CALL",
-        mare_shared::lua::json_to_lua(h.lua(), &json!({ "id": "t1", "name": name, "arguments": args })).unwrap(),
-    );
-    let v: mlua::Value =
-        eval(h, r#"return T:execute(CALL, { approve = function() return { decision = "allow" } end })"#).await;
-    mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
-}
+const ALLOW_CTX: &str = r#"{ approve = function() return { decision = "allow" } end }"#;
 
 /// #259: a Windows host with the `jobs` plugin optional and the `powershell` tool enabled.
 #[cfg(windows)]

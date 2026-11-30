@@ -20,12 +20,23 @@ mod shell_lifecycle;
 
 /// Run one tool call through the tools service and return its result as JSON.
 pub(super) async fn call(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
+    call_with_ctx(h, name, args, "{}").await
+}
+
+/// Run one tool call through the tools service with an explicit Lua execution context expression
+/// and return its result as JSON.
+pub(super) async fn call_with_ctx(
+    h: &mare_host::Host,
+    name: &str,
+    args: serde_json::Value,
+    ctx: &str,
+) -> serde_json::Value {
     global(
         h,
         "CALL",
         mare_shared::lua::json_to_lua(h.lua(), &json!({ "id": "t1", "name": name, "arguments": args })).unwrap(),
     );
-    let v: mlua::Value = eval(h, "return T:execute(CALL, {})").await;
+    let v: mlua::Value = eval(h, &format!("return T:execute(CALL, {ctx})")).await;
     mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
 }
 
