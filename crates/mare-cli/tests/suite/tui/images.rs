@@ -360,12 +360,20 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
 #[tokio::test]
 async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_send_key() {
     local(async {
-        for (code,modifiers) in [
-            (KeyCode::Enter,Modifiers::NONE),
-            (KeyCode::Char('s'),Modifiers::CONTROL),
-            (KeyCode::Enter,Modifiers::ALT),
+        // Every send key: submit, steer, legacy follow-up (Ctrl+Q), and Kitty follow-up
+        // (Alt+Enter only sends a follow-up when the terminal reports Kitty keyboard support).
+        for (code,modifiers,kitty) in [
+            (KeyCode::Enter,Modifiers::NONE,false),
+            (KeyCode::Char('s'),Modifiers::CONTROL,false),
+            (KeyCode::Char('q'),Modifiers::CONTROL,false),
+            (KeyCode::Enter,Modifiers::ALT,true),
         ] {
             let mut t=Term::new(json!([{"text":"accepted retry"}]),100,32).await;
+            if kitty
+                && let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut()
+            {
+                obj.insert("kitty_keyboard".into(), json!(true));
+            }
             expose(&t.vt.host);
             exec(&t.vt.host,r#"
                 A:append({role='user',content={{type='text',text='session seed'}}})
