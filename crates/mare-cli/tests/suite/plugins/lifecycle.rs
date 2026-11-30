@@ -740,12 +740,14 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         // Before the request barrier runs, disk-cached model metadata was not read during apply.
         let (ctx_before, cached_listed_before): (i64, bool) = eval(
             &h,
-            r#"local ctx = L:resolve("anthropic/claude-sonnet-4-5").context_window
+            r#"local seed
                local found = false
                for _, m in ipairs(L:models()) do
+                   if m.ref == "anthropic/claude-sonnet-4-5" then seed = m end
                    if m.id == "cached-barrier-model" then found = true end
                end
-               return ctx, found"#,
+               BARRIER_SEED = assert(seed)
+               return seed.context_window, found"#,
         )
         .await;
         assert_eq!(ctx_before, 200000, "catalog cache must stay unread during apply");
@@ -754,8 +756,7 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         // Request preparation barrier hydrates the selected provider's disk catalog synchronously.
         let (ctx_after, max_out_after, cached_ctx_after): (i64, i64, i64) = eval(
             &h,
-            r#"local m = L:resolve("anthropic/claude-sonnet-4-5")
-               local ev = { model = m }
+            r#"local ev = { model = BARRIER_SEED }
                L:prepare_request(ev)
                local hydrated = ev.model or L:resolve("anthropic/claude-sonnet-4-5")
                local cached = assert(L:resolve("anthropic/cached-barrier-model"))

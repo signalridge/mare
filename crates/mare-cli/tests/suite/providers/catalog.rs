@@ -506,8 +506,13 @@ return {
             mare.fs.stat = spy.orig_stat
             mare.fs._fs_spy = nil
 
-            -- Seed model before request/prepare has static 1000000 (resolve does no blocking I/O).
-            local before_m = assert(LLM:resolve("deepseek/deepseek-flash"))
+            -- Inspect the nonblocking model list before request/prepare. Explicit resolution
+            -- hydrates pending catalogs, so it cannot be used to observe the cold seed.
+            local before_m
+            for _, m in ipairs(LLM:models()) do
+              if m.ref == "deepseek/deepseek-flash" then before_m = m end
+            end
+            assert(before_m)
             local seed_before = before_m.context_window
 
             -- Headless first request (no ui/ready!): prepare_request barrier awaits disk cache for
@@ -533,7 +538,7 @@ return {
             reload_reads.is_empty(),
             "full reload apply (llm + provider-* + statusline render) must not read auth.json or models-cache: {reload_reads:?}"
         );
-        assert_eq!(seed_before, 1_048_576, "resolve must not block on disk I/O");
+        assert_eq!(seed_before, 1_048_576, "model list must not block on disk catalog I/O");
         assert_eq!(
             seed_after_prepare, 42000,
             "headless request/prepare barrier must hydrate seed model's cached context_window"
