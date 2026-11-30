@@ -1,15 +1,15 @@
 use super::*;
+use crate::http::tests::read_http_request;
 
 /// Answer every request with `403 Forbidden` and the given `WWW-Authenticate` header.
 async fn forbidden_server(www_authenticate: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { break };
-            let mut buf = vec![0u8; 8192];
-            let _ = sock.read(&mut buf).await;
+            let _ = read_http_request(&mut sock).await;
             let resp = format!(
                 "HTTP/1.1 403 Forbidden\r\nWWW-Authenticate: {www_authenticate}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
@@ -60,14 +60,13 @@ async fn forbidden_with_insufficient_scope_stays_insufficient_scope() {
 
 /// Answer every request with the given HTTP status line.
 async fn status_server(status: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { break };
-            let mut buf = vec![0u8; 8192];
-            let _ = sock.read(&mut buf).await;
+            let _ = read_http_request(&mut sock).await;
             let resp = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             let _ = sock.write_all(resp.as_bytes()).await;
         }
@@ -102,7 +101,7 @@ async fn reply_post_404_with_session_id_maps_to_session_expired() {
 
 #[tokio::test]
 async fn http_client_keeps_custom_headers_on_same_origin_redirect() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -111,9 +110,7 @@ async fn http_client_keeps_custom_headers_on_same_origin_redirect() {
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { break };
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let req = read_http_request(&mut sock).await;
             let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
             let resp = if path == "/start" {
                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: /target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -146,7 +143,7 @@ async fn http_client_keeps_custom_headers_on_same_origin_redirect() {
 
 #[tokio::test]
 async fn http_client_blocks_cross_origin_redirect_without_leaking_custom_headers() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let target_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let target_port = target_listener.local_addr().unwrap().port();
@@ -155,9 +152,8 @@ async fn http_client_blocks_cross_origin_redirect_without_leaking_custom_headers
     let target_task = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = target_listener.accept().await else { break };
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            leaked_srv.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let req = read_http_request(&mut sock).await;
+            leaked_srv.lock().unwrap().push(req);
             let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
         }
     });
@@ -167,9 +163,7 @@ async fn http_client_blocks_cross_origin_redirect_without_leaking_custom_headers
     let origin_task = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = origin_listener.accept().await else { break };
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_http_request(&mut sock).await;
             let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
             let resp = if path == "/chain" {
                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: /hop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -216,13 +210,12 @@ async fn status_body_server(
     content_type: &'static str,
     body: String,
 ) -> (u16, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let mut request = vec![0u8; 8192];
-            let _ = sock.read(&mut request).await;
+            let _ = read_http_request(&mut sock).await;
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -239,7 +232,7 @@ async fn paused_status_body_server(
     body: String,
     prefix_len: usize,
 ) -> (u16, tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -249,8 +242,7 @@ async fn paused_status_body_server(
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let Ok((mut sock, _)) = listener.accept().await else { return };
-        let mut request = [0u8; 4096];
-        let _ = sock.read(&mut request).await;
+        let _ = read_http_request(&mut sock).await;
         let headers = format!(
             "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             prefix.len() + suffix.len()
@@ -437,4 +429,51 @@ async fn post_message_with_response_limits_forwards_error_body_limit() {
     server.abort();
     let response = result.expect("the configured diagnostic limit must be forwarded to rmcp").unwrap();
     assert!(matches!(response, Err(StreamableHttpError::UnexpectedServerResponse(_))));
+}
+
+#[tokio::test]
+async fn read_http_request_handles_fragmented_headers_and_body() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+
+    struct FragmentedReader {
+        chunks: &'static [&'static [u8]],
+        idx: usize,
+    }
+
+    impl AsyncRead for FragmentedReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if let Some(&chunk) = self.chunks.get(self.idx) {
+                self.idx += 1;
+                buf.put_slice(chunk);
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    const CHUNKS: &[&[u8]] = &[
+        b"POST /target HTTP/1.1\r\nHost: 127.0.0.1\r\n",
+        b"X-API-Key: secret-107\r\n",
+        b"Content-Length: 11\r\n\r\nhello ",
+        b"world",
+    ];
+
+    // A single `read` deterministically misses headers and body across chunk boundaries.
+    let mut single_reader = FragmentedReader { chunks: CHUNKS, idx: 0 };
+    let mut single_buf = [0u8; 8192];
+    let n = single_reader.read(&mut single_buf).await.unwrap();
+    let single_req = String::from_utf8_lossy(&single_buf[..n]);
+    assert!(!single_req.contains("X-API-Key"), "single read must not see split headers: {single_req:?}");
+    assert!(!single_req.contains("hello world"), "single read must not see body: {single_req:?}");
+
+    // `read_http_request` loops until headers (`\r\n\r\n`) and full `Content-Length` body arrive.
+    let mut full_reader = FragmentedReader { chunks: CHUNKS, idx: 0 };
+    let captured = read_http_request(&mut full_reader).await;
+    assert!(captured.contains("X-API-Key: secret-107"), "missing header in:\n{captured}");
+    assert!(captured.ends_with("\r\n\r\nhello world"), "missing full body in:\n{captured}");
 }

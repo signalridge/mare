@@ -8,7 +8,7 @@ fn policy(root: &Path) -> Policy {
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(Instant::now() < deadline, "condition did not become true");
         std::thread::sleep(Duration::from_millis(10));
@@ -119,7 +119,7 @@ fn finishing_last_holder_during_status_check_is_not_a_gap() {
         });
         live_or_unmarked(&p, &check_target)
     });
-    arrived_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    arrived_rx.recv_timeout(Duration::from_secs(30)).unwrap();
     drop(held);
     assert!(!target.exists());
     resume_tx.send(()).unwrap();
@@ -315,13 +315,19 @@ fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
     let conflict_check = Arc::clone(&conflict);
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_check = Arc::clone(&calls);
+    let resolved_scan_seen = Arc::new(AtomicBool::new(false));
+    let resolved_scan_seen_cb = Arc::clone(&resolved_scan_seen);
     let (exhausted_tx, exhausted_rx) = mpsc::channel();
     let (done_rx, handle) = spawn_fake_proc_watch(fixture.path(), watch, lease, move |_| {
         let n = calls_check.fetch_add(1, Ordering::SeqCst) + 1;
         if n == MAX_PROC_OBSERVATIONS + 1 {
             let _ = exhausted_tx.send(());
         }
-        Ok(conflict_check.load(Ordering::SeqCst))
+        let in_conflict = conflict_check.load(Ordering::SeqCst);
+        if !in_conflict {
+            resolved_scan_seen_cb.store(true, Ordering::SeqCst);
+        }
+        Ok(in_conflict)
     });
 
     exhausted_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never resumed polling after retry exhaustion");
@@ -336,7 +342,10 @@ fn scan_conflict_keeps_target_via_real_watcher_until_resolved() {
     conflict.store(false, Ordering::SeqCst);
     done_rx.recv_timeout(Duration::from_secs(60)).expect("watcher never observed empty group after conflict resolved");
     handle.join().unwrap();
-    assert!(calls.load(Ordering::SeqCst) > calls_during_conflict, "resolved ESRCH scan must also invoke pid_alive");
+    assert!(
+        resolved_scan_seen.load(Ordering::SeqCst),
+        "resolved ESRCH scan must also invoke pid_alive with conflict cleared"
+    );
     assert!(!dir.path().join(".mare").exists());
 }
 

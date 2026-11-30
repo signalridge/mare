@@ -766,50 +766,59 @@ async fn stream_cancel_token_and_overall_deadline_both_enforce_termination() {
         .await;
 }
 
+/// Read one complete HTTP/1.x request head (`\r\n\r\n`) and any declared `Content-Length` body
+/// across arbitrary read boundaries using `httparse`.
+pub(crate) async fn read_http_request<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    let mut parsed_header_end: Option<usize> = None;
+    let mut content_len = 0usize;
+
+    loop {
+        if let Some(end) = parsed_header_end
+            && buf.len() >= end.saturating_add(content_len)
+        {
+            break;
+        }
+        let n = stream.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if parsed_header_end.is_none() {
+            let mut headers = [httparse::EMPTY_HEADER; 64];
+            let mut req = httparse::Request::new(&mut headers);
+            match req.parse(&buf) {
+                Ok(httparse::Status::Complete(end)) => {
+                    parsed_header_end = Some(end);
+                    content_len = req
+                        .headers
+                        .iter()
+                        .find(|h| h.name.eq_ignore_ascii_case("content-length"))
+                        .and_then(|h| std::str::from_utf8(h.value).ok())
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                }
+                Ok(httparse::Status::Partial) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 #[tokio::test]
 async fn redirect_preserves_bytes_body_on_307_and_drops_on_302() {
     use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let recorded_srv = recorded.clone();
     let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = srv.local_addr().unwrap().port();
     tokio::spawn(async move {
-        async fn read_http_request(s: &mut tokio::net::TcpStream) -> String {
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 1024];
-            let mut header_end = None;
-            let mut content_len = 0usize;
-            loop {
-                if let Some(end) = header_end
-                    && buf.len() >= end + content_len
-                {
-                    break;
-                }
-                let n = s.read(&mut tmp).await.unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..n]);
-                if header_end.is_none()
-                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    let end = pos + 4;
-                    header_end = Some(end);
-                    let headers = String::from_utf8_lossy(&buf[..end]);
-                    for line in headers.lines() {
-                        if let Some((name, val)) = line.split_once(':')
-                            && name.trim().eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = val.trim().parse::<usize>().unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            String::from_utf8_lossy(&buf).to_string()
-        }
-
         while let Ok((mut s, _)) = srv.accept().await {
             let req = read_http_request(&mut s).await;
             recorded_srv.lock().unwrap().push(req.clone());

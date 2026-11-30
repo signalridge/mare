@@ -144,7 +144,7 @@ pub(super) fn check_no_duplicate_answer_blocks(text: &str) -> Result<(), String>
         }
         let norm = current.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         current.clear();
-        if norm.chars().count() < 8 {
+        if !norm.chars().any(char::is_alphanumeric) {
             *prev = None;
             return Ok(());
         }
@@ -478,9 +478,6 @@ fn is_occluded_outer_border(grid: &[Vec<CellInfo>], boxes: &[ScreenBox], r: usiz
 
 /// Invariant 4: no line is truncated or wrapped past the terminal/box border.
 pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), String> {
-    if obs.cols < 24 {
-        return Ok(());
-    }
     if !obs.wrapped_rows.is_empty() {
         return Err(format!("line wrapped past terminal width ({} cols) at row(s) {:?}", obs.cols, obs.wrapped_rows));
     }
@@ -538,6 +535,11 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
             && lv < rv
             && row[(rv + 1)..].iter().all(is_blank_cell)
         {
+            continue;
+        }
+        // Terminals narrower than 3 columns cannot fit both left and right box borders, so boxed
+        // notices/transcripts intentionally truncate the right border to `…` in the final column.
+        if cols < 3 && first_v == Some(0) && row.last().is_some_and(|cell| cell.text == "…") {
             continue;
         }
         for (c, cell) in row.iter().enumerate() {
@@ -605,6 +607,8 @@ mod tests {
     fn catches_duplicate_consecutive_answer_block() {
         let dup = "❯ who are you\n\nI am an assistant running in mare.\n\nI am an assistant running in mare.\n";
         assert!(check_no_duplicate_answer_blocks(dup).is_err());
+        let short_dup = "❯ ping\n\nok\n\nok\n";
+        assert!(check_no_duplicate_answer_blocks(short_dup).is_err());
         let distinct_turns = "❯ first\n\nSame reply text.\n\n❯ second\n\nSame reply text.\n";
         assert!(check_no_duplicate_answer_blocks(distinct_turns).is_ok());
     }
@@ -647,5 +651,13 @@ Retrying (1) in 0s: stream ended    │
 ";
         let obs = obs_from_text(dup_prompt, 60, 10);
         assert!(check_no_duplicated_prompt_box(&obs).is_err());
+
+        let narrow_overflow = "\
+╭─────────╮
+│ narrow  │ overflow
+╰─────────╯
+";
+        let obs = obs_from_text(narrow_overflow, 20, 6);
+        assert!(check_boxes_and_truncation(&obs).is_err());
     }
 }

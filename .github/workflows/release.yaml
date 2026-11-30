@@ -1157,18 +1157,135 @@ jobs:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint /usr/bin/tini "$IMAGE" -- sh -eu -c '
-            pid1="$(cat /proc/1/comm)"
-            echo "PID 1: $pid1"
-            test "$pid1" = "tini"
-            sh -c "sh -c \"exit 0\" &"
-            sleep 0.3
-            zombies="$(awk "\$3 == \"Z\" { print \$1 }" /proc/[0-9]*/stat 2>/dev/null || true)"
-            if [ -n "$zombies" ]; then
-              echo "Unreaped zombie PIDs: $zombies" >&2
-              exit 1
-            fi
-          '
+          entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE")"
+          echo "Entrypoint: $entrypoint"
+          test "$entrypoint" = '["/usr/bin/tini","--","/usr/bin/mare"]'
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/.mare/plugins"
+          cat > "$work/.mare/plugins/tini_probe.lua" <<'EOF'
+          return {
+            name = "tini_probe",
+            inject = { "commands" },
+            apply = function(ctx)
+              ctx.commands:register("tini-check", {
+                description = "Verify PID 1 tini init and orphan reaping",
+                run = function()
+                  local res = mare.proc.run({
+                    cmd = "sh",
+                    args = {
+                      "-eu",
+                      "-c",
+                      [[
+                        pid1="$(cat /proc/1/comm)"
+                        echo "PID 1: $pid1"
+                        test "$pid1" = "tini"
+                        work_tmp="$(mktemp -d)"
+                        trap 'rm -rf "$work_tmp"' EXIT
+                        printf '%s\n' \
+                          '#!/bin/sh' \
+                          'set -eu' \
+                          'pid="$$"' \
+                          'i=0' \
+                          'while [ "$i" -lt 200 ]; do' \
+                          '  ppid="$(awk -F ") " '\''{split($2, f, " "); print f[2]}'\'' \' \
+                          '    "/proc/$pid/stat" 2>/dev/null || echo 0)"' \
+                          '  if [ "$ppid" = "1" ]; then' \
+                          '    : > "$1"' \
+                          '    exit 0' \
+                          '  fi' \
+                          '  sleep 0.01' \
+                          '  i=$((i + 1))' \
+                          'done' \
+                          'echo "Orphan PID $pid was never reparented to PID 1 (last ppid=$ppid)" >&2' \
+                          'exit 1' \
+                          > "$work_tmp/orphan.sh"
+                        chmod +x "$work_tmp/orphan.sh"
+                        sh -c '"$1" "$2" & echo "$!" > "$3"' _ \
+                          "$work_tmp/orphan.sh" "$work_tmp/adopted" "$work_tmp/orphan.pid"
+                        orphan_pid="$(cat "$work_tmp/orphan.pid")"
+                        test -n "$orphan_pid"
+                        i=0
+                        while [ ! -f "$work_tmp/adopted" ] && [ "$i" -lt 200 ]; do
+                          sleep 0.01
+                          i=$((i + 1))
+                        done
+                        if [ ! -f "$work_tmp/adopted" ]; then
+                          echo "Orphan PID $orphan_pid was not adopted by tini before timeout" >&2
+                          exit 1
+                        fi
+                        i=0
+                        while [ -e "/proc/$orphan_pid/stat" ] && [ "$i" -lt 200 ]; do
+                          sleep 0.05
+                          i=$((i + 1))
+                        done
+                        if [ -e "/proc/$orphan_pid/stat" ]; then
+                          state="$(awk -F ') ' '{split($2, f, " "); print f[1]}' \
+                            "/proc/$orphan_pid/stat" 2>/dev/null || echo gone)"
+                          echo "Orphan PID $orphan_pid was not reaped within timeout (state=$state)" >&2
+                          exit 1
+                        fi
+                        zombies="$(awk -F ') ' \
+                          '{split($2, f, " "); if (f[1] == "Z") { split($1, p, " "); print p[1] }}' \
+                          /proc/[0-9]*/stat 2>/dev/null || true)"
+                        if [ -n "$zombies" ]; then
+                          echo "Unreaped zombie PIDs: $zombies" >&2
+                          exit 1
+                        fi
+                        echo "reaped=$orphan_pid"
+                      ]],
+                    },
+                    timeout_ms = 15000,
+                  })
+                  if res.code ~= 0 then
+                    error("tini orphan reaping check failed: " .. tostring(res.stderr) .. tostring(res.stdout))
+                  end
+                  return res.stdout
+                end,
+              })
+            end,
+          }
+          EOF
+          chmod -R a+rX "$work"
+
+          python3 - "$work" "$IMAGE" <<'PY'
+          import json, subprocess, sys
+          work, image = sys.argv[1], sys.argv[2]
+          proc = subprocess.Popen(
+              [
+                  "docker", "run", "--rm", "-i",
+                  "-v", f"{work}:/work:ro",
+                  "-e", "MARE_HOME=/tmp/mare-home",
+                  image, "-C", "/work", "--trust", "--no-session", "--rpc", "--permission", "full-access",
+              ],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          def rpc(rid, method, params):
+              proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+              proc.stdin.flush()
+              while True:
+                  line = proc.stdout.readline()
+                  if not line:
+                      raise RuntimeError(f"EOF waiting for RPC id={rid}; stderr={proc.stderr.read()}")
+                  msg = json.loads(line)
+                  if msg.get("id") == rid:
+                      return msg
+          init_rep = rpc(1, "initialize", {"protocol_version": "3.0"})
+          assert "error" not in init_rep, init_rep
+          check_rep = rpc(2, "commands.run", {"line": "/tini-check"})
+          assert "error" not in check_rep, check_rep
+          out = (check_rep.get("result") or {}).get("result") or ""
+          print(out.strip())
+          assert "PID 1: tini" in out and "reaped=" in out, check_rep
+          rpc(3, "shutdown", {})
+          proc.stdin.close()
+          rc = proc.wait(timeout=15)
+          assert rc == 0, f"container exited with {rc}: {proc.stderr.read()}"
+          PY
       - name: Scan container image with Trivy
         # v0.36.0, pinned by commit SHA after GHSA-69fq-xp46-6x23.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25

@@ -167,6 +167,32 @@ async fn setup_state(state: SessionState, extra_turns: &[Value], extra_config: V
     }
     t.vt.dismiss_notices();
     t.step().await;
+    expose(&t.vt.host);
+    exec(
+        &t.vt.host,
+        r#"
+        LAST_CMD_OUTCOME = nil
+        LAST_COPY_OUTCOME = nil
+        C.cordis:on("input/submit", function(ev)
+            if type(ev.text) == "string" and ev.text:sub(1, 1) == "/" then
+                LAST_CMD_OUTCOME = {
+                    text = ev.text,
+                    handled = ev.handled == true,
+                    ok = type(ev.result) == "table" and ev.result.ok == true,
+                    message = type(ev.result) == "table" and type(ev.result.message) == "string" and ev.result.message or "",
+                }
+            end
+        end)
+        C.cordis:on("copy/completed", function(ev)
+            LAST_COPY_OUTCOME = {
+                ok = ev.ok == true,
+                method = type(ev.method) == "string" and ev.method or "",
+                bytes = tonumber(ev.bytes) or 0,
+            }
+        end)
+        "#,
+    )
+    .await;
     t
 }
 
@@ -225,15 +251,288 @@ fn assert_matrix_cell(cell_name: &str, state: SessionState, result: Result<(), S
     }
 }
 
-async fn run_slash_and_settle(t: &mut Term, cmd: &str) {
+#[derive(Clone)]
+struct CommandSnapshot {
+    forty_twos: usize,
+    compacted_count: usize,
+    followups: usize,
+}
+
+impl CommandSnapshot {
+    fn capture(t: &mut Term) -> Self {
+        let hist = t.history();
+        Self {
+            forty_twos: hist.matches("42").count(),
+            compacted_count: hist.matches("Compacted").count(),
+            followups: hist.matches("followup reply").count(),
+        }
+    }
+}
+
+fn permission_badge(screen: &str) -> Option<&'static str> {
+    let last = screen.lines().rfind(|l| !l.trim().is_empty())?;
+    ["READ", "AUTO", "FULL", "YOLO"].into_iter().find(|tok| last.contains(tok))
+}
+
+async fn run_slash_until(t: &mut Term, cmd: &str, settled: impl Fn(&mut Term) -> bool) {
+    exec(&t.vt.host, "LAST_CMD_OUTCOME = nil; LAST_COPY_OUTCOME = nil").await;
     t.vt.type_str(cmd);
     t.key(KeyCode::Enter, Modifiers::NONE);
     t.step().await;
-    // Allow async command tasks (like /doctor, /diff, /resume, /compact, /agents) a brief settle.
-    for _ in 0..8 {
-        t.step().await;
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // Blocking modal commands (`ui.select`, `ui.input`, `ui.confirm`) suspend `submit_draft`
+    // until the user answers or cancels the modal, so `has_modal()` also marks settle.
+    t.until_vt(&format!("{cmd} settled"), |t| (!t.vt.dispatch_pending() || t.vt.has_modal()) && settled(t)).await;
+}
+
+fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &mut Term) -> bool {
+    let notices = t.vt.notice_texts();
+    let has_notice_matching = |pat: &str| notices.iter().any(|n| n.contains(pat));
+    let busy_refused = has_notice_matching("while a turn is running")
+        || has_notice_matching("while a model request is active")
+        || has_notice_matching("Wait for the current run to finish")
+        || has_notice_matching("A turn is running")
+        || has_notice_matching("isn't available");
+
+    let exact_modal_title = match cmd {
+        "/help" => Some("Commands"),
+        "/status" => Some("Status"),
+        "/config" => Some("Configuration"),
+        "/commands" => Some("Commands"),
+        "/doctor" => Some("Doctor"),
+        "/theme" => Some("Theme"),
+        "/terminal-setup" => Some("Terminal setup"),
+        "/hotkeys" => Some("Key bindings"),
+        "/login" => Some("Log in"),
+        "/add-dir" => Some("Workspace"),
+        "/debug" => Some("Debug"),
+        "/plugins" => Some("Plugins"),
+        "/profile" => Some("Profile"),
+        "/notifications" => Some("Notifications"),
+        "/session" => Some("Session"),
+        "/model" => Some("Select model"),
+        _ => None,
+    };
+    if let Some(title) = exact_modal_title {
+        return t.vt.has_modal() && t.screen().contains(title);
     }
+
+    match cmd {
+        "/show-reasoning" => has_notice_matching("Reasoning: "),
+        "/lua 6 * 7" => t.history().matches("42").count() > snap.forty_twos && notices.is_empty(),
+        "/web" => !t.vt.dispatch_pending() && t.vt.editor_text().is_empty(),
+        "/reload" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                has_notice_matching("Reloaded")
+            }
+        }
+        "/name matrix-run" => has_notice_matching("Session named: matrix-run"),
+        "/label matrix-tag" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else if state == SessionState::Empty {
+                has_notice_matching("Nothing to label yet")
+            } else {
+                has_notice_matching("Labeled: matrix-tag")
+            }
+        }
+        "/init" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                !t.vt.busy() && t.history().matches("followup reply").count() > snap.followups
+            }
+        }
+        "/retry" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else if state == SessionState::Empty {
+                has_notice_matching("Nothing to retry")
+            } else {
+                !t.vt.busy() && t.history().matches("followup reply").count() > snap.followups
+            }
+        }
+        "/compact" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                t.history().matches("Compacted").count() > snap.compacted_count
+                    || has_notice_matching("Compaction skipped: nothing to compact")
+            }
+        }
+        "/export" => has_notice_matching("Exported to") || has_notice_matching("Nothing to export"),
+        "/clone" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else if matches!(state, SessionState::Empty | SessionState::AfterResume) {
+                has_notice_matching("Cannot fork: source has no recorded completed turn")
+            } else {
+                has_notice_matching("Cloned session")
+            }
+        }
+        "/fork" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else if state == SessionState::Empty {
+                has_notice_matching("Nothing to fork yet")
+            } else if matches!(state, SessionState::AfterTurn | SessionState::AfterResume) {
+                has_notice_matching("Cannot fork: source has no recorded completed turn")
+            } else {
+                has_notice_matching("Forked to new session")
+            }
+        }
+        "/undo" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else if state == SessionState::Empty {
+                has_notice_matching("Nothing to undo")
+            } else {
+                t.vt.has_modal() || has_notice_matching("Nothing to undo")
+            }
+        }
+        "/resume" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                t.vt.has_modal() || has_notice_matching("session")
+            }
+        }
+        "/continue" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                has_notice_matching("Nothing to continue")
+            }
+        }
+        "/delete" => t.vt.has_modal() || has_notice_matching("Nothing saved to delete"),
+        "/diff" => {
+            t.vt.has_modal()
+                || has_notice_matching("No ")
+                || has_notice_matching("Nothing")
+                || has_notice_matching("changes")
+        }
+        "/rewind" => {
+            t.vt.has_modal()
+                || has_notice_matching("No ")
+                || has_notice_matching("Nothing")
+                || has_notice_matching("rewind")
+        }
+        "/tree" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                t.vt.has_modal() || has_notice_matching("Nothing to navigate yet")
+            }
+        }
+        "/skills" => t.vt.has_modal() || has_notice_matching("Skills: nothing to show"),
+        "/effort" => t.vt.has_modal() || has_notice_matching("Effort:") || has_notice_matching("effort"),
+        "/memory" => t.vt.has_modal() || has_notice_matching("Memory") || has_notice_matching("instruction files"),
+        "/logout" => t.vt.has_modal() || has_notice_matching("Not logged in"),
+        "/context" => t.vt.has_modal() || has_notice_matching("Context"),
+        "/news" => {
+            t.vt.has_modal()
+                || has_notice_matching("news")
+                || has_notice_matching("News")
+                || has_notice_matching("Release")
+        }
+        "/mcp" => t.vt.has_modal() || has_notice_matching("MCP"),
+        "/usage" => t.vt.has_modal() || has_notice_matching("Usage") || has_notice_matching("usage"),
+        "/jobs" => t.vt.has_modal() || has_notice_matching("No background jobs"),
+        "/review" => {
+            if state == SessionState::MidStream {
+                busy_refused
+            } else {
+                t.vt.has_modal() || has_notice_matching("Review:")
+            }
+        }
+        "/yolo" => {
+            t.vt.has_modal()
+                || has_notice_matching("permission")
+                || has_notice_matching("Permission")
+                || has_notice_matching("full-access")
+        }
+        "/copy" => {
+            if matches!(state, SessionState::Empty | SessionState::MidStream) {
+                has_notice_matching("Nothing to copy yet")
+            } else {
+                has_notice_matching("Sent the response (") && has_notice_matching("terminal clipboard")
+            }
+        }
+        "/statusline" | "/permission" => t.vt.has_modal(),
+        "/approval" => has_notice_matching("Approval policy: "),
+        _ => false,
+    }
+}
+
+async fn check_command_outcome(
+    cmd: &str,
+    state: SessionState,
+    snap: &CommandSnapshot,
+    t: &mut Term,
+) -> Result<(), String> {
+    let expected_command_error = matches!(
+        (cmd, state),
+        ("/clone", SessionState::Empty | SessionState::AfterResume)
+            | ("/fork", SessionState::AfterTurn | SessionState::AfterResume)
+    );
+    let cmd_name = cmd.split_whitespace().next().unwrap_or(cmd);
+    let err_prefix = format!("{cmd_name}: ");
+    if !expected_command_error && t.vt.notice_texts().iter().any(|n| n.starts_with(&err_prefix)) {
+        return Err(format!(
+            "{cmd} in {} state raised unexpected command error notice ({:?}):\n{}",
+            state.label(),
+            t.vt.notice_texts(),
+            t.screen()
+        ));
+    }
+    if !command_settled(cmd, state, snap, t) {
+        return Err(format!(
+            "{cmd} in {} state did not produce expected outcome (notices={:?}, modal={}, busy={}):\n{}",
+            state.label(),
+            t.vt.notice_texts(),
+            t.vt.has_modal(),
+            t.vt.busy(),
+            t.screen()
+        ));
+    }
+    if cmd == "/web" {
+        let (handled, ok, msg): (bool, bool, String) = eval(
+            &t.vt.host,
+            "return LAST_CMD_OUTCOME ~= nil and LAST_CMD_OUTCOME.handled == true, LAST_CMD_OUTCOME ~= nil and LAST_CMD_OUTCOME.ok == true, LAST_CMD_OUTCOME and LAST_CMD_OUTCOME.message or ''",
+        )
+        .await;
+        if !handled
+            || !ok
+            || !msg.contains("mode: ")
+            || !msg.contains("search active: ")
+            || !msg.contains("fetch active: ")
+        {
+            return Err(format!("/web did not report web status (handled={handled}, ok={ok}, msg={msg:?})"));
+        }
+    }
+    if cmd == "/copy"
+        && matches!(state, SessionState::AfterTurn | SessionState::AfterCompaction | SessionState::AfterResume)
+    {
+        let (ok, method, bytes): (bool, String, usize) = eval(
+            &t.vt.host,
+            "return LAST_COPY_OUTCOME ~= nil and LAST_COPY_OUTCOME.ok == true, LAST_COPY_OUTCOME and LAST_COPY_OUTCOME.method or '', LAST_COPY_OUTCOME and LAST_COPY_OUTCOME.bytes or 0",
+        )
+        .await;
+        let expected_bytes = match state {
+            SessionState::AfterTurn => "matrix reply".len(),
+            SessionState::AfterCompaction => "compacted turn two".len(),
+            SessionState::AfterResume => "resumed reply".len(),
+            _ => unreachable!(),
+        };
+        if !ok || method != "osc52" || bytes != expected_bytes {
+            return Err(format!(
+                "/copy in {} did not emit expected OSC 52 copy (ok={ok}, method={method:?}, bytes={bytes}, expected_bytes={expected_bytes})",
+                state.label()
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn check_standard_cell(
@@ -295,9 +594,7 @@ async fn matrix_new_and_clear_redraw_welcome_banner_across_states() {
         for cmd in SESSION_RESET_COMMANDS.iter().copied().chain(["/clear"]) {
             for state in SessionState::ALL {
                 let mut t = setup_state(state, &[], json!({})).await;
-                run_slash_and_settle(&mut t, cmd).await;
-                // Let pending mid-stream turn finish stopping before checking cleared banner.
-                t.until_vt("new session settled", |t| !t.vt.busy()).await;
+                run_slash_until(&mut t, cmd, |t| !t.vt.busy() && invariants::has_welcome_banner(&t.history())).await;
                 let res = check_standard_cell(&mut t, true, |t| {
                     let hist = t.history();
                     if !invariants::has_welcome_banner(&hist) {
@@ -618,9 +915,23 @@ async fn matrix_shift_tab_across_states() {
     local(async {
         for state in SessionState::ALL {
             let mut t = setup_state(state, &[], json!({})).await;
+            let before_badge = permission_badge(&t.screen());
             t.key(KeyCode::BackTab, Modifiers::SHIFT);
-            t.step().await;
-            let res = check_standard_cell(&mut t, false, |_| Ok(())).await;
+            t.until_vt("shift+tab opened permission picker or changed mode", |t| {
+                t.vt.has_modal() || permission_badge(&t.screen()) != before_badge
+            })
+            .await;
+            let res = check_standard_cell(&mut t, false, |t| {
+                if !t.vt.has_modal() && permission_badge(&t.screen()) == before_badge {
+                    return Err(format!(
+                        "shift+tab in {} state neither opened permission picker nor changed mode ({before_badge:?}):\n{}",
+                        state.label(),
+                        t.screen()
+                    ));
+                }
+                Ok(())
+            })
+            .await;
             assert_matrix_cell("shift+tab", state, res);
         }
     })
@@ -680,7 +991,7 @@ async fn matrix_subagent_spawn_across_states() {
                 t.idle().await;
                 t
             };
-            run_slash_and_settle(&mut t, AGENTS_COMMAND).await;
+            run_slash_until(&mut t, AGENTS_COMMAND, |t| t.vt.has_modal() && t.screen().contains("matrix-worker")).await;
             let res = check_standard_cell(&mut t, state != SessionState::MidStream, |t| {
                 if !t.screen().contains("matrix-worker") {
                     return Err(format!("expected spawned subagent in /agents:\n{}", t.screen()));
@@ -699,9 +1010,11 @@ async fn run_session_core_commands_for_state(state: SessionState) {
         let extra =
             if *cmd == "/init" || *cmd == "/retry" { vec![json!({ "text": "followup reply" })] } else { vec![] };
         let mut t = setup_state(state, &extra, json!({})).await;
-        run_slash_and_settle(&mut t, cmd).await;
+        let snap = CommandSnapshot::capture(&mut t);
+        run_slash_until(&mut t, cmd, |t| command_settled(cmd, state, &snap, t)).await;
+        let outcome = check_command_outcome(cmd, state, &snap, &mut t).await;
         let wait_idle = state != SessionState::MidStream;
-        let res = check_standard_cell(&mut t, wait_idle, |_| Ok(())).await;
+        let res = check_standard_cell(&mut t, wait_idle, |_| outcome).await;
         assert_matrix_cell(cmd, state, res);
     }
 }
@@ -736,8 +1049,14 @@ async fn matrix_archive_across_states() {
     local(async {
         for state in SessionState::ALL {
             let mut t = setup_state(state, &[], json!({})).await;
-            run_slash_and_settle(&mut t, ARCHIVE_COMMAND).await;
-            t.until_vt("archive settled", |t| !t.vt.busy()).await;
+            run_slash_until(&mut t, ARCHIVE_COMMAND, |t| {
+                !t.vt.busy()
+                    && (!matches!(
+                        state,
+                        SessionState::AfterTurn | SessionState::AfterCompaction | SessionState::AfterResume
+                    ) || invariants::has_welcome_banner(&t.history()))
+            })
+            .await;
             let res = check_standard_cell(&mut t, true, |t| {
                 // Only saved sessions (AfterTurn / AfterCompaction / AfterResume) clear & start new.
                 if matches!(state, SessionState::AfterTurn | SessionState::AfterCompaction | SessionState::AfterResume)
@@ -759,7 +1078,7 @@ async fn matrix_exit_across_states() {
     local(async {
         for state in SessionState::ALL {
             let mut t = setup_state(state, &[], json!({})).await;
-            run_slash_and_settle(&mut t, EXIT_COMMAND).await;
+            run_slash_until(&mut t, EXIT_COMMAND, |t| t.vt.quit_requested()).await;
             let res = (|| {
                 if !t.vt.quit_requested() {
                     return Err(format!(
@@ -788,8 +1107,10 @@ async fn matrix_info_and_picker_slash_commands_across_states() {
                     drop(t);
                     t = setup_state(state, &[], json!({})).await;
                 }
-                run_slash_and_settle(&mut t, cmd).await;
-                let res = check_standard_cell(&mut t, false, |_| Ok(())).await;
+                let snap = CommandSnapshot::capture(&mut t);
+                run_slash_until(&mut t, cmd, |t| command_settled(cmd, state, &snap, t)).await;
+                let outcome = check_command_outcome(cmd, state, &snap, &mut t).await;
+                let res = check_standard_cell(&mut t, false, |_| outcome).await;
                 assert_matrix_cell(cmd, state, res);
                 t.vt.dismiss_notices();
                 t.step().await;

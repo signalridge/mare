@@ -185,6 +185,8 @@ struct App {
     deferred_clear: bool,
     /// Number of `UiCmd::Clear` commands processed by the app.
     clear_count: usize,
+    /// Number of `App::dispatch` (`Host::submit_draft`) tasks currently in flight.
+    dispatch_in_flight: std::rc::Rc<std::cell::Cell<usize>>,
     /// Monotonic generation bumped whenever the active modal changes (open, replace, close, pop).
     modal_generation: u64,
     /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up,
@@ -518,8 +520,19 @@ impl App {
     }
 
     fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>, image_markers: Vec<serde_json::Value>) {
+        struct InFlightGuard(std::rc::Rc<std::cell::Cell<usize>>);
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                self.0.set(self.0.get().saturating_sub(1));
+            }
+        }
         let h = self.host.clone();
-        tokio::task::spawn_local(async move { h.submit_draft(&text, images, image_markers).await });
+        self.dispatch_in_flight.set(self.dispatch_in_flight.get() + 1);
+        let guard = InFlightGuard(self.dispatch_in_flight.clone());
+        tokio::task::spawn_local(async move {
+            let _guard = guard;
+            h.submit_draft(&text, images, image_markers).await;
+        });
     }
 
     /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).

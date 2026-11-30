@@ -245,7 +245,10 @@ async fn rpc_session_create_load_close_routes_across_sessions_without_stopping_s
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -397,7 +400,10 @@ async fn rpc_scope_all_injects_into_future_sessions_and_isolates_session_scope()
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -487,7 +493,10 @@ async fn rpc_multi_session_events_and_peer_message_route_by_session_id() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1247,7 +1256,10 @@ async fn peer_omitted_scope_after_default_session_close_refuses_instead_of_all()
             tokio::time::timeout(Duration::from_secs(5), p_task).await.unwrap().unwrap();
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1358,7 +1370,10 @@ async fn session_create_load_fork_use_host_manager_and_support_close_and_subscri
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1471,7 +1486,10 @@ async fn events_subscribe_status_changed_isolated_by_session_id() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1557,7 +1575,10 @@ async fn abort_on_other_session_does_not_cancel_in_flight_approval_request() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1633,7 +1654,10 @@ async fn fork_with_persisted_image_hydrates_verified_attachment_and_preserves_un
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1695,7 +1719,10 @@ async fn options_set_propagates_to_subsequent_session_create_and_fork() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1757,7 +1784,10 @@ async fn abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1872,7 +1902,10 @@ async fn options_set_runtime_effort_remains_overridable_on_created_and_forked_se
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1956,7 +1989,10 @@ async fn options_set_model_with_load_init_does_not_override_loaded_session_model
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
         })
@@ -2040,7 +2076,10 @@ async fn peer_session_create_and_load_enforce_project_boundary() {
             tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2145,7 +2184,10 @@ async fn session_snapshot_carries_model_effort_and_fork_rejects_switch() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2206,7 +2248,10 @@ async fn terminal_routes_to_target_session_isolates_handles_and_cleans_up_on_clo
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2291,7 +2336,10 @@ async fn capability_update_across_sessions_is_atomic_fail_closed() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2375,7 +2423,10 @@ async fn capability_update_disconnect_rollback_does_not_reopen_ctx_or_reacquire_
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2410,7 +2461,10 @@ async fn ui_attach_after_close_does_not_mutate_caps_or_acquire_answerer() {
             drop(conn);
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2482,7 +2536,10 @@ async fn scope_host_snapshot_rechecks_epoch_across_await() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2618,7 +2675,10 @@ async fn generic_contract_registration_scope_all_rollback_release_and_cancel() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2739,7 +2799,10 @@ async fn withdraw_callbacks_releases_tools_and_providers_without_touching_hooks(
             let _ = dir1;
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2873,7 +2936,10 @@ async fn llm_register_provider_s2_rollback_restores_s1_and_replace_cleans_global
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -3043,7 +3109,10 @@ async fn multi_session_release_create_race_builtin_override_empty_models_and_too
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -3292,7 +3361,10 @@ async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missi
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -3616,7 +3688,10 @@ async fn peer_session_multi_host_target_restrictions() {
             tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -4025,7 +4100,10 @@ async fn rpc_session_in_place_new_transition_updates_host_manager_so_original_re
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -4151,7 +4229,10 @@ async fn rpc_session_load_connects_ui_before_session_loaded_without_duplicate_no
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
         })

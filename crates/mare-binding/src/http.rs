@@ -756,4 +756,4 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 
 #[cfg(test)]
 #[path = "http_tests.rs"]
-mod tests;
+pub(crate) mod tests;

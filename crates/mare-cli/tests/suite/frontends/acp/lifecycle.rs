@@ -355,9 +355,8 @@ fn acp_session_list_returns_rfc3339_updated_at_and_ignores_file_mtime_drift() {
         ),
     )
     .unwrap();
-    // Write the older-activity session LAST (and append a non-message name record) so its file
-    // mtime is strictly newer than `newer.jsonl` while its logical activity remains earlier.
-    std::thread::sleep(std::time::Duration::from_millis(25));
+    // Set deterministic mtimes (60s newer for `older.jsonl`) without sleeping so `older.jsonl`
+    // has a strictly newer filesystem mtime while its logical activity remains earlier.
     std::fs::write(
         &older_path,
         format!(
@@ -368,6 +367,15 @@ fn acp_session_list_returns_rfc3339_updated_at_and_ignores_file_mtime_drift() {
         ),
     )
     .unwrap();
+    let base_mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (path, offset_secs) in [(&newer_path, 0u64), (&empty_path, 10), (&older_path, 60)] {
+        let times = std::fs::FileTimes::new().set_modified(base_mtime + std::time::Duration::from_secs(offset_secs));
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
+    }
+    assert!(
+        std::fs::metadata(&older_path).unwrap().modified().unwrap()
+            > std::fs::metadata(&newer_path).unwrap().modified().unwrap()
+    );
 
     let mut rpc = acp_in_home(home.path(), json!([{ "text": "ok" }]), &[], &[]);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));

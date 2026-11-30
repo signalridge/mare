@@ -1,21 +1,10 @@
 use super::*;
-use crate::rpc::rpc_harness::EnvGuard;
-pub(in crate::rpc) use crate::rpc::rpc_harness::test_host;
+pub(in crate::rpc) use crate::rpc::rpc_harness::{EnvGuard, rpc_read, rpc_send, test_host};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 // Host installs a process-wide network approver; concurrent hosts would steal it.
 pub(in crate::rpc) use crate::HOST_TEST_LOCK as HOST_LOCK;
-
-pub(in crate::rpc) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
-    writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
-}
-
-pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
-    let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut line)).await.unwrap().unwrap();
-    serde_json::from_str(&line).unwrap()
-}
 
 pub(in crate::rpc) async fn read_reply<T>(reader: &mut (impl AsyncBufReadExt + Unpin), id: T) -> J
 where
@@ -3487,6 +3476,9 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
 async fn custom_session_provider_switch_commit_auto_marks_export_committed() {
     tokio::task::LocalSet::new()
         .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let mare_home = tempfile::tempdir().unwrap();
+            let _env_restore = EnvGuard::set("MARE_HOME", mare_home.path());
             let dir = tempfile::tempdir().unwrap();
             let plugins = dir.path().join(".mare/plugins");
             std::fs::create_dir_all(&plugins).unwrap();
@@ -5040,6 +5032,8 @@ async fn remote_non_admin_session_create_omitted_cwd_matches_explicit_project_cw
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = crate::HOST_TEST_LOCK.lock().await;
+            let mare_home = tempfile::tempdir().unwrap();
+            let _env_restore = EnvGuard::set("MARE_HOME", mare_home.path());
             let ws_a = tempfile::tempdir().unwrap();
             let ws_b = tempfile::tempdir().unwrap();
 

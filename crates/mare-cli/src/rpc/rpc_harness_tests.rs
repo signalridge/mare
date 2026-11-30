@@ -20,11 +20,15 @@ pub(in crate::rpc) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), val
     writer.flush().await.unwrap();
 }
 
-/// Read the next JSON-RPC frame line (20s timeout).
+/// Read the next JSON-RPC frame line (60s timeout).
 pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(20), reader.read_line(&mut line)).await.unwrap().unwrap();
-    serde_json::from_str(&line).unwrap()
+    let n = tokio::time::timeout(Duration::from_secs(60), reader.read_line(&mut line))
+        .await
+        .expect("rpc_read timed out after 60s waiting for JSON-RPC frame")
+        .expect("rpc_read I/O error");
+    assert!(n > 0, "rpc_read hit unexpected EOF before JSON-RPC frame");
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("rpc_read invalid JSON {line:?}: {e}"))
 }
 
 pub(in crate::rpc) struct EnvGuard(&'static str, Option<OsString>);

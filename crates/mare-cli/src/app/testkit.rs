@@ -433,6 +433,21 @@ impl Vt {
     pub fn oldest_notice_age(&self) -> Option<Duration> {
         self.app.notices.oldest_age(Instant::now())
     }
+
+    /// Whether any `App::dispatch` (`submit_draft`) task is still running.
+    pub fn dispatch_pending(&self) -> bool {
+        self.app.dispatch_in_flight.get() > 0
+    }
+
+    /// Text of all currently active notice cards.
+    pub fn notice_texts(&self) -> Vec<String> {
+        self.app.notices.texts()
+    }
+
+    /// Number of editor commands currently deferred while an external editor owns the terminal.
+    pub fn pending_external_editor_cmds(&self) -> usize {
+        self.app.external_editor.as_ref().map_or(0, |s| s.pending_editor_cmds.len())
+    }
 }
 
 /// The `TERM=dumb` plain frontend in-process: `input` is what the user types (lines), the

@@ -1669,7 +1669,10 @@ async fn external_editor_preserves_side_failure_backfill_while_open() {
 
         // Missing model causes `/side` start to fail and backfill `/side why failed` into the editor.
         exec(&t.vt.host, r#"C.cordis:get("commands"):run("/side why failed")"#).await;
-        t.vt.drain_cmds();
+        wait_vt(&mut t, "side failure backfill queued in external-editor deferred path", |t| {
+            t.vt.pending_external_editor_cmds() >= 1
+        })
+        .await;
         assert_ne!(
             t.vt.editor_text(),
             "/side why failed",
