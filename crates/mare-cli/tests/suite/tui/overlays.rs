@@ -520,10 +520,27 @@ async fn hotkeys_list_descriptions_and_the_editor_keys() {
         assert!(s.contains("Ctrl+T") && s.contains("expanded transcript"), "{s}");
         assert!(s.contains("Ctrl+W") && s.contains("delete the word before the cursor"), "{s}");
         assert!(
-            s.contains("Alt+Enter") && s.contains("kitty_keyboard"),
+            s.contains("Alt+Enter") && s.contains("[needs kitty]"),
             "capability-gated bindings must show their condition: {s}"
         );
         assert!(!s.contains("<C-t>"), "keys are written out: {s}");
+    })
+    .await
+}
+
+/// /hotkeys must keep the capability condition readable at common terminal widths, not truncate
+/// it after the generic description.
+#[tokio::test]
+async fn hotkeys_shows_capability_condition_at_narrow_width() {
+    local(async {
+        for width in [70u16, 80] {
+            let mut t = Term::new(json!([]), width, 40).await;
+            t.submit("/hotkeys").await;
+            t.until("the key list", |s| s.contains("Input editor")).await;
+            let s = t.screen();
+            assert!(s.contains("Alt+Enter"), "width {width}: {s}");
+            assert!(s.contains("[needs kitty]"), "width {width}: capability condition truncated: {s}");
+        }
     })
     .await
 }

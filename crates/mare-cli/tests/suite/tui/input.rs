@@ -2664,3 +2664,25 @@ async fn legacy_ctrl_q_queues_follow_up_while_working() {
     })
     .await
 }
+
+/// Windows' default keymap binds Ctrl+Q to follow-up unconditionally; while idle it submits.
+/// The binding itself is asserted for Windows by `scripts/test_docs_keymaps.py`.
+#[tokio::test]
+async fn windows_idle_ctrl_q_follow_up_submits() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "idle ctrl q reply" }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-q>", "follow-up")"#).await;
+        t.step().await;
+
+        t.vt.type_str("windows idle submit");
+        let ended = t.vt.turns_ended();
+        t.ctrl('q');
+        t.until("idle follow-up started a turn", |s| s.contains("idle ctrl q reply")).await;
+        t.until_vt("turn completed", |t| t.vt.turns_ended() > ended).await;
+        assert!(t.history().contains("windows idle submit"), "{}", t.history());
+        assert!(t.vt.editor_text().is_empty(), "idle Ctrl+Q must submit, not keep the draft");
+    })
+    .await
+}
