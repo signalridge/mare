@@ -65,6 +65,76 @@ fn slash_command_input(content: &[J], images: &[J]) -> J {
     J::Object(input)
 }
 
+async fn execute_slash_command(
+    host: &Host,
+    target: (&ConnectionTo<Client>, &str),
+    text: String,
+    input: J,
+    cancel: &CancellationToken,
+    forwarders: &SessionForwarders,
+    submits_prompt: bool,
+) -> std::result::Result<String, AcpErr> {
+    let (conn, session) = target;
+    if cancel.is_cancelled() {
+        return Ok("cancelled".into());
+    }
+    let mut watch = host.kernel.open_cursor(Arc::new(|name| {
+        matches!(name, "item/completed" | "queue/changed" | "turn/completed").then_some(true)
+    }));
+    let run = call_service(host, "commands", "run", vec![json!(text), input]);
+    let result = if !submits_prompt {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            result = run => Some(result),
+        }
+    } else {
+        // As with ordinary prompts, reconcile cancellation after submission has returned its identity.
+        Some(run.await)
+    };
+    let stop = match result {
+        None => Ok("cancelled".into()),
+        Some(Err(err)) => Err(map_command_run_error(err)),
+        Some(Ok(val)) => {
+            let submitted = &val["result"];
+            if submits_prompt && submitted["status"] == "queued" {
+                let result = if let Some(input_id) = submitted["input_id"].as_str() {
+                    wait_for_queued_input(host, &mut watch, input_id, cancel).await
+                } else {
+                    Err(anyhow::anyhow!("queued command returned no input_id"))
+                };
+                map_turn_result(&result)
+            } else if submits_prompt && submitted["status"] == "started" && submitted["turn_id"].is_string() {
+                let result = wait_for_started_turn(host, submitted["turn_id"].as_str().unwrap(), cancel).await;
+                map_turn_result(&result)
+            } else if submits_prompt {
+                Err(AcpErr::Internal("prompt command returned no submission identity".into()))
+            } else if cancel.is_cancelled() {
+                Ok("cancelled".into())
+            } else {
+                if let Some(reply_text) = command_result_text(&val) {
+                    let projector = mare_shared::wire_projection::hook(host.lua());
+                    let _ = send_update(
+                        conn,
+                        session,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": reply_text },
+                        }),
+                        projector.as_slice(),
+                    );
+                }
+                Ok("end_turn".into())
+            }
+        }
+    };
+    drop(watch);
+    match forwarders.flush(session, PROMPT_DRAIN_TIMEOUT).await {
+        Ok(()) => stop,
+        Err(e) => Err(AcpErr::Internal(e)),
+    }
+}
+
 enum AcpErr {
     InvalidParams(String),
     /// A session-scoped request names a session that does not exist or is not active: ACP's
@@ -1340,38 +1410,17 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                                 }
                                 m = resolve_available_command(&host, &text) => m,
                             };
-                            if matched.is_some() {
-                                let projector = mare_shared::wire_projection::hook(host.lua());
-                                let cmd_input = slash_command_input(&content, &images);
-                                let run_res = tokio::select! {
-                                    biased;
-                                    _ = turn_cancel.cancelled() => None,
-                                    res = call_service(&host, "commands", "run", vec![json!(text), cmd_input]) => Some(res),
-                                };
-                                let stop = match run_res {
-                                    None => Ok("cancelled".into()),
-                                    Some(_) if turn_cancel.is_cancelled() => Ok("cancelled".into()),
-                                    Some(Ok(val)) => {
-                                        if let Some(reply_text) = command_result_text(&val) {
-                                            let _ = send_update(
-                                                &conn,
-                                                &session_for_cmd,
-                                                json!({
-                                                    "sessionUpdate": "agent_message_chunk",
-                                                    "content": { "type": "text", "text": reply_text },
-                                                }),
-                                                projector.as_slice(),
-                                            );
-                                        }
-                                        Ok("end_turn".into())
-                                    }
-                                    Some(Err(err)) => Err(map_command_run_error(err)),
-                                };
-                                let stop = match forwarders_for_cmd.flush(&session_for_cmd, PROMPT_DRAIN_TIMEOUT).await
-                                {
-                                    Ok(()) => stop,
-                                    Err(e) => Err(AcpErr::Internal(e)),
-                                };
+                            if let Some(submits_prompt) = matched {
+                                let stop = execute_slash_command(
+                                    &host,
+                                    (&conn, &session_for_cmd),
+                                    text,
+                                    slash_command_input(&content, &images),
+                                    &turn_cancel,
+                                    &forwarders_for_cmd,
+                                    submits_prompt,
+                                )
+                                .await;
                                 let _ = reply.send(stop.map_err(|e| e.with_projector(&host)));
                             } else {
                                 let err = AcpErr::InvalidParams(format!(
@@ -1445,62 +1494,29 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     }
                     // Route executable slash commands (including aliases) through the shared
                     // `commands.get_match` + `commands.run` service rather than plain chat prompts.
-                    let is_executable_cmd = if text.starts_with('/') {
+                    let matched = if text.starts_with('/') {
                         tokio::select! {
                             biased;
                             _ = turn_cancel.cancelled() => {
                                 let _ = reply.send(Ok("cancelled".into()));
                                 return;
                             }
-                            m = resolve_available_command(&host, &text) => m.is_some(),
+                            m = resolve_available_command(&host, &text) => m,
                         }
                     } else {
-                        false
+                        None
                     };
-                    if is_executable_cmd {
-                        let projector = mare_shared::wire_projection::hook(host.lua());
-                        let cmd_input = slash_command_input(&content, &images);
-                        let run_res = tokio::select! {
-                            biased;
-                            _ = turn_cancel.cancelled() => None,
-                            res = call_service(&host, "commands", "run", vec![json!(text), cmd_input]) => Some(res),
-                        };
-                        let stop = match run_res {
-                            None => Ok("cancelled".into()),
-                            Some(_) if turn_cancel.is_cancelled() => Ok("cancelled".into()),
-                            Some(Ok(val)) => {
-                                if let Some(reply_text) = command_result_text(&val) {
-                                    let _ = send_update(
-                                        &conn,
-                                        &session_for_prompt,
-                                        json!({
-                                            "sessionUpdate": "agent_message_chunk",
-                                            "content": { "type": "text", "text": reply_text },
-                                        }),
-                                        projector.as_slice(),
-                                    );
-                                }
-                                // Yield once so any `ctx:spawn` prompt started by a command (e.g. a
-                                // skill or prompt template) can claim its turn before checking.
-                                tokio::task::yield_now().await;
-                                if turn_cancel.is_cancelled() {
-                                    Ok("cancelled".into())
-                                } else if let Ok(act) = call_service(&host, "agent", "activity", vec![]).await
-                                    && act.get("busy").and_then(J::as_bool) == Some(true)
-                                    && let Some(turn_id) = act.get("turn_id").and_then(J::as_str)
-                                {
-                                    let res = wait_for_started_turn(&host, turn_id, &turn_cancel).await;
-                                    map_turn_result(&res)
-                                } else {
-                                    Ok("end_turn".into())
-                                }
-                            }
-                            Some(Err(err)) => Err(map_command_run_error(err)),
-                        };
-                        let stop = match forwarders_for_prompt.flush(&session_for_prompt, PROMPT_DRAIN_TIMEOUT).await {
-                            Ok(()) => stop,
-                            Err(e) => Err(AcpErr::Internal(e)),
-                        };
+                    if let Some(submits_prompt) = matched {
+                        let stop = execute_slash_command(
+                            &host,
+                            (&conn, &session_for_prompt),
+                            text,
+                            slash_command_input(&content, &images),
+                            &turn_cancel,
+                            &forwarders_for_prompt,
+                            submits_prompt,
+                        )
+                        .await;
                         let _ = reply.send(stop.map_err(|e| e.with_projector(&host)));
                         return;
                     }

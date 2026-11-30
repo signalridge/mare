@@ -121,9 +121,9 @@ Defined in `types/mare/services/commands.gen.lua`.
 | | |
 |---|---|
 | `ctx.commands:get(name)` | Current definition data of command `name` (or alias), or nil if absent. |
-| `ctx.commands:get_match(line, opts)` | Parse a slash-command line using the registry's parser and resolve aliases; returns `{ name, invoked, args, local_only? }` or nil if the line is not a matching command (or not currently executable when `available = true`). |
+| `ctx.commands:get_match(line)` | Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil. |
 | `ctx.commands:list(opts)` | Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state. |
-| `ctx.commands:register(name, opts)` | Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition. |
+| `ctx.commands:register(name, opts)` | Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition. |
 | `ctx.commands:run(line, input, opts)` | Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure. |
 
 ## ctx.compact

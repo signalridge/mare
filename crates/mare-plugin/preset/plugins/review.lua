@@ -95,6 +95,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("review", {
+				acp_args = false,
 				description = "Review code in a read-only session (/review [sha|base <branch>|<instructions>])",
 				args = "[sha|commit|base|changes|instructions]",
 				auto_execute = true,

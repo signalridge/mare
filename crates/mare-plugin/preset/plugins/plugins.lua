@@ -117,6 +117,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("plugins", {
+				acp_args = false,
 				description = "Manage plugins or show the runtime tree",
 				auto_execute = true,
 				run = function(args)
@@ -127,6 +128,7 @@ return {
 				end,
 			})
 			ctx.commands:register("news", {
+				acp_args = false,
 				description = "Show the update notes of mare and the enabled plugins again",
 				auto_execute = true,
 				run = function()

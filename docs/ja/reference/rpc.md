@@ -365,7 +365,6 @@ Parameters for `baseline.read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `available` | `boolean` |  |  |
 | `line` | `string` | はい |  |
 
 結果:
@@ -374,8 +373,8 @@ Parameters for `baseline.read`.
 |---|---|---|---|
 | `args` | `string` | はい |  |
 | `invoked` | `string` | はい |  |
-| `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
+| `submits_prompt` | `boolean` |  |  |
 
 #### `commands.list`
 
@@ -393,6 +392,7 @@ Parameters for `baseline.read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `acp_args` | `string \| false` |  |  |
 | `alias_of` | `string` |  |  |
 | `args` | `string` |  |  |
 | `auto_execute` | `boolean` |  |  |
@@ -401,6 +401,7 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
 | `replace` | `boolean` |  |  |
+| `submits_prompt` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

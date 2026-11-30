@@ -1715,7 +1715,7 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
 }
 
 #[tokio::test]
-async fn commands_list_available_evaluates_live_busy_state_and_rejects_unknown_conditions() {
+async fn commands_list_available_evaluates_live_busy_state() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["compact"]).faux(json!([])).no_session().build().await;
@@ -1724,10 +1724,6 @@ async fn commands_list_available_evaluates_live_busy_state_and_rejects_unknown_c
         let ok: bool = eval(
             &h,
             r#"
-            local avail = require("commands.availability")
-            local why, cond = avail.refusal(C.cordis, { availability = "unknown_future_cond" }, false)
-            assert(why ~= nil and cond == "unknown_future_cond", "unknown availability condition must be refused")
-
             CM:register("running-only", { availability = "running", run = function() end })
             CM:register("idle-only", { availability = "idle", run = function() end })
             CM:register("idle-alias", { alias_of = "idle-only" })
@@ -1745,15 +1741,15 @@ async fn commands_list_available_evaluates_live_busy_state_and_rejects_unknown_c
             assert(not idle_set["running-only"], "running-only excluded when idle")
             assert(not idle_set["local-cmd"], "local_only excluded by default")
             assert(not idle_set["tui-cmd"], "tui command excluded headless")
-            local idle_alias = CM:get_match("/idle-alias foo", { available = true })
+            local idle_alias = CM:get_match("/idle-alias foo")
             assert(idle_alias and idle_alias.name == "idle-only" and idle_alias.args == "foo", "get_match resolves an available alias")
 
             local agent = C.cordis:get("agent")
             local orig_activity = agent.activity
             agent.activity = function() return { busy = true } end
             local busy_set = names({ available = true })
-            local busy_mid = CM:get_match("/running-only arg", { available = true })
-            local busy_idle = CM:get_match("/idle-only", { available = true })
+            local busy_mid = CM:get_match("/running-only arg")
+            local busy_idle = CM:get_match("/idle-only")
             agent.activity = orig_activity
             assert(busy_set["running-only"], "running-only available when busy")
             assert(not busy_set["idle-only"], "idle-only excluded when busy")
@@ -1763,7 +1759,7 @@ async fn commands_list_available_evaluates_live_busy_state_and_rejects_unknown_c
             assert(CM:get_match("/etc/hosts") == nil, "paths are not slash commands")
             assert(CM:get_match("/") == nil, "bare slash is not a command")
             assert(CM:get_match("plain text") == nil, "plain text is not a command")
-            assert(CM:get_match("/local-cmd", { available = true }) == nil, "get_match excludes local_only by default")
+            assert(CM:get_match("/local-cmd") == nil, "get_match excludes local_only by default")
             return true
             "#,
         )

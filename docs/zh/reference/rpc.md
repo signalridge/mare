@@ -365,7 +365,6 @@ Parameters for `baseline.read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `available` | `boolean` |  |  |
 | `line` | `string` | 是 |  |
 
 结果:
@@ -374,8 +373,8 @@ Parameters for `baseline.read`.
 |---|---|---|---|
 | `args` | `string` | 是 |  |
 | `invoked` | `string` | 是 |  |
-| `local_only` | `boolean` |  |  |
 | `name` | `string` | 是 |  |
+| `submits_prompt` | `boolean` |  |  |
 
 #### `commands.list`
 
@@ -393,6 +392,7 @@ Parameters for `baseline.read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `acp_args` | `string \| false` |  |  |
 | `alias_of` | `string` |  |  |
 | `args` | `string` |  |  |
 | `auto_execute` | `boolean` |  |  |
@@ -401,6 +401,7 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | 是 |  |
 | `replace` | `boolean` |  |  |
+| `submits_prompt` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

@@ -111,6 +111,7 @@ return function(D)
 		end,
 	})
 	reg("resume", {
+		acp_args = false,
 		description = "Resume a session (/resume all · /resume search <text>)",
 		-- refused while a turn runs (commands availability; the check inside stays for
 		-- callers of run() and for pickers that return after a turn started)
@@ -146,6 +147,7 @@ return function(D)
 	-- user message on the current path and send it again; the old answer stays on its
 	-- branch (/tree). No reference has the command; it is the existing tree fork.
 	reg("retry", {
+		acp_args = false,
 		description = "Regenerate the last answer (the old one stays on its branch: /tree)",
 		availability = { "idle", "session" },
 		run = function(_, input)
@@ -285,6 +287,7 @@ return function(D)
 	end
 
 	reg("tree", {
+		acp_args = false,
 		description = "Navigate the session tree (branch from any earlier point)",
 		-- the view opens any time; its actions refuse while a turn runs (the session's own check)
 		availability = "session",
@@ -328,6 +331,7 @@ return function(D)
 	end
 
 	reg("fork", {
+		acp_args = false,
 		description = "Fork into a new session from your latest message (/fork pick: choose one)",
 		args = "[pick]",
 		availability = { "idle", "session" },
@@ -476,6 +480,7 @@ return function(D)
 		end,
 	})
 	reg("delete", {
+		acp_args = false,
 		description = "Delete this session, or delete a session file by path",
 		args = "[path]",
 		run = function(args)
@@ -602,6 +607,7 @@ return function(D)
 		end,
 	})
 	reg("continue", {
+		acp_args = false,
 		description = "Continue an interrupted turn (after a crash or kill)",
 		availability = { "idle", "session" },
 		run = function()
@@ -617,6 +623,7 @@ return function(D)
 	})
 
 	reg("session", {
+		acp_args = false,
 		description = "Show session info (/session id copies the id)",
 		run = function(args)
 			if args == "id" then

@@ -97,6 +97,7 @@ return function(D)
 	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("jobs", {
+			acp_args = false,
 			description = "Background jobs: view output or stop one",
 			run = function()
 				local list = D.registry.raw_list()

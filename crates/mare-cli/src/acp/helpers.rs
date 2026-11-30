@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionInfo, UnstructuredCommandInput,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, EmbeddedResourceResource,
+    ListSessionsResponse, McpServer, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectGroup, SessionConfigSelectOption, SessionConfigSelectOptions, SessionInfo, SessionUpdate,
+    UnstructuredCommandInput,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -1151,15 +1152,14 @@ pub(super) async fn set_config_option(
 
 /// Parse and resolve a slash-command line via the Lua `commands.get_match` service (following
 /// aliases and evaluating live availability without duplicating the parser in Rust).
-pub(super) async fn resolve_available_command(host: &Host, line: &str) -> Option<String> {
+pub(super) async fn resolve_available_command(host: &Host, line: &str) -> Option<bool> {
     if !line.starts_with('/') {
         return None;
     }
-    let Ok(val) = call_service(host, "commands", "get_match", vec![json!(line), json!({ "available": true })]).await
-    else {
+    let Ok(val) = call_service(host, "commands", "get_match", vec![json!(line)]).await else {
         return None;
     };
-    val.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    val.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(|_| val["submits_prompt"] == true)
 }
 
 /// Project pre-evaluated executable entries from `commands.list({ available = true })` into ACP
@@ -1192,10 +1192,8 @@ pub(super) async fn available_commands(host: &Host) -> Vec<AvailableCommand> {
 }
 
 pub(super) fn available_commands_update(commands: &[AvailableCommand]) -> J {
-    json!({
-        "sessionUpdate": "available_commands_update",
-        "availableCommands": commands,
-    })
+    serde_json::to_value(SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands.to_vec())))
+        .expect("serializable ACP command update")
 }
 
 /// Extract a human-readable reply from `commands.run`'s `{ result? }` return payload, if any.

@@ -450,6 +450,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("mcp", {
+				acp_args = false,
 				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|login|logout|tools <server>)",
 				-- the panel and the subcommands load on first use
 				run = function(args)

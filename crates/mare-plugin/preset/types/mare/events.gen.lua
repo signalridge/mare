@@ -156,6 +156,10 @@
 ---@field restored? string[]
 ---@field turn string
 
+--- Registered slash commands changed.
+--- `commands/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@alias mare.event.commands__changed table
+
 --- Context token usage crossed the near-threshold warning watermark.
 --- `compact/approaching` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.compact__approaching
@@ -1327,6 +1331,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "approval/resolved", listener: (fun(data: mare.event.approval__resolved, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "approval/review-result", listener: (fun(data: mare.event.approval__review_result, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "changes/rewound", listener: (fun(data: mare.event.changes__rewound, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "commands/changed", listener: (fun(data: mare.event.commands__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/approaching", listener: (fun(data: mare.event.compact__approaching, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/before", listener: (fun(data: mare.event.compact__before, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/completed", listener: (fun(data: mare.event.compact__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

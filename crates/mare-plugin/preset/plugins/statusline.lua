@@ -133,6 +133,7 @@ return {
 		-- `/statusline` picker loads `statusline.visibility` only when invoked.
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("statusline", {
+				acp_args = false,
 				description = "Choose the status bar's segments (saved)",
 				run = function()
 					require("statusline.visibility").open_picker(sub, hidden, shown)

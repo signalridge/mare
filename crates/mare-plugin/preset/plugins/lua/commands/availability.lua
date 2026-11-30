@@ -68,8 +68,6 @@ function M.refusal(ctx, def, running)
 			if not (mare.mode == "tui" and mare.ui and mare.ui.connected and mare.ui.connected()) then
 				return "outside the terminal UI", "tui"
 			end
-		elseif c ~= "always" then
-			return ("when condition %q is not satisfied"):format(tostring(c)), tostring(c)
 		end
 	end
 	return nil

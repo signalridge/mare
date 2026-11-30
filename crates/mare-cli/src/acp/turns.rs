@@ -94,9 +94,14 @@ impl ConfigSync {
             let ctx = host.kernel.host_ctx()?;
             let owner = host.kernel.host_owner()?;
             let (tx, rx) = tokio::sync::watch::channel(0u64);
-            for event in
-                ["llm/model-changed", "llm/providers-changed", "reload/completed", "turn/started", "turn/completed"]
-            {
+            for event in [
+                "llm/model-changed",
+                "llm/providers-changed",
+                "reload/completed",
+                "turn/started",
+                "turn/completed",
+                "commands/changed",
+            ] {
                 let tx_ev = tx.clone();
                 let cb = host.lua().create_function(move |_, _: mlua::MultiValue| {
                     tx_ev.send_modify(|n| *n = n.wrapping_add(1));

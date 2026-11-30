@@ -174,6 +174,8 @@ function M.create(ctx)
 			name = name,
 			description = opts.description or (opts.alias_of and ("alias of /" .. opts.alias_of) or nil),
 			args = opts.args,
+			acp_args = opts.acp_args,
+			submits_prompt = opts.submits_prompt,
 			auto_execute = opts.auto_execute,
 			local_only = opts.local_only,
 			availability = copy_availability(opts.availability),
@@ -184,6 +186,7 @@ function M.create(ctx)
 		stacks[name] = stacks[name] or {}
 		local st = stacks[name]
 		table.insert(st, def)
+		ctx.bus:emit("commands/changed")
 		-- the release is the effect's disposer: idempotent, the removal runs once
 		return self.ctx:effect(function()
 			return function()
@@ -194,6 +197,7 @@ function M.create(ctx)
 				if #st == 0 and stacks[name] == st then
 					stacks[name] = nil
 				end
+				ctx.bus:emit("commands/changed")
 			end
 		end, "command /" .. name)
 	end
@@ -208,21 +212,28 @@ function M.create(ctx)
 
 	function Commands:list(opts)
 		local only_available = type(opts) == "table" and opts.available == true
-		local running = only_available and avail.busy(ctx) or nil
+		local running
+		if only_available then
+			running = avail.busy(ctx)
+		end
 		local out = {}
 		for _, st in pairs(stacks) do
 			local d = st[#st]
 			if not d.alias_of then
 				local include = true
 				if only_available then
-					if d.local_only == true then
+					if d.local_only == true or (mare.mode == "acp" and d.acp_args == false) then
 						include = false
 					elseif avail.refusal(ctx, d, running) ~= nil then
 						include = false
 					end
 				end
 				if include then
-					out[#out + 1] = to_info(d)
+					local info = to_info(d)
+					if only_available and mare.mode == "acp" and d.acp_args then
+						info.args = d.acp_args
+					end
+					out[#out + 1] = info
 				end
 			end
 		end
@@ -232,7 +243,7 @@ function M.create(ctx)
 		return { data = out }
 	end
 
-	function Commands:get_match(line, opts)
+	function Commands:get_match(line)
 		if type(line) ~= "string" then
 			return nil
 		end
@@ -244,20 +255,13 @@ function M.create(ctx)
 		if not target then
 			return nil
 		end
-		local only_available = type(opts) == "table" and opts.available == true
-		if only_available then
-			if chain_local_only then
-				return nil
-			end
-			if avail.refusal(ctx, target, avail.busy(ctx)) ~= nil then
-				return nil
-			end
+		if chain_local_only or avail.refusal(ctx, target, avail.busy(ctx)) ~= nil then
+			return nil
 		end
-		local info = { name = target.name, invoked = invoked, args = args }
-		if chain_local_only then
-			info.local_only = true
+		if mare.mode == "acp" and (target.acp_args == false or (target.acp_args and args == "")) then
+			return nil
 		end
-		return info
+		return { name = target.name, invoked = invoked, args = args, submits_prompt = target.submits_prompt }
 	end
 
 	local function dispatch_line(caller_ctx, line, input, opts)

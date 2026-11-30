@@ -70,6 +70,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("agents", {
+				acp_args = false,
 				description = "Sub-agents, workflow members, jobs and other sessions",
 				run = function()
 					ctx:spawn(function()

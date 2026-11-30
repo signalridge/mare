@@ -34,7 +34,7 @@ local resolved_command_or_nil = {
 		name = string,
 		invoked = string,
 		args = string,
-		local_only = boolean,
+		submits_prompt = boolean,
 	},
 	required = { "name", "invoked", "args" },
 	additionalProperties = false,
@@ -66,6 +66,14 @@ local completion_item = object({
 return {
 	["commands"] = {
 		doc = "Slash-command registry and dispatch.",
+		events = {
+			changed = {
+				doc = "Registered slash commands changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+			},
+		},
 		errors = {
 			unknown_command = { doc = "no registered command has that name, or its alias target is missing" },
 			command_unavailable = { doc = "the command's availability condition does not hold right now" },
@@ -90,11 +98,11 @@ return {
 				result = command_info_or_nil,
 			},
 			get_match = {
-				doc = "Parse a slash-command line using the registry's parser and resolve aliases; returns `{ name, invoked, args, local_only? }` or nil if the line is not a matching command (or not currently executable when `available = true`).",
+				doc = "Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil.",
 				expose = "both",
 				access = "peer",
-				params = object({ line = string, available = boolean }, { "line" }),
-				order = { "line", "..." },
+				params = object({ line = string }, { "line" }),
+				order = { "line" },
 				result = resolved_command_or_nil,
 			},
 			run = {
@@ -108,7 +116,7 @@ return {
 				errors = { "unknown_command", "command_unavailable", "command_failed", "local_only" },
 			},
 			register = {
-				doc = "Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
+				doc = "Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
 				expose = "both",
 				access = "primary",
 				admin = true,
@@ -117,6 +125,8 @@ return {
 					name = string,
 					description = string,
 					args = string,
+					acp_args = { oneOf = { string, { type = "boolean", enum = { false } } } },
+					submits_prompt = boolean,
 					auto_execute = boolean,
 					local_only = boolean,
 					availability = availability,

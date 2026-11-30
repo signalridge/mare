@@ -10,20 +10,19 @@ local M = {}
 ---@return {alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string}|nil
 function M:get(name) end
 
---- Parse a slash-command line using the registry's parser and resolve aliases; returns `{ name, invoked, args, local_only? }` or nil if the line is not a matching command (or not currently executable when `available = true`).
+--- Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil.
 ---@param line string
----@param opts? {available?: boolean}
----@return {args: string, invoked: string, local_only?: boolean, name: string}|nil
-function M:get_match(line, opts) end
+---@return {args: string, invoked: string, name: string, submits_prompt?: boolean}|nil
+function M:get_match(line) end
 
 --- Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.
 ---@param opts? {available?: boolean}
 ---@return {data: ({alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string})[]}
 function M:list(opts) end
 
---- Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.
+--- Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.
 ---@param name string
----@param opts? {alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, replace?: boolean, complete?: (fun(prefix: string): table[]), run?: (fun(args: string, input?: mare.CommandInput): any)}
+---@param opts? {acp_args?: string|false, alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, replace?: boolean, submits_prompt?: boolean, complete?: (fun(prefix: string): table[]), run?: (fun(args: string, input?: mare.CommandInput): any)}
 ---@return fun() dispose releases this registration
 function M:register(name, opts) end
 

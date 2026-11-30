@@ -405,7 +405,7 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         plugins_dir.join("acp-cmds-test.lua"),
         r#"return {
   name = "acp-cmds-test",
-  inject = { "commands" },
+  inject = { "commands", "task" },
   apply = function(ctx)
     ctx.commands:register("ping", {
       description = "Echo arguments back",
@@ -435,6 +435,15 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         return "must not advertise idle"
       end,
     })
+    ctx.task:spawn(function()
+      while not mare.fs.exists("register-command") do mare.task.sleep(10) end
+      local dispose = ctx.commands:register("late-command", {
+        description = "Registered while idle",
+        run = function() return "late" end,
+      })
+      while not mare.fs.exists("remove-command") do mare.task.sleep(10) end
+      dispose()
+    end)
   end,
 }
 "#,
@@ -476,22 +485,52 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         "debug",
         "config",
         "doctor",
-        "memory",
-        "model",
-        "effort",
-        "login",
-        "logout",
         "hotkeys",
         "terminal-setup",
         "show-reasoning",
         "commands",
         "skills",
         "theme",
+        "login",
+        "context",
+        "profile",
+        "plugins",
+        "news",
+        "agents",
+        "session",
+        "exit",
+        "init",
     ] {
         assert!(!new_names.contains(&tui_cmd), "TUI-only /{tui_cmd} must be excluded from ACP: {new_names:?}");
     }
+    for (name, hint) in [("model", "provider/id"), ("effort", "level"), ("memory", "add [--user] <text>")] {
+        let definition = new_cmds.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("missing /{name}"));
+        assert_eq!(definition["input"]["hint"], hint);
+    }
     let ping_def = new_cmds.iter().find(|c| c["name"] == "ping").unwrap();
     assert_eq!(ping_def["input"]["hint"], "<msg>");
+
+    // Registry changes while idle must publish without any session/prompt.
+    std::fs::write(cwd.join("register-command"), "").unwrap();
+    let late = rpc.read();
+    assert_eq!(late["params"]["update"]["sessionUpdate"], "available_commands_update", "{late}");
+    assert!(
+        late["params"]["update"]["availableCommands"].as_array().unwrap().iter().any(|c| c["name"] == "late-command"),
+        "{late}"
+    );
+    std::fs::write(cwd.join("remove-command"), "").unwrap();
+    let removed = rpc.read();
+    assert_eq!(removed["params"]["update"]["sessionUpdate"], "available_commands_update", "{removed}");
+    assert!(
+        !removed["params"]["update"]["availableCommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "late-command"),
+        "{removed}"
+    );
+    std::fs::remove_file(cwd.join("register-command")).unwrap();
+    std::fs::remove_file(cwd.join("remove-command")).unwrap();
 
     // 2. Executing an advertised command via `session/prompt` runs `commands.run`, not the LLM.
     let id1 = rpc.request(
@@ -542,9 +581,37 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     };
     assert_eq!(p3["result"]["stopReason"], "end_turn", "/name command failed: {p3}");
 
+    let memory_id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [{ "type": "text", "text": "/memory add --user ACP memory sentinel" }]
+        }),
+    );
+    let (memory_result, _) = read_until(&mut rpc, memory_id, Some(&sid));
+    assert_eq!(memory_result["result"]["stopReason"], "end_turn", "{memory_result}");
+    let memory_path = home.path().join("config/AGENTS.md");
+    let deadline =
+        std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(10));
+    while !std::fs::read_to_string(&memory_path).is_ok_and(|s| s.contains("ACP memory sentinel")) {
+        assert!(std::time::Instant::now() < deadline, "ACP /memory did not write the instruction");
+        // sleep-ok: poll the existing asynchronous command's real file write.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
     // Close and reload via `session/load` to verify discovery + execution on loaded sessions.
     let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
     assert!(closed.get("error").is_none(), "session/close failed: {closed}");
+
+    let listing = rpc.call_raw("session/list", json!({ "cwd": cwd }), |_| json!(null));
+    assert!(
+        listing["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|session| { session["sessionId"] == sid && session["title"] == "Named Via ACP" }),
+        "{listing}"
+    );
 
     let load_id = rpc.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
     let loaded = loop {
@@ -749,9 +816,20 @@ fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
         plugins_dir.join("acp-image-capture.lua"),
         r#"return {
   name = "acp-image-capture",
-  inject = { "commands", "llm" },
+  inject = { "commands", "llm", "agent", "task" },
   apply = function(ctx)
     local captured = {}
+    ctx.task:spawn(function()
+      for i = 1, 2 do
+        while not mare.fs.exists("start-background-" .. i) do mare.task.sleep(10) end
+        ctx.agent:prompt("BACKGROUND_" .. i)
+      end
+    end)
+    ctx:on("queue/changed", function(ev)
+      if ev.items and #ev.items > 0 then
+        mare.fs.write("skill-queued", "yes")
+      end
+    end)
     local disposer, err = ctx.llm:register_provider({
       provider = "capture",
       no_key = true,
@@ -759,6 +837,20 @@ fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
       models = { { model_id = "m1", name = "Capture", input = { "text", "image" }, reasoning = false } },
       stream = function(req, sink)
         local text, images = {}, {}
+        local last_user
+        for _, message in ipairs(req.messages or {}) do
+          if message.role == "user" then last_user = message end
+        end
+        for _, block in ipairs(last_user and last_user.content or {}) do
+          local i = type(block.text) == "string" and block.text:match("^BACKGROUND_(%d+)$")
+          if i then
+            mare.fs.write("background-started-" .. i, "yes")
+            while not mare.fs.exists("release-background-" .. i) do mare.task.sleep(10) end
+            mare.fs.write("background-finished-" .. i, "yes")
+            sink({ type = "text_delta", delta = "background finished" })
+            return { role = "assistant", content = { { type = "text", text = "background finished" } }, stop_reason = "stop" }
+          end
+        end
         for _, message in ipairs(req.messages or {}) do
           if message.role == "user" then
             for _, block in ipairs(type(message.content) == "table" and message.content or {}) do
@@ -821,6 +913,50 @@ fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
         "image attachment must survive expansion: {captured}"
     );
     assert_eq!(captured["images"][0]["data"], image_data, "provider must receive the original image data: {captured}");
+
+    // A background turn has no ACP prompt in flight. The skill must wait for its own queued input,
+    // and cancelling a queued skill must not cancel the preceding background turn.
+    let wait_for_file = |path: &std::path::Path| {
+        let deadline =
+            std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(10));
+        while !path.exists() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {path:?}");
+            // sleep-ok: poll a cross-process marker emitted by the actual queue/provider.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    for i in 1..=2 {
+        let queued = cwd.join("skill-queued");
+        let _ = std::fs::remove_file(&queued);
+        std::fs::write(cwd.join(format!("start-background-{i}")), "").unwrap();
+        wait_for_file(&cwd.join(format!("background-started-{i}")));
+        let id = rpc.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": format!("/skill:img-skill queued-{i}") }]
+            }),
+        );
+        wait_for_file(&queued);
+        if i == 2 {
+            rpc.notify("session/cancel", json!({ "sessionId": sid }));
+            let (result, _) = read_until(&mut rpc, id, Some(sid));
+            assert_eq!(result["result"]["stopReason"], "cancelled", "{result}");
+            assert!(!cwd.join("background-finished-2").exists());
+        }
+        std::fs::write(cwd.join(format!("release-background-{i}")), "").unwrap();
+        wait_for_file(&cwd.join(format!("background-finished-{i}")));
+        if i == 1 {
+            let (result, updates) = read_until(&mut rpc, id, Some(sid));
+            assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+            assert!(
+                updates.iter().any(|u| u["content"]["text"]
+                    .as_str()
+                    .is_some_and(|v| v.contains("queued-1") && v.contains("ACP_IMAGE_SKILL_SENTINEL"))),
+                "{updates:?}"
+            );
+        }
+    }
 
     rpc.kill_and_wait();
 }

@@ -718,6 +718,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("diff", {
+				acp_args = false,
 				description = "File changes by turn",
 				auto_execute = true,
 				run = function()
@@ -725,6 +726,7 @@ return {
 				end,
 			})
 			ctx.commands:register("rewind", {
+				acp_args = false,
 				description = "Restore files to before a turn (/rewind [turn])",
 				args = "[turn]",
 				auto_execute = true,
