@@ -226,28 +226,56 @@ return {
 		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
 		--- backup at the turn's start, `new` = its backup at the next turn that touched it, else the
 		--- file now; `adds` / `dels` counted; nothing loaded for `missing` files
+		--- what a turn's last write left behind, when that content can still be produced: its
+		--- backup, or the file itself when it still has that exact content
+		local function after_content(f)
+			if f.after == nil then
+				return nil
+			end
+			local body = mare.snapshot.content(f.after)
+			if body ~= nil then
+				return body
+			end
+			local now = mare.fs.read(f.path)
+			if now ~= nil and mare.crypto.sha256(now) == f.after then
+				return now
+			end
+			return nil
+		end
+
 		function changes.diffs(_, _)
 			local list = changes.turns(changes, ctx)
 			for i, t in ipairs(list) do
 				for _, f in ipairs(t.files) do
 					if not f.missing then
 						f.old = f.before and mare.snapshot.content(f.before) or ""
-						local nxt
-						for j = i + 1, #list do
-							for _, g in ipairs(list[j].files) do
-								if g.path == f.path then
-									nxt = g
+						-- what this turn's writes left behind: a subagent writes under the turn
+						-- that started it even after a later turn touched the file, so the next
+						-- turn's baseline is not necessarily this turn's result
+						local own = after_content(f)
+						if own ~= nil then
+							f.new = own
+						else
+							-- no recorded result can be produced (write not completed, or the
+							-- version was never backed up and is gone): the next turn's
+							-- baseline, else the file as it is now
+							local nxt
+							for j = i + 1, #list do
+								for _, g in ipairs(list[j].files) do
+									if g.path == f.path then
+										nxt = g
+										break
+									end
+								end
+								if nxt then
 									break
 								end
 							end
 							if nxt then
-								break
+								f.new = nxt.before and mare.snapshot.content(nxt.before) or ""
+							else
+								f.new = mare.fs.read(f.path) or ""
 							end
-						end
-						if nxt then
-							f.new = nxt.before and mare.snapshot.content(nxt.before) or ""
-						else
-							f.new = mare.fs.read(f.path) or ""
 						end
 						f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
 					end

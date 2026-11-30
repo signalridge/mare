@@ -11,10 +11,9 @@
 //! outside edits). A size cap trims the backups of the oldest turns first; a trimmed backup is
 //! reported as missing, never guessed.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table, Value};
@@ -34,12 +33,19 @@ struct Journal {
     dir: PathBuf,
     cap: u64,
     turn: Option<String>,
-    /// whether a shell command has already been recorded for the active turn
-    shell: bool,
-    /// paths already captured in the current turn (only the first touch matters)
-    seen: HashSet<PathBuf>,
+    /// per logical turn: first-touch set and shell marker, shared by the parent and every
+    /// subagent that writes under that turn (a subagent's writes may land in an older turn)
+    state: HashMap<String, TurnState>,
     /// total size of `blobs/`, counted once and then kept up to date (not rescanned per capture)
     blob_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct TurnState {
+    /// paths already captured in this turn (only the first touch matters)
+    seen: HashSet<PathBuf>,
+    /// whether a shell command has already been recorded for this turn
+    shell: bool,
 }
 
 impl Journal {
@@ -51,21 +57,13 @@ impl Journal {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        Self { dir, cap, turn: None, shell: false, seen: HashSet::new(), blob_bytes: None }
+        Self { dir, cap, turn: None, state: HashMap::new(), blob_bytes: None }
     }
 }
 
 /// Per-session snapshot journal handle, stored in the session's Lua `app_data`.
 #[derive(Clone, Default)]
-pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>, Option<Arc<PinnedTurn>>);
-
-/// The turn a subagent was started in: every write it makes is recorded there, with its own
-/// first-touch set and shell marker so the parent's active turn is never read or disturbed.
-struct PinnedTurn {
-    turn: String,
-    seen: Mutex<HashSet<PathBuf>>,
-    shell: AtomicBool,
-}
+pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>, Option<String>);
 
 /// Snapshot target captured on the Lua thread for async/blocking file operations.
 #[derive(Clone)]
@@ -91,21 +89,18 @@ impl SnapshotJournal {
     /// The turn this handle records into: a subagent's originating turn, else the journal's
     /// current turn.
     fn turn(&self, j: &Journal) -> Option<String> {
-        self.1.as_ref().map(|p| p.turn.clone()).or_else(|| j.turn.clone())
+        self.1.clone().or_else(|| j.turn.clone())
     }
 
     /// A handle for a subagent started now: its writes stay in the turn that started it, however
     /// far the parent's journal advances. A nested subagent shares the outermost originating turn.
     pub fn pinned_to_current(&self) -> Self {
-        if let Some(p) = &self.1 {
-            return Self(self.0.clone(), Some(p.clone()));
+        if let Some(turn) = &self.1 {
+            return Self(self.0.clone(), Some(turn.clone()));
         }
         let turn = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|j| j.turn.clone());
         match turn {
-            Some(turn) => Self(
-                self.0.clone(),
-                Some(Arc::new(PinnedTurn { turn, seen: Mutex::new(HashSet::new()), shell: AtomicBool::new(false) })),
-            ),
+            Some(turn) => Self(self.0.clone(), Some(turn)),
             None => self.clone(),
         }
     }
@@ -119,8 +114,7 @@ impl SnapshotJournal {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(j) = g.as_mut() else { return Ok(false) };
         j.turn = Some(id.clone());
-        j.shell = false;
-        j.seen.clear();
+        j.state.entry(id.clone()).or_default();
         append(&j.dir, &json!({ "turn": id }))?;
         Ok(true)
     }
@@ -130,19 +124,11 @@ impl SnapshotJournal {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(j) = g.as_mut() else { return };
         let Some(turn) = self.turn(j) else { return };
-        match &self.1 {
-            Some(p) => {
-                if p.shell.swap(true, Ordering::Relaxed) {
-                    return;
-                }
-            }
-            None => {
-                if j.shell {
-                    return;
-                }
-                j.shell = true;
-            }
+        let state = j.state.entry(turn.clone()).or_default();
+        if state.shell {
+            return;
         }
+        state.shell = true;
         if let Err(e) = append(&j.dir, &json!({ "turn": turn, "shell": true })) {
             tracing::warn!("snapshot journal: shell record not written: {e}");
         }
@@ -169,17 +155,10 @@ impl SnapshotJournal {
         }
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let j = g.as_mut()?;
-        // a subagent's handle pins its originating turn; never read the parent's current turn
-        let (turn, first) = match &self.1 {
-            Some(p) => {
-                let first = p.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
-                (p.turn.clone(), first)
-            }
-            None => {
-                let turn = j.turn.clone()?;
-                (turn, j.seen.insert(path.to_path_buf()))
-            }
-        };
+        // a subagent's handle pins its originating turn; never read the parent's current turn.
+        // The first-touch set is per turn, so the parent and every subagent in that turn share it.
+        let turn = self.turn(j)?;
+        let first = j.state.entry(turn.clone()).or_default().seen.insert(path.to_path_buf());
         let dir = j.dir.clone();
         if !first {
             return Some((dir, turn));
@@ -355,11 +334,11 @@ fn trim(j: &mut Journal) {
         }
     }
     j.blob_bytes = Some(total);
-    cap_records(&j.dir, &idx, &order);
+    cap_records(&j.dir, &idx, &order, &mut j.state);
 }
 
 /// Over [`MAX_RECORDS`]: rewrite the index without the oldest turns (atomically), down to half.
-fn cap_records(dir: &Path, idx: &[J], order: &[String]) {
+fn cap_records(dir: &Path, idx: &[J], order: &[String], state: &mut HashMap<String, TurnState>) {
     if idx.len() <= MAX_RECORDS {
         return;
     }
@@ -382,6 +361,8 @@ fn cap_records(dir: &Path, idx: &[J], order: &[String]) {
         buf.push_str(&r.to_string());
         buf.push('\n');
     }
+    // the dropped turns' first-touch/shell state goes with their records
+    state.retain(|t, _| !drop.contains(t.as_str()));
     if let Err(e) = mare_shared::paths::write_atomic(
         &dir.join("index.jsonl"),
         buf.as_bytes(),
@@ -464,32 +445,52 @@ struct Outcome {
 /// `force` restores files changed outside mare since; otherwise they're listed as conflicts and
 /// left alone. Paths that are links now are refused.
 fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
-    let all = turns(dir);
-    let Some(start) = all.iter().position(|t| t.turn == from) else {
+    let idx = read_index(dir);
+    let order = turn_order(&idx);
+    let Some(start) = order.iter().position(|t| t == from) else {
         return Err(format!("no snapshots for turn {from}"));
     };
-    // earliest "before" per path (from `start` on) and the latest "after" written by mare
-    let mut plan: BTreeMap<String, (J, bool, Option<J>, Option<u32>)> = BTreeMap::new();
-    for t in &all[start..] {
-        for (p, e) in &t.files {
-            let slot = plan.entry(p.clone()).or_insert_with(|| {
-                (
-                    e.get("before").cloned().unwrap_or(J::Null),
-                    e.get("missing").is_some(),
-                    None,
-                    e.get("mode").and_then(J::as_u64).map(|m| m as u32),
-                )
-            });
-            if let Some(a) = e.get("after") {
-                slot.2 = Some(a.clone());
-            }
+    let selected: HashSet<&str> = order[start..].iter().map(String::as_str).collect();
+    // The index is append-only, so its records are in real operation order. A subagent's writes
+    // are attributed to the turn that started it even when they happen after later turns: the
+    // content before the earliest selected turn is the first `before` in operation order (not the
+    // first selected turn's `before`), and the current-content check uses the last `after`.
+    struct Plan {
+        before: J,
+        missing: bool,
+        mode: Option<u32>,
+        first: bool,
+        last_after: Option<J>,
+    }
+    let mut plan: BTreeMap<String, Plan> = BTreeMap::new();
+    for r in &idx {
+        let Some(t) = r["turn"].as_str() else { continue };
+        if !selected.contains(t) {
+            continue;
+        }
+        let Some(p) = r["path"].as_str() else { continue };
+        let slot = plan.entry(p.to_string()).or_insert_with(|| Plan {
+            before: J::Null,
+            missing: false,
+            mode: None,
+            first: false,
+            last_after: None,
+        });
+        if !slot.first && (r.get("before").is_some() || r.get("missing").is_some()) {
+            slot.before = r.get("before").cloned().unwrap_or(J::Null);
+            slot.missing = r.get("missing").is_some();
+            slot.mode = r.get("mode").and_then(J::as_u64).map(|m| m as u32);
+            slot.first = true;
+        }
+        if let Some(a) = r.get("after") {
+            slot.last_after = Some(a.clone());
         }
     }
     let mut out = Outcome::default();
     let mut to_apply: Vec<(String, PathBuf, J, Option<u32>)> = Vec::with_capacity(plan.len());
     // Phase 1: preflight every path without mutating disk. If `!force` and any file was
     // modified outside mare, return all detected conflicts without touching other files.
-    for (p, (before, missing, last_after, mode)) in plan {
+    for (p, Plan { before, missing, mode, last_after, .. }) in plan {
         let path = PathBuf::from(&p);
         if missing {
             out.missing.push(p);
@@ -879,7 +880,8 @@ mod tests {
             }
         }
         let order = turn_order(&idx);
-        cap_records(&j, &idx, &order);
+        let mut state = HashMap::new();
+        cap_records(&j, &idx, &order, &mut state);
         let kept = read_index(&j);
         assert!(kept.len() <= MAX_RECORDS / 2 + 4, "{}", kept.len());
         assert_eq!(kept.last().unwrap()["turn"], format!("t{}", MAX_RECORDS / 4));
@@ -1100,5 +1102,99 @@ mod tests {
         assert_eq!(o1.restored.len(), 2);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "a-v1");
         assert_eq!(std::fs::read_to_string(&g).unwrap(), "b-v1");
+    }
+
+    /// A subagent's writes can land in its starting turn *after* a later parent turn already
+    /// wrote the file. The turn order then differs from the operation order: restoring must use
+    /// the first `before` and the last `after` in operation order, not in turn order.
+    #[test]
+    fn restore_uses_operation_order_when_a_subagent_writes_under_an_earlier_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        std::fs::write(&f, "A").unwrap();
+        let parent_lua = Lua::new();
+        let parent = handle(&parent_lua);
+        setup(&parent, &j, DEFAULT_CAP);
+
+        begin(&parent, "t1");
+        // the subagent starts in t1 and will write later, still attributed to t1
+        let child_lua = Lua::new();
+        child_lua.set_app_data(parent.pinned_to_current());
+
+        // t2 runs first and changes A -> B
+        begin(&parent, "t2");
+        let parent_cap = capture_context(&parent_lua, Some("parent-call")).unwrap();
+        parent_cap.capture(&f);
+        std::fs::write(&f, "B").unwrap();
+        parent_cap.after(&f);
+
+        // then the background subagent changes B -> C, recorded under t1
+        let child_cap = capture_context(&child_lua, Some("child-call")).unwrap();
+        child_cap.capture(&f);
+        std::fs::write(&f, "C").unwrap();
+        child_cap.after(&f);
+
+        // t1's entry holds the subagent's own write (B -> C); t2's holds A -> B
+        let recorded = turns(&j);
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].turn, "t1");
+        assert_eq!(recorded[0].files[0].1["before"], J::String(crate::hash::sha256_hex(b"B")));
+        assert_eq!(recorded[0].files[0].1["after"], J::String(crate::hash::sha256_hex(b"C")));
+        assert_eq!(recorded[1].turn, "t2");
+        assert_eq!(recorded[1].files[0].1["before"], J::String(crate::hash::sha256_hex(b"A")));
+        assert_eq!(recorded[1].files[0].1["after"], J::String(crate::hash::sha256_hex(b"B")));
+
+        // the first `before` in operation order is A and the last `after` is C (= what is on
+        // disk): no false conflict, and rewinding t1 restores A, not B
+        let o = restore(&j, "t1", false).unwrap();
+        assert!(o.conflicts.is_empty(), "{o:?}");
+        assert_eq!(o.restored, vec![f.to_string_lossy().to_string()]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "A");
+    }
+
+    /// The parent and every subagent writing under the same logical turn share one first-touch
+    /// set and shell marker: the original content is backed up once and the shell flag once.
+    #[test]
+    fn one_turn_shares_first_touch_and_shell_state_across_parent_and_subagents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let f = tmp.path().join("a.txt");
+        std::fs::write(&f, "v1").unwrap();
+        let parent_lua = Lua::new();
+        let parent = handle(&parent_lua);
+        setup(&parent, &j, DEFAULT_CAP);
+        begin(&parent, "t1");
+
+        let child_a = parent.pinned_to_current();
+        let child_b = parent.pinned_to_current();
+        let (child_a_lua, child_b_lua) = (Lua::new(), Lua::new());
+        child_a_lua.set_app_data(child_a.clone());
+        child_b_lua.set_app_data(child_b.clone());
+
+        for (lua, body) in [(&child_a_lua, "v2"), (&child_b_lua, "v3"), (&parent_lua, "v4")] {
+            let cap = capture_context(lua, Some("call")).unwrap();
+            cap.capture(&f);
+            std::fs::write(&f, body).unwrap();
+            cap.after(&f);
+        }
+        parent.mark_shell();
+        child_a.mark_shell();
+        parent.mark_shell();
+
+        let idx = read_index(&j);
+        let befores =
+            idx.iter().filter(|r| r["path"] == f.to_string_lossy().as_ref() && r.get("before").is_some()).count();
+        assert_eq!(befores, 1, "the turn backs up the original once: {idx:?}");
+        let shells = idx.iter().filter(|r| r["shell"].as_bool() == Some(true)).count();
+        assert_eq!(shells, 1, "the turn records its shell flag once: {idx:?}");
+        let recorded = turns(&j);
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].shell);
+        assert_eq!(recorded[0].files[0].1["before"], J::String(crate::hash::sha256_hex(b"v1")));
+        assert_eq!(recorded[0].files[0].1["after"], J::String(crate::hash::sha256_hex(b"v4")));
+        let o = restore(&j, "t1", false).unwrap();
+        assert!(o.conflicts.is_empty(), "{o:?}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1");
     }
 }
