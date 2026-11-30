@@ -761,13 +761,19 @@ function M.new_parser(sink, on_error, opts)
 
 	-- Keep the reasoning text the user already saw streamed: a done item may carry no
 	-- summary and no content, and the block must fall back to these deltas (OMP
-	-- `finalizeReasoningThinking`, pi `slot.block.thinking`).
+	-- `finalizeReasoningThinking`, pi `slot.block.thinking`). The text accumulates in the
+	-- shared lazy byte buffer, one record per item, like the Anthropic parser's blocks.
 	local function append_reasoning_text(item_id, output_index, delta)
 		if type(delta) ~= "string" or delta == "" then
 			return
 		end
 		local key = canonical_item_key(item_id, output_index)
-		P.reasoning_text[key] = (P.reasoning_text[key] or "") .. delta
+		local rec = P.reasoning_text[key]
+		if not rec then
+			rec = stream.stream_record({}, { "text" })
+			P.reasoning_text[key] = rec
+		end
+		stream.stream_append(rec, "text", delta, true)
 	end
 
 	local function flush_boundary_sep()
@@ -1100,7 +1106,8 @@ function M.new_parser(sink, on_error, opts)
 				end
 				local text = table.concat(parts, "\n\n")
 				if text == "" then
-					text = P.reasoning_text[canonical_item_key(item.id, d.output_index)] or ""
+					local streamed = P.reasoning_text[canonical_item_key(item.id, d.output_index)]
+					text = (streamed and streamed.text) or ""
 				end
 				table.insert(P.content, {
 					type = "reasoning",
