@@ -41,13 +41,10 @@ return function(D)
 		end
 	end
 
-	local function request_tool_defs(model, names, explicit_declarations, inherited_discovered)
+	local function request_tool_defs(model, names, explicit_declarations)
 		local def_opts = { include_deferred_candidates = true }
 		if explicit_declarations ~= nil then
 			def_opts.explicit_declarations = explicit_declarations
-		end
-		if inherited_discovered ~= nil then
-			def_opts.inherited_discovered = inherited_discovered
 		end
 		return ctx.tools:definitions(model, names, def_opts)
 	end
@@ -55,18 +52,10 @@ return function(D)
 	-- the tool list is stable: it's re-read between requests only when tools
 	-- were added or removed (e.g. plugin reload, MCP server connect) or the model changed —
 	-- one provider cache invalidation, recorded in /profile; never inside a request
-	local function resolve_tool_defs(
-		tool_cache,
-		model,
-		frozen_model,
-		opt_tools,
-		explicit_declarations,
-		inherited_discovered
-	)
+	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools, explicit_declarations)
 		local gen = ctx.tools.revision and ctx.tools:revision() or 0
 		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
-			tool_cache.defs, tool_cache.model =
-				request_tool_defs(model, opt_tools, explicit_declarations, inherited_discovered), frozen_model
+			tool_cache.defs, tool_cache.model = request_tool_defs(model, opt_tools, explicit_declarations), frozen_model
 			tool_cache.gen = gen
 			local names = {}
 			for _, d in ipairs(tool_cache.defs or {}) do
@@ -92,15 +81,7 @@ return function(D)
 		end
 	end
 
-	local function build_request(
-		S,
-		opts,
-		tool_cache,
-		reservation,
-		effective_tools,
-		explicit_declarations,
-		inherited_discovered
-	)
+	local function build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
 		local lib = require("mare_lib")
 		-- Hooks and schema callbacks receive an isolated model value; no request may
@@ -150,14 +131,7 @@ return function(D)
 			model = model,
 			system = system,
 			messages = lib.copy_deep(history),
-			tools = resolve_tool_defs(
-				tool_cache,
-				model,
-				frozen_model,
-				active_tools,
-				explicit_declarations,
-				inherited_discovered
-			),
+			tools = resolve_tool_defs(tool_cache, model, frozen_model, active_tools, explicit_declarations),
 			cancel = S.token,
 			session_id = A.session_id,
 			turn_id = A.turn_id,
@@ -325,8 +299,7 @@ return function(D)
 				fallback_req[key] = incoming[key]
 			end
 			fallback_req.model = fallback_model
-			fallback_req.tools =
-				request_tool_defs(fallback_model, active_tools, explicit_declarations, inherited_discovered)
+			fallback_req.tools = request_tool_defs(fallback_model, active_tools, explicit_declarations)
 			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
 			if
 				fallback_req.model ~= fallback_model

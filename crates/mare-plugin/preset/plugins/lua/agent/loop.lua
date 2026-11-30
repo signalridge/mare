@@ -128,15 +128,6 @@ return function(D)
 				and type(mare.args.tool_explicit_declarations) == "table"
 				and require("mare_lib").copy_deep(mare.args.tool_explicit_declarations)
 			or nil
-		local inherited_discovered = nil
-		if mare.mode == "child" and mare.args and type(mare.args.tool_ceiling_discovered) == "table" then
-			inherited_discovered = {}
-			for _, pair in ipairs(mare.args.tool_ceiling_discovered) do
-				if type(pair) == "table" and type(pair.name) == "string" and pair.name ~= "" then
-					inherited_discovered[#inherited_discovered + 1] = pair.name
-				end
-			end
-		end
 		local loaded_unsub = nil
 		if
 			type(effective_tools) == "table"
@@ -297,15 +288,8 @@ return function(D)
 					end
 				end,
 			})
-			local req, decl_holder = request.build_request(
-				S,
-				opts,
-				tool_cache,
-				reservation,
-				effective_tools,
-				explicit_declarations,
-				inherited_discovered
-			)
+			local req, decl_holder =
+				request.build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 			if not req then
 				emit_step_completed({
 					turn_id = A.turn_id,

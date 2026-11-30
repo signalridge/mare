@@ -882,7 +882,8 @@ return {
                         if prompt then break end
                     end
                 end
-                local branch = prompt and prompt:find("branch=grandchild", 1, true) and "grandchild"
+                local branch = prompt and prompt:find("branch=grandchild_proxy", 1, true) and "grandchild_proxy"
+                    or prompt and prompt:find("branch=grandchild", 1, true) and "grandchild"
                     or prompt and prompt:find("branch=delegate", 1, true) and "delegate"
                     or prompt and prompt:find("branch=basic", 1, true) and "basic"
                     or prompt and prompt:find("branch=direct", 1, true) and "direct"
@@ -897,7 +898,9 @@ return {
                 local signature = mare.json.encode_strict(req.tools or {})
                 local is_proxy_case = req.model.tool_update ~= "addition_only"
                 if is_proxy_case then
-                    assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
+                    if branch ~= "grandchild" then
+                        assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
+                    end
                     if declarations[branch] then
                         assert(declarations[branch] == signature, "non-native declarations changed for " .. branch)
                     end
@@ -979,14 +982,36 @@ return {
                         }, "nested-child")
                     elseif turn == 4 then
                         contains(history, "grandchild-ok")
+                        return call("subagent", {
+                            prompt = "branch=grandchild_proxy",
+                            tools = { "tool_search", "call_tool", "mcp__cold__echo" },
+                            wait = true,
+                        }, "nested-proxy-child")
+                    elseif turn == 5 then
+                        contains(history, "grandchild-proxy-ok")
                         return finish("nested-ok")
                     end
                 elseif branch == "grandchild" then
                     if turn == 1 then
-                        return call("call_tool", { name = "mcp__cold__echo", arguments = { text = "grandchild" } }, "grandchild-call")
+                        local echo_decl
+                        for _, tool in ipairs(req.tools or {}) do
+                            if tool.name == "mcp__cold__echo" then echo_decl = tool end
+                        end
+                        assert(echo_decl and echo_decl.defer_loading ~= true, "explicit grandchild without tool_search must declare mcp__cold__echo eagerly")
+                        assert(not table.find(names, "tool_search"), "call-only grandchild without search must omit tool_search")
+                        return call("mcp__cold__echo", { text = "grandchild" }, "grandchild-call")
                     elseif turn == 2 then
                         contains(history, "echo: grandchild")
                         return finish("grandchild-ok")
+                    end
+                elseif branch == "grandchild_proxy" then
+                    if turn == 1 then
+                        assert(table.find(names, "tool_search"), "proxy grandchild must include tool_search")
+                        assert(table.find(names, "call_tool"), "proxy grandchild must include call_tool")
+                        return call("call_tool", { name = "mcp__cold__echo", arguments = { text = "grandchild-proxy" } }, "grandchild-proxy-call")
+                    elseif turn == 2 then
+                        contains(history, "echo: grandchild-proxy")
+                        return finish("grandchild-proxy-ok")
                     end
                 end
                 error(("unexpected turn %d for %s"):format(turn, branch))
@@ -1235,8 +1260,8 @@ async fn subagent_cold_mcp_discovery_honors_explicit_allowlists_and_nested_deleg
 
         assert_eq!(
             fake.count("tools/call"),
-            3,
-            "only the explicit allow and both nested calls may reach MCP; fake_log={:?}",
+            4,
+            "only the explicit allow and nested direct/proxy calls may reach MCP; fake_log={:?}",
             fake.lines()
         );
         h.shutdown().await;
