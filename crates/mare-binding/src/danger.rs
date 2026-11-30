@@ -11,6 +11,9 @@
 //! ``rm `ls` ``) matches `forced_rm` even without `-f` — what it deletes can't be known up front.
 //! Internally such an argument is kept as the [`DYN`] placeholder; [`literal_commands`] drops it.
 
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
 use tree_sitter::{Node, Parser};
 
 const MAX_DEPTH: usize = 8;
@@ -43,6 +46,10 @@ pub enum Match {
     WindowsForceDelete,
     /// Windows/PowerShell: ShellExecute / browser launch with a URL (`Start-Process`, `cmd /c start`, `explorer`, `rundll32`)
     WindowsShellExecute,
+    /// Destructive git commands that discard uncommitted worktree changes or force-push remote
+    /// history (`git reset --hard`, `git clean -f`, `git checkout -- <paths>` / `-f`, worktree
+    /// `git restore`, `git push --force` / `--force-with-lease`).
+    DestructiveGit,
 }
 
 impl Match {
@@ -51,8 +58,92 @@ impl Match {
             Self::ForcedRm => "forced_rm",
             Self::WindowsForceDelete => "windows_force_delete",
             Self::WindowsShellExecute => "windows_shell_execute",
+            Self::DestructiveGit => "destructive_git",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "forced_rm" => Some(Self::ForcedRm),
+            "windows_force_delete" => Some(Self::WindowsForceDelete),
+            "windows_shell_execute" => Some(Self::WindowsShellExecute),
+            "destructive_git" => Some(Self::DestructiveGit),
+            _ => None,
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::ForcedRm => 1 << 0,
+            Self::WindowsForceDelete => 1 << 1,
+            Self::WindowsShellExecute => 1 << 2,
+            Self::DestructiveGit => 1 << 3,
+        }
+    }
+}
+
+/// Bitset of matched or disabled built-in dangerous-command rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchSet(u8);
+
+impl MatchSet {
+    pub const EMPTY: Self = Self(0);
+    const ALL: Self = Self((1 << 4) - 1);
+
+    pub fn insert(&mut self, m: Match) {
+        self.0 |= m.bit();
+    }
+
+    fn contains(self, m: Match) -> bool {
+        (self.0 & m.bit()) != 0
+    }
+
+    fn union(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    fn without(self, disabled: Self) -> Self {
+        Self(self.0 & !disabled.0)
+    }
+
+    /// Highest-priority match in `self` (`ForcedRm` > `WindowsForceDelete` >
+    /// `WindowsShellExecute` > `DestructiveGit`), so always-ask rules take precedence over
+    /// preset-scoped rules (`DestructiveGit`) when both are enabled.
+    fn highest(self) -> Option<Match> {
+        const ORDER: [Match; 4] =
+            [Match::ForcedRm, Match::WindowsForceDelete, Match::WindowsShellExecute, Match::DestructiveGit];
+        ORDER.into_iter().find(|m| (self.0 & m.bit()) != 0)
+    }
+
+    fn reached_top(self, disabled: Self) -> bool {
+        let Some(top) = Self::ALL.without(disabled).highest() else {
+            return true;
+        };
+        (self.0 & top.bit()) != 0
+    }
+}
+
+/// Evaluation context for dangerous-command matching.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options<'a> {
+    /// Turn on Windows force-delete / ShellExecute rules (on Windows, or for PowerShell).
+    pub windows: bool,
+    /// Working directory of the command, used to disambiguate single-operand `git checkout <arg>`
+    /// between a branch switch and a worktree file restore.
+    pub cwd: Option<&'a Path>,
+    /// Rules excluded by preset or `dangerous.disable` so they never mask another enabled match.
+    pub disabled: MatchSet,
+}
+
+fn collect_cmds(cmds: &[Vec<String>], depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
+    let mut found = MatchSet::EMPTY;
+    for argv in cmds {
+        found.union(exec_match_inner(argv, depth, opts, fail_on_depth));
+        if found.reached_top(opts.disabled) {
+            break;
+        }
+    }
+    found
 }
 
 /// Every literal command in `script` (bash), as argv (non-literal arguments left out).
@@ -361,111 +452,146 @@ fn base(raw: &str) -> String {
     b
 }
 
-/// The first built-in rule a command (as written for `shell`, "bash" or "powershell") matches.
-/// `windows` turns on the Windows force-delete rules (on Windows, or for PowerShell).
+/// The highest-priority enabled built-in rule a command (as written for `shell`, "bash" or
+/// "powershell") matches. `windows` turns on the Windows force-delete rules (on Windows, or for
+/// PowerShell).
 pub fn dangerous(command: &str, powershell: bool, windows: bool) -> Option<Match> {
-    if powershell {
-        return ps_dangerous(command, 0, windows);
-    }
-    match parse_literal(command) {
-        Some(cmds) => cmds.iter().find_map(|argv| exec_match(argv, 0, windows)),
-        None => word_scan(command, windows),
-    }
+    dangerous_with_options(command, powershell, Options { windows, ..Options::default() })
+}
+
+/// Evaluate built-in dangerous-command rules with working directory and disabled-rule filtering.
+pub fn dangerous_with_options(command: &str, powershell: bool, opts: Options<'_>) -> Option<Match> {
+    let found = if powershell {
+        ps_dangerous(command, 0, opts)
+    } else {
+        match parse_literal(command) {
+            Some(cmds) => collect_cmds(&cmds, 0, opts, true),
+            None => word_scan(command, opts),
+        }
+    };
+    found.without(opts.disabled).highest()
 }
 
 /// Evaluate the built-in dangerous-command rules against an already split `argv` vector.
 pub fn dangerous_argv(argv: &[String], windows: bool) -> Option<Match> {
-    exec_match(argv, 0, windows)
+    dangerous_argv_with_options(argv, Options { windows, ..Options::default() })
+}
+
+/// Evaluate built-in dangerous-command rules against an already split `argv` vector with options.
+pub fn dangerous_argv_with_options(argv: &[String], opts: Options<'_>) -> Option<Match> {
+    exec_match_inner(argv, 0, opts, true).without(opts.disabled).highest()
 }
 
 /// Fail-closed fallback for scripts that are too long or don't parse: plain words, split on
 /// whitespace, quotes and shell punctuation, with no grammar. A forced delete is reported when
 /// its pieces appear in the same `;`/`&`/`|`/newline-separated stretch; quoting can only make
 /// this over-report, never hide a command.
-fn word_scan(script: &str, windows: bool) -> Option<Match> {
+fn word_scan(script: &str, opts: Options<'_>) -> MatchSet {
     // a backquote ends the segment before it: leave a `$` there so `rm `ls`` still shows an
     // expanded operand
     let norm = script.replace('`', " $`");
-    norm.split([';', '&', '|', '\n', '\r', '(', ')', '`', '{', '}']).find_map(|seg| {
+    let mut found = MatchSet::EMPTY;
+    for seg in norm.split([';', '&', '|', '\n', '\r', '(', ')', '`', '{', '}']) {
         let words: Vec<String> = seg
             .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
             .filter(|w| !w.is_empty())
             .map(|w| if w.contains('$') { DYN.to_string() } else { unescape_word(w) })
             .collect();
-        (0..words.len()).find_map(|i| {
-            exec_match_inner(&words[i..], MAX_DEPTH, windows, false).filter(|_| {
-                // only from a word that could be a command name
-                i == 0 || !words[i - 1].starts_with('-')
-            })
-        })
-    })
+        for i in 0..words.len() {
+            if i == 0 || !words[i - 1].starts_with('-') {
+                found.union(exec_match_inner(&words[i..], MAX_DEPTH, opts, false));
+                if found.reached_top(opts.disabled) {
+                    return found;
+                }
+            }
+        }
+    }
+    found
 }
 
-fn script_match_inner(script: &str, depth: usize, windows: bool, fail_on_depth: bool) -> Option<Match> {
+fn script_match_inner(script: &str, depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
     if depth >= MAX_DEPTH {
-        return fail_on_depth.then_some(Match::ForcedRm);
+        let mut found = MatchSet::EMPTY;
+        if fail_on_depth {
+            found.insert(Match::ForcedRm);
+        }
+        return found;
     }
     match parse_literal(script) {
-        Some(cmds) => cmds.iter().find_map(|c| exec_match_inner(c, depth + 1, windows, fail_on_depth)),
-        None => word_scan(script, windows),
+        Some(cmds) => collect_cmds(&cmds, depth + 1, opts, fail_on_depth),
+        None => word_scan(script, opts),
     }
 }
 
-fn exec_match(argv: &[String], depth: usize, windows: bool) -> Option<Match> {
-    exec_match_inner(argv, depth, windows, true)
-}
-
-fn exec_match_inner(argv: &[String], depth: usize, windows: bool, fail_on_depth: bool) -> Option<Match> {
+fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
+    let mut found = MatchSet::EMPTY;
     if argv.is_empty() {
-        return None;
+        return found;
     }
     if depth > MAX_DEPTH {
-        return fail_on_depth.then_some(Match::ForcedRm);
+        if fail_on_depth {
+            found.insert(Match::ForcedRm);
+        }
+        return found;
     }
     let cmd = base(&argv[0]);
     let rest = &argv[1..];
     match cmd.as_str() {
-        "rm" if rm_forced(rest) => return Some(Match::ForcedRm),
+        "rm" if rm_forced(rest) => {
+            found.insert(Match::ForcedRm);
+            return found;
+        }
+        "git" if !opts.disabled.contains(Match::DestructiveGit) && git_destructive(rest, opts.cwd) => {
+            found.insert(Match::DestructiveGit);
+            return found;
+        }
         "eval" => {
             let body = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
             if !body.is_empty() {
                 let joined = body.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
-                return script_match_inner(&joined, depth, windows, fail_on_depth);
+                return script_match_inner(&joined, depth, opts, fail_on_depth);
             }
         }
         // wrappers that run their operand: skip their own options (and option values), then
         // check the wrapped command
         _ if is_wrapper(&cmd) => {
             if let Some(i) = wrapped_start(&cmd, rest) {
-                return exec_match_inner(&rest[i.min(rest.len())..], depth + 1, windows, fail_on_depth);
+                return exec_match_inner(&rest[i.min(rest.len())..], depth + 1, opts, fail_on_depth);
             }
             if cmd == "env"
                 && let Some(payload) = env_split_string_payload(rest)
             {
-                return script_match_inner(&payload, depth, windows, fail_on_depth);
+                return script_match_inner(&payload, depth, opts, fail_on_depth);
             }
         }
         // find … -delete, find … -exec[dir] <cmd> … ;|+
         "find" => {
             if rest.iter().any(|a| a == "-delete") {
-                return Some(Match::ForcedRm);
+                found.insert(Match::ForcedRm);
+                if found.reached_top(opts.disabled) {
+                    return found;
+                }
             }
             let mut it = rest.iter();
             while let Some(a) = it.next() {
                 if matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
                     let inner: Vec<String> =
                         it.by_ref().take_while(|w| !matches!(w.as_str(), ";" | "\\;" | "+")).cloned().collect();
-                    if let Some(m) = exec_match_inner(&inner, depth + 1, windows, fail_on_depth) {
-                        return Some(m);
+                    found.union(exec_match_inner(&inner, depth + 1, opts, fail_on_depth));
+                    if found.reached_top(opts.disabled) {
+                        return found;
                     }
                 }
             }
+            return found;
         }
         // trap [--] '<action>' …: the action is shell source
         "trap" => {
             let i = usize::from(rest.first().is_some_and(|a| a == "--"));
-            let action = rest.get(i).filter(|a| !a.starts_with('-'))?;
-            return script_match_inner(script_operand(action), depth, windows, fail_on_depth);
+            let Some(action) = rest.get(i).filter(|a| !a.starts_with('-')) else {
+                return found;
+            };
+            return script_match_inner(script_operand(action), depth, opts, fail_on_depth);
         }
         // bash -c / -lc / -o errexit -c / -c -- / -c -l '<script>' (and sh, zsh, …)
         "bash" | "sh" | "zsh" | "dash" | "ksh" | "ash" => {
@@ -491,15 +617,20 @@ fn exec_match_inner(argv: &[String], depth: usize, windows: bool, fail_on_depth:
                 break;
             }
             if saw_c && let Some(s) = script {
-                return script_match_inner(script_operand(s), depth, windows, fail_on_depth);
+                return script_match_inner(script_operand(s), depth, opts, fail_on_depth);
             }
         }
         // pwsh / powershell run cross-platform (Linux/macOS/Windows) and support `-Force` deletes
         "pwsh" | "powershell" => {
             if let Some(encoded) = ps_encoded_command(rest) {
                 return match decode_ps_encoded_command(&encoded) {
-                    Some(decoded) => ps_dangerous(&decoded, depth + 1, windows),
-                    None => fail_on_depth.then_some(Match::WindowsForceDelete),
+                    Some(decoded) => ps_dangerous(&decoded, depth + 1, opts),
+                    None => {
+                        if fail_on_depth {
+                            found.insert(Match::WindowsForceDelete);
+                        }
+                        found
+                    }
                 };
             }
             let script = rest
@@ -507,26 +638,26 @@ fn exec_match_inner(argv: &[String], depth: usize, windows: bool, fail_on_depth:
                 .position(|a| ps_flag_prefix(a, "-c", "-command"))
                 .map(|p| rest[p + 1..].iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" "))
                 .unwrap_or_else(|| rest.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" "));
-            return ps_dangerous(&script, depth + 1, windows);
+            return ps_dangerous(&script, depth + 1, opts);
         }
         _ => {}
     }
-    if windows {
+    if opts.windows {
         if cmd == "cmd" && cmd_force_delete(rest) {
-            return Some(Match::WindowsForceDelete);
+            found.insert(Match::WindowsForceDelete);
         }
         let flag = |f: &str| rest.iter().any(|a| a.eq_ignore_ascii_case(f));
         if matches!(cmd.as_str(), "del" | "erase") && flag("/f") {
-            return Some(Match::WindowsForceDelete);
+            found.insert(Match::WindowsForceDelete);
         }
         if matches!(cmd.as_str(), "rd" | "rmdir") && flag("/s") && flag("/q") {
-            return Some(Match::WindowsForceDelete);
+            found.insert(Match::WindowsForceDelete);
         }
         if shell_execute_url(argv) {
-            return Some(Match::WindowsShellExecute);
+            found.insert(Match::WindowsShellExecute);
         }
     }
-    None
+    found
 }
 
 /// Wrappers shared by dangerous-command analysis and permission rule parsing.
@@ -750,13 +881,15 @@ fn tokenize_ps(script: &str) -> Vec<String> {
     out
 }
 
-fn ps_dangerous(script: &str, depth: usize, windows: bool) -> Option<Match> {
+fn ps_dangerous(script: &str, depth: usize, opts: Options<'_>) -> MatchSet {
+    let mut found = MatchSet::EMPTY;
     if depth > MAX_DEPTH {
-        return Some(Match::WindowsForceDelete);
+        found.insert(Match::WindowsForceDelete);
+        return found;
     }
     let words = tokenize_ps(script);
     if force_delete_cmdlet(&words) {
-        return Some(Match::WindowsForceDelete);
+        found.insert(Match::WindowsForceDelete);
     }
     if words.split(|w| matches!(w.as_str(), ";" | "|" | "&" | "\n" | "\r")).any(|seg| {
         if seg.is_empty() {
@@ -769,14 +902,21 @@ fn ps_dangerous(script: &str, depth: usize, windows: bool) -> Option<Match> {
             || (matches!(c.as_str(), "rd" | "rmdir")
                 && r.iter().any(|a| a.eq_ignore_ascii_case("/s"))
                 && r.iter().any(|a| a.eq_ignore_ascii_case("/q")))
-            || (windows && c == "rm" && rm_forced(r))
+            || (opts.windows && c == "rm" && rm_forced(r))
     }) {
-        return Some(Match::WindowsForceDelete);
+        found.insert(Match::WindowsForceDelete);
     }
     if words.split(|w| matches!(w.as_str(), ";" | "|" | "&" | "\n" | "\r")).any(shell_execute_url) {
-        return Some(Match::WindowsShellExecute);
+        found.insert(Match::WindowsShellExecute);
     }
-    None
+    if !opts.disabled.contains(Match::DestructiveGit)
+        && words
+            .split(|w| matches!(w.as_str(), ";" | "|" | "&" | "\n" | "\r"))
+            .any(|seg| seg.first().is_some_and(|c| base(c) == "git") && git_destructive(&seg[1..], opts.cwd))
+    {
+        found.insert(Match::DestructiveGit);
+    }
+    found
 }
 
 fn contains_url_scheme(s: &str) -> bool {
@@ -820,6 +960,477 @@ fn rm_forced(args: &[String]) -> bool {
             .iter()
             .take_while(|a| a.as_str() != "--")
             .any(|a| a == "--force" || a.strip_prefix('-').is_some_and(|f| !f.starts_with('-') && f.contains('f')))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GitArg<'a> {
+    Long(&'a str, Option<&'a str>),
+    Negated(&'a str),
+    Short(char),
+    Operand(&'a str),
+    Pathspec(&'a str),
+}
+
+struct GitInvocation<'a> {
+    sub: &'a str,
+    args: &'a [String],
+    dirs: Vec<&'a str>,
+    unknown_dir: bool,
+    git_dir: Option<&'a str>,
+}
+
+const RESET_LONG_OPTIONS: &[&str] = &[
+    "auto-advance",
+    "hard",
+    "intent-to-add",
+    "inter-hunk-context",
+    "keep",
+    "merge",
+    "mixed",
+    "patch",
+    "pathspec-file-nul",
+    "pathspec-from-file",
+    "quiet",
+    "recurse-submodules",
+    "refresh",
+    "soft",
+    "unified",
+];
+
+const CLEAN_LONG_OPTIONS: &[&str] = &["dry-run", "exclude", "force", "interactive", "quiet"];
+
+const CHECKOUT_LONG_OPTIONS: &[&str] = &[
+    "auto-advance",
+    "conflict",
+    "detach",
+    "force",
+    "guess",
+    "ignore-other-worktrees",
+    "ignore-skip-worktree-bits",
+    "inter-hunk-context",
+    "merge",
+    "orphan",
+    "ours",
+    "overlay",
+    "overwrite-ignore",
+    "patch",
+    "pathspec-file-nul",
+    "pathspec-from-file",
+    "progress",
+    "quiet",
+    "recurse-submodules",
+    "theirs",
+    "track",
+    "unified",
+];
+
+const RESTORE_LONG_OPTIONS: &[&str] = &[
+    "conflict",
+    "ignore-skip-worktree-bits",
+    "ignore-unmerged",
+    "inter-hunk-context",
+    "merge",
+    "ours",
+    "overlay",
+    "patch",
+    "pathspec-file-nul",
+    "pathspec-from-file",
+    "progress",
+    "quiet",
+    "recurse-submodules",
+    "source",
+    "staged",
+    "theirs",
+    "unified",
+    "worktree",
+];
+
+const PUSH_LONG_OPTIONS: &[&str] = &[
+    "all",
+    "atomic",
+    "branches",
+    "delete",
+    "dry-run",
+    "exec",
+    "follow-tags",
+    "force",
+    "force-if-includes",
+    "force-with-lease",
+    "ipv4",
+    "ipv6",
+    "mirror",
+    "porcelain",
+    "progress",
+    "prune",
+    "push-option",
+    "quiet",
+    "receive-pack",
+    "recurse-submodules",
+    "repo",
+    "set-upstream",
+    "signed",
+    "tags",
+    "thin",
+    "verbose",
+    "verify",
+];
+
+/// Resolve a git long option spelling — exact match or unique unambiguous prefix across both
+/// `<opt>` and `no-<opt>`, matching git's parse-options semantics.
+fn git_long_option(options: &[&'static str], spelled: &str) -> Option<(&'static str, bool)> {
+    let spellings = || options.iter().copied().flat_map(|option| [(option, false), (option, true)]);
+    if let Some((option, negated)) = spellings().find(|&(option, negated)| {
+        if negated { spelled.strip_prefix("no-").is_some_and(|rest| rest == option) } else { spelled == option }
+    }) {
+        return Some((option, negated));
+    }
+    if spelled.is_empty() {
+        return None;
+    }
+    let mut prefixed = spellings().filter(|&(option, negated)| {
+        if negated {
+            if let Some(rest) = spelled.strip_prefix("no-") {
+                option.starts_with(rest)
+            } else {
+                "no-".starts_with(spelled)
+            }
+        } else {
+            option.starts_with(spelled)
+        }
+    });
+    let first = prefixed.next()?;
+    prefixed.next().is_none().then_some(first)
+}
+
+/// Locate the git subcommand and its trailing arguments, skipping global git options
+/// (`-C <dir>`, `-c <k=v>`, `--git-dir <dir>`, `--work-tree <dir>`, `--no-pager`, etc.).
+fn git_subcommand(args: &[String]) -> Option<GitInvocation<'_>> {
+    let mut dirs = Vec::new();
+    let mut unknown_dir = false;
+    let mut git_dir = None;
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if is_dyn(arg) {
+            return None;
+        }
+        match arg.as_str() {
+            "-h" | "--help" | "--version" | "-v" | "--html-path" | "--man-path" | "--info-path" | "--list-cmds" => {
+                return None;
+            }
+            "-C" => {
+                match args.get(i + 1) {
+                    Some(dir) if !is_dyn(dir) => dirs.push(dir.as_str()),
+                    _ => unknown_dir = true,
+                }
+                i += 2;
+            }
+            "--git-dir" => {
+                if let Some(dir) = args.get(i + 1) {
+                    if !is_dyn(dir) {
+                        git_dir = Some(dir.as_str());
+                    } else {
+                        unknown_dir = true;
+                    }
+                }
+                i += 2;
+            }
+            "-c" | "--work-tree" | "--namespace" | "--super-prefix" | "--attr-source" | "--config-env" => {
+                i += 2;
+            }
+            s if s.starts_with("--list-cmds=") => return None,
+            s if s.starts_with("-C") && s.len() > 2 => {
+                dirs.push(&s[2..]);
+                i += 1;
+            }
+            s if s.starts_with("--git-dir=") => {
+                git_dir = s.strip_prefix("--git-dir=").filter(|d| !d.is_empty());
+                i += 1;
+            }
+            s if s.starts_with('-') => {
+                i += 1;
+            }
+            sub => {
+                return Some(GitInvocation { sub, args: &args[i + 1..], dirs, unknown_dir, git_dir });
+            }
+        }
+    }
+    None
+}
+
+/// Split a git subcommand's argv into options, operands, and post-`--` pathspecs, skipping
+/// option values and resolving unambiguous long-option abbreviations.
+fn scan_git_args<'a>(
+    args: &'a [String],
+    short_valued: &[char],
+    long_valued: &[&str],
+    long_options: &[&'static str],
+) -> Vec<GitArg<'a>> {
+    let mut out = Vec::new();
+    let mut options = true;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--" {
+            out.extend(it.by_ref().map(|a| GitArg::Pathspec(a)));
+            break;
+        }
+        if !options || is_dyn(arg) {
+            out.push(GitArg::Operand(arg));
+            continue;
+        }
+        if arg == "--end-of-options" {
+            options = false;
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (spelled, inline) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match git_long_option(long_options, spelled) {
+                Some((name, true)) if inline.is_none() => out.push(GitArg::Negated(name)),
+                Some((name, false)) => {
+                    if inline.is_none() && long_valued.contains(&name) {
+                        let _ = it.next();
+                    }
+                    out.push(GitArg::Long(name, inline));
+                }
+                // Unknown or ambiguous (or `--help` / `--help-all`, which git does not abbreviate).
+                _ => out.push(GitArg::Long(spelled, inline)),
+            }
+        } else if let Some(bundle) = arg.strip_prefix('-').filter(|b| !b.is_empty()) {
+            for (at, flag) in bundle.char_indices() {
+                out.push(GitArg::Short(flag));
+                if short_valued.contains(&flag) {
+                    if at + flag.len_utf8() == bundle.len() {
+                        let _ = it.next();
+                    }
+                    break;
+                }
+            }
+        } else {
+            out.push(GitArg::Operand(arg));
+        }
+    }
+    out
+}
+
+fn git_is_help(args: &[GitArg<'_>]) -> bool {
+    args.iter().any(|a| matches!(a, GitArg::Short('h') | GitArg::Long("help" | "help-all", None)))
+}
+
+fn is_git_magic_pathspec(operand: &str) -> bool {
+    operand.starts_with(":(") || operand.strip_prefix(':').is_some_and(|rest| rest.starts_with(['/', '!', '^']))
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_REV_PARSE_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether single-operand `git checkout <operand>` resolves as a worktree path restore rather
+/// than a branch/commit switch, following git's disambiguation rules in `cwd` + `-C` dirs.
+fn git_checkout_operand_is_path(inv: &GitInvocation<'_>, operand: &str, cwd: Option<&Path>) -> bool {
+    if is_dyn(operand) || operand == "-" || operand.contains("...") || inv.unknown_dir {
+        return false;
+    }
+    let base_dir = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => match inv.dirs.first() {
+            Some(first) if Path::new(first).is_absolute() => PathBuf::new(),
+            _ => return false,
+        },
+    };
+    let dir = inv.dirs.iter().fold(base_dir, |acc, next| acc.join(next));
+    if inv.git_dir.is_none() && mare_shared::git::git_root(&dir).is_none() {
+        return false;
+    }
+    let looks_like_path = is_git_magic_pathspec(operand)
+        || operand.contains(['*', '?', '[', '\\'])
+        || dir.join(operand).symlink_metadata().is_ok();
+    if !looks_like_path {
+        return false;
+    }
+    #[cfg(test)]
+    GIT_REV_PARSE_QUERIES.with(|c| c.set(c.get() + 1));
+    let mut cmd = Command::new("git");
+    cmd.current_dir(&dir).arg("--no-optional-locks");
+    if let Some(gd) = inv.git_dir {
+        cmd.arg("--git-dir").arg(dir.join(gd));
+    } else {
+        cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
+    }
+    let rev = format!("{operand}^{{commit}}");
+    match cmd
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options", &rev])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(status) => !status.success(),
+        Err(_) => false,
+    }
+}
+
+/// Destructive git commands that discard uncommitted worktree changes or force-push remote
+/// history: `git reset --hard`, `git clean -f` (non-dry-run), `git checkout -- <paths>` / `-f`
+/// / worktree path checkouts, worktree `git restore`, and `git push --force` /
+/// `--force-with-lease` / `-f` / `+refspec` (non-dry-run).
+fn git_destructive(args: &[String], cwd: Option<&Path>) -> bool {
+    let Some(inv) = git_subcommand(args) else {
+        return false;
+    };
+    match inv.sub {
+        "reset" => git_reset_destructive(inv.args),
+        "clean" => git_clean_destructive(inv.args),
+        "checkout" => git_checkout_destructive(&inv, cwd),
+        "restore" => git_restore_destructive(inv.args),
+        "push" => git_push_destructive(inv.args),
+        _ => false,
+    }
+}
+
+fn git_reset_destructive(args: &[String]) -> bool {
+    let scanned =
+        scan_git_args(args, &['U'], &["unified", "inter-hunk-context", "pathspec-from-file"], RESET_LONG_OPTIONS);
+    if git_is_help(&scanned) {
+        return false;
+    }
+    let mut mode = None;
+    for arg in scanned {
+        if let GitArg::Long(name @ ("hard" | "soft" | "mixed" | "merge" | "keep"), None) = arg {
+            mode = Some(name);
+        }
+    }
+    mode == Some("hard")
+}
+
+fn git_clean_destructive(args: &[String]) -> bool {
+    let scanned = scan_git_args(args, &['e'], &["exclude"], CLEAN_LONG_OPTIONS);
+    if git_is_help(&scanned) {
+        return false;
+    }
+    let mut force = false;
+    let mut dry_run = false;
+    for arg in scanned {
+        match arg {
+            GitArg::Short('f') | GitArg::Long("force", None) => force = true,
+            GitArg::Negated("force") => force = false,
+            GitArg::Short('n') | GitArg::Long("dry-run", None) => dry_run = true,
+            GitArg::Negated("dry-run") => dry_run = false,
+            _ => {}
+        }
+    }
+    force && !dry_run
+}
+
+fn git_checkout_destructive(inv: &GitInvocation<'_>, cwd: Option<&Path>) -> bool {
+    let scanned = scan_git_args(
+        inv.args,
+        &['b', 'B', 'U'],
+        &["orphan", "conflict", "pathspec-from-file", "unified", "inter-hunk-context"],
+        CHECKOUT_LONG_OPTIONS,
+    );
+    if scanned.is_empty() || git_is_help(&scanned) {
+        return false;
+    }
+    let mut force = false;
+    let mut new_branch = false;
+    let mut detach = false;
+    let mut track = false;
+    let mut pathspec_from_file = false;
+    let mut ours_theirs = false;
+    let mut after_dd = 0usize;
+    let mut operands = Vec::new();
+    for arg in scanned {
+        match arg {
+            GitArg::Short('f') | GitArg::Long("force", None) => force = true,
+            GitArg::Negated("force") => force = false,
+            GitArg::Short('b' | 'B') | GitArg::Long("orphan", _) => new_branch = true,
+            GitArg::Short('d') | GitArg::Long("detach", None) => detach = true,
+            GitArg::Negated("detach") => detach = false,
+            GitArg::Short('t') | GitArg::Long("track", _) => track = true,
+            GitArg::Negated("track") => track = false,
+            GitArg::Long("pathspec-from-file", _) => pathspec_from_file = true,
+            GitArg::Short('2' | '3') | GitArg::Long("ours" | "theirs", None) => ours_theirs = true,
+            GitArg::Pathspec(_) => after_dd += 1,
+            GitArg::Operand(op) => operands.push(op),
+            _ => {}
+        }
+    }
+    if force || after_dd > 0 || pathspec_from_file {
+        return true;
+    }
+    if new_branch || detach || track {
+        return false;
+    }
+    if operands.len() >= 2 || (ours_theirs && !operands.is_empty()) {
+        return true;
+    }
+    if let [operand] = operands[..] {
+        return operand == "." || git_checkout_operand_is_path(inv, operand, cwd);
+    }
+    false
+}
+
+fn git_restore_destructive(args: &[String]) -> bool {
+    let scanned = scan_git_args(
+        args,
+        &['s', 'U'],
+        &["source", "conflict", "pathspec-from-file", "unified", "inter-hunk-context"],
+        RESTORE_LONG_OPTIONS,
+    );
+    if scanned.is_empty() || git_is_help(&scanned) {
+        return false;
+    }
+    let mut staged: Option<bool> = None;
+    let mut worktree: Option<bool> = None;
+    let mut has_paths = false;
+    for arg in scanned {
+        match arg {
+            GitArg::Short('S') | GitArg::Long("staged", None) => staged = Some(true),
+            GitArg::Negated("staged") => staged = Some(false),
+            GitArg::Short('W') | GitArg::Long("worktree", None) => worktree = Some(true),
+            GitArg::Negated("worktree") => worktree = Some(false),
+            GitArg::Long("pathspec-from-file", _) | GitArg::Operand(_) | GitArg::Pathspec(_) => has_paths = true,
+            _ => {}
+        }
+    }
+    let touches_worktree = worktree.unwrap_or(staged != Some(true));
+    has_paths && touches_worktree
+}
+
+fn git_push_destructive(args: &[String]) -> bool {
+    let scanned = scan_git_args(
+        args,
+        &['o'],
+        &["repo", "receive-pack", "exec", "push-option", "recurse-submodules"],
+        PUSH_LONG_OPTIONS,
+    );
+    if git_is_help(&scanned) {
+        return false;
+    }
+    let mut force = false;
+    let mut force_with_lease = false;
+    let mut dry_run = false;
+    let mut has_repo_opt = false;
+    let mut operands = Vec::new();
+    for arg in scanned {
+        match arg {
+            GitArg::Short('f') | GitArg::Long("force", None) => force = true,
+            GitArg::Negated("force") => force = false,
+            GitArg::Long("force-with-lease", _) => force_with_lease = true,
+            GitArg::Negated("force-with-lease") => force_with_lease = false,
+            GitArg::Short('n') | GitArg::Long("dry-run", None) => dry_run = true,
+            GitArg::Negated("dry-run") => dry_run = false,
+            GitArg::Long("repo", _) => has_repo_opt = true,
+            GitArg::Operand(op) | GitArg::Pathspec(op) => operands.push(op),
+            _ => {}
+        }
+    }
+    let plus_refspec =
+        operands.iter().skip(usize::from(!has_repo_opt)).any(|op| !is_dyn(op) && op.starts_with('+') && op.len() > 1);
+    !dry_run && (force || force_with_lease || plus_refspec)
 }
 
 /// `cmd /c del /f …`, `cmd /c rd /s /q …`.
@@ -1166,5 +1777,413 @@ mod tests {
             None,
             "safe nested command with arithmetic expansion must not false-positive"
         );
+    }
+
+    #[test]
+    fn destructive_git_commands_are_detected_through_flags_and_wrappers() {
+        assert_eq!(Match::DestructiveGit.name(), "destructive_git");
+        for s in [
+            // git reset --hard
+            "git reset --hard",
+            "git reset --hard HEAD~1",
+            "git reset -q --hard origin/main",
+            "git reset --soft --hard HEAD",
+            "git -C repo reset --hard",
+            r#"git -C "$DIR" reset --hard"#,
+            "git -P -c color.ui=false --git-dir=/tmp/r --work-tree=/tmp/w reset --hard",
+            "/usr/bin/git reset --hard",
+            // git clean with -f / --force (non-dry-run)
+            "git clean -f",
+            "git clean -fd",
+            "git clean -fdx",
+            "git clean -df",
+            "git clean --force",
+            "git clean -n --no-dry-run -f",
+            "git -C sub clean -fd",
+            // git checkout discarding worktree changes
+            "git checkout -- file.txt",
+            "git checkout -- file.txt -h",
+            "git checkout -- .",
+            "git checkout HEAD -- file.txt",
+            r#"git checkout -- "$FILE""#,
+            "git checkout .",
+            "git checkout HEAD file.txt",
+            "git checkout -f",
+            "git checkout -f main",
+            "git checkout -qf main",
+            "git checkout --force HEAD",
+            "git checkout --ours file.txt",
+            "git checkout --pathspec-from-file=paths.txt",
+            // git restore modifying worktree
+            "git restore file.txt",
+            "git restore .",
+            "git restore -- file.txt",
+            r#"git restore "$FILE""#,
+            "git restore -s HEAD~1 file.txt",
+            "git restore -sSW file.txt",
+            "git restore --source=HEAD~1 file.txt",
+            "git restore --worktree file.txt",
+            "git restore -W file.txt",
+            "git restore -SW file.txt",
+            "git restore --staged --worktree file.txt",
+            "git restore --staged --no-staged file.txt",
+            "git restore --pathspec-from-file=paths.txt",
+            // git push --force / --force-with-lease / -f / +refspec
+            "git push --force",
+            "git push --force origin main",
+            "git push -f",
+            "git push -fu origin main",
+            "git push -uf origin main",
+            "git push --force-with-lease",
+            "git push --force-with-lease origin main",
+            "git push --force-with-lease=main:deadbeef origin main",
+            "git push --force-with-lease --force-if-includes origin main",
+            "git push origin +main",
+            "git push origin +HEAD:main",
+            "git push --repo=origin +main",
+            "git push origin -- +main",
+            // wrappers, control flow, escapes, heredoc, unparsable fallback
+            "sudo git reset --hard",
+            "env GIT_TRACE=1 git clean -fd",
+            "bash -c 'git push --force origin main'",
+            "eval 'git checkout -- file.txt'",
+            "trap 'git restore .' EXIT",
+            "find . -exec git checkout -- {} \\;",
+            "bash <<'EOF'\ngit reset --hard\nEOF",
+            r"g\it reset --hard",
+            "git reset --hard; )",
+        ] {
+            assert_eq!(bash(s), Some(Match::DestructiveGit), "expected DestructiveGit for: {s}");
+        }
+
+        // Direct argv API and PowerShell support.
+        assert_eq!(
+            dangerous_argv(&["git", "push", "--force-with-lease", "origin", "main"].map(str::to_string), false),
+            Some(Match::DestructiveGit)
+        );
+        assert_eq!(dangerous("git.exe reset --hard", true, true), Some(Match::DestructiveGit));
+        assert_eq!(dangerous("pwsh -Command \"git clean -fd\"", false, false), Some(Match::DestructiveGit));
+    }
+
+    #[test]
+    fn non_destructive_git_commands_do_not_false_positive() {
+        for s in [
+            "git status",
+            "git diff",
+            "git log -n 5",
+            "git --version",
+            "git --help reset --hard",
+            // reset look-alikes
+            "git reset",
+            "git reset HEAD",
+            "git reset --soft HEAD~1",
+            "git reset --mixed HEAD~1",
+            "git reset --hard --soft HEAD~1",
+            "git reset HEAD file.txt",
+            "git reset -- --hard",
+            "git reset --pathspec-from-file --hard",
+            "git reset --hard --help",
+            // clean look-alikes
+            "git clean -n",
+            "git clean -dn",
+            "git clean -fdn",
+            "git clean -n -f",
+            "git clean --dry-run --force",
+            "git clean -f --no-force",
+            "git clean -d",
+            "git clean -i",
+            "git clean -ef",
+            "git clean -e -f -n",
+            "git clean -- -f",
+            "git clean -fd --help",
+            // checkout look-alikes (branch switches & creation)
+            "git checkout",
+            "git checkout main",
+            "git checkout origin/main",
+            "git checkout -",
+            "git checkout -b feat",
+            "git checkout -b feat origin/main",
+            "git checkout -bfix origin/main",
+            "git checkout -B feat main",
+            "git checkout --orphan gh-pages",
+            "git checkout --detach v1.0",
+            "git checkout -d HEAD~1",
+            "git checkout -t origin/feat",
+            "git checkout -f --no-force main",
+            "git checkout --",
+            "git checkout -h -- file.txt",
+            // restore look-alikes (staged-only / no paths / help)
+            "git restore",
+            "git restore --staged file.txt",
+            "git restore -S file.txt",
+            "git restore --staged --source=HEAD~1 file.txt",
+            r#"git restore --staged "$FILE""#,
+            "git restore --no-worktree file.txt",
+            "git restore -s HEAD",
+            "git restore file.txt --help",
+            // push look-alikes
+            "git push",
+            "git push origin main",
+            "git push -u origin feat",
+            "git push --tags",
+            "git push --dry-run --force origin main",
+            "git push -nf origin main",
+            "git push --force --no-force origin main",
+            "git push --force-with-lease --no-force-with-lease origin main",
+            "git push -o force=true origin main",
+            "git push -ofoo origin main",
+            "git push -- --force",
+            "git push origin +",
+            "git push --force --help",
+            // string literals / comments, not executed
+            "echo 'git reset --hard'",
+            "printf '%s' 'git push --force'",
+        ] {
+            assert_eq!(bash(s), None, "unexpected match for non-destructive git command: {s}");
+        }
+        assert_eq!(dangerous("git status; git push origin main", true, true), None);
+    }
+
+    #[test]
+    fn always_ask_rules_take_precedence_over_destructive_git() {
+        assert_eq!(bash("git reset --hard && rm -rf /tmp/x"), Some(Match::ForcedRm));
+        assert_eq!(bash("git push --force; rm -rf /tmp/x; )"), Some(Match::ForcedRm));
+        assert_eq!(bash("find . -exec git checkout -- {} \\; -exec rm -rf {} \\;"), Some(Match::ForcedRm));
+        assert_eq!(
+            dangerous("git reset --hard; Remove-Item build -Force", true, true),
+            Some(Match::WindowsForceDelete)
+        );
+    }
+
+    #[test]
+    fn git_long_option_abbreviations_match_git_semantics() {
+        for s in [
+            // Dangerous abbreviated options
+            "git reset --h",
+            "git reset --ha",
+            "git clean --f",
+            "git clean --for",
+            "git clean -n --no-dry-r -f",
+            "git checkout --for main",
+            "git restore --w file.txt",
+            "git restore -S --wo file.txt",
+            "git restore --st --no-st file.txt",
+            "git push --force-w origin main",
+            "git push --force-with=main:deadbeef origin main",
+            "git push -n --no-dry-r --force origin main",
+        ] {
+            assert_eq!(bash(s), Some(Match::DestructiveGit), "expected DestructiveGit for abbreviated flag: {s}");
+        }
+        for s in [
+            // Non-destructive abbreviated options & ambiguous prefixes
+            "git reset --so HEAD~1",
+            "git clean --dry-r -f",
+            "git clean --f --no-f",
+            "git clean --force --no-for",
+            "git clean --ex -f -n",
+            "git restore --st file.txt",
+            "git restore --no-w file.txt",
+            "git push --dry-r --force origin main",
+            "git push --force-with-lease --no-force-w origin main",
+            "git push --f origin main", // ambiguous across force/force-with-lease/force-if-includes/follow-tags
+        ] {
+            assert_eq!(bash(s), None, "unexpected match for safe/ambiguous abbreviated flag: {s}");
+        }
+    }
+
+    /// Create an isolated temporary Git repository (clearing all inherited `GIT_*` env vars)
+    /// containing committed + modified tracked files, a `feature` branch, an annotated `v1.0` tag,
+    /// and a sibling non-repo directory `outside`.
+    fn init_test_git_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("sub");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let git = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    cmd.env_remove(key);
+                }
+            }
+            let status = cmd
+                .current_dir(&repo)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("git must be installed");
+            assert!(status.success(), "git {args:?} failed");
+        };
+
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("tracked.txt"), "v1\n").unwrap();
+        std::fs::write(sub.join("nested.txt"), "v1\n").unwrap();
+        std::fs::write(repo.join("main"), "file sharing branch name\n").unwrap();
+        std::fs::write(outside.join("tracked.txt"), "not a git repo\n").unwrap();
+        git(&["add", "tracked.txt", "sub/nested.txt", "main"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        git(&["branch", "feature"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "tag.gpgsign=false",
+            "tag",
+            "-a",
+            "v1.0",
+            "-m",
+            "release",
+        ]);
+        // Modify tracked files to simulate uncommitted work that checkout would discard.
+        std::fs::write(repo.join("tracked.txt"), "uncommitted\n").unwrap();
+        std::fs::write(sub.join("nested.txt"), "uncommitted\n").unwrap();
+
+        (tmp, repo, outside)
+    }
+
+    #[test]
+    fn single_operand_git_checkout_distinguishes_files_from_branches_in_repo() {
+        let (_tmp, repo, outside) = init_test_git_repo();
+
+        let in_repo =
+            |cmd: &str| dangerous_with_options(cmd, false, Options { cwd: Some(&repo), ..Options::default() });
+
+        // Single-operand worktree file restores must match DestructiveGit.
+        for s in [
+            "git checkout tracked.txt",
+            "git checkout -q tracked.txt",
+            "git checkout sub/nested.txt",
+            "git -C sub checkout nested.txt",
+            "git -Csub checkout nested.txt",
+            "git checkout '*.txt'",
+            "git checkout ':(top)tracked.txt'",
+            "git checkout ':/tracked.txt'",
+        ] {
+            assert_eq!(in_repo(s), Some(Match::DestructiveGit), "expected DestructiveGit in repo for: {s}");
+        }
+
+        // Branch switches, tags, commits, merge-base syntax, ambiguous ref+file, and branch-mode flags must NOT match.
+        for s in [
+            "git checkout feature",
+            "git checkout v1.0",
+            "git checkout HEAD",
+            "git checkout -",
+            "git checkout main...feature",
+            "git checkout main", // resolves as branch ref too (git rejects ambiguous checkout)
+            "git checkout --detach tracked.txt",
+            "git checkout -t tracked.txt",
+            "git checkout --track tracked.txt",
+            "git checkout nonexistent-branch",
+        ] {
+            assert_eq!(in_repo(s), None, "unexpected match in repo for branch/non-path checkout: {s}");
+        }
+
+        // Outside a git repository, single-operand checkout is not flagged.
+        assert_eq!(
+            dangerous_with_options(
+                "git checkout tracked.txt",
+                false,
+                Options { cwd: Some(&outside), ..Options::default() }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn disabled_rule_never_masks_other_enabled_rules_in_compound_command() {
+        let mut no_rm = MatchSet::EMPTY;
+        no_rm.insert(Match::ForcedRm);
+        let mut no_git = MatchSet::EMPTY;
+        no_git.insert(Match::DestructiveGit);
+        let mut no_win = MatchSet::EMPTY;
+        no_win.insert(Match::WindowsForceDelete);
+
+        assert_eq!(
+            dangerous_with_options(
+                "rm -rf dist && git clean -fdx",
+                false,
+                Options { disabled: no_rm, ..Options::default() }
+            ),
+            Some(Match::DestructiveGit)
+        );
+        assert_eq!(
+            dangerous_with_options(
+                "find . -delete -exec git clean -fd \\;",
+                false,
+                Options { disabled: no_rm, ..Options::default() }
+            ),
+            Some(Match::DestructiveGit)
+        );
+        assert_eq!(
+            dangerous_with_options(
+                "git reset --hard && rm -rf dist",
+                false,
+                Options { disabled: no_git, ..Options::default() }
+            ),
+            Some(Match::ForcedRm)
+        );
+        assert_eq!(
+            dangerous_with_options(
+                "Remove-Item build -Force; git reset --hard",
+                true,
+                Options { windows: true, disabled: no_win, ..Options::default() }
+            ),
+            Some(Match::DestructiveGit)
+        );
+    }
+
+    #[test]
+    fn disabled_destructive_git_skips_external_git_queries() {
+        let (_tmp, repo, _outside) = init_test_git_repo();
+
+        let mut no_git = MatchSet::EMPTY;
+        no_git.insert(Match::DestructiveGit);
+        let disabled_opts = Options { windows: true, cwd: Some(&repo), disabled: no_git };
+
+        GIT_REV_PARSE_QUERIES.with(|c| c.set(0));
+        assert_eq!(dangerous_with_options("git checkout tracked.txt", false, disabled_opts), None);
+        assert_eq!(
+            dangerous_argv_with_options(&["git", "checkout", "tracked.txt"].map(str::to_string), disabled_opts),
+            None
+        );
+        assert_eq!(dangerous_with_options("git checkout tracked.txt", true, disabled_opts), None);
+        assert_eq!(
+            dangerous_with_options("git checkout tracked.txt && rm -rf dist", false, disabled_opts),
+            Some(Match::ForcedRm)
+        );
+        assert_eq!(
+            GIT_REV_PARSE_QUERIES.with(std::cell::Cell::get),
+            0,
+            "disabled destructive_git must not spawn external git rev-parse queries"
+        );
+
+        // Sanity check: when enabled, the same command runs the query and detects DestructiveGit.
+        assert_eq!(
+            dangerous_with_options(
+                "git checkout tracked.txt",
+                false,
+                Options { cwd: Some(&repo), ..Options::default() }
+            ),
+            Some(Match::DestructiveGit)
+        );
+        assert_eq!(GIT_REV_PARSE_QUERIES.with(std::cell::Cell::get), 1);
     }
 }

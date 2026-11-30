@@ -79,12 +79,21 @@ async fn always_allow_persists_an_argv_prefix_rule() {
         // a new session: the rule comes from <state>/permissions.json and matches on argv
         let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
         exec(&h, VOTE).await;
-        let (d, unsandboxed): (String, bool) = eval(
+        let (d, unsandboxed, force_d, force_unsandboxed): (String, bool, String, bool) = eval(
             &h,
-            r#"local v = VOTE(BASH("git   push --force-with-lease", "all", "x")) return v.decision, v.sandbox_grant == "danger-full-access""#,
+            r#"
+            local v = VOTE(BASH("git   push origin feat", "all", "x"))
+            local f = VOTE(BASH("git   push --force-with-lease", "all", "x"))
+            return v.decision, v.sandbox_grant == "danger-full-access", f.decision, f.sandbox_grant == "danger-full-access"
+            "#,
         )
         .await;
         assert_eq!((d.as_str(), unsandboxed), ("allow", true));
+        assert_eq!(
+            (force_d.as_str(), force_unsandboxed),
+            ("ask", false),
+            "persisted git push prefix rule must not bypass destructive_git in auto"
+        );
         h.shutdown().await;
     })
     .await

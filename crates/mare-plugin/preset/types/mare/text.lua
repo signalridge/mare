@@ -241,7 +241,7 @@ function mare.text.shell_parse(cmd, opts) end
 --- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
 --- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
 ---@param cmd string|string[]
----@param opts? {shell?: "bash"|"powershell"}
+---@param opts? {shell?: "bash"|"powershell", cwd?: string, disable?: string[]}
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end
 

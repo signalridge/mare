@@ -249,9 +249,10 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             other => Ok(other),
         })?,
     )?;
-    // dangerous(cmd, {shell = "bash"|"powershell"}) -> rule name ("forced_rm" |
-    // "windows_force_delete") | nil, literal commands {argv…} — built-in dangerous-command rules
-    // the list of commands lets plugins add their own
+    // dangerous(cmd, {shell = "bash"|"powershell", cwd = "…", disable = {"…"}}) -> rule name
+    // ("forced_rm" | "windows_force_delete" | "windows_shell_execute" | "destructive_git") | nil,
+    // literal commands {argv…} — built-in dangerous-command rules; the list of commands lets plugins
+    // add their own
     t.set(
         "dangerous",
         lua.create_function(|lua, (cmd, opts): (mlua::Value, Option<mlua::Table>)| {
@@ -261,16 +262,27 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 .and_then(|o| o.get::<Option<String>>("shell").ok().flatten())
                 .is_some_and(|s| s == "powershell");
             let windows = ps || cfg!(windows);
+            let cwd = opts.as_ref().and_then(|o| o.get::<Option<String>>("cwd").ok().flatten());
+            let mut disabled = crate::danger::MatchSet::EMPTY;
+            if let Some(names) = opts.as_ref().and_then(|o| o.get::<Option<Vec<String>>>("disable").ok().flatten()) {
+                for name in names {
+                    if let Some(m) = crate::danger::Match::from_name(&name) {
+                        disabled.insert(m);
+                    }
+                }
+            }
+            let danger_opts =
+                crate::danger::Options { windows, cwd: cwd.as_deref().map(std::path::Path::new), disabled };
             let (m, cmds) = match cmd {
                 mlua::Value::String(s) => {
                     let s = s.to_str()?;
-                    let m = crate::danger::dangerous(&s, ps, windows);
+                    let m = crate::danger::dangerous_with_options(&s, ps, danger_opts);
                     let cmds = if ps { vec![] } else { crate::danger::literal_commands(&s) };
                     (m, cmds)
                 }
                 mlua::Value::Table(tbl) => {
                     let argv = Vec::<String>::from_lua(mlua::Value::Table(tbl), lua)?;
-                    let m = crate::danger::dangerous_argv(&argv, windows);
+                    let m = crate::danger::dangerous_argv_with_options(&argv, danger_opts);
                     (m, if argv.is_empty() { vec![] } else { vec![argv] })
                 }
                 other => {

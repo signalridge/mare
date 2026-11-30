@@ -52,7 +52,7 @@ return function(D)
 	end
 
 	--- the dangerous-command rule a command representation hits (built-in or added), or nil
-	local function dangerous_match(repr)
+	local function dangerous_match(repr, preset, cwd)
 		if not (repr and (repr.kind == "shell" or repr.kind == "argv")) then
 			return nil
 		end
@@ -60,13 +60,18 @@ return function(D)
 		if d.enabled == false then
 			return nil
 		end
-		local input = repr.kind == "argv" and repr.argv or repr.text
-		local name, cmds = mare.text.dangerous(input, { shell = repr.shell })
+		local disable = {}
 		local off = {}
 		for _, n in ipairs(d.disable or {}) do
+			disable[#disable + 1] = n
 			off[n] = true
 		end
-		if name and not off[name] then
+		if preset ~= "auto" and not off.destructive_git then
+			disable[#disable + 1] = "destructive_git"
+		end
+		local input = repr.kind == "argv" and repr.argv or repr.text
+		local name, cmds = mare.text.dangerous(input, { shell = repr.shell, cwd = cwd, disable = disable })
+		if name then
 			return name
 		end
 		for _, rule in ipairs(d.rules or {}) do
@@ -177,11 +182,17 @@ return function(D)
 				structured.amendment = nil
 			end
 		end
-		-- dangerous commands: after forbidden rules (deny wins), before the preset — full-access still asks
-		local danger = dangerous_match(repr)
+		-- `like` decides only the approval behaviour; the sandbox is always the preset's own
+		-- effective policy (the session's current one) — never switched off by a vote
+		local preset = LIKE[P.preset] or P.preset
+		-- dangerous commands: after forbidden rules (deny wins), before the preset — always-ask
+		-- built-ins and added rules still ask in full-access; destructive_git asks in auto only
+		local danger = dangerous_match(repr, preset, cwd)
 		if danger and not exact_allow(sv) then
 			record("request", { tool = call.name, command = cmd_text, result = "dangerous", rule = danger })
-			local danger_note = ("dangerous command (%s) — asks in every preset"):format(danger)
+			local danger_note = danger == "destructive_git"
+					and ("dangerous command (%s) — asks in auto"):format(danger)
+				or ("dangerous command (%s) — asks in every preset"):format(danger)
 			local reason = ("%s%s · %s"):format(source_tag(), label_of(call, repr), danger_note)
 			local danger_details = { danger_note }
 			local st = segments_text(sv)
@@ -235,9 +246,6 @@ return function(D)
 		if structured then
 			return structured
 		end
-		-- `like` decides only the approval behaviour; the sandbox is always the preset's own
-		-- effective policy (the session's current one) — never switched off by a vote
-		local preset = LIKE[P.preset] or P.preset
 		-- every automatic allow (full-access, a matching rule, this session's approvals) goes
 		-- into /permission log with its basis
 		local function auto_allow(basis, sandbox, extra)
