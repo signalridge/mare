@@ -18,7 +18,7 @@ return function(ctx, cfg, types, lib)
 		end
 		return path == root or path:sub(1, #root + 1) == root .. "/"
 	end
-	local function scan(directory, project)
+	local function scan(directory, project, allow_symlinks)
 		if project and not mare.trusted then
 			return
 		end
@@ -47,13 +47,21 @@ return function(ctx, cfg, types, lib)
 			local basename = entry.name:match("^(.+)%.md$")
 			if basename then
 				local path = root .. "/" .. entry.name
-				if entry.kind ~= "file" then
+				if entry.kind ~= "file" and not (allow_symlinks and entry.kind == "other") then
 					warn(path, "not a regular file")
 				else
 					local real = canonical(path)
-					if not real or not inside(real, root) or (project and not inside(real, project_root)) then
+					if entry.kind == "other" then
+						local st = real and mare.fs.stat(real)
+						if not st or st.kind ~= "file" then
+							warn(path, "not a regular file")
+							real = nil
+						end
+					elseif not real or not inside(real, root) or (project and not inside(real, project_root)) then
 						warn(path, "file escapes its trusted directory")
-					else
+						real = nil
+					end
+					if real then
 						local text, err = mare.fs.read(real, { no_follow = true })
 						if not text then
 							warn(path, err or "cannot read file")
@@ -93,11 +101,11 @@ return function(ctx, cfg, types, lib)
 
 	local function reload(notify)
 		collected = {}
-		scan(mare.paths.config .. "/agents", false)
+		scan(mare.paths.config .. "/agents", false, true)
 		for _, directory in ipairs(cfg.extra_agent_dirs or {}) do
-			scan(directory, lib.is_project_relative(directory))
+			scan(directory, lib.is_project_relative(directory), false)
 		end
-		scan(".mare/agents", true)
+		scan(".mare/agents", true, false)
 		types.replace_discovered(collected, notify)
 		collected = nil
 	end

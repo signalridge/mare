@@ -713,3 +713,196 @@ async fn remote_compaction_bounds_stalled_headers_and_falls_back_preserving_over
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_199_responses_compact_respects_body_limit_and_recheck_on_401_retry() {
+    local(async {
+        // 1. Non-integer float max_request_body_bytes is rejected by provider validation.
+        {
+            let env_bad = TestEnv::new().await;
+            let server_bad = MockServer::start().await;
+            let h_bad = env_bad
+                .host()
+                .builtins(&["compact"])
+                .config(json!({
+                    "providers": {
+                        "gw": {
+                            "wire": "openai-responses",
+                            "base_url": format!("{}/openai", server_bad.base),
+                            "api_key": "test-key",
+                            "max_request_body_bytes": 2048.5,
+                            "models": [{ "model_id": "m1", "context_window": 128000, "max_output": 4096 }]
+                        }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h_bad);
+            let has_float_problem: bool =
+                eval(&h_bad, "local p = C.cordis:get('llm'):provider('gw'); return p == nil").await;
+            assert!(has_float_problem, "fractional max_request_body_bytes must be rejected by provider validation");
+            h_bad.shutdown().await;
+        }
+
+        // 2. Direct /responses/compact preflight rejection sends 0 HTTP requests.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            server.route("/openai/responses/compact", vec![Resp::status(500, "unexpected")]);
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({
+                    "model": "openai/gpt-6.1-terra",
+                    "providers": {
+                        "openai": { "max_request_body_bytes": 256 }
+                    },
+                    "plugins": {
+                        "provider-openai": { "base_url": format!("{}/openai", server.base) },
+                        "llm": { "retry_base_ms": 1, "retries": 0 }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            let (is_nil, err_msg, kind): (bool, String, String) = eval(
+                &h,
+                r#"
+                local llm = C.cordis:get("llm")
+                local res, err, kind = llm:compact_remote({
+                    model = llm:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(err), tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(
+                is_nil && kind == "payload_too_large",
+                "expected payload_too_large on /responses/compact, got kind={kind}, err={err_msg}"
+            );
+            assert!(err_msg.contains("256-byte"), "{err_msg}");
+            assert_eq!(server.count("/openai/responses/compact"), 0, "oversized /responses/compact must not send HTTP");
+            h.shutdown().await;
+        }
+
+        // 3. Rebuilt /responses/compact request after 401 refresh re-checks limit before second send.
+        {
+            let env_oauth = TestEnv::new().await;
+            let server_oauth = MockServer::start().await;
+            server_oauth.route(
+                "/openai/codex/responses/compact",
+                vec![
+                    Resp::status(401, r#"{"error":{"message":"expired","code":"invalid_api_key"}}"#),
+                    Resp::status(500, "rebuilt oversized request must not be sent"),
+                ],
+            );
+            server_oauth.route(
+                "/oauth/token",
+                vec![Resp::status(
+                    200,
+                    json!({
+                        "access_token": "new-access-token",
+                        "refresh_token": "refresh-tok-2",
+                        "expires_in": 3600
+                    })
+                    .to_string(),
+                )],
+            );
+            let auth_dir = env_oauth.config_dir();
+            std::fs::create_dir_all(&auth_dir).unwrap();
+            let future_ms = 4_000_000_000_000i64;
+            let auth_path = auth_dir.join("auth.json");
+            std::fs::write(
+                &auth_path,
+                json!({
+                    "version": 1,
+                    "openai-codex": {
+                        "type": "oauth",
+                        "access": "old-access-token",
+                        "refresh": "refresh-tok",
+                        "expires": future_ms,
+                        "account_id": "acct-1"
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let h_oauth = env_oauth
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({
+                    "model": "openai/gpt-6.1-terra",
+                    "providers": {
+                        "openai": { "max_request_body_bytes": 1024 }
+                    },
+                    "plugins": {
+                        "provider-openai": {
+                            "base_url": format!("{}/openai", server_oauth.base),
+                            "codex_base_url": format!("{}/openai", server_oauth.base),
+                            "auth_base_url": server_oauth.base
+                        },
+                        "llm": { "retry_base_ms": 1, "retries": 0 }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h_oauth);
+            exec(
+                &h_oauth,
+                r#"A:set_messages({
+                    { role = "user", content = { { type = "text", text = "hi" } } },
+                    { role = "assistant", content = { { type = "text", text = "ok" } } },
+                })"#,
+            )
+            .await;
+            let (nil2, err2, kind2): (bool, String, String) = eval(
+                &h_oauth,
+                r#"
+                local llm = C.cordis:get("llm")
+                local m = llm:current()
+                local refreshed = false
+                local orig_http = mare.http.request
+                mare.http.request = function(opts)
+                    local resp = orig_http(opts)
+                    if type(opts.url) == "string" and opts.url:find("/oauth/token", 1, true) then
+                        refreshed = true
+                    end
+                    return resp
+                end
+                C.cordis:on("provider/request", function(wire, next)
+                    if refreshed and type(wire) == "table" and type(wire.body) == "table" then
+                        wire.body.instructions = string.rep("x", 1500)
+                    end
+                    return next(wire)
+                end)
+                local res, err, kind = llm:compact_remote({
+                    model = m, system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(err), tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(
+                nil2 && kind2 == "payload_too_large",
+                "rebuilt /responses/compact after 401 must re-check body limit: kind={kind2}, err={err2}"
+            );
+            assert_eq!(
+                server_oauth.count("/openai/codex/responses/compact"),
+                1,
+                "must only send first compact attempt before 401 rebuild fails limit"
+            );
+            h_oauth.shutdown().await;
+        }
+    })
+    .await
+}

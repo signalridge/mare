@@ -175,7 +175,7 @@ return {
 				}, { "language", "registration", "action" }),
 			},
 			["ready"] = {
-				doc = "Interactive UI completed initial mount and first frame.",
+				doc = "Interactive UI completed initial mount and first frame, or an RPC UI responder attached after startup.",
 				mode = "emit",
 				expose = "lua",
 			},

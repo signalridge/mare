@@ -1787,3 +1787,40 @@ async fn skills_only_project_uses_git_project_boundary_ignoring_custom_root_mark
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_322_unresolved_bare_mention_keeps_prompt_clean() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join("real.txt"), "REAL-CONTENT");
+        write(&env.cwd.join("Makefile"), "all:\n\techo hi\n");
+        let h = env.host().builtins(&["file-ref"]).faux(json!([{ "text": "ok" }])).no_session().build().await;
+        expose(&h);
+        h.prompt(
+            "ping @here and @alice and @samebare then @\"samebare\" about @real.txt @Makefile @missing.txt @./relmissing and @sub/missing",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        let msgs: String = eval(&h, "return mare.json.encode(A:list_messages().data[1].content)").await;
+        assert!(!msgs.contains("[@here not attached"), "unresolved bare @here leaked attachment error: {msgs}");
+        assert!(!msgs.contains("[@alice not attached"), "unresolved bare @alice leaked attachment error: {msgs}");
+        assert!(msgs.contains("[@samebare not attached: no such file"), "explicit @\"samebare\" after bare @samebare must still warn: {msgs}");
+        assert!(msgs.contains(r#"<file path=\"real.txt\">\nREAL-CONTENT"#), "real file missing: {msgs}");
+        assert!(msgs.contains(r#"<file path=\"Makefile\">\nall:"#), "existing bare file must still attach: {msgs}");
+        assert!(
+            msgs.contains("[@missing.txt not attached: no such file"),
+            "explicit missing ref must still warn: {msgs}"
+        );
+        assert!(
+            msgs.contains("[@./relmissing not attached: no such file"),
+            "explicit dot-relative ref must still warn: {msgs}"
+        );
+        assert!(
+            msgs.contains("[@sub/missing not attached: no such file"),
+            "explicit slash ref must still warn: {msgs}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

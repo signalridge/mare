@@ -1044,3 +1044,69 @@ async fn repro_272_gateway_mid_stream_disconnects_and_inline_id_negatives() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_324_openai_responses_cyber_policy_classified_as_refusal() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let http_400 = json!({
+            "error": {
+                "message": "Your request was blocked by cyber safety policy.",
+                "type": "invalid_request_error",
+                "code": "cyber_policy"
+            }
+        });
+        let sse_failed = responses_event(json!({
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "cyber_policy",
+                    "message": "Your request was blocked by cyber safety policy."
+                }
+            }
+        }));
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(400, http_400.to_string()),
+                Resp::sse(sse_failed.clone()),
+                Resp::status(400, http_400.to_string()),
+                Resp::sse(sse_failed),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "llm": { "retries": 2, "retry_base_ms": 1, "retry_max_ms": 2 } },
+                "providers": {
+                    "custom-resp": {
+                        "wire": "openai-responses",
+                        "base_url": format!("{}/openai", server.base),
+                        "api_key": "test-key",
+                        "models": [{ "model_id": "gpt-6.1-terra", "context_window": 128000, "max_output": 4096 }]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        for model in ["openai/gpt-6.1-terra", "custom-resp/gpt-6.1-terra"] {
+            let http_msg = stream(&h, model).await;
+            assert_eq!(http_msg["stop_reason"], "error", "{model} HTTP: {http_msg}");
+            assert_eq!(http_msg["error_kind"], "refusal", "{model} HTTP cyber_policy must map to refusal: {http_msg}");
+            assert_eq!(http_msg["error_code"], "llm.refusal", "{model} HTTP: {http_msg}");
+            assert_eq!(http_msg["error_data"]["raw_code"], "cyber_policy", "{model} HTTP: {http_msg}");
+
+            let sse_msg = stream(&h, model).await;
+            assert_eq!(sse_msg["stop_reason"], "error", "{model} SSE: {sse_msg}");
+            assert_eq!(sse_msg["error_kind"], "refusal", "{model} SSE cyber_policy must map to refusal: {sse_msg}");
+            assert_eq!(sse_msg["error_code"], "llm.refusal", "{model} SSE: {sse_msg}");
+            assert_eq!(sse_msg["error_data"]["raw_code"], "cyber_policy", "{model} SSE: {sse_msg}");
+        }
+        assert_eq!(server.count("/openai"), 4, "cyber_policy refusal must be terminal (no retries)");
+        h.shutdown().await;
+    })
+    .await
+}

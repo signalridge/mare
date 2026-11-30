@@ -1600,3 +1600,42 @@ async fn windows_long_script_host(jobs: bool) -> (TestEnv, std::sync::Arc<mare_h
     let h = b.build_exposed().await;
     (env, h)
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_301_tools_non_login_shell_config_fresh_and_persistent() {
+    local(async {
+        let env = TestEnv::new().await;
+        for session_mode in ["fresh", "persistent"] {
+            let h = env
+                .host()
+                .no_session()
+                .config(json!({
+                    "plugins": {
+                        "tools": {
+                            "shell_session": session_mode,
+                            "shell_login": false
+                        }
+                    }
+                }))
+                .build()
+                .await;
+            expose(&h);
+            let sh_args: Vec<String> = eval(&h, "return T:shell().args").await;
+            assert_eq!(sh_args, vec!["-c".to_string()], "mode={session_mode} expected non-login -c");
+            let r = call(
+                &h,
+                "bash",
+                json!({
+                    "command": "if [ -n \"${ZSH_VERSION:-}\" ]; then [[ -o login ]] && echo LOGIN || echo NONLOGIN; else shopt -q login_shell && echo LOGIN || echo NONLOGIN; fi"
+                }),
+            )
+            .await;
+            assert_eq!(r["is_error"], false, "mode={session_mode}: {r}");
+            let out = r["details"]["output"].as_str().unwrap_or("").trim();
+            assert_eq!(out, "NONLOGIN", "mode={session_mode} must run non-login shell: {r}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}

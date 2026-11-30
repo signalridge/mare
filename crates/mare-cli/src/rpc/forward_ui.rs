@@ -24,7 +24,7 @@ impl Drop for SelectGuard<'_> {
     }
 }
 
-fn ui_unavailable(conn: &Conn, host: &Host) -> bool {
+pub(super) fn ui_unavailable(conn: &Conn, host: &Host) -> bool {
     conn.closed.get()
         || (!conn.caps.borrow().ui && !host.shell.is_responder(conn.id))
         || !host.answerer.has_saved_ui(conn.id)

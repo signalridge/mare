@@ -859,6 +859,7 @@ return function(D)
 				custom_tools = eff.custom_tools == true,
 				hosted_tools = hosted,
 				drop_fields = eff.drop_fields,
+				max_request_body_bytes = eff.max_request_body_bytes,
 				transport = eff.transport,
 				endpoint_config = eff,
 			}
@@ -1060,10 +1061,19 @@ return function(D)
 	local DEFAULT_COMPACT_TIMEOUT_MS = 300000
 
 	local function compact(req)
-		local pc = llm:provider_config("openai") or {}
 		local ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
+		local req_view = type(req) == "table" and req or {}
+		if req_view.model == nil and model ~= nil then
+			req_view = table.copy(req_view)
+			req_view.model = model
+		end
 		local ok, resp
 		for attempt = 1, 2 do
+			local pc = llm:provider_config("openai") or {}
+			local limit_err = require("mare_lib").check_request_body_limit(req_view, ep, wire, pc)
+			if limit_err then
+				return nil, limit_err.message, "payload_too_large"
+			end
 			local header_timeout_ms = wire.header_timeout_ms or req.header_timeout_ms
 			local timeout_ms = wire.timeout_ms or req.timeout_ms or cfg.compact_timeout_ms
 			if timeout_ms == nil and header_timeout_ms == nil then
@@ -1091,6 +1101,9 @@ return function(D)
 				local ok_u, should_retry = pcall(ep.on_unauthorized, { wire = wire })
 				if ok_u and should_retry then
 					ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
+					if type(req) == "table" and req.model == nil and model ~= nil then
+						req_view.model = model
+					end
 				else
 					break
 				end
@@ -1253,7 +1266,7 @@ return function(D)
 					retryable = false,
 					hint = "this model is not included in your plan",
 				},
-				cyber_policy = "fatal",
+				cyber_policy = "refusal",
 				invalid_prompt = "fatal",
 				bio_policy = "fatal",
 			},

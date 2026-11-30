@@ -30,8 +30,32 @@ local function elicit(e, client, ev, ctx, svc)
 			return answer(handled)
 		end
 	end
-	if not mare.ui.connected() or p.mode == "url" then
+	if not mare.ui.can_respond() then
 		return answer({ action = "decline" })
+	end
+	if p.mode == "url" then
+		local url = type(p.url) == "string" and p.url:match("^%s*(.-)%s*$") or ""
+		local scheme = url:lower():match("^([a-z][a-z0-9+.-]*)://")
+		if (scheme ~= "http" and scheme ~= "https") or url:find("[%c%s]") or not (mare.proc and mare.proc.open) then
+			return answer({ action = "decline" })
+		end
+		local msg = type(p.message) == "string" and p.message:match("^%s*(.-)%s*$") or ""
+		local body = msg ~= "" and (msg .. "\n\nURL: " .. url) or ("URL: " .. url)
+		local i = mare.ui.select({
+			title = ("MCP %s wants to open a URL"):format(e.name),
+			body = body,
+			items = { "Open URL", "Decline", "Cancel" },
+			cancel = ev.cancel,
+		})
+		if i ~= 1 then
+			return answer({ action = i == 2 and "decline" or "cancel" })
+		end
+		local ok_open, err_open = pcall(mare.proc.open, url)
+		if not ok_open then
+			mare.log("warn", ("mcp %s: failed to open elicitation URL %s: %s"):format(e.name, url, tostring(err_open)))
+			return answer({ action = "decline" })
+		end
+		return answer({ action = "accept" })
 	end
 	local i = mare.ui.select({
 		title = ("MCP %s asks for input"):format(e.name),

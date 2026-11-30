@@ -106,7 +106,7 @@ return {
 			})
 		end)
 
-		--- the `@` references of `text`, in order: @"quoted path", @'quoted path', @plain
+		--- the `@` references of `text`, in order: { path = ..., explicit = bool }
 		local function refs_of(text)
 			local out, i = {}, 1
 			text = " " .. text
@@ -118,12 +118,14 @@ return {
 				local q = string.sub(text, e + 1, e + 1)
 				local close = (q == '"' or q == "'") and string.find(text, q, e + 2, true) or nil
 				if close then
-					out[#out + 1] = string.sub(text, e + 2, close - 1)
+					out[#out + 1] = { path = string.sub(text, e + 2, close - 1), explicit = true }
 					i = close + 1
 				else
 					local word = string.match(text, "^[^%s]+", e + 1)
 					if word then
-						out[#out + 1] = (string.gsub(word, "[,.;:!?)]+$", ""))
+						local p = string.gsub(word, "[,.;:!?)]+$", "")
+						local explicit = p:find("[/\\]") ~= nil or p:sub(1, 1) == "." or p:find(".", 1, true) ~= nil
+						out[#out + 1] = { path = p, explicit = explicit }
 					end
 					i = e + 1 + #(word or "")
 				end
@@ -196,8 +198,11 @@ return {
 		end
 
 		--- (block, bytes) for one reference; a note instead of the contents when it can't be attached
-		local function attach(p, left)
+		local function attach(p, left, explicit)
 			local function skip(why)
+				if not explicit then
+					return nil, 0
+				end
 				return ("[@%s not attached: %s — use the read tool if it is needed]"):format(p, why), 0
 			end
 			local allowed, deny_why, policies = check_read_policy(p)
@@ -308,7 +313,8 @@ return {
 							texts[#texts + 1] = block.text
 						end
 						for _, t in ipairs(texts) do
-							for _, p in ipairs(refs_of(t)) do
+							for _, ref in ipairs(refs_of(t)) do
+								local p = ref.path
 								if p ~= "" and not seen[p] then
 									seen[p] = true
 									attached[#attached + 1] = { type = "mention", path = p }
@@ -324,12 +330,15 @@ return {
 			end
 			local text = msg.content[1] and msg.content[1].text or ""
 			local left = cfg.max_total_bytes
-			for _, p in ipairs(refs_of(text)) do
+			for _, ref in ipairs(refs_of(text)) do
+				local p = ref.path
 				if p ~= "" and not seen[p] then
-					seen[p] = true
-					local block, n = attach(p, left)
+					local block, n = attach(p, left, ref.explicit)
 					left = left - n
-					attached[#attached + 1] = block
+					if block then
+						seen[p] = true
+						attached[#attached + 1] = block
+					end
 				end
 			end
 			if #attached > 0 then

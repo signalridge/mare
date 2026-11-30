@@ -661,4 +661,13 @@ function M.usage_length_window(u) end
 ---@return number
 function M.usage_context_tokens(u) end
 
+--- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
+--- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
+---@param req table|nil
+---@param endpoint table|nil
+---@param wire table|nil
+---@param fallback_cfg? table|nil
+---@return {kind: "payload_too_large", code: "payload_too_large", retryable: boolean, source: "preflight", message: string}|nil
+function M.check_request_body_limit(req, endpoint, wire, fallback_cfg) end
+
 return M

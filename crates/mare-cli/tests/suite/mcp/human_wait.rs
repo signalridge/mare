@@ -453,3 +453,63 @@ async fn mcp_headless_elicitation_declines_by_default() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_241_interactive_url_elicitation_prompts_user() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "tui-url-elicit");
+        let cfg = json!({"plugins": {
+            "mcp": {"servers": {"human": with(fake.entry(json!({"tools":["elicit_url"]})),
+                json!({"tier":"direct", "required":true}))}}
+        }});
+        let script = json!([
+            {"tool_calls":[{"name":"mcp__human__elicit_url", "arguments":{}}]},
+            {"text":"url completed"}
+        ]);
+        let mut opts = env.host().builtins(&["mcp"]).faux(script).config(cfg).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        expose(&h);
+        let browser_log = env.home.path().join("opened-url.txt");
+        exec(
+            &h,
+            &format!(
+                r#"
+                mare.proc.open = function(url)
+                    mare.fs.write({:?}, tostring(url))
+                end
+                C.cordis:on('tool/after', function(data, ev) TOOL_RESULT = data.result; return ev.next() end)
+                "#,
+                browser_log.to_string_lossy()
+            ),
+        )
+        .await;
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("open url", json!({})).await });
+        let select_cmd = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
+            loop {
+                if let Some(mare_shared::ui::UiCmd::Select { title, body, items, reply, .. }) = rx.recv().await {
+                    break (title, body, items, reply);
+                }
+            }
+        })
+        .await
+        .expect("interactive TUI client never prompted user for URL-mode elicitation");
+        assert!(select_cmd.0.contains("human"), "server identity must be visible in title: {}", select_cmd.0);
+        let body_joined = select_cmd.1.join("\n");
+        assert!(body_joined.contains("https://example.test/auth"), "URL must be visible in body: {body_joined}");
+        assert!(!select_cmd.2.is_empty(), "select items must not be empty");
+        select_cmd.3.send(Ok(mare_shared::ui::SelectReply { index: 0, ..Default::default() })).unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), prompt).await.unwrap().unwrap().unwrap();
+        assert_eq!(result["text"], "url completed", "{result}");
+        assert_eq!(std::fs::read_to_string(&browser_log).unwrap_or_default(), "https://example.test/auth");
+        assert!(fake.lines().iter().any(|l| l == "elicitation accept"), "{:?}", fake.lines());
+        h.shutdown().await;
+    })
+    .await
+}

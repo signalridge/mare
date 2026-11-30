@@ -2447,7 +2447,10 @@ async fn ui_attach_after_close_does_not_mutate_caps_or_acquire_answerer() {
             let sid = s1.clone();
             let attach_fut = tokio::task::spawn_local(async move {
                 let params = Some(json!({ "session_id": sid, "responder": true }));
-                super::ui_bridge::handle_ui_attach(&conn_attach, &params).await
+                let mut acts = Vec::new();
+                let res = super::ui_bridge::handle_ui_attach(&conn_attach, &params, &mut acts).await;
+                assert!(acts.is_empty(), "closed ui.attach must not queue ui/ready");
+                res
             });
             tokio::task::yield_now().await;
             conn.closed.set(true);

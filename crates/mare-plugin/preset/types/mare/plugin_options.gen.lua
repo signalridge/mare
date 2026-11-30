@@ -391,6 +391,7 @@
 ---@field search_results? integer Default result count of tool_search.
 ---@field shell? string Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash.
 ---@field shell_buffer_bytes? integer Output of one command the persistent shell keeps in memory.
+---@field shell_login? boolean Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`).
 ---@field shell_session? string "persistent" (one shell per agent) or "fresh" (a new shell per call).
 ---@field stall_ms? integer A command silent this long is returned as "still running"; 0 = only the timeout.
 ---@field timeout_ms? integer Generic per-tool timeout.

@@ -99,6 +99,11 @@ return {
 			type = "string",
 			desc = "Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash.",
 		},
+		shell_login = {
+			type = "boolean",
+			default = true,
+			desc = "Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`).",
+		},
 		-- Windows: also offer a `powershell` tool (pwsh, else Windows PowerShell). "replace" swaps it
 		-- in for the model-facing bash tool (`!cmd` keeps using bash)
 		powershell = {

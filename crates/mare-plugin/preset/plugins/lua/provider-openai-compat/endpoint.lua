@@ -234,6 +234,7 @@ return function(D)
 				key = key,
 				headers = merged_headers,
 				drop_fields = eff.drop_fields,
+				max_request_body_bytes = eff.max_request_body_bytes,
 				transport = eff.transport or cfg.transport,
 				endpoint_config = eff,
 			}

@@ -399,3 +399,250 @@ mare.plugin("mcp", {{ servers = {{
     drop(peer);
     client.shutdown_and_wait();
 }
+
+#[test]
+fn repro_278_mcp_startup_approval_no_responder_and_delayed_attach() {
+    // 1. No-responder RPC startup: unapproved project MCP emits non-interactive diagnostic,
+    //    clears approval_pending, and never starts the server or blocks turns.
+    {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let log = home.path().join("mcp-no-resp.log");
+        let stderr_path = home.path().join("rpc-no-resp.stderr");
+        let cfg = json!({ "log": log, "tools": ["echo"] }).to_string();
+        let mcp_json = json!({
+            "mcpServers": {
+                "proj": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", cfg],
+                    "tier": "direct",
+                    "required": true
+                }
+            }
+        });
+        std::fs::write(workspace.join(".mcp.json"), mcp_json.to_string()).unwrap();
+
+        let script = home.path().join("faux-no-resp.json");
+        std::fs::write(&script, json!([{"text": "headless ok"}]).to_string()).unwrap();
+
+        let stderr_file = std::fs::File::create(&stderr_path).unwrap();
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--trust", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(&workspace)
+            .stderr(Stdio::from(stderr_file));
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| json!(null));
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+
+        // Trigger a prompt immediately (agent/start clears approval_pending and emits warning without 3s polling).
+        let started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "hi"}), |_| json!(null));
+        let waited =
+            rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}), |_| {
+                json!(null)
+            });
+        let err_msg = waited["result"]["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            err_msg.contains("required MCP server proj is not available"),
+            "expected unapproved required MCP refusal without hanging, got: {waited}"
+        );
+
+        let list = rpc.call("mcp.list_servers", json!({}));
+        let srv = list["data"].as_array().unwrap().iter().find(|s| s["name"] == "proj").unwrap();
+        assert_eq!(srv["state"], "needs_approval", "unapproved server must stay in needs_approval: {srv}");
+        assert!(
+            !log.exists() || !std::fs::read_to_string(&log).unwrap().contains("start\n"),
+            "unapproved server must not start"
+        );
+        rpc.shutdown_and_wait();
+
+        let err_log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        assert!(
+            err_log.contains("MCP servers not approved yet (not started): proj"),
+            "expected non-interactive startup diagnostic on stderr, got: {err_log}"
+        );
+    }
+
+    // 2. Delayed ui.attach in RPC mode: ui/ready triggers built-in mcp/startup.lua approval dialog
+    //    without polling, and approving via ui.select starts the server.
+    {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let log = home.path().join("mcp-delayed.log");
+        let cfg = json!({ "log": log, "tools": ["echo"] }).to_string();
+        let mcp_json = json!({
+            "mcpServers": {
+                "proj": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", cfg],
+                    "tier": "direct",
+                    "required": true
+                }
+            }
+        });
+        std::fs::write(workspace.join(".mcp.json"), mcp_json.to_string()).unwrap();
+
+        let script = home.path().join("faux-delayed.json");
+        std::fs::write(&script, json!([{"text": "approved ok"}]).to_string()).unwrap();
+
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--trust", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(&workspace)
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| json!(null));
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+        assert!(!log.exists() || !std::fs::read_to_string(&log).unwrap().contains("start\n"));
+
+        // Delayed attach: emits ui/ready -> mcp/startup.lua prompts via ui.select.
+        let attach = rpc.call_raw("ui.attach", json!({"session_id": sid, "responder": true}), |_| json!(null));
+        assert!(attach.get("error").is_none(), "{attach}");
+
+        let mut approval_prompts = Vec::new();
+        let started = rpc.call_raw("agent.prompt", json!({"session_id": sid, "input": "hi"}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("ui.select") {
+                approval_prompts.push(m["params"]["title"].as_str().unwrap_or("").to_string());
+                json!({ "index": 0 })
+            } else {
+                json!(null)
+            }
+        });
+        let waited =
+            rpc.call_raw("agent.wait", json!({"session_id": sid, "turn_id": started["result"]["turn_id"]}), |m| {
+                if m.get("method").and_then(Value::as_str) == Some("ui.select") {
+                    approval_prompts.push(m["params"]["title"].as_str().unwrap_or("").to_string());
+                    json!({ "index": 0 })
+                } else {
+                    json!(null)
+                }
+            });
+        assert_eq!(waited["result"]["text"], "approved ok", "{waited}");
+        assert!(
+            approval_prompts.iter().any(|t| t.contains("Start the MCP server proj")),
+            "expected built-in MCP startup ui.select prompt after ui/ready, got: {approval_prompts:?}"
+        );
+        let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(log_text.contains("start"), "expected approved MCP server to start, log={log_text}");
+        rpc.shutdown_and_wait();
+    }
+
+    // 3. Same-process transition: headless diagnostic fires first across two unapproved servers
+    //    (optional `opt` + required `req`), then UI responder attaches; submitting a prompt while
+    //    `opt`'s modal is open waits instead of rejecting `req`, and succeeds once both are approved.
+    {
+        fn next_ui_select(rpc: &mut RpcClient) -> Value {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!rem.is_zero(), "timed out waiting for ui.select");
+                if let Some(msg) = rpc.read_timeout(rem)
+                    && msg.get("method").and_then(Value::as_str) == Some("ui.select")
+                {
+                    return msg;
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let log_opt = home.path().join("mcp-opt.log");
+        let log_req = home.path().join("mcp-req.log");
+        let stderr_path = home.path().join("rpc-transition.stderr");
+        let cfg_opt = json!({ "log": log_opt, "tools": ["echo_opt"] }).to_string();
+        let cfg_req = json!({ "log": log_req, "tools": ["echo_req"] }).to_string();
+        let mcp_json = json!({
+            "mcpServers": {
+                "opt": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", cfg_opt],
+                    "tier": "direct",
+                    "required": false
+                },
+                "req": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", cfg_req],
+                    "tier": "direct",
+                    "required": true
+                }
+            }
+        });
+        std::fs::write(workspace.join(".mcp.json"), mcp_json.to_string()).unwrap();
+
+        let script = home.path().join("faux-transition.json");
+        std::fs::write(&script, json!([{"text": "approved ok"}]).to_string()).unwrap();
+
+        let stderr_file = std::fs::File::create(&stderr_path).unwrap();
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--trust", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(&workspace)
+            .stderr(Stdio::from(stderr_file));
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| json!(null));
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+
+        // Wait for non-interactive diagnostic to fire and clear approval_pending on both servers.
+        let diag_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let err_log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            if err_log.contains("MCP servers not approved yet (not started): opt, req") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < diag_deadline,
+                "expected non-interactive diagnostic for opt, req; got stderr: {err_log}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let list = rpc.call("mcp.list_servers", json!({}));
+        let arr = list["data"].as_array().unwrap();
+        for name in ["opt", "req"] {
+            let srv = arr.iter().find(|s| s["name"] == name).unwrap();
+            assert_eq!(srv["state"], "needs_approval", "{name}: {srv}");
+        }
+
+        // Attach UI responder in the same process: ui/ready restores approval_pending on ALL waiting servers.
+        let attach = rpc.call_holding("ui.attach", json!({"session_id": sid, "responder": true}));
+        assert!(attach.get("error").is_none(), "{attach}");
+
+        // Receive `opt`'s ui.select modal and keep it unanswered while submitting a prompt.
+        let select_opt = next_ui_select(&mut rpc);
+        assert!(
+            select_opt["params"]["title"].as_str().unwrap_or("").contains("Start the MCP server opt"),
+            "expected opt approval prompt first, got: {select_opt}"
+        );
+
+        let started = rpc.call_holding("agent.prompt", json!({"session_id": sid, "input": "hi"}));
+        let turn_id = started["result"]["turn_id"].as_str().expect("turn_id").to_string();
+        let wait_id = rpc.request("agent.wait", json!({"session_id": sid, "turn_id": turn_id}));
+        let held = rpc.wait_holding_timeout(wait_id, std::time::Duration::from_millis(250));
+        assert!(
+            held.is_err(),
+            "readiness must wait for pending `req` approval while `opt` modal is open, got early result: {held:?}"
+        );
+
+        // Approve `opt`, then `req`.
+        rpc.send(json!({ "jsonrpc": "2.0", "id": select_opt["id"], "result": { "index": 0 } }));
+        let select_req = next_ui_select(&mut rpc);
+        assert!(
+            select_req["params"]["title"].as_str().unwrap_or("").contains("Start the MCP server req"),
+            "expected req approval prompt second, got: {select_req}"
+        );
+        rpc.send(json!({ "jsonrpc": "2.0", "id": select_req["id"], "result": { "index": 0 } }));
+
+        let waited = rpc.wait_holding(wait_id);
+        assert_eq!(waited["result"]["text"], "approved ok", "{waited}");
+        for (name, log) in [("opt", &log_opt), ("req", &log_req)] {
+            let log_text = std::fs::read_to_string(log).unwrap_or_default();
+            assert!(log_text.contains("start"), "expected approved {name} server to start, log={log_text}");
+        }
+        rpc.shutdown_and_wait();
+    }
+}

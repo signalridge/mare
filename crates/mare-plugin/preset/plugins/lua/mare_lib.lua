@@ -2828,4 +2828,44 @@ function M.usage_context_tokens(u)
 		+ (tonumber(u.output) or 0)
 end
 
+--- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
+--- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
+function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)
+	if type(wire) ~= "table" or wire.body == nil then
+		return nil
+	end
+	local model = type(req) == "table" and type(req.model) == "table" and req.model or nil
+	local ep = type(endpoint) == "table" and endpoint or nil
+	local raw_limit = (type(req) == "table" and req.max_request_body_bytes)
+		or (model and model.max_request_body_bytes)
+		or (ep and ep.max_request_body_bytes)
+		or (ep and type(ep.endpoint_config) == "table" and ep.endpoint_config.max_request_body_bytes)
+		or (ep and type(ep.provider_config) == "table" and ep.provider_config.max_request_body_bytes)
+		or (ep and type(ep.user_provider_config) == "table" and ep.user_provider_config.max_request_body_bytes)
+		or (ep and type(ep.preset_config) == "table" and ep.preset_config.max_request_body_bytes)
+		or (type(fallback_cfg) == "table" and fallback_cfg.max_request_body_bytes)
+	local body_limit = tonumber(raw_limit)
+	if not body_limit or body_limit <= 0 or body_limit == math.huge then
+		return nil
+	end
+	body_limit = math.floor(body_limit)
+	local encoded = type(wire.body) == "string" and wire.body or mare.json.encode(wire.body)
+	local body_bytes = #encoded
+	if body_bytes <= body_limit then
+		return nil
+	end
+	local label = (ep and (ep.label or ep.provider)) or "provider"
+	return {
+		kind = "payload_too_large",
+		code = "payload_too_large",
+		retryable = false,
+		source = "preflight",
+		message = ("%s: encoded request body is %d bytes, exceeding the %d-byte endpoint limit"):format(
+			label,
+			body_bytes,
+			body_limit
+		),
+	}
+end
+
 return M

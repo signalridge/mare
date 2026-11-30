@@ -8,6 +8,8 @@ local function check_kind(v, kind)
 		return type(v) == "string", "a string"
 	elseif kind == "positive_number" then
 		return type(v) == "number" and v > 0, "a positive number"
+	elseif kind == "positive_integer" then
+		return type(v) == "number" and v > 0 and v < math.huge and math.floor(v) == v, "a positive integer"
 	elseif kind == "nonnegative_number" then
 		return type(v) == "number" and v >= 0, "a non-negative number"
 	elseif kind == "boolean" then
@@ -91,6 +93,7 @@ local PROVIDER_FIELDS = {
 	reasoning_toggle_off = "boolean",
 	key_prefixes = "string_array",
 	cache_retention = "string",
+	max_request_body_bytes = "positive_integer",
 	replace = "boolean",
 }
 
@@ -115,6 +118,7 @@ local MODEL_FIELDS = {
 	input = "string_array",
 	params = "table",
 	effort_map = "table",
+	max_request_body_bytes = "positive_integer",
 	unavailable = "string_or_boolean",
 }
 
@@ -185,6 +189,7 @@ local DATA_PROVIDER_FIELDS = {
 	drop_fields = "table",
 	transport = "string",
 	cache_retention = "string",
+	max_request_body_bytes = "positive_integer",
 	key_prefixes = "string_array",
 	replace = "boolean",
 }
@@ -743,6 +748,7 @@ function M.provider_from_config(id, pc, opts, wire_spec)
 		model_defaults = pc.model_defaults or opts.model_defaults,
 		hosted_tools = pc.hosted_tools or opts.hosted_tools,
 		cache_retention = pc.cache_retention or opts.cache_retention,
+		max_request_body_bytes = pc.max_request_body_bytes or opts.max_request_body_bytes,
 		models = models_copy,
 		stream = opts.stream,
 		endpoint = opts.endpoint,

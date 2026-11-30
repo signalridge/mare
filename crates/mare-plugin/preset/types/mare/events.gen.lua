@@ -1195,7 +1195,7 @@
 ---@field lines? string[]
 ---@field text string
 
---- Interactive UI completed initial mount and first frame.
+--- Interactive UI completed initial mount and first frame, or an RPC UI responder attached after startup.
 --- `ui/ready` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__ready table
 

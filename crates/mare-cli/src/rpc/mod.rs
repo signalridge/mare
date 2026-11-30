@@ -973,6 +973,7 @@ pub(super) enum PendingActivation {
         default_subscribe_all: Option<bool>,
         narrow_to_session: Option<String>,
     },
+    UiReady(Arc<Host>),
 }
 
 fn event_selected_for_config(
@@ -1525,6 +1526,11 @@ impl Conn {
                                 }
                             }
                         }
+                    }
+                    PendingActivation::UiReady(host) => {
+                        tokio::task::spawn_local(async move {
+                            host.emit_ui_ready_once().await;
+                        });
                     }
                 }
             }
@@ -2419,6 +2425,24 @@ async fn apply_connection_capabilities(
 
     *conn.caps.borrow_mut() = desired.clone();
     Ok(desired)
+}
+
+fn queue_ui_ready_for_conn(conn: &Conn, host: &Arc<Host>, activations: &mut Vec<PendingActivation>) {
+    if !forward_ui::ui_unavailable(conn, host) {
+        activations.push(PendingActivation::UiReady(host.clone()));
+    }
+}
+
+fn queue_ui_ready_active(conn: &Conn, activations: &mut Vec<PendingActivation>) {
+    let sessions = conn.rpc.active_sessions();
+    if sessions.is_empty() {
+        let host = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
+        queue_ui_ready_for_conn(conn, &host, activations);
+    } else {
+        for rt in sessions {
+            queue_ui_ready_for_conn(conn, &rt.host, activations);
+        }
+    }
 }
 
 async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {

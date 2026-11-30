@@ -32,7 +32,8 @@
 --- `model = true, powershell = true`: the PowerShell that can start under this call's sandbox
 --- (an unpackaged build), `nil` when this call does not need a Windows default-tier PowerShell
 --- replacement, or an actionable error when the default tier has no launchable PowerShell.
----@param opts? {shell_path?: string, model?: boolean, powershell?: boolean}
+--- `login = false`: on Unix, launch bash/zsh without `-l` (`-c` instead of `-lc`).
+---@param opts? {shell_path?: string, login?: boolean, model?: boolean, powershell?: boolean}
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.shell(opts) end
 --- PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy

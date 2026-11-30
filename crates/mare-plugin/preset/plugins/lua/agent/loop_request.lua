@@ -505,39 +505,9 @@ return function(D)
 	end
 
 	local function try_recover_response(S, msg, message_started, message_id, reset_id)
-		-- context overflow: drop the failed reply, run the staged
-		-- compaction and retry — at most `max_overflow_compactions` rounds in
-		-- a row, then stop with an error
-		-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
-		local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and D.follow.compact()
-		if K then
-			local max_rounds = cfg.max_overflow_compactions or 3
-			if S.overflow_rounds < max_rounds then
-				S.overflow_rounds = S.overflow_rounds + 1
-				local reply = ctx.bus:waterfall("compact/overflow", {
-					cancel = function()
-						return S.token
-					end,
-				})
-				local called = type(reply) == "table" and reply.succeeded == true
-				local res = type(reply) == "table" and reply.res or nil
-				if called and type(res) == "table" and res.status == "compacted" then
-					S.turns = S.turns - 1
-					return "retry"
-				end
-			else
-				msg.error = ("the context still exceeds the model's window after %d compactions in a row (%s)"):format(
-					max_rounds,
-					tostring(msg.error)
-				)
-			end
-		elseif msg.stop_reason ~= "error" then
-			S.overflow_rounds = 0
-			S.image_rounds = 0
-		end
 		-- too many / too large / unsupported images: drop the failed reply, offload images to
-		-- files (or text references if compact is unavailable) and send again; nothing left to
-		-- remove → the error stands
+		-- files (or text references if compact is unavailable) and send again; for payload_too_large,
+		-- fall back to context compaction if no inline images could be offloaded.
 		local is_image_err = msg.stop_reason == "error"
 			and (msg.error_kind == "image_limit" or msg.error_kind == "payload_too_large")
 			and S.image_rounds < 2
@@ -600,6 +570,37 @@ return function(D)
 				S.turns = S.turns - 1
 				return "retry"
 			end
+		end
+		-- context overflow or oversized payload: drop the failed reply, run the staged
+		-- compaction and retry — at most `max_overflow_compactions` rounds in a row
+		-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
+		local K = msg.stop_reason == "error"
+			and (msg.error_kind == "context_overflow" or (msg.error_kind == "payload_too_large" and type(msg.error_data) == "table" and msg.error_data.source == "preflight"))
+			and D.follow.compact()
+		if K then
+			local max_rounds = cfg.max_overflow_compactions or 3
+			if S.overflow_rounds < max_rounds then
+				S.overflow_rounds = S.overflow_rounds + 1
+				local reply = ctx.bus:waterfall("compact/overflow", {
+					cancel = function()
+						return S.token
+					end,
+				})
+				local called = type(reply) == "table" and reply.succeeded == true
+				local res = type(reply) == "table" and reply.res or nil
+				if called and type(res) == "table" and res.status == "compacted" then
+					S.turns = S.turns - 1
+					return "retry"
+				end
+			else
+				msg.error = ("the context still exceeds the model's window after %d compactions in a row (%s)"):format(
+					max_rounds,
+					tostring(msg.error)
+				)
+			end
+		elseif msg.stop_reason ~= "error" then
+			S.overflow_rounds = 0
+			S.image_rounds = 0
 		end
 		return "proceed"
 	end

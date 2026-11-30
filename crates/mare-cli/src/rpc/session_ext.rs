@@ -185,6 +185,25 @@ impl OrchestratorExt for RpcSessionExt {
                 }
             }
             rpc.on_session_opened(&rt, conn.as_ref(), make_default).await;
+            let ui_ready = conn.as_ref().is_some_and(|c| !super::forward_ui::ui_unavailable(c, &rt.host))
+                || rpc
+                    .connections
+                    .borrow()
+                    .values()
+                    .filter_map(std::rc::Weak::upgrade)
+                    .any(|c| c.is_ready() && !super::forward_ui::ui_unavailable(&c, &rt.host));
+            if ui_ready {
+                if in_request {
+                    let _ = super::services::REQUEST_ACTIVATIONS.try_with(|list| {
+                        list.borrow_mut().push(super::PendingActivation::UiReady(rt.host.clone()));
+                    });
+                } else {
+                    let host = rt.host.clone();
+                    tokio::task::spawn_local(async move {
+                        host.emit_ui_ready_once().await;
+                    });
+                }
+            }
             let Some(ref conn) = conn else { return };
             if subscribe == Some(false) {
                 return;

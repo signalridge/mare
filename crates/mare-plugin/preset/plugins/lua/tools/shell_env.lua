@@ -8,7 +8,7 @@ return function(D)
 	local shell_cfg, shell_err
 	local function shell_config()
 		if not shell_cfg and not shell_err then
-			shell_cfg, shell_err = mare.proc.shell({ shell_path = cfg.shell })
+			shell_cfg, shell_err = mare.proc.shell({ shell_path = cfg.shell, login = cfg.shell_login })
 		end
 		return shell_cfg, shell_err
 	end

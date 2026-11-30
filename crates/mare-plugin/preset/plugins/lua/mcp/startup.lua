@@ -14,6 +14,7 @@ return function(D)
 		D.exposure.eager,
 		D.exposure.filter_tools
 	local connect, register, fail = D.connection.connect, D.connection.register, D.connection.fail
+	local flush_headless_approval = function() end
 
 	-- ---- build the entries ------------------------------------------------------------
 
@@ -152,54 +153,99 @@ return function(D)
 			for _, e in ipairs(waiting) do
 				e.approval_pending = true
 			end
-			ctx:spawn(function()
-				for _ = 1, 150 do
-					if mare.ui.connected() then
-						break
-					end
-					mare.task.sleep(20)
-				end
-				if not mare.ui.connected() then
-					for _, e in ipairs(waiting) do
-						e.approval_pending = false
-					end
-					local names = {}
-					for _, e in ipairs(waiting) do
-						names[#names + 1] = e.name
-					end
-					mare.ui.notify(
-						("MCP servers not approved yet (not started): %s — pass --approve-mcps or run /mcp enable <name>"):format(
-							table.concat(names, ", ")
-						),
-						"warning"
-					)
+			local asked = false
+			local notified = false
+			local wait_cancel = mare.task.token()
+			local function notify_unapproved()
+				if notified or asked then
 					return
 				end
+				notified = true
+				local names = {}
 				for _, e in ipairs(waiting) do
-					local what = e.srv.command
-							and mare.mcp.redact(
-								e.srv.command
-									.. " "
-									.. table.concat(type(e.srv.args) == "table" and e.srv.args or {}, " ")
-							)
-						or mare.mcp.redact(tostring(e.srv.url))
-					local ok, err = pcall(function()
-						local i = mare.ui.select({
-							title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
-							body = { what, "Approval is remembered until its configuration changes." },
-							items = { "Approve and start", "Not now" },
-						})
-						if i == 1 then
-							approve(e)
-							after_approval(e)
-						end
-					end)
 					e.approval_pending = false
-					if not ok then
-						fail(e, err, true)
+					if not e.client and blocked(e) == "needs_approval" then
+						names[#names + 1] = e.name
 					end
 				end
-			end)
+				if #names == 0 then
+					return
+				end
+				local msg = ("MCP servers not approved yet (not started): %s — pass --approve-mcps or run /mcp enable <name>"):format(
+					table.concat(names, ", ")
+				)
+				mare.log("warn", msg)
+				pcall(io.stderr.write, io.stderr, "mare: warning: " .. msg .. "\n")
+				mare.ui.notify(msg, "warning")
+			end
+			local function ask_waiting()
+				if asked then
+					return
+				end
+				wait_cancel:cancel()
+				if not mare.ui.can_respond() then
+					notify_unapproved()
+					return
+				end
+				asked = true
+				for _, e in ipairs(waiting) do
+					e.approval_pending = not e.client and blocked(e) == "needs_approval"
+				end
+				for _, e in ipairs(waiting) do
+					if not e.client and blocked(e) == "needs_approval" then
+						e.approval_pending = true
+						local what = e.srv.command
+								and mare.mcp.redact(
+									e.srv.command
+										.. " "
+										.. table.concat(type(e.srv.args) == "table" and e.srv.args or {}, " ")
+								)
+							or mare.mcp.redact(tostring(e.srv.url))
+						local ok, err = pcall(function()
+							local i = mare.ui.select({
+								title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
+								body = { what, "Approval is remembered until its configuration changes." },
+								items = { "Approve and start", "Not now" },
+							})
+							if i == 1 then
+								approve(e)
+								after_approval(e)
+							end
+						end)
+						e.approval_pending = false
+						if not ok then
+							fail(e, err, true)
+						end
+					else
+						e.approval_pending = false
+					end
+				end
+			end
+			if mare.ui.can_respond() then
+				ctx:spawn(ask_waiting)
+			elseif mare.mode == "rpc" or mare.mode == "tui" then
+				flush_headless_approval = function()
+					if not asked and not mare.ui.can_respond() then
+						wait_cancel:cancel()
+						notify_unapproved()
+					end
+				end
+				ctx:on("ui/ready", function()
+					wait_cancel:cancel()
+					if not asked and mare.ui.can_respond() then
+						ctx:spawn(ask_waiting)
+					end
+				end)
+				ctx:on("agent/start", flush_headless_approval)
+				ctx:spawn(function()
+					mare.task.sleep(800, wait_cancel)
+					if not wait_cancel:is_cancelled() and not asked and not mare.ui.can_respond() then
+						notify_unapproved()
+					end
+				end)
+			else
+				notify_unapproved()
+			end
 		end
 	end
 	-- Project trust changed: start newly allowed servers on grant, or tear down blocked project
@@ -241,6 +287,9 @@ return function(D)
 
 	return {
 		after_approval = after_approval,
+		flush_headless_approval = function()
+			flush_headless_approval()
+		end,
 		tools_enabled_allows_server = tools_enabled_allows_server,
 	}
 end

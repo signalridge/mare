@@ -211,7 +211,7 @@ mare.options = mare.options
 		providers = {
 			type = "table",
 			luals_type = "table<string, mare.ProviderOpts>",
-			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields",
+			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields",
 		},
 		cache_retention = {
 			type = "string",

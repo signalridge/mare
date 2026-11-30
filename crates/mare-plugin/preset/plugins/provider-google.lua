@@ -206,6 +206,7 @@ return {
 					key = key,
 					headers = merged_headers,
 					drop_fields = eff.drop_fields,
+					max_request_body_bytes = eff.max_request_body_bytes,
 					transport = eff.transport,
 				}
 			end

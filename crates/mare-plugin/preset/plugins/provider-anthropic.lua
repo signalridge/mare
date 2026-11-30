@@ -219,6 +219,7 @@ return {
 					key = key,
 					headers = merged_headers,
 					drop_fields = eff.drop_fields,
+					max_request_body_bytes = eff.max_request_body_bytes,
 					transport = eff.transport,
 					replay_unsigned_reasoning = replay_unsigned,
 					fine_grained_tool_streaming = eff.fine_grained_tool_streaming,

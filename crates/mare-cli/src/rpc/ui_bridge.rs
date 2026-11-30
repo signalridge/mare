@@ -136,7 +136,11 @@ pub(super) async fn cleanup_conn(conn: &Rc<Conn>) {
     conn.global_registrations.borrow_mut().clear_ui_detach_ids();
 }
 
-pub(super) async fn handle_ui_attach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, proto::RpcError> {
+pub(super) async fn handle_ui_attach(
+    conn: &Rc<Conn>,
+    p: &Option<J>,
+    activations: &mut Vec<super::PendingActivation>,
+) -> Result<J, proto::RpcError> {
     let ap: proto::UiAttachParams = params_req(p).map_err(invalid)?;
     let (rt, identity) = resolve_session_target(conn, &ap.session_id, None).await?;
     if !access::authorize(conn, &rt.host, access::Op::Protocol(methods::UI_ATTACH)).is_allowed() {
@@ -220,6 +224,10 @@ pub(super) async fn handle_ui_attach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
     } else {
         snapshot
     };
+
+    if wants_responder {
+        super::queue_ui_ready_for_conn(conn, &rt.host, activations);
+    }
 
     Ok(serde_json::to_value(proto::UiAttachResult {
         session_id: rt.session_id.clone(),

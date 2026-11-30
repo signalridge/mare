@@ -37,7 +37,7 @@
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
-| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
+| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
 | `shutdown_grace_ms` | number | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
 | `slow_callback_ms` | number | `1000` | Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms) |
@@ -490,6 +490,7 @@
 | `search_results` | integer | `5` | Default result count of tool_search. |
 | `shell` | string |  | Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash. |
 | `shell_buffer_bytes` | integer | `1048576` | Output of one command the persistent shell keeps in memory. |
+| `shell_login` | boolean | `true` | Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`). |
 | `shell_session` | string | `"persistent"` | "persistent" (one shell per agent) or "fresh" (a new shell per call). |
 | `stall_ms` | integer | `30000` | A command silent this long is returned as "still running"; 0 = only the timeout. |
 | `timeout_ms` | integer | `600000` | Generic per-tool timeout. |

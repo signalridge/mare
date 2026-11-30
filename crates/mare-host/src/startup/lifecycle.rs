@@ -597,6 +597,8 @@ impl Host {
             waits,
             orchestrator: std::cell::RefCell::new(None),
             startup_gc: std::cell::RefCell::new(if opts.mode == Mode::Tui { startup_gc.take() } else { None }),
+            app_ready_done: std::cell::Cell::new(false),
+            ui_ready_emitted: std::cell::Cell::new(false),
         });
         let _ = host_slot.set(Arc::downgrade(&host));
         if let Some(reason) = host.blocked_reason() {
@@ -646,8 +648,7 @@ impl Host {
         // UI/capability hooks are ready, so session restore (-c / -r / ui.select / session/loaded)
         // sees live UI connectivity without delaying the input box.
         if emit_ready && opts.mode != Mode::Tui {
-            host.kernel.emit("app/ready", MultiValue::new()).await;
-            clear_fork_images_arg(host.lua());
+            host.emit_app_ready().await;
         }
         Ok(host)
     }
@@ -656,6 +657,19 @@ impl Host {
     pub async fn emit_app_ready(&self) {
         self.kernel.emit("app/ready", MultiValue::new()).await;
         clear_fork_images_arg(self.lua());
+        self.app_ready_done.set(true);
+    }
+
+    /// Emit `ui/ready` once after `app/ready` has completed and an interactive UI responder is
+    /// ready. Returns `true` if this call emitted `ui/ready`.
+    pub async fn emit_ui_ready_once(&self) -> bool {
+        if !self.app_ready_done.get() || self.ui_ready_emitted.get() {
+            return false;
+        }
+        self.ui_ready_emitted.set(true);
+        mare_shared::profile::mark("ui/ready");
+        self.emit_json("ui/ready", serde_json::json!({})).await;
+        true
     }
 
     /// Restore Lua's generational GC `minormajor` threshold after the interactive TUI has drawn

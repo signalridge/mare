@@ -263,6 +263,9 @@ return {
 				order = require("mare_lib").READY_ORDER.mcp,
 				prepare = function(event)
 					flush_cache()
+					if D.startup.flush_headless_approval then
+						D.startup.flush_headless_approval()
+					end
 					local cancel = event and event.cancel
 					-- A required server whose connection dropped (stdio exit or expired HTTP session)
 					-- would otherwise stay disconnected forever because `ready` denies before any lazy

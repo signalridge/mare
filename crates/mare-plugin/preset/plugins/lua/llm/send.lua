@@ -122,6 +122,11 @@ return function(D)
 				err_opts.extract = spec.error
 			end
 			label = endpoint.label or endpoint.provider or "provider"
+
+			local limit_err = require("mare_lib").check_request_body_limit(req, endpoint, wire)
+			if limit_err then
+				error(limit_err, 0)
+			end
 		end
 
 		encode_and_prepare()

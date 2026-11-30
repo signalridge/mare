@@ -799,3 +799,104 @@ async fn anthropic_provider_config_headers_merge_with_wire_beta_flags() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/gw",
+            vec![
+                // 1. Under-limit request reaches server and preserves HTTP 400 diagnostics.
+                Resp::status(400, json!({"error":{"message":"gw 400: bad param","code":"invalid"}}).to_string()),
+                // 2. Host 2 summary request (after preflight drops tools on payload_too_large) succeeds.
+                Resp::sse(compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"short summary"},"finish_reason":"stop"}]})])),
+                // 3. Host 2 retried main request after compaction succeeds.
+                Resp::sse(compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"recovered-after-compact"},"finish_reason":"stop"}]})])),
+            ],
+        );
+
+        // Host 1 (compact disabled): verify preflight rejection sends 0 HTTP requests and keeps HTTP 400 intact.
+        let h1 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "gw/small-body",
+                "plugins": {
+                    "llm": { "retries": 0, "overloaded_retries": 0 },
+                    "compact": { "enabled": false }
+                },
+                "providers": {
+                    "gw": {
+                        "wire": "openai-chat",
+                        "base_url": format!("{}/gw", server.base),
+                        "api_key": "test-key",
+                        "max_request_body_bytes": 16384,
+                        "models": [{ "model_id": "small-body", "context_window": 128000, "max_output": 4096 }]
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h1);
+
+        let ordinary_400 = h1.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(server.count("/gw"), 1, "under-limit request must reach server: {ordinary_400}");
+        assert_eq!(ordinary_400["error_kind"], "invalid", "{ordinary_400}");
+
+        let _: bool = eval(&h1, "A:set_messages({}); return true").await;
+        let big_prompt = "x".repeat(6000);
+        let rejected = h1.prompt(&big_prompt, json!({})).await.unwrap();
+        assert_eq!(server.count("/gw"), 1, "oversized body must be rejected in preflight before HTTP send: {rejected}");
+        assert_eq!(rejected["error_kind"], "payload_too_large", "expected payload_too_large preflight diagnostic: {rejected}");
+        h1.shutdown().await;
+
+        // Host 2 (compact enabled): preflight payload_too_large triggers compaction (including summary tool-drop on preflight limit) and retries.
+        let h2 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "gw/small-body",
+                "plugins": {
+                    "llm": { "retries": 0, "overloaded_retries": 0 },
+                    "compact": { "auto": false }
+                },
+                "providers": {
+                    "gw": {
+                        "wire": "openai-chat",
+                        "base_url": format!("{}/gw", server.base),
+                        "api_key": "test-key",
+                        "max_request_body_bytes": 16384,
+                        "models": [{ "model_id": "small-body", "context_window": 128000, "max_output": 4096 }]
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h2);
+        let seeded: bool = eval(
+            &h2,
+            &format!(
+                r#"
+                A:set_messages({{
+                    {{ role = "user", content = {{ {{ type = "text", text = {:?} }} }} }},
+                    {{ role = "assistant", content = {{ {{ type = "text", text = "ack1" }} }} }},
+                    {{ role = "user", content = {{ {{ type = "text", text = {:?} }} }} }},
+                    {{ role = "assistant", content = {{ {{ type = "text", text = "ack2" }} }} }},
+                }})
+                return true
+                "#,
+                "a".repeat(3500),
+                "b".repeat(3500),
+            ),
+        )
+        .await;
+        assert!(seeded);
+        let recovered = h2.prompt("continue", json!({})).await.unwrap();
+        assert_eq!(recovered["text"], "recovered-after-compact", "expected compact recovery after preflight payload_too_large: {recovered}");
+        assert_eq!(server.count("/gw"), 3, "expected summary + retried main request only (no oversized HTTP send)");
+        h2.shutdown().await;
+    })
+    .await
+}

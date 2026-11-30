@@ -12,6 +12,7 @@ return {
 		internal_error = { kind = "server", generic = true },
 		websocket_connection_limit_reached = "transport",
 		previous_response_not_found = "transport",
+		cyber_policy = "refusal",
 	},
 	image_limit = function(msg, code)
 		local m = string.lower(tostring(msg or ""))

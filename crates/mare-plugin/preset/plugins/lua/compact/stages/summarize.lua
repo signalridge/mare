@@ -577,7 +577,11 @@ return function(D)
 			local is_overflow = kind == "context_overflow"
 				or kind == "payload_too_large"
 				or (kind == "image_limit" and not image_unsupported)
-			if kind == "tool_call" and #tools > 0 and not without_tools then
+			if
+				(kind == "tool_call" or (kind == "payload_too_large" and not media_overflow))
+				and #tools > 0
+				and not without_tools
+			then
 				tools, without_tools = {}, true
 			elseif media_overflow and not images_stripped then
 				images_stripped = true

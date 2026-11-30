@@ -13,8 +13,9 @@ use std::time::Duration;
 use rmcp::ClientHandler;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, Implementation, ListRootsResult,
-    LoggingMessageNotificationParam, ProgressNotificationParam, Root,
+    ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationCapability,
+    FormElicitationCapability, Implementation, ListRootsResult, LoggingMessageNotificationParam,
+    ProgressNotificationParam, Root, RootsCapabilities, UrlElicitationCapability,
 };
 use rmcp::service::{NotificationContext, RequestContext, RoleClient, RunningService};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
@@ -298,9 +299,13 @@ impl Default for DebounceSlot {
 }
 
 fn client_config() -> ClientConfig {
-    // roots (the workspace) and form elicitation; sampling is out of scope
-    let caps: ClientCapabilities =
-        serde_json::from_value(serde_json::json!({ "roots": {}, "elicitation": { "form": {} } })).unwrap_or_default();
+    // roots (the workspace) plus form and url elicitation; sampling is out of scope
+    let elicitation = ElicitationCapability::new()
+        .with_form(FormElicitationCapability::new())
+        .with_url(UrlElicitationCapability::new());
+    let mut caps = ClientCapabilities::default();
+    caps.roots = Some(RootsCapabilities::default());
+    caps.elicitation = Some(elicitation);
     ClientConfig::new(caps, Implementation::new("mare", env!("CARGO_PKG_VERSION")))
 }
 
@@ -483,5 +488,19 @@ impl ClientHandler for Handler {
             None => String::new(),
         };
         mcp_log(&self.server, &level, &format!("{logger}{data}"));
+    }
+}
+
+#[cfg(test)]
+mod repro_241_tests {
+    use super::client_config;
+
+    #[test]
+    fn repro_241_client_config_advertises_url_elicitation_capability() {
+        let caps = serde_json::to_value(client_config().capabilities).unwrap();
+        assert!(
+            caps.get("elicitation").and_then(|e| e.get("url")).is_some(),
+            "MCP client_config() omits url elicitation capability: {caps}"
+        );
     }
 }

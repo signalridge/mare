@@ -158,6 +158,10 @@ pub struct Host {
     orchestrator: std::cell::RefCell<Option<std::rc::Rc<SessionOrchestrator>>>,
     /// Deferred startup GC guard held by TUI hosts until after the first frame is drawn.
     startup_gc: std::cell::RefCell<Option<startup::StartupGcGuard>>,
+    /// `app/ready` has completed on this host.
+    app_ready_done: std::cell::Cell<bool>,
+    /// `ui/ready` has been emitted once on this host.
+    ui_ready_emitted: std::cell::Cell<bool>,
 }
 
 #[derive(Clone)]

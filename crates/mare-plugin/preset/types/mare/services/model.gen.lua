@@ -20,6 +20,7 @@
 ---@field listed? boolean
 ---@field max_output? integer
 ---@field max_output_default? boolean
+---@field max_request_body_bytes? integer
 ---@field model_id? string
 ---@field name? string
 ---@field parameters? ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[]

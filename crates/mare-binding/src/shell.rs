@@ -139,6 +139,12 @@ fn bash_config(path: &str, env: &Env, login: bool) -> ShellConfig {
 ///   `%ProgramFiles(x86)%\Git\bin\bash.exe` → `bash.exe` on PATH. The legacy WSL launcher gets
 ///   the command on stdin. Nothing found → an error listing every location checked.
 pub fn find_shell(shell_path: Option<&str>, env: &Env) -> Result<ShellConfig, String> {
+    find_shell_with_login(shell_path, env, true)
+}
+
+/// Resolve the shell for commands with explicit Unix login-shell control (`-lc` when `login` is
+/// `true`, `-c` when `false`; ignored on Windows / `sh`).
+pub fn find_shell_with_login(shell_path: Option<&str>, env: &Env, login: bool) -> Result<ShellConfig, String> {
     let mut checked = vec![];
     if let Some(p) = shell_path.filter(|p| !p.is_empty()) {
         if (env.exists)(Path::new(p)) || !(env.on_path)(p).is_empty() {
@@ -147,7 +153,7 @@ pub fn find_shell(shell_path: Option<&str>, env: &Env) -> Result<ShellConfig, St
             } else {
                 (env.on_path)(p).first().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
             };
-            return Ok(bash_config(&p, env, true));
+            return Ok(bash_config(&p, env, login));
         }
         checked.push(format!("{p} (shell setting)"));
     }
@@ -175,13 +181,13 @@ pub fn find_shell(shell_path: Option<&str>, env: &Env) -> Result<ShellConfig, St
     if let Some(sh) = (env.var)("SHELL")
         && matches!(kind_of(&sh), "bash" | "zsh")
     {
-        return Ok(bash_config(&sh, env, true));
+        return Ok(bash_config(&sh, env, login));
     }
     if (env.exists)(Path::new("/bin/bash")) {
-        return Ok(bash_config("/bin/bash", env, true));
+        return Ok(bash_config("/bin/bash", env, login));
     }
     if let Some(p) = (env.on_path)("bash").first() {
-        return Ok(bash_config(&p.to_string_lossy(), env, true));
+        return Ok(bash_config(&p.to_string_lossy(), env, login));
     }
     Ok(ShellConfig {
         path: "sh".into(),
@@ -348,6 +354,15 @@ pub(crate) fn confined_powershell_program(program: &Path, env: &Env) -> Result<O
 /// PowerShell can't start under the restricted token either, so the confined selection skips those
 /// aliases; when none is installed the error names every location checked.
 pub fn model_shell(shell_path: Option<&str>, env: &Env, mechanism: Option<&str>) -> Result<ShellConfig, String> {
+    model_shell_with_login(shell_path, env, mechanism, true)
+}
+
+pub fn model_shell_with_login(
+    shell_path: Option<&str>,
+    env: &Env,
+    mechanism: Option<&str>,
+    login: bool,
+) -> Result<ShellConfig, String> {
     let configured = shell_path.is_some_and(|p| !p.is_empty());
     if env.windows && !configured && mechanism == Some("windows-acl") {
         let mut checked = vec![];
@@ -356,7 +371,7 @@ pub fn model_shell(shell_path: Option<&str>, env: &Env, mechanism: Option<&str>)
             None => Err(confined_powershell_missing(&checked)),
         };
     }
-    find_shell(shell_path, env)
+    find_shell_with_login(shell_path, env, login)
 }
 
 /// `C:\Users\me\x` → `/mnt/c/Users/me/x` (only the default `/mnt/<drive>` mount root).
@@ -594,12 +609,14 @@ pub fn install(lua: &Lua, proc_t: &Table) -> mlua::Result<()> {
         "shell",
         lua.create_function(|lua, opts: Option<Table>| {
             let sp: Option<String> = opts.as_ref().map(|t| t.get("shell_path")).transpose()?.flatten();
+            let login: bool =
+                opts.as_ref().map(|t| t.get::<Option<bool>>("login")).transpose()?.flatten().unwrap_or(true);
             let model: bool =
                 opts.as_ref().map(|t| t.get::<Option<bool>>("model")).transpose()?.flatten() == Some(true);
             let powershell: bool =
                 opts.as_ref().map(|t| t.get::<Option<bool>>("powershell")).transpose()?.flatten() == Some(true);
             if !model {
-                return ret(lua, find_shell(sp.as_deref(), &Env::system()));
+                return ret(lua, find_shell_with_login(sp.as_deref(), &Env::system(), login));
             }
             let mechanism = effective_mechanism(lua)?;
             if powershell {
@@ -614,7 +631,7 @@ pub fn install(lua: &Lua, proc_t: &Table) -> mlua::Result<()> {
                     None => ret(lua, Err(confined_powershell_missing(&checked))),
                 };
             }
-            ret(lua, model_shell(sp.as_deref(), &Env::system(), mechanism))
+            ret(lua, model_shell_with_login(sp.as_deref(), &Env::system(), mechanism, login))
         })?,
     )?;
     proc_t.set(
@@ -1211,5 +1228,21 @@ mod tests {
             assert_eq!(code, Some(0), "{}: {out}", ps.path);
             assert!(out.contains("22000"), "{}: {out}", ps.path);
         }
+    }
+
+    #[test]
+    fn repro_301_unix_non_login_shell_uses_dash_c() {
+        let vars = HashMap::from([("SHELL", "/bin/bash")]);
+        let files = ["/bin/bash"];
+        let none = HashMap::new();
+        let (v, e, p, c) = win_env(&vars, &files, &none);
+        let env = Env { windows: false, var: &v, exists: &e, on_path: &p, canonical: &c };
+        let c = find_shell_with_login(None, &env, false).unwrap();
+        assert_eq!((c.path.as_str(), c.args.clone()), ("/bin/bash", vec!["-c".to_string()]));
+        let configured = find_shell_with_login(Some("/bin/bash"), &env, false).unwrap();
+        assert_eq!((configured.path.as_str(), configured.args.clone()), ("/bin/bash", vec!["-c".to_string()]));
+        // Ensure find_shell preserves default login (-lc) when login is not disabled.
+        let def = find_shell(None, &env).unwrap();
+        assert_eq!(def.args, vec!["-lc".to_string()]);
     }
 }

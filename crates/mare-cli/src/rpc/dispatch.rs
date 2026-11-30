@@ -163,6 +163,9 @@ async fn handle(
             guard.armed = false;
             conn.handshake.set(HandshakeState::Ready);
             drop(permit);
+            if effective_caps.ui {
+                super::queue_ui_ready_active(conn, activations);
+            }
 
             let session = if let Ok(rt) = conn.rpc.anchor_session_for(conn) {
                 rt.host.session_snapshot(&rt.session_id).await.ok().filter(J::is_object)
@@ -193,6 +196,10 @@ async fn handle(
                 return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
             }
             let capabilities = apply_connection_capabilities(conn, sp.capabilities.into()).await?;
+            drop(_permit);
+            if capabilities.ui {
+                super::queue_ui_ready_active(conn, activations);
+            }
             Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }
         methods::OPTIONS_GET => {
@@ -294,7 +301,7 @@ async fn handle(
         }
         methods::FLAGS_LIST => Ok(super::packages::flags_list(&anchor)),
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
-        methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p).await,
+        methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p, activations).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }

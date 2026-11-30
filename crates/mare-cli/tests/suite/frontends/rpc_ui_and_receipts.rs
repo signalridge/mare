@@ -1506,3 +1506,144 @@ fn rpc_ui_get_select_preview_cross_session_cross_conn_nil_and_structured_node() 
     drop(peer);
     primary.shutdown_and_wait();
 }
+
+#[test]
+fn repro_278_rpc_startup_responder_ready_lifecycle() {
+    let run_probe = |with_attach: bool| {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        let state_file = home.path().join("startup-state.json");
+        std::fs::write(
+            plugins.join("repro_278_probe.lua"),
+            format!(
+                r#"return {{
+  name = "repro-278-probe",
+  inject = {{ "commands" }},
+  apply = function(ctx)
+    local out_path = {:?}
+    local state = {{
+      app_ready_err = nil,
+      ui_ready_count = 0,
+      ui_ready_can_respond = false,
+      ui_ready_confirm_ok = nil,
+      ui_ready_confirm_err = nil,
+      ui_ready_done = false,
+    }}
+    local function flush()
+      mare.fs.write(out_path, mare.json.encode(state))
+    end
+    ctx:on("app/ready", function()
+      local ok, err = mare.ui.confirm({{ title = "early?" }})
+      state.app_ready_err = err or (ok and "ok" or "cancelled")
+      flush()
+    end)
+    ctx:on("ui/ready", function()
+      state.ui_ready_count = state.ui_ready_count + 1
+      state.ui_ready_can_respond = mare.ui.can_respond()
+      flush()
+      local ok, err = mare.ui.confirm({{ title = "ready-modal" }})
+      state.ui_ready_confirm_ok = ok
+      state.ui_ready_confirm_err = err
+      state.ui_ready_done = true
+      flush()
+    end)
+    ctx.commands:register("probe-278", {{
+      run = function()
+        state.can_respond_now = mare.ui.can_respond()
+        flush()
+      end
+    }})
+    ctx.commands:register("wait-278", {{
+      run = function()
+        for _ = 1, 200 do
+          if state.ui_ready_done then break end
+          mare.task.sleep(10)
+        end
+        state.can_respond_now = mare.ui.can_respond()
+        flush()
+      end
+    }})
+  end
+}}"#,
+                state_file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": {}}), |_| json!(null));
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+
+        // Before attaching a responder, ui/ready must NOT have fired.
+        let before: Value = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(before["ui_ready_count"], 0, "ui/ready must not fire before a responder attaches: {before}");
+
+        if !with_attach {
+            let cmd_res = rpc.call_raw("commands.run", json!({"line": "/probe-278"}), |_| json!(null));
+            assert!(cmd_res.get("error").is_none(), "{cmd_res}");
+            let no_resp: Value = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+            assert_eq!(no_resp["app_ready_err"], "unavailable", "{no_resp}");
+            assert_eq!(no_resp["can_respond_now"], false, "{no_resp}");
+            assert_eq!(no_resp["ui_ready_count"], 0, "no-responder client must never receive ui/ready: {no_resp}");
+            assert!(rpc.answered.is_empty(), "no modal should be sent without responder: {:?}", rpc.answered);
+            rpc.shutdown_and_wait();
+            return;
+        }
+
+        let attach = rpc.call_raw("ui.attach", json!({"session_id": sid, "responder": true}), |_| json!(null));
+        assert!(attach.get("error").is_none(), "ui.attach failed: {attach}");
+
+        // Wait for ui/ready's real mare.ui.confirm modal and answer it via RPC callback.
+        let mut modal_titles = Vec::new();
+        let wait_res = rpc.call_raw("commands.run", json!({"line": "/wait-278"}), |m| {
+            if m.get("method").and_then(Value::as_str) == Some("ui.confirm") {
+                modal_titles.push(m["params"]["prompt"].as_str().unwrap_or("").to_string());
+                json!({ "confirmed": true })
+            } else {
+                json!(null)
+            }
+        });
+        assert!(wait_res.get("error").is_none(), "{wait_res}");
+        assert_eq!(modal_titles, vec!["ready-modal"], "expected real ui.confirm modal from ui/ready");
+
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(after["app_ready_err"], "unavailable", "{after}");
+        assert_eq!(after["can_respond_now"], true, "{after}");
+        assert_eq!(after["ui_ready_count"], 1, "expected ui/ready to fire once after responder attached: {after}");
+        assert_eq!(after["ui_ready_can_respond"], true, "can_respond must be true inside ui/ready: {after}");
+        assert_eq!(after["ui_ready_done"], true, "ui/ready confirm callback must complete: {after}");
+        assert_eq!(after["ui_ready_confirm_ok"], true, "expected confirmed=true from RPC ui.confirm: {after}");
+
+        // Repeat ui.attach / ui.detach / re-attach / set_capabilities must not fire ui/ready again.
+        let reattach = rpc.call_raw("ui.attach", json!({"session_id": sid, "responder": true}), |_| json!(null));
+        assert!(reattach.get("error").is_none(), "{reattach}");
+        let detach = rpc.call_raw("ui.detach", json!({"session_id": sid}), |_| json!(null));
+        assert!(detach.get("error").is_none(), "{detach}");
+        let reattach2 = rpc.call_raw("ui.attach", json!({"session_id": sid, "responder": true}), |_| json!(null));
+        assert!(reattach2.get("error").is_none(), "{reattach2}");
+        let set_caps = rpc.call_raw(
+            "connection.set_capabilities",
+            json!({"capabilities": {"callbacks": false, "ui": true, "approvals": false, "elicitation": false}}),
+            |_| json!(null),
+        );
+        assert!(set_caps.get("error").is_none(), "{set_caps}");
+        let cmd2 = rpc.call_raw("commands.run", json!({"line": "/probe-278"}), |_| json!(null));
+        assert!(cmd2.get("error").is_none(), "{cmd2}");
+
+        let after_repeat: Value = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(
+            after_repeat["ui_ready_count"], 1,
+            "ui/ready must fire at most once per host across re-attaches: {after_repeat}"
+        );
+        rpc.shutdown_and_wait();
+    };
+
+    run_probe(false);
+    run_probe(true);
+}

@@ -36,7 +36,7 @@
 ---@field plugins? table packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
----@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
+---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead
 ---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination
 ---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms)
@@ -326,6 +326,7 @@ function mare.params(rule) end
 ---@field transport? string `"auto"`, `"http"`, or a custom transport name
 ---@field hosted_tools? table<string, boolean|table> hosted tool declarations for this provider (each wire defines its supported tool names and options)
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier for this provider (default "short")
+---@field max_request_body_bytes? integer maximum encoded request body bytes before preflight rejection
 --- Wire plugins may declare additional provider fields via `WireSpec.provider_fields`.
 --- Configure a provider (endpoint / credentials).
 ---@param name string

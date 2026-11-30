@@ -36,6 +36,7 @@ return {
 					listed = "boolean",
 					max_output_default = "boolean",
 					effort_map = "table<string, any>",
+					max_request_body_bytes = "integer",
 					unavailable = "string|boolean",
 				},
 			},
@@ -224,6 +225,7 @@ return {
 							input = { type = "array", items = string },
 							params = { type = "object", additionalProperties = true },
 							effort_map = { type = "object", additionalProperties = true },
+							max_request_body_bytes = { type = "integer", minimum = 1 },
 							unavailable = { oneOf = { string, boolean } },
 						}, { "model_id" }),
 					},
@@ -367,6 +369,7 @@ return {
 					drop_fields = "string[]",
 					transport = "string",
 					cache_retention = "string",
+					max_request_body_bytes = "integer",
 				},
 			},
 			register_providers = {

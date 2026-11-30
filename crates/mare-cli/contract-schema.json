@@ -2841,6 +2841,10 @@
               "max_output_default": {
                 "type": "boolean"
               },
+              "max_request_body_bytes": {
+                "minimum": 1,
+                "type": "integer"
+              },
               "model_id": {
                 "minLength": 1,
                 "type": "string"

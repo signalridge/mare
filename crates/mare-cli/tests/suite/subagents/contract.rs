@@ -1162,6 +1162,42 @@ async fn main_agent_uses_the_same_discovered_type_as_subagents() {
     .await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_240_symlinked_user_level_subagent_definition_loads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let user = env.config_dir().join("agents");
+        let project = env.cwd.join(".mare/agents");
+        let dotfiles = env.home.path().join("dotfiles-agents");
+        let dir_target = env.home.path().join("dir-target");
+        for dir in [&user, &project, &dotfiles, &dir_target] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let target = dotfiles.join("linked.md");
+        std::fs::write(&target, "---\nname: linked\ndescription: User symlinked agent\n---\nlinked body").unwrap();
+        std::os::unix::fs::symlink(&target, user.join("linked.md")).unwrap();
+        std::os::unix::fs::symlink(dotfiles.join("missing.md"), user.join("broken.md")).unwrap();
+        std::os::unix::fs::symlink(&dir_target, user.join("dirlink.md")).unwrap();
+
+        let outside = dotfiles.join("outside.md");
+        std::fs::write(&outside, "---\nname: escape\ndescription: Project escape\n---\nsecret").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("escape.md")).unwrap();
+
+        let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let encoded: String = eval(&h, "return mare.json.encode(C.cordis:get('subagent'):list_types().data)").await;
+        let types: Value = serde_json::from_str(&encoded).unwrap();
+        let names: Vec<_> = types.as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();
+        assert!(names.contains(&"linked"), "user-level symlinked subagent should load; got {names:?}");
+        assert!(!names.contains(&"broken"), "broken symlink must not load; got {names:?}");
+        assert!(!names.contains(&"dirlink"), "directory symlink must not load; got {names:?}");
+        assert!(!names.contains(&"escape"), "project-level escape symlink must stay blocked; got {names:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
     local(async {
