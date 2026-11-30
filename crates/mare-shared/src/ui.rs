@@ -111,7 +111,7 @@ pub enum Node {
     Clip {
         max: usize,
         tail: bool,
-        /// Logical lines omitted before this bounded node was built.
+        /// Logical lines omitted before this bounded node was built, reported separately from clipped screen rows.
         omitted: usize,
         child: Box<Self>,
     },

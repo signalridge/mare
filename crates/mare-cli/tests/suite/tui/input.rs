@@ -567,7 +567,7 @@ async fn repro_217_shell_mode_shares_output_backing_and_keeps_visual_clipping() 
         assert!(old.contains("multi-001") && !old.contains("multi-100") && old.len() < before.len() / 2);
         assert!(recent.starts_with("界") && recent.len() <= 4096, "retained UTF-8 body: {} bytes", recent.len());
         let lines = mare_tui::render::render_node(&nodes[1].0, 100, &mare_shared::style::Theme::default(), 0);
-        assert!(lines.iter().any(|l| l.plain().contains("95 more lines")));
+        assert!(lines.iter().any(|l| l.plain().contains("95 output lines omitted")));
         for node in [&nodes[2].0, &nodes[2].1] {
             let lines = mare_tui::render::render_node(node, 100, &mare_shared::style::Theme::default(), 0);
             assert!(lines.iter().skip(1).any(|l| l.plain().contains("界")), "UTF-8 text must be visible");
@@ -588,6 +588,64 @@ async fn repro_217_shell_mode_shares_output_backing_and_keeps_visual_clipping() 
         assert!(retained.starts_with("界") && retained.len() <= 4096);
     })
     .await
+}
+
+/// Wrapped screen rows and omitted original lines are different units after eviction.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_mode_evicted_wrapped_output_separates_folded_rows_and_omitted_lines() {
+    use mare_shared::ui::Node;
+    fn find_clip(node: &Node) -> Option<&Node> {
+        match node {
+            Node::Clip { .. } => Some(node),
+            Node::Indent { child, .. } => find_clip(child),
+            Node::Lines(items) => items.iter().find_map(find_clip),
+            _ => None,
+        }
+    }
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({"plugins": {"shell-mode": {"retained_blocks": 1, "expanded_max_bytes": 16384, "preview_lines": 5}}}),
+            json!({}), 44, 30, |_| {},
+        ).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.type_str(r#"!!awk 'BEGIN{for(i=1;i<=100;i++) printf "wrapped-%03d alpha beta gamma delta epsilon zeta eta theta iota kappa\n", i}'"#);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("long output committed", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 1 && shell_body_text(&nodes[0].0).contains("wrapped-100")
+        }).await;
+        let theme = mare_shared::style::Theme::default();
+        let width = 40;
+        let render = |node: &Node| mare_tui::render::render_node(node, width, &theme, 0);
+        let nodes = t.vt.tool_block_nodes();
+        let before = find_clip(&nodes[0].0).unwrap();
+        let Node::Clip { max, omitted, child, .. } = before else { unreachable!() };
+        let folded = render(child).len().saturating_sub(*max);
+        assert!(*omitted == 0 && folded > 95, "long lines must wrap");
+        assert!(render(before).iter().any(|l| l.plain() == format!("… {folded} more lines (ctrl+o to expand)")));
+        drop(nodes);
+
+        t.vt.type_str("!!seq 1 100");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("wrapped output eviction applied", |t| {
+            let nodes = t.vt.tool_block_nodes();
+            nodes.len() == 2 && !shell_body_text(&nodes[0].0).contains("wrapped-100")
+        }).await;
+        let nodes = t.vt.tool_block_nodes();
+        let after = find_clip(&nodes[0].0).unwrap();
+        let Node::Clip { max, omitted, child, .. } = after else { unreachable!() };
+        let folded = render(child).len().saturating_sub(*max);
+        assert_eq!(*omitted, 95, "five logical output lines remain");
+        assert!(folded > 0, "the remaining logical lines still wrap");
+        let hints = render(after).iter().map(|l| l.plain()).collect::<Vec<_>>();
+        assert!(hints.contains(&format!("… {folded} more lines (ctrl+o to expand)")), "{hints:?}");
+        assert!(hints.contains(&"… 95 output lines omitted (ctrl+o for details)".into()), "{hints:?}");
+        let retained = shared_shell_body(&nodes[0]);
+        assert_eq!(retained.lines().count(), 5);
+        assert!(!retained.contains("wrapped-100"));
+    }).await
 }
 
 #[cfg(unix)]

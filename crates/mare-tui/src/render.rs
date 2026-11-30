@@ -225,21 +225,34 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             let clip = || {
                 let lines = render_node(child, width, theme, frame);
                 let clipped = lines.len().saturating_sub(*max);
-                let hidden = clipped.saturating_add(*omitted);
-                if hidden == 0 {
+                if clipped == 0 && *omitted == 0 {
                     return lines;
                 }
-                let hint = Line::styled(
-                    format!("… {hidden} more line{} (ctrl+o to expand)", if hidden == 1 { "" } else { "s" }),
-                    theme.fg("dim"),
-                );
+                // These counts have different units: clipped screen rows are still available
+                // on expansion, whereas omitted original output lines are no longer inline.
+                let mut hints = Vec::with_capacity(2);
+                if clipped > 0 {
+                    hints.push(Line::styled(
+                        format!("… {clipped} more line{} (ctrl+o to expand)", if clipped == 1 { "" } else { "s" }),
+                        theme.fg("dim"),
+                    ));
+                }
+                if *omitted > 0 {
+                    hints.push(Line::styled(
+                        format!(
+                            "… {omitted} output line{} omitted (ctrl+o for details)",
+                            if *omitted == 1 { "" } else { "s" }
+                        ),
+                        theme.fg("dim"),
+                    ));
+                }
                 if *tail {
-                    let mut out = vec![hint];
-                    out.extend(lines[clipped..].iter().cloned());
-                    out
+                    hints.extend(lines.into_iter().skip(clipped));
+                    hints
                 } else {
-                    let mut out: Vec<Line> = lines[..lines.len().min(*max)].to_vec();
-                    out.push(hint);
+                    let mut out = lines;
+                    out.truncate(*max);
+                    out.extend(hints);
                     out
                 }
             };
@@ -529,7 +542,10 @@ mod tests {
         let bounded =
             text(&render_node(&Node::Clip { max: 5, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
         assert_eq!(bounded.len(), 6);
-        assert_eq!(bounded.last().unwrap(), "… 95 more lines (ctrl+o to expand)");
+        assert_eq!(bounded.last().unwrap(), "… 95 output lines omitted (ctrl+o for details)");
+        let both = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
+        assert_eq!(both[2], "… 3 more lines (ctrl+o to expand)");
+        assert_eq!(both[3], "… 95 output lines omitted (ctrl+o for details)");
     }
 
     #[test]

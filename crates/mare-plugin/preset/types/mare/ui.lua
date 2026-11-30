@@ -130,7 +130,7 @@ function ui.Row(items) end
 ---@param child mare.Node
 ---@param max integer
 ---@param tail? boolean
----@param omitted? integer # logical lines already omitted from the child
+---@param omitted? integer # logical output lines already omitted, reported separately from folded screen rows
 ---@return mare.Node
 function ui.Clip(child, max, tail, omitted) end
 --- Bordered panel: title in the top border, footer (`3 of 42`) in the bottom one.
