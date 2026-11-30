@@ -41,14 +41,26 @@ return function(D)
 		end
 	end
 
+	local function request_tool_defs(model, names)
+		local defs = ctx.tools:definitions(model, names, { include_deferred_candidates = true })
+		if names and mare.args and mare.args.tool_ceiling and model.tool_update ~= "addition_only" then
+			for i = #defs, 1, -1 do
+				local td = ctx.tools:get(defs[i].name)
+				if td and td.exposure == "deferred" then
+					table.remove(defs, i)
+				end
+			end
+		end
+		return defs
+	end
+
 	-- the tool list is stable: it's re-read between requests only when tools
 	-- were added or removed (e.g. plugin reload, MCP server connect) or the model changed —
 	-- one provider cache invalidation, recorded in /profile; never inside a request
 	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools)
 		local gen = ctx.tools.revision and ctx.tools:revision() or 0
 		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
-			tool_cache.defs, tool_cache.model =
-				ctx.tools:definitions(model, opt_tools, { include_deferred_candidates = true }), frozen_model
+			tool_cache.defs, tool_cache.model = request_tool_defs(model, opt_tools), frozen_model
 			tool_cache.gen = gen
 			local names = {}
 			for _, d in ipairs(tool_cache.defs or {}) do
@@ -292,8 +304,7 @@ return function(D)
 				fallback_req[key] = incoming[key]
 			end
 			fallback_req.model = fallback_model
-			fallback_req.tools =
-				ctx.tools:definitions(fallback_model, active_tools, { include_deferred_candidates = true })
+			fallback_req.tools = request_tool_defs(fallback_model, active_tools)
 			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
 			if
 				fallback_req.model ~= fallback_model

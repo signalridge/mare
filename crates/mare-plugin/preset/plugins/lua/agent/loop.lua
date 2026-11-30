@@ -138,13 +138,14 @@ return function(D)
 			loaded_unsub = ctx:on("tools/loaded", function(ev)
 				local added = false
 				for _, name in ipairs(type(ev) == "table" and type(ev.tools) == "table" and ev.tools or {}) do
-					if type(name) == "string" and not seen[name] then
+					if type(name) == "string" then
 						local td = ctx.tools:get(name)
 						if
 							td
 							and td.exposure == "deferred"
 							and type(td.source) == "string"
 							and mare.subagent.tool_discovered_allowed(name, td.source)
+							and not seen[name]
 						then
 							seen[name] = true
 							effective_tools[#effective_tools + 1] = name

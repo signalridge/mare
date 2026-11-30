@@ -45,8 +45,8 @@ return function(D)
 		end
 		return j
 	end
-	local function approval_key(e)
-		local r = e.raw
+	local function approval_key(e, effective)
+		local r = effective and e.srv or e.raw
 		local identity = {
 			command = r.command,
 			args = r.args,
@@ -75,11 +75,12 @@ return function(D)
 			-- each partial overlay's layer and file (nil when none, so keys of plain definitions
 			-- keep their persisted bytes)
 			overlays = e.overlays,
+			workspace = effective and mare.cwd or nil,
 		}
 		return e.name .. "|" .. mare.crypto.sha256(mare.json.encode(identity)):sub(1, 16)
 	end
 	local function source_id(e)
-		return "mcp:" .. approval_key(e)
+		return "mcp:" .. approval_key(e, true)
 	end
 	local function needs_approval(e)
 		return e.source == "project" or e.source == "env"

@@ -845,7 +845,7 @@ return {
     name = "cold-mcp-discovery-provider",
     inject = { "llm" },
     apply = function(ctx)
-        local steps = {}
+        local steps, declarations = {}, {}
         local function call(name, arguments, id)
             return {
                 role = "assistant",
@@ -887,6 +887,12 @@ return {
                 assert(branch, "unknown test branch: " .. history)
                 steps[branch] = (steps[branch] or 0) + 1
                 local turn = steps[branch]
+                local names = {}
+                for _, tool in ipairs(req.tools or {}) do names[#names+1] = tool.name end
+                local signature = table.concat(names, ",")
+                assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
+                if declarations[branch] then assert(declarations[branch] == signature, "non-native declarations changed") end
+                declarations[branch] = signature
                 if branch == "explicit" then
                     if turn == 1 then
                         return call("tool_search", { query = "select:echo" }, "explicit-search")
@@ -933,7 +939,7 @@ return {
                         contains(history, "echo: outer")
                         return call("subagent", {
                             prompt = "branch=grandchild",
-                            tools = { "tool_search", "call_tool", "mcp__cold__echo" },
+                            tools = { "call_tool", "mcp__cold__echo" },
                             wait = true,
                         }, "nested-child")
                     elseif turn == 4 then
@@ -942,12 +948,8 @@ return {
                     end
                 elseif branch == "grandchild" then
                     if turn == 1 then
-                        return call("tool_search", { query = "select:echo" }, "grandchild-search")
-                    elseif turn == 2 then
-                        contains(history, "Loaded tools:")
-                        contains(history, "mcp__cold__echo")
                         return call("call_tool", { name = "mcp__cold__echo", arguments = { text = "grandchild" } }, "grandchild-call")
-                    elseif turn == 3 then
+                    elseif turn == 2 then
                         contains(history, "echo: grandchild")
                         return finish("grandchild-ok")
                     end
@@ -974,6 +976,7 @@ async fn subagent_cold_mcp_discovery_honors_explicit_allowlists_and_nested_deleg
             .builtins(&["subagent", "mcp"])
             .config(json!({
                 "model": "coldprobe/echo",
+                "tools_enabled": ["subagent", "tool_search", "call_tool", "mcp__cold__echo"],
                 "plugins": {
                     "permissions": { "enabled": true, "preset": "full-access" },
                     "approvals": { "policy": "never" },
@@ -986,6 +989,8 @@ async fn subagent_cold_mcp_discovery_honors_explicit_allowlists_and_nested_deleg
         b.opts.no_user_plugins = false;
         let h = b.build().await;
         expose(&h);
+        let foreign = tempfile::tempdir().unwrap();
+        global(&h, "FOREIGN_CWD", foreign.path().to_string_lossy().to_string());
 
         exec(
             &h,
@@ -1009,10 +1014,16 @@ async fn subagent_cold_mcp_discovery_honors_explicit_allowlists_and_nested_deleg
             assert(denied_result and denied_result.status == "completed", mare.json.encode(denied_result))
             assert(denied_result.text == "denied-ok", mare.json.encode(denied_result))
 
-            local nested = svc:start({ prompt = "branch=nested", model = "coldprobe/echo" })
+            local nested = svc:start({ prompt = "branch=nested", model = "coldprobe/echo", tools = { "subagent", "tool_search", "call_tool", "mcp__cold__echo" } })
             local nested_result = svc:wait(nested.subagent_id, { timeout_ms = 20000 })
             assert(nested_result and nested_result.status == "completed", mare.json.encode(nested_result))
             assert(nested_result.text == "nested-ok", mare.json.encode(nested_result))
+
+            local foreign = svc:start({ prompt = "branch=denied", model = "coldprobe/echo", cwd = FOREIGN_CWD,
+                tools = { "tool_search", "call_tool", "mcp__cold__echo" } })
+            local foreign_result = svc:wait(foreign.subagent_id, { timeout_ms = 15000 })
+            assert(foreign_result and foreign_result.status == "completed", mare.json.encode(foreign_result))
+            assert(foreign_result.text == "denied-ok", mare.json.encode(foreign_result))
             "#,
         )
         .await;
@@ -1034,7 +1045,8 @@ async fn mcp_deferred_discovery_source_matches_config_identity_and_registered_to
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "discovery-source-identity");
         let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
-        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "cold": entry }))).no_session().build().await;
+        let h =
+            env.host().builtins(&["mcp"]).config(servers(json!({ "cold": entry.clone() }))).no_session().build().await;
         expose(&h);
 
         let (discovery_source, registered_source, search_result, call_result): (String, String, String, String) = eval(
@@ -1055,6 +1067,18 @@ async fn mcp_deferred_discovery_source_matches_config_identity_and_registered_to
         assert!(search_result.contains("mcp__cold__echo"), "search result omitted discovered tool: {search_result}");
         assert!(search_result.contains("parameters:"), "search result omitted its schema: {search_result}");
         assert_eq!(call_result, "echo: identity");
+        h.shutdown().await;
+
+        let different_cwd = tempfile::tempdir().unwrap();
+        let mut b = env.host().builtins(&["mcp"]).config(servers(json!({ "cold": entry }))).no_session();
+        b.opts.cwd = different_cwd.path().to_path_buf();
+        let h = b.build().await;
+        expose(&h);
+        let changed_cwd_source: String = eval(&h, "return T:discovery_sources()[1]").await;
+        assert_ne!(
+            discovery_source, changed_cwd_source,
+            "same raw config in a different working directory must not share source identity"
+        );
         h.shutdown().await;
 
         let other = Fake::new(&env, "discovery-source-other-config");
@@ -1171,6 +1195,8 @@ async fn subagent_native_tool_update_model_declares_and_calls_cold_deferred_mcp_
                         stop_reason = "tool_use",
                     }}
                 elseif step == 2 then
+                    local history = mare.json.encode(req.messages)
+                    assert(history:find("Loaded tools:", 1, true) and history:find("mcp__cold__echo", 1, true), history)
                     local names = mare.json.array()
                     for _, t in ipairs(req.tools or {{}}) do
                         names[#names + 1] = t.name
@@ -1182,6 +1208,7 @@ async fn subagent_native_tool_update_model_declares_and_calls_cold_deferred_mcp_
                         stop_reason = "tool_use",
                     }}
                 end
+                assert(mare.json.encode(req.messages):find("echo: native-direct", 1, true), "missing native result")
                 return {{ role = "assistant", content = {{ {{ type = "text", text = "native-done" }} }}, stop_reason = "stop" }}
             end,
         }})
@@ -1301,6 +1328,10 @@ async fn subagent_cold_discovery_supports_long_hashed_mcp_server_names_and_exclu
                 local run = svc:start({{ type = "long_with_exclusion", prompt = "call hashed tools" }})
                 local done = svc:wait(run.subagent_id, {{ timeout_ms = 15000 }})
                 assert(done and done.status == "completed", mare.json.encode(done))
+                local history = mare.json.encode(done.messages)
+                assert(history:find("Loaded tools:", 1, true) and history:find({echo_hashed:?}, 1, true), history)
+                assert(history:find("echo: from-long", 1, true), history)
+                assert(history:find("Unknown or unavailable deferred tool: " .. {other_hashed:?}, 1, true), history)
                 "#
             ),
         )

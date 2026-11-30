@@ -535,6 +535,7 @@ return {
 				lib.fail(cli_error and "invalid_arguments" or "subagent.unknown_type", cli_reason)
 			end
 			local denied, denied_list, allow = {}, mare.json.array(), mare.json.array()
+			local cli_tools = type(mare.config.tools_enabled) == "table" and mare.config.tools_enabled or nil
 			for _, name in ipairs(def.disallowed_tools or {}) do
 				if not denied[name] then
 					denied[name] = true
@@ -553,6 +554,7 @@ return {
 					and (not parent_type or parent_type.tools == nil or table.find(parent_type.tools, name))
 					and (def.tools == nil or table.find(def.tools, name))
 					and (wanted == nil or table.find(wanted, name))
+					and (cli_tools == nil or table.find(cli_tools, name))
 				then
 					allow[#allow + 1] = name
 				end
@@ -561,11 +563,7 @@ return {
 			-- `tool_search` can discover cold MCP names that are not in the registry yet. An
 			-- explicit child allowlist may grant those exact names, but it must not turn the
 			-- source scope into permission for every tool from that source.
-			if
-				table.find(allow, "tool_search")
-				and type(mare.config.tools_enabled) ~= "table"
-				and ctx.tools.discovery_sources
-			then
+			if table.find(allow, "tool_search") and ctx.tools.discovery_sources then
 				local sources = ctx.tools:discovery_sources()
 				if type(sources) == "table" and #sources > 0 then
 					resolved.tool_discovery_sources = sources
@@ -573,7 +571,7 @@ return {
 					for _, name in ipairs(allow) do
 						allow_set[name] = true
 					end
-					local candidates = wanted or def.tools or (parent_type and parent_type.tools)
+					local candidates = wanted or def.tools or (parent_type and parent_type.tools) or cli_tools
 					if candidates then
 						local discovery_names = mare.json.array()
 						for _, name in ipairs(candidates) do
@@ -582,6 +580,7 @@ return {
 								and name:match("^mcp__")
 								and not denied[name]
 								and (wanted == nil or table.find(wanted, name))
+								and (cli_tools == nil or table.find(cli_tools, name))
 								and (def.tools == nil or table.find(def.tools, name))
 								and (not parent_type or parent_type.tools == nil or table.find(parent_type.tools, name))
 							then

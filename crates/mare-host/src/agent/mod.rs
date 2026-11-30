@@ -47,7 +47,7 @@ impl ToolCeiling {
         match self.discovered.lock() {
             Ok(tools) => {
                 if let Some((_, allowed_source)) = tools.iter().find(|(allowed, _)| allowed == name) {
-                    return source.is_none_or(|src| src == allowed_source);
+                    return source.is_some_and(|src| src == allowed_source);
                 }
             }
             Err(_) => return false,
@@ -55,7 +55,7 @@ impl ToolCeiling {
         if self.discovery_names.as_ref().is_some_and(|allowed| allowed.contains(name)) {
             return match source.filter(|src| !src.is_empty()) {
                 Some(src) => self.sources.contains(src),
-                None => !self.sources.is_empty(),
+                None => false,
             };
         }
         if names.contains(name) {
@@ -63,8 +63,17 @@ impl ToolCeiling {
         }
         match source.filter(|src| !src.is_empty()) {
             Some(src) => self.discovery_names.is_none() && self.sources.contains(src),
-            None => self.discovery_names.is_none() && !self.sources.is_empty(),
+            None => false,
         }
+    }
+
+    fn allows_name(&self, name: &str) -> bool {
+        if self.denied.contains(name) {
+            return false;
+        }
+        self.names.as_ref().is_none_or(|names| names.contains(name))
+            || self.discovered.lock().is_ok_and(|tools| tools.iter().any(|(n, _)| n == name))
+            || (!self.sources.is_empty() && self.discovery_names.as_ref().is_some_and(|names| names.contains(name)))
     }
 
     fn allows_discovered(&self, name: &str, source: Option<&str>) -> bool {
@@ -451,7 +460,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             if let Some(ceiling) = &inherited_ceiling
                 && ceiling.names.is_some()
             {
-                names.retain(|name| ceiling.allows(name, None));
+                names.retain(|name| ceiling.allows_name(name));
                 names.sort();
                 names.dedup();
                 spec[crate::frontend::TOOLS] = serde_json::json!(names);
@@ -486,7 +495,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             if let Some(ceiling) = &inherited_ceiling
                 && let Some(inherited) = &ceiling.discovery_names
             {
-                let mut names: Vec<_> = inherited.iter().filter(|name| ceiling.allows(name, None)).cloned().collect();
+                let mut names: Vec<_> = inherited.iter().filter(|name| ceiling.allows_name(name)).cloned().collect();
                 names.sort();
                 spec["tool_discovery_names"] = serde_json::json!(names);
             }
@@ -501,7 +510,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(ceiling) = &inherited_ceiling {
-                names.retain(|name| ceiling.allows(name, None));
+                names.retain(|name| ceiling.allows_name(name));
             }
             names.sort();
             names.dedup();
@@ -1071,7 +1080,8 @@ mod tests {
         assert!(!ceiling.allows_discovered("mcp__cold__other", Some(&source)));
 
         let nested = ceiling.clone();
-        assert!(nested.allows(name, None));
+        assert!(nested.allows_name(name));
+        assert!(!nested.allows(name, None));
         assert!(nested.allows(name, Some(&source)));
         assert!(!nested.allows(name, Some(&other_source)));
         assert!(!nested.allows("mcp__cold__other", Some(&source)));
