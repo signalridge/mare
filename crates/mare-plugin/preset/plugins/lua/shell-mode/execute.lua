@@ -1,92 +1,11 @@
 -- Shell execution and transcript rendering, loaded only when a shell command is submitted.
 return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
-	local SPILL_PREFIX = "shell"
-	local PREVIEW_MAX_BYTES = 4096
-	local RETAINED_MAX_BYTES = 512 * 1024
-
-	local function preview_slice(text, max_lines, max_bytes)
-		max_lines = math.max(1, tonumber(max_lines) or 5)
-		max_bytes = math.max(256, tonumber(max_bytes) or PREVIEW_MAX_BYTES)
-		local len = #text
-		local lines = {}
-		local total_lines = 0
-		local pos = 1
-		local used = 0
-		local truncated = false
-		while pos <= len do
-			local nl = string.find(text, "\n", pos, true)
-			local line_end = nl and (nl - 1) or len
-			total_lines = total_lines + 1
-			if not truncated and #lines < max_lines then
-				local chunk = string.sub(text, pos, line_end)
-				local need = #chunk + (#lines > 0 and 1 or 0)
-				if used + need > max_bytes then
-					local rem = math.max(0, max_bytes - used - (#lines > 0 and 1 or 0))
-					if rem > 0 then
-						lines[#lines + 1] = mare.text.cut(chunk, rem)
-					end
-					truncated = true
-				else
-					lines[#lines + 1] = chunk
-					used = used + need
-				end
-			else
-				truncated = true
-			end
-			if not nl then
-				break
-			end
-			pos = nl + 1
-		end
-		local extra_lines = math.max(0, total_lines - #lines)
-		return table.concat(lines, "\n"), truncated or extra_lines > 0, extra_lines, total_lines
-	end
-
-	local function spill_output(text)
-		local state_dir = mare.paths and mare.paths.state
-		if type(state_dir) ~= "string" or state_dir == "" then
-			return nil
-		end
-		local pid = mare.pid or 0
-		local st = mare.proc and mare.proc.start_time and mare.proc.start_time(pid) or nil
-		local tag = st and ("s" .. tostring(st) .. "-") or ""
-		local path = ("%s/spill/%s-%s-%s%s.log"):format(
-			state_dir,
-			SPILL_PREFIX,
-			tostring(pid),
-			tag,
-			mare.crypto.random_hex(6)
-		)
-		local ok = pcall(mare.proc.spill_write, SPILL_PREFIX, path, text, false)
-		return ok and path or nil
-	end
-
-	local function expand_hint_suffix()
-		local keys = mare.keymap and mare.keymap.hint and mare.keymap.hint("toggle-expand", "editor") or nil
-		local key = type(keys) == "table" and keys[1] or nil
-		if type(key) ~= "string" or key == "" then
-			return ""
-		end
-		local ui_svc = ctx and ctx.get and ctx:get("ui") or nil
-		if ui_svc and ui_svc.get_keymap then
-			local ok, snapshot = pcall(ui_svc.get_keymap, ui_svc, "editor")
-			if ok and type(snapshot) == "table" then
-				for _, binding in ipairs(snapshot.bindings or {}) do
-					if binding.key == key then
-						key = binding.key_label or key
-						break
-					end
-				end
-			end
-		end
-		return (" (%s to expand)"):format(key)
-	end
-
-	local function build_node(head, body_text, code, footer, clip_lines)
+	local preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
+	local function node(head, body_text, code, expanded, footer)
 		local body = U.ToolCall:result_text(body_text, code ~= 0, true)
-		if clip_lines then
-			body = ui.Clip(body, clip_lines)
+		if not expanded then
+			body = ui.Clip(body, preview_lines)
 		end
 		if footer then
 			body = ui.Lines({ body, ui.Line({ ui.Span(footer):hl("MareDim") }) })
@@ -94,38 +13,49 @@ return function(ctx, cfg, running, mark_end, retained)
 		return ui.Lines({ head, U.ToolCall:body(body) })
 	end
 
-	local function evict_retained(max_blocks, max_bytes)
+	local function save_output(owner, text)
+		if type(owner) ~= "string" or owner == "" then
+			return nil
+		end
+		local ok, ref = pcall(function()
+			local spill = ctx:get("spill")
+			if not spill then
+				return nil
+			end
+			return spill:save_owned(owner, text, { suggested_name = "shell" })
+		end)
+		return ok and type(ref) == "table" and ref or nil
+	end
+
+	local function output_footer(ref, total_lines, total_bytes)
+		local locator = type(ref) == "table" and (ref.path or ref.retrieval_hint)
+		if type(locator) == "string" and locator ~= "" then
+			return ("[full output (%d lines, %d bytes): %s]"):format(total_lines, total_bytes, locator)
+		end
+		return ("[output truncated (%d lines, %d bytes)]"):format(total_lines, total_bytes)
+	end
+
+	local function evict_retained(max_blocks)
 		if type(retained) ~= "table" then
 			return
 		end
-		local total_bytes = 0
-		for _, item in ipairs(retained) do
-			total_bytes = total_bytes + (item.bytes or 0)
-		end
-		while #retained > max_blocks or (#retained > 1 and total_bytes > max_bytes) do
+		while #retained > max_blocks do
 			local old = table.remove(retained, 1)
-			total_bytes = total_bytes - (old.bytes or 0)
-			local spill = old.spill or (old.text and spill_output(old.text)) or nil
+			local ref = old.spill or (old.text and save_output(old.owner, old.text))
 			old.text = nil
-			local footer = spill
-					and ("[output spilled to free memory (%d lines, %d bytes): %s]"):format(
-						old.total_lines or 0,
-						old.total_bytes or 0,
-						spill
-					)
-				or ("[output truncated to free memory (%d lines, %d bytes)]"):format(
-					old.total_lines or 0,
-					old.total_bytes or 0
-				)
-			pcall(U.update, old.id, { expanded = build_node(old.head, old.preview, old.code, footer, nil) })
+			pcall(U.update, old.id, {
+				expanded = node(
+					old.head,
+					old.preview,
+					old.code,
+					true,
+					output_footer(ref, old.total_lines, old.total_bytes)
+				),
+			})
 		end
 	end
 
-	local function release_retained()
-		evict_retained(0, 0)
-	end
-
-	local function show(cmd, out, code, private)
+	local function show(cmd, out, code, private, owner)
 		if not U.connected() then
 			io.stderr:write(out, "\n")
 			return
@@ -143,63 +73,41 @@ return function(ctx, cfg, running, mark_end, retained)
 		if text == "" then
 			text = "(no output)"
 		end
-		local max_preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
-		local preview, overflow, extra_lines, total_lines = preview_slice(text, max_preview_lines, PREVIEW_MAX_BYTES)
-		-- Always wrap the byte-bounded preview in visual-row `ui.Clip` so a long single-line or
-		-- multi-line wrapped output still collapses to `preview_lines` visual rows on narrow screens.
-		-- Short outputs (`not overflow`) already fit completely inside the bounded preview (<= 4 KiB
-		-- and <= `preview_lines` logical lines), so keep `expanded` inline without adding them to
-		-- `retained` or spilling them to disk.
-		if not overflow then
-			local collapsed_node = build_node(head, preview, code, nil, max_preview_lines)
-			if text == "(no output)" then
-				U.finish(U.push("tool", { node = collapsed_node }))
-				return
-			end
-			local expanded_node = build_node(head, text, code, nil, nil)
-			U.finish(U.push("tool", { node = collapsed_node, expanded = expanded_node }))
-			return
+		local preview, preview_info = mare.text.truncate(text, {
+			max_lines = preview_lines,
+			max_bytes = 4096,
+			keep = "head",
+		})
+		if not preview_info.truncated then
+			preview = text
 		end
-		local hint_suffix = expand_hint_suffix()
-		local collapsed_footer = extra_lines > 0
-				and ("… %d more line%s%s"):format(extra_lines, extra_lines == 1 and "" or "s", hint_suffix)
-			or ("…" .. hint_suffix)
-		local collapsed_node = build_node(head, preview, code, collapsed_footer, max_preview_lines)
-
-		local max_inline = math.max(PREVIEW_MAX_BYTES, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
+		local collapsed = node(head, preview, code, false)
+		local max_inline = math.max(4096, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
 		local max_blocks = math.max(1, tonumber(cfg.retained_blocks) or 20)
-		local expanded_node
-		local spill_path
-		local keep_inline = #text <= max_inline
-		local retained_bytes
-		if keep_inline then
-			expanded_node = build_node(head, text, code, nil, nil)
-			retained_bytes = #text
+		local expanded, spill_ref
+		local inline = #text <= max_inline
+		if inline then
+			expanded = node(head, text, code, true)
 		else
-			spill_path = spill_output(text)
-			local head_text = mare.text.cut(text, max_inline)
-			local footer = spill_path
-					and ("[full output (%d lines, %d bytes): %s]"):format(total_lines, #text, spill_path)
-				or ("[output truncated (%d lines, %d bytes)]"):format(total_lines, #text)
-			expanded_node = build_node(head, head_text, code, footer, nil)
-			retained_bytes = #head_text
+			local head_text = mare.text.truncate(text, { max_bytes = max_inline, keep = "head" })
+			spill_ref = save_output(owner, text)
+			expanded = node(head, head_text, code, true, output_footer(spill_ref, preview_info.total_lines, #text))
 		end
-
-		local id = U.push("tool", { node = collapsed_node, expanded = expanded_node })
+		local id = U.push("tool", { node = collapsed, expanded = expanded })
 		U.finish(id)
-		if type(retained) == "table" then
+		if preview_info.truncated and type(retained) == "table" then
 			retained[#retained + 1] = {
 				id = id,
 				head = head,
 				preview = preview,
-				total_lines = total_lines,
-				total_bytes = #text,
 				code = code,
-				text = keep_inline and text or nil,
-				bytes = retained_bytes,
-				spill = spill_path,
+				owner = owner,
+				total_lines = preview_info.total_lines,
+				total_bytes = #text,
+				text = inline and text or nil,
+				spill = spill_ref,
 			}
-			evict_retained(max_blocks, math.max(max_inline, RETAINED_MAX_BYTES))
+			evict_retained(max_blocks)
 		end
 	end
 
@@ -243,5 +151,5 @@ return function(ctx, cfg, running, mark_end, retained)
 		return out, r.code or -1
 	end
 
-	return run, show, release_retained
+	return run, show
 end
