@@ -320,13 +320,13 @@ return {
 				result = object({}),
 			},
 			shell_command = {
-				doc = "Build `(shell, args, input?)` for executing a shell command string.",
+				doc = "Build `(shell, args, input?, env?)` for executing a shell command string; merge `env` (a script too long for the Windows command line) into the spawn environment.",
 				poisoned = "deny",
 				lua_unchecked = true,
 				params = object({ cmd = string }, { "cmd" }),
 				order = { "cmd" },
 				result = string,
-				lua_result = { "string", "string[]", "string?" },
+				lua_result = { "string", "string[]", "string?", "table<string,string>?" },
 			},
 			shell = {
 				doc = "Return the default shell configuration (`mare.ShellConfig|nil, err?`) for model commands.",

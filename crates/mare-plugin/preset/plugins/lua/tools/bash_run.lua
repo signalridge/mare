@@ -69,7 +69,7 @@ return function(D)
 		end
 		local tail = "" -- last few KB only, for the live view (full output comes from proc.run)
 		local last = 0
-		local prog, args, input = (command_of or function(c)
+		local prog, args, input, senv = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
 		-- the complete output streams to a spill file while the command runs (the in-memory
@@ -87,7 +87,7 @@ return function(D)
 			timeout_ms = timeout_ms,
 			cancel = t.cancel,
 			cwd = a._cwd,
-			env = tools.process_env(tools, ctx),
+			env = tools.process_env(tools, ctx, senv),
 			env_include = tools.env_policy(tools, ctx).env_include,
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			on_output = function(chunk)
@@ -167,7 +167,7 @@ return function(D)
 		if terr then
 			return { content = terr, is_error = true }
 		end
-		local prog, args, input = (command_of or function(c)
+		local prog, args, input, senv = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
 		local spill = new_spill()
@@ -184,7 +184,7 @@ return function(D)
 			input = input,
 			tty = a.tty == true,
 			cwd = a._cwd,
-			env = tools.process_env(tools, ctx),
+			env = tools.process_env(tools, ctx, senv),
 			env_include = tools.env_policy(tools, ctx).env_include,
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			spill = spill,

@@ -21,6 +21,7 @@
 ---@field args string[] arguments before the command
 ---@field transport "argv"|"stdin" stdin: pass the command as `input` (legacy WSL launcher)
 ---@field kind "bash"|"zsh"|"sh"|"wsl"|"powershell"
+---@field argv_limit? integer Windows only: the longest serialized command line (UTF-16 code units, quoting included) the shell can take; a longer script goes in environment variables (`mare.proc.shell_script`)
 ---@field msys_blocked? boolean ToolsService:shell() only: PowerShell because Git Bash cannot start in this sandbox
 
 --- Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh.
@@ -38,6 +39,16 @@ function mare.proc.shell(opts) end
 --- Bypass -Command`; Windows only.
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.powershell() end
+--- The spawn form of one one-shot script through `cfg`: `args` (the command line), `input` (the
+--- script on stdin for the legacy WSL launcher), or `env` (a script beyond `cfg.argv_limit`, in
+--- numbered variables that an argv runner joins and unsets) — stdin, cwd and the sandbox of the
+--- call are untouched. Merge `env` into the spawn environment.
+---@param cfg mare.ShellConfig
+---@param script string
+---@return string[] args
+---@return string|nil input
+---@return table<string,string>|nil env
+function mare.proc.shell_script(cfg, script) end
 --- `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths.
 ---@param p string
 ---@return string|nil

@@ -3,6 +3,8 @@
 use super::host;
 #[cfg(unix)]
 use super::{call, text};
+#[cfg(windows)]
+use super::{call, text};
 use crate::common::*;
 use serde_json::json;
 
@@ -1272,4 +1274,310 @@ async fn persistent_shell_fallback_uses_structured_policy_refusal_not_output_tex
         h.shutdown().await;
     })
     .await
+}
+
+/// #259: a one-shot script longer than the shell's Windows command line travels in the shell's
+/// environment instead (the fake config advertises the Windows limit on this host), and the call
+/// keeps its working directory and its stdin. The fake shell records its argv, so the test can
+/// tell the new transport from the old one that put the whole script there.
+#[cfg(unix)]
+#[tokio::test]
+async fn long_one_shot_scripts_use_the_environment_transport() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cwd = dunce::canonicalize(&env.cwd).unwrap().to_string_lossy().into_owned();
+        let (fake, argv_log) = recording_shell(&env.cwd);
+        let h = env.host().builtins(&["jobs"]).no_session().build_exposed().await;
+        stub_shell(&h, &fake, 8192).await;
+
+        // a short command still goes through argv: the script itself is an argument
+        let r = call(&h, "bash", json!({ "command": "echo short", "workdir": cwd.clone() })).await;
+        assert!(text(&r).contains("short"), "{}", text(&r));
+        let short_argv = argv_lines(&argv_log);
+        assert_eq!(short_argv, ["-c", "echo short"], "the short command must stay in argv");
+
+        // 40,000 bytes no longer fit: only the runner is in argv, the script is in the environment
+        let padding = "a".repeat(40_000);
+        let script = format!("p='{padding}'\nprintf 'len=%s\\n' \"${{#p}}\"\nprintf 'cwd=%s\\n' \"$(pwd -P)\"\n");
+        let r = call(&h, "bash", json!({ "command": script, "workdir": cwd.clone() })).await;
+        let out = text(&r);
+        assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+        assert!(out.contains("len=40000"), "the whole script must run: {out}");
+        assert!(out.contains(&format!("cwd={cwd}")), "the per-call workspace must stay: {out}");
+        let long_argv = argv_lines(&argv_log);
+        assert_eq!(long_argv.len(), 2, "only `-c` and the runner stay in argv: {long_argv:?}");
+        assert_eq!(long_argv[0], "-c");
+        assert!(
+            long_argv[1].starts_with("__mare_command=\"") && long_argv[1].len() < 1_000,
+            "the argument must be the runner, not the 40,000-byte script: {} bytes",
+            long_argv[1].len()
+        );
+        assert!(!long_argv[1].contains("aaaa"), "the script must not be in argv");
+
+        // stdin stays free for the command: only the environment carries the script, so a
+        // background job started with stdin = true can still be written to
+        let script = format!(
+            "p='{padding}'\nprintf 'ready:%s\\n' \"${{#p}}\"\nIFS= read -r line; printf 'got:%s\\n' \"$line\"\n"
+        );
+        let r = call(&h, "bash", json!({ "command": script, "run_in_background": true, "stdin": true })).await;
+        let id = r["details"]["job_id"].as_str().unwrap_or_default().to_string();
+        assert!(!id.is_empty(), "expected a background job: {r}");
+        let out = text(&call(&h, "job_output", json!({ "job_id": id, "until": "ready:", "timeout_ms": 15000 })).await);
+        assert!(out.contains("ready:40000"), "{out}");
+        let out = text(&call(&h, "job_write", json!({ "job_id": id, "input": "hello\n", "timeout_ms": 15000 })).await);
+        assert!(out.contains("got:hello"), "interactive stdin must still reach the command: {out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The same long one-shot script without the jobs plugin (`bash_direct`) also uses the
+/// environment transport.
+#[cfg(unix)]
+#[tokio::test]
+async fn long_one_shot_scripts_use_the_environment_transport_without_jobs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (fake, argv_log) = recording_shell(&env.cwd);
+        let h = env.host().no_session().build_exposed().await;
+        stub_shell(&h, &fake, 8192).await;
+        let padding = "a".repeat(40_000);
+        let script = format!("p='{padding}'\nprintf 'len=%s\\n' \"${{#p}}\"\n");
+        let cwd = env.cwd.to_string_lossy().into_owned();
+        let r = call(&h, "bash", json!({ "command": script, "workdir": cwd })).await;
+        let out = text(&r);
+        assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+        assert!(out.contains("len=40000"), "the whole script must run: {out}");
+        let argv = argv_lines(&argv_log);
+        assert_eq!(argv.len(), 2, "only `-c` and the runner stay in argv: {argv:?}");
+        assert!(argv[1].starts_with("__mare_command=\"") && argv[1].len() < 1_000, "{}", argv[1]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A shell that records its own argv, one argument per line, before running bash: a one-shot
+/// script behind the environment transport leaves only the short runner there.
+#[cfg(unix)]
+fn recording_shell(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let argv_log = dir.join("argv.log");
+    let fake = dir.join("recording-bash.sh");
+    std::fs::write(
+        &fake,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec /bin/bash \"$@\"\n", argv_log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (fake, argv_log)
+}
+
+/// Discover a fake shell with a Windows argv budget (the Windows transport runs unmodified here).
+#[cfg(unix)]
+async fn stub_shell(h: &mare_host::Host, path: &std::path::Path, argv_limit: usize) {
+    let ok: bool = eval(
+        h,
+        &format!(
+            r#"mare.proc.shell = function()
+                 return {{ path = {path:?}, args = {{ "-c" }}, kind = "bash", transport = "argv", argv_limit = {argv_limit} }}
+               end
+               return true"#,
+            path = path.to_string_lossy()
+        ),
+    )
+    .await;
+    assert!(ok);
+}
+
+/// The recorded argv, one argument per line.
+#[cfg(unix)]
+fn argv_lines(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log).unwrap().lines().map(ToOwned::to_owned).filter(|line| !line.is_empty()).collect()
+}
+
+/// #259: a prelude longer than the one-shot argv budget still initializes the persistent shell
+/// (its init is written to the shell's stdin as text, never through the environment transport).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_long_prelude_initializes_the_persistent_shell() {
+    local(async {
+        let env = TestEnv::new().await;
+        let prelude = format!("export MARE_LONG_PRELUDE=applied\n# {}\n", "x".repeat(9_000));
+        let (fake, _) = recording_shell(&env.cwd);
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .config(json!({ "plugins": { "tools": { "prelude": prelude } } }))
+            .no_session()
+            .build_exposed()
+            .await;
+        stub_shell(&h, &fake, 8192).await;
+        // no workdir: the persistent shell applies the prelude once, at startup
+        let r = call(
+            &h,
+            "bash",
+            json!({ "command": "export MARE_PERSIST=kept; printf 'prelude=%s\\n' \"${MARE_LONG_PRELUDE-unset}\"" }),
+        )
+        .await;
+        let out = text(&r);
+        assert!(!out.contains("shell exited"), "the persistent shell must survive its init: {out}");
+        assert!(out.contains("prelude=applied"), "the long prelude must apply: {out}");
+        // it is the same shell: state from the previous command survives
+        let r = call(&h, "bash", json!({ "command": "printf 'persist=%s\\n' \"${MARE_PERSIST-unset}\"" })).await;
+        assert!(text(&r).contains("persist=kept"), "the persistent shell must be reused: {}", text(&r));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #259 on Windows: the discovered shells select the environment transport for a long script,
+/// instead of putting it on a command line that CreateProcessW (or Cygwin's argv parsing) cannot
+/// carry.
+#[cfg(windows)]
+#[tokio::test]
+async fn long_one_shot_scripts_select_the_environment_transport_on_windows() {
+    local(async {
+        eprintln!("step: build host");
+        let (_env, h) = windows_long_script_host(true).await;
+        eprintln!("step: transport selection");
+        let (bash_env, ps_env): (bool, bool) = eval(
+            &h,
+            r#"
+            local long = string.rep('b', 40000)
+            local sh = assert(mare.proc.shell())
+            local _, _, env = mare.proc.shell_script(sh, "p='" .. long .. "'; printf '%s' \"${#p}\"")
+            local ps = assert(mare.proc.powershell())
+            local _, _, penv = mare.proc.shell_script(ps, "$p = '" .. long .. "'; Write-Output $p.Length")
+            return (env and env.MARE_BASH_COMMAND_0 ~= nil) == true,
+                   (penv and penv.MARE_POWERSHELL_COMMAND_0 ~= nil) == true
+            "#,
+        )
+        .await;
+        assert!(
+            bash_env && ps_env,
+            "the discovered shells must use the environment transport (bash={bash_env}, powershell={ps_env})"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #259 on Windows: the Git Bash and PowerShell tools run a long script through the environment on
+/// the jobs path (`workdir` forces a one-shot) and on the direct path (no jobs plugin).
+#[cfg(windows)]
+#[tokio::test]
+async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
+    local(async {
+        eprintln!("step: jobs host");
+        let (_env, h) = windows_long_script_host(true).await;
+        let cwd = _env.cwd.to_string_lossy().into_owned();
+        eprintln!("step: bash jobs");
+        // pi #12340's trigger: a multi-line quoted script just over Cygwin's ~8 KiB argv cut
+        let script = format!(
+            "printf 'START\\n'; # {}\nprintf 'DONE\\n'\np='{}'; printf 'len=%s\\n' \"${{#p}}\"",
+            "a ".repeat(4_500),
+            "b".repeat(9_000)
+        );
+        let r = call_windows(&h, "bash", json!({ "command": script, "workdir": cwd, "timeout_ms": 30000 })).await;
+        let out = text(&r);
+        assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+        assert!(
+            out.contains("START") && out.contains("DONE") && out.contains("len=9000"),
+            "bash must run the whole script: {out}"
+        );
+        // a plain 40,000-byte script is over CreateProcessW's limit before the fix; a quote-heavy
+        // script stays under its raw budget but serializes past 32,767 units
+        for (script, want) in [
+            (format!("$p = '{}'; Write-Output $p.Length", "d".repeat(40_000)), "40000"),
+            (format!("$p = '{}'; Write-Output $p.Length", "\\\"".repeat(11_000)), "22000"),
+        ] {
+            eprintln!("step: powershell jobs ({want})");
+            let r = call_windows(&h, "powershell", json!({ "command": script, "timeout_ms": 30000 })).await;
+            let out = text(&r);
+            assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+            assert!(out.contains(want), "powershell must run the whole script: {out}");
+        }
+        h.shutdown().await;
+        drop(_env);
+
+        eprintln!("step: direct host");
+        let (_env2, h2) = windows_long_script_host(false).await;
+        let cwd2 = _env2.cwd.to_string_lossy().into_owned();
+        eprintln!("step: bash direct");
+        let script = format!(
+            "printf 'START\\n'; # {}\nprintf 'DONE\\n'\np='{}'; printf 'len=%s\\n' \"${{#p}}\"",
+            "a ".repeat(4_500),
+            "b".repeat(9_000)
+        );
+        let r = call_windows(&h2, "bash", json!({ "command": script, "workdir": cwd2, "timeout_ms": 30000 })).await;
+        let out = text(&r);
+        assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+        assert!(out.contains("DONE") && out.contains("len=9000"), "direct bash must run the whole script: {out}");
+        eprintln!("step: powershell direct");
+        let script = format!("$p = '{}'; Write-Output $p.Length", "e".repeat(40_000));
+        let r = call_windows(&h2, "powershell", json!({ "command": script, "timeout_ms": 30000 })).await;
+        let out = text(&r);
+        assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
+        assert!(out.contains("40000"), "direct powershell must run the whole script: {out}");
+        h2.shutdown().await;
+    })
+    .await
+}
+
+/// #259 on Windows: the transport leaves stdin free, so a background script longer than the
+/// command line still takes `job_write` input.
+#[cfg(windows)]
+#[tokio::test]
+async fn long_one_shot_scripts_keep_stdin_on_windows() {
+    local(async {
+        eprintln!("step: build host");
+        let (_env, h) = windows_long_script_host(true).await;
+        let script = format!(
+            "p='{}'\nprintf 'ready:%s\\n' \"${{#p}}\"\nIFS= read -r line; printf 'got:%s\\n' \"$line\"\n",
+            "c".repeat(40_000)
+        );
+        eprintln!("step: background");
+        let r = call_windows(&h, "bash", json!({ "command": script, "run_in_background": true, "stdin": true })).await;
+        let id = r["details"]["job_id"].as_str().unwrap_or_default().to_string();
+        assert!(!id.is_empty(), "expected a background job: {r}");
+        let out = text(
+            &call_windows(&h, "job_output", json!({ "job_id": id, "until": "ready:", "timeout_ms": 30000 })).await,
+        );
+        assert!(out.contains("ready:40000"), "{out}");
+        eprintln!("step: write stdin");
+        let out = text(
+            &call_windows(&h, "job_write", json!({ "job_id": id, "input": "hello\r\n", "timeout_ms": 30000 })).await,
+        );
+        assert!(out.contains("got:hello"), "interactive stdin must reach the command: {out}");
+        // never leave a job for shutdown to wait on
+        let _ = call_windows(&h, "job_kill", json!({ "job_id": id })).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A tool call that pre-approves: the Windows default tier asks before shell commands, and this
+/// test has no approval UI.
+#[cfg(windows)]
+async fn call_windows(h: &mare_host::Host, name: &str, args: serde_json::Value) -> serde_json::Value {
+    global(
+        h,
+        "CALL",
+        mare_shared::lua::json_to_lua(h.lua(), &json!({ "id": "t1", "name": name, "arguments": args })).unwrap(),
+    );
+    let v: mlua::Value =
+        eval(h, r#"return T:execute(CALL, { approve = function() return { decision = "allow" } end })"#).await;
+    mare_shared::lua::lua_to_json(h.lua(), v).unwrap()
+}
+
+/// #259: a Windows host with the `jobs` plugin optional and the `powershell` tool enabled.
+#[cfg(windows)]
+async fn windows_long_script_host(jobs: bool) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    let mut b = env.host().config(json!({ "plugins": { "tools": { "powershell": true } } })).no_session();
+    if jobs {
+        b = b.builtins(&["jobs"]);
+    }
+    let h = b.build_exposed().await;
+    (env, h)
 }

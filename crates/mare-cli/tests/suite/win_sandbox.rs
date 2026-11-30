@@ -721,3 +721,42 @@ Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWin
     assert_eq!(wsu::sha256_file(&state.helper).unwrap(), before, "the helper changed");
     wsu::win::check_lock(&state).expect("still locked after the probes");
 }
+
+/// #259: a long one-shot script reaches PowerShell through the environment under the default
+/// tier too — the sandbox's restricted-token launch carries the runner in argv and the script in
+/// the environment, and the script runs whole.
+#[tokio::test]
+async fn a_long_powershell_script_runs_through_the_default_tier() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .config(serde_json::json!({ "plugins": { "tools": { "powershell": true } } }))
+            .no_session()
+            .build_exposed()
+            .await;
+        let script = format!("$p = '{}'; Write-Output $p.Length", "z".repeat(40_000));
+        let (ok, content): (bool, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local r = T:execute({{ id = "long-sbx", name = "powershell", arguments = {{ command = {script:?} }} }},
+                    {{ sandbox = {{ level = "workspace-write", network = true, accept_partial = {{ "fs_protect" }} }} }})
+                return r.is_error ~= true, tostring(r.content)
+                "#,
+                script = script
+            ),
+        )
+        .await;
+        assert!(ok, "the sandboxed long script must run: {content}");
+        assert!(content.contains("40000"), "the whole script must run under the sandbox: {content}");
+        h.shutdown().await;
+    })
+    .await
+}

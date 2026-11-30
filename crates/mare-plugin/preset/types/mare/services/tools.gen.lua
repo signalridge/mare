@@ -173,11 +173,12 @@ function M:shadow(name, def) end
 ---@return string?
 function M:shell() end
 
---- Build `(shell, args, input?)` for executing a shell command string.
+--- Build `(shell, args, input?, env?)` for executing a shell command string; merge `env` (a script too long for the Windows command line) into the spawn environment.
 ---@param cmd string
 ---@return string
 ---@return string[]
 ---@return string?
+---@return table<string,string>?
 function M:shell_command(cmd) end
 
 --- Return `(side_effect, idempotent, unconfined)` classification for tool `name`.

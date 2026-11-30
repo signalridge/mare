@@ -138,7 +138,7 @@ return function(ctx, cfg, running, mark_end, retained)
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
 	-- line appears must find the command abortable (and be consumed, not half a double-Esc)
 	local function run(cmd, tok)
-		local ok, prog, args, input = pcall(ctx.tools.shell_command, ctx.tools, cmd)
+		local ok, prog, args, input, senv = pcall(ctx.tools.shell_command, ctx.tools, cmd)
 		if not ok then
 			running[tok] = nil
 			return tostring(prog), -1
@@ -149,6 +149,12 @@ return function(ctx, cfg, running, mark_end, retained)
 		end
 		local pol = ctx.tools.env_policy and ctx.tools:env_policy() or {}
 		local cwd = ctx.tools.cwd and ctx.tools:cwd() or nil
+		local env = ctx.tools:process_env()
+		if senv then
+			for k, v in pairs(senv) do
+				env[k] = v
+			end
+		end
 		local okr, r = pcall(mare.proc.run, {
 			cmd = prog,
 			args = args,
@@ -156,7 +162,7 @@ return function(ctx, cfg, running, mark_end, retained)
 			input = input,
 			stderr = "merge",
 			timeout_ms = cfg.timeout_ms,
-			env = ctx.tools:process_env(),
+			env = env,
 			env_include = pol.env_include,
 			env_exclude = pol.env_exclude,
 			cancel = tok,

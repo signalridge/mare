@@ -13,9 +13,17 @@ return function(D)
 		return shell_cfg, shell_err
 	end
 
-	--- shell_command(cmd) -> program, args, input? : applies the configured shell and prelude.
-	--- `input` (stdin) is set for shells that take the script on stdin (legacy WSL launcher).
-	function tools.shell_command(_, _, cmd)
+	--- script_command(sh, cmd) -> program, args, input?, env? : the spawn form of one script
+	--- through `sh` (argv, stdin, or environment transport for a long Windows script).
+	local function script_command(sh, cmd)
+		local args, input, env = mare.proc.shell_script(sh, cmd)
+		return sh.path, args, input, env
+	end
+
+	--- with_prelude(cmd) -> the configured prelude (and the scrub of what it activates) before
+	--- the command, as shell text. The persistent shell writes this to its stdin directly: its
+	--- init must not go through the one-shot argv transport.
+	local function with_prelude(cmd)
 		local pre = cfg.prelude
 		if type(pre) == "table" then
 			pre = table.concat(pre, "\n")
@@ -39,19 +47,19 @@ return function(D)
 				.. "done; unset __mare_v\n"
 				.. cmd
 		end
+		return cmd
+	end
+
+	--- shell_command(cmd) -> program, args, input?, env? : applies the configured shell and prelude.
+	--- `input` (stdin) is set for shells that take the script on stdin (legacy WSL launcher);
+	--- `env` carries a script too long for the Windows command line — merge it into the spawn
+	--- environment as it is (see `mare.proc.shell_script`).
+	function tools.shell_command(_, _, cmd)
 		local sh, err = shell_config()
 		if not sh then
 			error(err, 0)
 		end
-		local args = {}
-		for i, a in ipairs(sh.args) do
-			args[i] = a
-		end
-		if sh.transport == "stdin" then
-			return sh.path, args, cmd
-		end
-		args[#args + 1] = cmd
-		return sh.path, args
+		return script_command(sh, with_prelude(cmd))
 	end
 
 	--- process_env(extra?) -> env for spawned commands (MARE_* + non-interactive defaults)
@@ -117,5 +125,5 @@ return function(D)
 		return { env_include = e.include or {}, env_exclude = e.exclude or {} }
 	end
 
-	return { shell_config = shell_config }
+	return { shell_config = shell_config, script_command = script_command, prelude = with_prelude }
 end

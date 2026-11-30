@@ -646,7 +646,7 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:send_output(channel, blocks, opts)` | Send structured output blocks over a channel returned by `output_channel`. |
 | `ctx.tools:shadow(name, def)` | Re-register a copy of a tool returned by `get`; revoked with its exact parent version. |
 | `ctx.tools:shell()` | Return the default shell configuration (`mare.ShellConfig\|nil, err?`) for model commands. |
-| `ctx.tools:shell_command(cmd)` | Build `(shell, args, input?)` for executing a shell command string. |
+| `ctx.tools:shell_command(cmd)` | Build `(shell, args, input?, env?)` for executing a shell command string; merge `env` (a script too long for the Windows command line) into the spawn environment. |
 | `ctx.tools:side_effect(name)` | Return `(side_effect, idempotent, unconfined)` classification for tool `name`. |
 | `ctx.tools:snippets(model)` | Prompt snippets for tools enabled for the given model, in registration order. |
 | `ctx.tools:touch()` | Bump the tool registry generation (for example after deferred tool loading changes). |
@@ -1124,6 +1124,7 @@ Defined in `types/mare/proc.lua`.
 |---|---|
 | `mare.proc.shell(opts)` | Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh. Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe → %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked. `model = true`: the default for model commands under the current sandbox — PowerShell inside the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set. `model = true, powershell = true`: the PowerShell that can start under this call's sandbox (an unpackaged build), `nil` when this call does not need a Windows default-tier PowerShell replacement, or an actionable error when the default tier has no launchable PowerShell. |
 | `mare.proc.powershell()` | PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`; Windows only. |
+| `mare.proc.shell_script(cfg, script)` | The spawn form of one one-shot script through `cfg`: `args` (the command line), `input` (the script on stdin for the legacy WSL launcher), or `env` (a script beyond `cfg.argv_limit`, in numbered variables that an argv runner joins and unsets) — stdin, cwd and the sandbox of the call are untouched. Merge `env` into the spawn environment. |
 | `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
 | `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
 | `mare.proc.alive(pid, start_time)` | Whether a process with `pid` currently exists (and matches `start_time` if both are known). |
