@@ -550,7 +550,7 @@ fn safe_meta_field(ctx: &Table, key: &str) -> String {
         .filter(|s| {
             !s.is_empty()
                 && s.len() <= 128
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'#'))
         })
         .unwrap_or_else(|| "-".to_owned())
 }
@@ -565,13 +565,49 @@ struct ExecMeta {
 
 impl ExecMeta {
     fn from_table(ctx: &Table) -> Self {
+        let session_epoch = safe_meta_field(ctx, "session_epoch");
+        let session_epoch =
+            if session_epoch == "-" { safe_meta_field(ctx, "session_generation") } else { session_epoch };
         Self {
             tool: safe_meta_field(ctx, "tool"),
             tool_call_id: safe_meta_field(ctx, "tool_call_id"),
             session_id: safe_meta_field(ctx, "session_id"),
-            session_epoch: safe_meta_field(ctx, "session_generation"),
+            session_epoch,
             execution_id: safe_meta_field(ctx, "execution_id"),
         }
+    }
+}
+
+fn safe_exec_error_code(code: Option<&str>) -> &str {
+    let Some(code) = code.filter(|c| c.len() <= 128) else {
+        return "-";
+    };
+    if mare_shared::lua_error::is_valid_error_code(code)
+        || matches!(
+            code,
+            "tool_timeout"
+                | "presentation_failed"
+                | "tool_result_failed"
+                | "postprocessing_failed"
+                | "execution_error"
+                | "fs_guard"
+                | "binary_file"
+                | "not_text"
+                | "ambiguous_edit"
+                | "edit_not_found"
+        )
+        || code.strip_prefix("sandbox_").is_some_and(mare_shared::errors::valid_name)
+    {
+        code
+    } else {
+        "-"
+    }
+}
+
+fn safe_exec_outcome(outcome: Option<&str>) -> &str {
+    match outcome {
+        Some("ok" | "error" | "refused" | "cancelled" | "timeout") => outcome.unwrap(),
+        _ => "error",
     }
 }
 
@@ -692,6 +728,48 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     })?;
     // A mare.Error the function raised reaches the caller as that value.
     t.set("run", lua.load(RUN).set_name("=mare.exec.run").call::<mlua::Function>(run)?)?;
+    t.set(
+        "record",
+        lua.create_function(|_, info: Table| {
+            if !tracing::enabled!(target: "mare::exec", tracing::Level::DEBUG) {
+                return Ok(());
+            }
+            let meta = ExecMeta::from_table(&info);
+            let phase = info.get::<Option<String>>("phase").ok().flatten();
+            if phase.as_deref() == Some("start") {
+                tracing::debug!(
+                    target: "mare::exec",
+                    phase = "start",
+                    tool = %meta.tool,
+                    tool_call_id = %meta.tool_call_id,
+                    session_id = %meta.session_id,
+                    session_epoch = %meta.session_epoch,
+                    execution_id = %meta.execution_id,
+                    "tool execution started"
+                );
+            } else {
+                let outcome = info.get::<Option<String>>("outcome").ok().flatten();
+                let outcome = safe_exec_outcome(outcome.as_deref());
+                let raw_code = info.get::<Option<String>>("error_code").ok().flatten();
+                let error_code = safe_exec_error_code(raw_code.as_deref());
+                let duration_ms = info.get::<Option<u64>>("duration_ms").ok().flatten().unwrap_or(0);
+                tracing::debug!(
+                    target: "mare::exec",
+                    phase = "finish",
+                    tool = %meta.tool,
+                    tool_call_id = %meta.tool_call_id,
+                    session_id = %meta.session_id,
+                    session_epoch = %meta.session_epoch,
+                    execution_id = %meta.execution_id,
+                    outcome = %outcome,
+                    error_code = %error_code,
+                    duration_ms = duration_ms,
+                    "tool execution finished"
+                );
+            }
+            Ok(())
+        })?,
+    )?;
     t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
     // mare.shared(name): one table per name for the life of the VM, the same for every plugin
     // and across plugin reloads and provider replacement (state a contract's providers share,

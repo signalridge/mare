@@ -31,7 +31,7 @@ pub(super) async fn read_policy_image(
 pub(super) fn is_safe_meta_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'#'))
 }
 
 pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
@@ -40,9 +40,18 @@ pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
 
 pub(super) fn safe_request_id(id: &RequestId) -> String {
     match id {
-        RequestId::Number(n) => n.to_string(),
-        RequestId::String(s) if is_safe_meta_id(s) => s.clone(),
-        RequestId::String(s) => format!("redacted_{}", s.len()),
+        RequestId::Number(n) => format!("n:{n}"),
+        RequestId::String(s) if is_safe_meta_id(s) => format!("s:{s}"),
+        RequestId::String(s) => {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(s.as_bytes());
+            let mut hex_prefix = String::with_capacity(16);
+            for byte in &digest[..8] {
+                use std::fmt::Write as _;
+                let _ = write!(hex_prefix, "{byte:02x}");
+            }
+            format!("s:sha256:{hex_prefix}")
+        }
     }
 }
 
@@ -58,24 +67,33 @@ pub(super) struct RpcTrace {
 
 impl RpcTrace {
     pub(super) fn start(conn: &Conn, id: &RequestId, method: &str, params: &Option<J>) -> Self {
+        if !tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG) {
+            return Self {
+                conn_id: conn.id.0,
+                request_id: String::new(),
+                method: String::new(),
+                session_id: String::new(),
+                turn_id: String::new(),
+                started: None,
+                finished: false,
+            };
+        }
+        let started = Some(std::time::Instant::now());
         let request_id = safe_request_id(id);
         let session_id = safe_param_id(params, "session_id").to_owned();
         let turn_id = safe_param_id(params, "turn_id").to_owned();
-        let started = tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG).then(std::time::Instant::now);
-        if started.is_some() {
-            tracing::debug!(
-                target: "mare::rpc",
-                phase = "start",
-                conn_id = conn.id.0,
-                role = if conn.is_owner() { "owner" } else { "peer" },
-                remote = conn.is_remote_transport(),
-                request_id = %request_id,
-                method = %method,
-                session_id = %session_id,
-                turn_id = %turn_id,
-                "rpc request started"
-            );
-        }
+        tracing::debug!(
+            target: "mare::rpc",
+            phase = "start",
+            conn_id = conn.id.0,
+            role = if conn.is_owner() { "owner" } else { "peer" },
+            remote = conn.is_remote_transport(),
+            request_id = %request_id,
+            method = %method,
+            session_id = %session_id,
+            turn_id = %turn_id,
+            "rpc request started"
+        );
         Self {
             conn_id: conn.id.0,
             request_id,

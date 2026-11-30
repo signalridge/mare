@@ -91,6 +91,43 @@ fn parse_log_records(text: &str) -> Vec<LogRecord> {
     records
 }
 
+fn collect_jsonl_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jsonl_files(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            out.push(path);
+        }
+    }
+}
+
+fn single_session_id(home: &std::path::Path) -> String {
+    let sessions_dir = home.join("state/sessions");
+    let mut files = Vec::new();
+    collect_jsonl_files(&sessions_dir, &mut files);
+    let mut sids = Vec::new();
+    for path in files {
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        let Some(line) = content.lines().next() else { continue };
+        let Ok(header) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if header.get("type").and_then(serde_json::Value::as_str) == Some("session")
+            && let Some(sid) = header.get("session_id").and_then(serde_json::Value::as_str)
+            && !sid.is_empty()
+            && sid != "-"
+        {
+            sids.push(sid.to_owned());
+        }
+    }
+    assert_eq!(sids.len(), 1, "expected 1 persisted session header under {}: {sids:?}", sessions_dir.display());
+    sids.pop().unwrap()
+}
+
+fn is_nonempty_id(v: Option<&str>) -> bool {
+    v.is_some_and(|s| !s.is_empty() && s != "-")
+}
+
 #[derive(Clone, Default)]
 struct BufWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -201,6 +238,7 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
         assert_eq!(file_mode, 0o600, "log file permissions must stay 0600");
     }
 
+    let actual_sid = single_session_id(home_debug.path());
     let records = parse_log_records(&log);
     assert!(!records.is_empty(), "expected DEBUG records in mare.log:\n{log}");
     assert!(
@@ -208,73 +246,115 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
             r.level == "DEBUG"
                 && r.target == "mare::dispatch"
                 && r.field("phase") == Some("dispatch")
-                && r.field("session_id").is_some_and(|s| s != "-")
-                && r.field("session_epoch").is_some_and(|s| s != "-")
+                && r.field("session_id") == Some(actual_sid.as_str())
+                && is_nonempty_id(r.field("session_epoch"))
+                && is_nonempty_id(r.field("turn_id"))
                 && r.field("seq").is_some()
                 && r.field("outcome").is_some()
         }),
-        "expected shared kernel dispatch debug records with per-record correlation fields:\n{log}"
+        "expected shared kernel dispatch debug records matching session_id={actual_sid} with non-empty epoch/turn:\n{log}"
     );
 
-    let read_lua_start = records
+    let lua_starts: Vec<&LogRecord> = records
         .iter()
-        .find(|r| {
-            r.target == "mare::exec" && r.raw.contains("tool_exec") && r.has(&[("phase", "start"), ("tool", "read")])
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("tool execution started") && r.field("phase") == Some("start")
         })
-        .unwrap_or_else(|| panic!("expected Lua tool_exec start record for read:\n{log}"));
+        .collect();
+    let lua_finishes: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("tool execution finished") && r.field("phase") == Some("finish")
+        })
+        .collect();
+    assert_eq!(lua_starts.len(), 2, "expected exact total 2 Lua tool start records:\n{log}");
+    assert_eq!(lua_finishes.len(), 2, "expected exact total 2 Lua tool finish records:\n{log}");
+
+    let rust_starts: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("exec context started") && r.field("phase") == Some("start")
+        })
+        .collect();
+    let rust_finishes: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("exec context finished") && r.field("phase") == Some("finish")
+        })
+        .collect();
+    assert_eq!(rust_starts.len(), 1, "expected exact total 1 Rust exec_ctx start record:\n{log}");
+    assert_eq!(rust_finishes.len(), 1, "expected exact total 1 Rust exec_ctx finish record:\n{log}");
+
+    let read_lua_start = lua_starts
+        .iter()
+        .copied()
+        .find(|r| r.field("tool") == Some("read"))
+        .unwrap_or_else(|| panic!("expected Lua tool execution start record for read:\n{log}"));
     let read_call_id = read_lua_start.field("tool_call_id").unwrap();
-    let read_sid = read_lua_start.field("session_id").unwrap();
     let read_epoch = read_lua_start.field("session_epoch").unwrap();
-    assert!(
-        records.iter().any(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("tool_exec")
-                && r.has(&[
+    assert!(is_nonempty_id(Some(read_call_id)), "expected real tool_call_id:\n{log}");
+    assert_eq!(read_lua_start.field("session_id"), Some(actual_sid.as_str()));
+    assert!(is_nonempty_id(Some(read_epoch)), "expected real session_epoch:\n{log}");
+    assert_eq!(
+        lua_finishes
+            .iter()
+            .filter(|r| {
+                r.has(&[
                     ("phase", "finish"),
                     ("tool", "read"),
                     ("tool_call_id", read_call_id),
-                    ("session_id", read_sid),
+                    ("session_id", actual_sid.as_str()),
                     ("session_epoch", read_epoch),
                     ("outcome", "ok"),
                     ("error_code", "-"),
                 ])
-        }),
-        "expected correlated Lua tool_exec finish record for read:\n{log}"
+            })
+            .count(),
+        1,
+        "expected correlated Lua finish record for read:\n{log}"
     );
     assert!(
-        records.iter().any(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("exec context started")
-                && r.has(&[("phase", "start"), ("tool", "read"), ("tool_call_id", read_call_id)])
-        }) && records.iter().any(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("exec context finished")
-                && r.has(&[("phase", "finish"), ("tool", "read"), ("tool_call_id", read_call_id), ("outcome", "ok")])
-        }),
+        rust_starts[0].has(&[
+            ("phase", "start"),
+            ("tool", "read"),
+            ("tool_call_id", read_call_id),
+            ("session_id", actual_sid.as_str()),
+            ("session_epoch", read_epoch),
+        ]) && rust_finishes[0].has(&[
+            ("phase", "finish"),
+            ("tool", "read"),
+            ("tool_call_id", read_call_id),
+            ("session_id", actual_sid.as_str()),
+            ("session_epoch", read_epoch),
+            ("outcome", "ok"),
+        ]),
         "expected correlated Rust mare::exec boundary records for read:\n{log}"
     );
 
-    let missing_lua_start = records
+    let missing_lua_start = lua_starts
         .iter()
-        .find(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("tool_exec")
-                && r.has(&[("phase", "start"), ("tool", "missing_tool_probe")])
-        })
-        .unwrap_or_else(|| panic!("expected Lua tool_exec start record for missing_tool_probe:\n{log}"));
+        .copied()
+        .find(|r| r.field("tool") == Some("missing_tool_probe"))
+        .unwrap_or_else(|| panic!("expected Lua tool execution start record for missing_tool_probe:\n{log}"));
     let missing_call_id = missing_lua_start.field("tool_call_id").unwrap();
-    assert!(
-        records.iter().any(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("tool_exec")
-                && r.has(&[
+    assert!(is_nonempty_id(Some(missing_call_id)) && missing_call_id != read_call_id);
+    assert_eq!(missing_lua_start.field("session_id"), Some(actual_sid.as_str()));
+    assert_eq!(
+        lua_finishes
+            .iter()
+            .filter(|r| {
+                r.has(&[
                     ("phase", "finish"),
                     ("tool", "missing_tool_probe"),
                     ("tool_call_id", missing_call_id),
+                    ("session_id", actual_sid.as_str()),
+                    ("session_epoch", read_epoch),
                     ("outcome", "error"),
                 ])
-        }),
-        "expected correlated Lua tool_exec error record for missing_tool_probe:\n{log}"
+            })
+            .count(),
+        1,
+        "expected correlated Lua error finish record for missing_tool_probe:\n{log}"
     );
 
     for lifecycle_phase in ["startup_start", "startup_finish", "shutdown_finish"] {
@@ -338,6 +418,7 @@ fn narrow_exec_filter_captures_lua_tool_success_denial_and_failure_without_unrel
     assert!(out.status.success(), "narrow exec filter run failed: {out:?}");
     assert!(!cwd.join("blocked.txt").exists(), "read-only write must be denied");
 
+    let actual_sid = single_session_id(home.path());
     let log = std::fs::read_to_string(home.path().join("state/log/mare.log")).unwrap();
     let records = parse_log_records(&log);
 
@@ -346,29 +427,53 @@ fn narrow_exec_filter_captures_lua_tool_success_denial_and_failure_without_unrel
         "narrow filter MARE_LOG=info,mare::exec=debug must not emit DEBUG records for other targets:\n{log}"
     );
 
-    let assert_tool_pair = |tool: &str, expected_outcome: &str| {
-        let starts: Vec<&LogRecord> = records
-            .iter()
-            .filter(|r| {
-                r.target == "mare::exec" && r.raw.contains("tool_exec") && r.has(&[("phase", "start"), ("tool", tool)])
-            })
-            .collect();
-        let finishes: Vec<&LogRecord> = records
-            .iter()
-            .filter(|r| {
-                r.target == "mare::exec"
-                    && r.raw.contains("tool_exec")
-                    && r.has(&[("phase", "finish"), ("tool", tool), ("outcome", expected_outcome)])
-            })
-            .collect();
+    let all_lua_starts: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("tool execution started") && r.field("phase") == Some("start")
+        })
+        .collect();
+    let all_lua_finishes: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("tool execution finished") && r.field("phase") == Some("finish")
+        })
+        .collect();
+    let all_rust_starts: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("exec context started") && r.field("phase") == Some("start")
+        })
+        .collect();
+    let all_rust_finishes: Vec<&LogRecord> = records
+        .iter()
+        .filter(|r| {
+            r.target == "mare::exec" && r.raw.contains("exec context finished") && r.field("phase") == Some("finish")
+        })
+        .collect();
+    assert_eq!(all_lua_starts.len(), 3, "expected exact total 3 Lua tool start records:\n{log}");
+    assert_eq!(all_lua_finishes.len(), 3, "expected exact total 3 Lua tool finish records:\n{log}");
+    assert_eq!(all_rust_starts.len(), 1, "expected exact total 1 Rust exec_ctx start record:\n{log}");
+    assert_eq!(all_rust_finishes.len(), 1, "expected exact total 1 Rust exec_ctx finish record:\n{log}");
+
+    let mut seen_call_ids = std::collections::BTreeSet::new();
+    let mut assert_tool_pair = |tool: &str, expected_outcome: &str| {
+        let starts: Vec<&&LogRecord> = all_lua_starts.iter().filter(|r| r.field("tool") == Some(tool)).collect();
+        let finishes: Vec<&&LogRecord> =
+            all_lua_finishes.iter().filter(|r| r.has(&[("tool", tool), ("outcome", expected_outcome)])).collect();
         assert_eq!(starts.len(), 1, "expected 1 Lua start record for tool={tool}:\n{log}");
         assert_eq!(
             finishes.len(),
             1,
             "expected 1 Lua finish record for tool={tool} outcome={expected_outcome}:\n{log}"
         );
+        let call_id = starts[0].field("tool_call_id").unwrap();
+        assert!(is_nonempty_id(Some(call_id)), "expected non-empty tool_call_id for {tool}:\n{log}");
+        assert!(seen_call_ids.insert(call_id.to_owned()), "duplicate tool_call_id {call_id}:\n{log}");
+        assert_eq!(starts[0].field("session_id"), Some(actual_sid.as_str()));
+        assert_eq!(finishes[0].field("session_id"), Some(actual_sid.as_str()));
+        assert!(is_nonempty_id(starts[0].field("session_epoch")));
         assert_eq!(starts[0].field("tool_call_id"), finishes[0].field("tool_call_id"));
-        assert_eq!(starts[0].field("session_id"), finishes[0].field("session_id"));
         assert_eq!(starts[0].field("session_epoch"), finishes[0].field("session_epoch"));
     };
 
@@ -377,11 +482,12 @@ fn narrow_exec_filter_captures_lua_tool_success_denial_and_failure_without_unrel
     assert_tool_pair("missing_tool_probe", "error");
 
     assert!(
-        records.iter().any(|r| {
-            r.target == "mare::exec"
-                && r.raw.contains("exec context finished")
-                && r.has(&[("phase", "finish"), ("tool", "read"), ("outcome", "ok")])
-        }),
+        all_rust_finishes[0].has(&[
+            ("phase", "finish"),
+            ("tool", "read"),
+            ("session_id", actual_sid.as_str()),
+            ("outcome", "ok"),
+        ]),
         "expected Rust mare::exec finish record for allowed read tool:\n{log}"
     );
 
@@ -414,16 +520,33 @@ fn mare_log_debug_records_rpc_requests_and_errors_without_payloads() {
     // Send two concurrent `session.create` calls with distinct IDs so request_id correlation is required.
     let req_a = rpc.request("session.create", json!({}));
     let req_b = rpc.request("session.create", json!({}));
-    let mut got_a = false;
-    let mut got_b = false;
-    while !got_a || !got_b {
+    let mut sid_a = None;
+    let mut sid_b = None;
+    while sid_a.is_none() || sid_b.is_none() {
         let msg = rpc.read();
         if msg["id"] == req_a {
-            assert!(msg.get("result").and_then(|r| r.get("session_id")).is_some(), "{msg}");
-            got_a = true;
+            sid_a = msg["result"]["session_id"].as_str().map(str::to_owned);
+            assert!(sid_a.is_some(), "{msg}");
         } else if msg["id"] == req_b {
-            assert!(msg.get("result").and_then(|r| r.get("session_id")).is_some(), "{msg}");
-            got_b = true;
+            sid_b = msg["result"]["session_id"].as_str().map(str::to_owned);
+            assert!(sid_b.is_some(), "{msg}");
+        }
+    }
+    let sid_a = sid_a.unwrap();
+
+    // Verify real non-empty `session_id` and `turn_id` correlation on `mare::rpc`.
+    let req_agent_get = rpc.request("agent.get", json!({ "session_id": sid_a }));
+    let req_agent_cancel = rpc.request("agent.cancel", json!({ "session_id": sid_a, "turn_id": "turn-rpc-corr-1" }));
+    let mut got_get = false;
+    let mut got_cancel = false;
+    while !got_get || !got_cancel {
+        let msg = rpc.read();
+        if msg["id"] == req_agent_get {
+            assert!(msg.get("result").is_some(), "{msg}");
+            got_get = true;
+        } else if msg["id"] == req_agent_cancel {
+            assert!(msg.get("result").is_some(), "{msg}");
+            got_cancel = true;
         }
     }
 
@@ -435,18 +558,31 @@ fn mare_log_debug_records_rpc_requests_and_errors_without_payloads() {
 
     let records = parse_log_records(&log);
     let rpc_records: Vec<&LogRecord> = records.iter().filter(|r| r.target == "mare::rpc").collect();
+    assert_eq!(
+        rpc_records.iter().filter(|r| r.field("phase") == Some("start")).count(),
+        7,
+        "expected exact total 7 rpc start records:\n{log}"
+    );
+    assert_eq!(
+        rpc_records.iter().filter(|r| r.field("phase") == Some("finish")).count(),
+        7,
+        "expected exact total 7 rpc finish records:\n{log}"
+    );
+
     assert!(
-        rpc_records.iter().any(|r| { r.has(&[("request_id", "1"), ("phase", "start"), ("method", "initialize")]) })
+        rpc_records.iter().any(|r| { r.has(&[("request_id", "n:1"), ("phase", "start"), ("method", "initialize")]) })
             && rpc_records.iter().any(|r| {
-                r.has(&[("request_id", "1"), ("phase", "finish"), ("method", "initialize"), ("outcome", "ok")])
+                r.has(&[("request_id", "n:1"), ("phase", "finish"), ("method", "initialize"), ("outcome", "ok")])
             }),
         "expected correlated start+finish records for initialize:\n{log}"
     );
     assert!(
-        rpc_records.iter().any(|r| { r.has(&[("request_id", "2"), ("phase", "start"), ("method", "unknown.method")]) })
+        rpc_records
+            .iter()
+            .any(|r| { r.has(&[("request_id", "n:2"), ("phase", "start"), ("method", "unknown.method")]) })
             && rpc_records.iter().any(|r| {
                 r.has(&[
-                    ("request_id", "2"),
+                    ("request_id", "n:2"),
                     ("phase", "finish"),
                     ("method", "unknown.method"),
                     ("outcome", "error"),
@@ -455,7 +591,7 @@ fn mare_log_debug_records_rpc_requests_and_errors_without_payloads() {
             }),
         "expected correlated error record with error_code for unknown.method:\n{log}"
     );
-    for req_id in [req_a.to_string(), req_b.to_string()] {
+    for req_id in [format!("n:{req_a}"), format!("n:{req_b}")] {
         assert_eq!(
             rpc_records
                 .iter()
@@ -480,6 +616,48 @@ fn mare_log_debug_records_rpc_requests_and_errors_without_payloads() {
             "expected 1 finish record for concurrent session.create request_id={req_id}:\n{log}"
         );
     }
+    let agent_get_tag = format!("n:{req_agent_get}");
+    assert!(
+        rpc_records.iter().any(|r| {
+            r.has(&[
+                ("request_id", agent_get_tag.as_str()),
+                ("phase", "start"),
+                ("method", "agent.get"),
+                ("session_id", sid_a.as_str()),
+            ])
+        }) && rpc_records.iter().any(|r| {
+            r.has(&[
+                ("request_id", agent_get_tag.as_str()),
+                ("phase", "finish"),
+                ("method", "agent.get"),
+                ("session_id", sid_a.as_str()),
+                ("outcome", "ok"),
+            ])
+        }),
+        "expected correlated real session_id on agent.get:\n{log}"
+    );
+    let agent_cancel_tag = format!("n:{req_agent_cancel}");
+    assert!(
+        rpc_records.iter().any(|r| {
+            r.has(&[
+                ("request_id", agent_cancel_tag.as_str()),
+                ("phase", "start"),
+                ("method", "agent.cancel"),
+                ("session_id", sid_a.as_str()),
+                ("turn_id", "turn-rpc-corr-1"),
+            ])
+        }) && rpc_records.iter().any(|r| {
+            r.has(&[
+                ("request_id", agent_cancel_tag.as_str()),
+                ("phase", "finish"),
+                ("method", "agent.cancel"),
+                ("session_id", sid_a.as_str()),
+                ("turn_id", "turn-rpc-corr-1"),
+                ("outcome", "ok"),
+            ])
+        }),
+        "expected correlated real session_id and turn_id on agent.cancel:\n{log}"
+    );
 }
 
 #[tokio::test]
@@ -793,7 +971,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
         // Disallowed tool name & projected call id normalize cleanly to "-".
         assert!(
             exec_records.iter().any(|r| {
-                r.raw.contains("tool_exec")
+                r.raw.contains("tool execution finished")
                     && r.has(&[("phase", "finish"), ("tool", "-"), ("tool_call_id", "-"), ("outcome", "ok")])
             }),
             "expected allowlist-normalized tool='-' and tool_call_id='-':\n{log}"
@@ -802,7 +980,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
         // Result error_code allowlist: unlisted -> "-", core -> "persist_failed", domain -> "probe.bad_input".
         assert!(
             exec_records.iter().any(|r| {
-                r.raw.contains("tool_exec")
+                r.raw.contains("tool execution finished")
                     && r.has(&[
                         ("phase", "finish"),
                         ("tool_call_id", "call_bad_res"),
@@ -814,7 +992,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
         );
         assert!(
             exec_records.iter().any(|r| {
-                r.raw.contains("tool_exec")
+                r.raw.contains("tool execution finished")
                     && r.has(&[
                         ("phase", "finish"),
                         ("tool_call_id", "call_valid_res"),
@@ -826,7 +1004,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
         );
         assert!(
             exec_records.iter().any(|r| {
-                r.raw.contains("tool_exec")
+                r.raw.contains("tool execution finished")
                     && r.has(&[
                         ("phase", "finish"),
                         ("tool_call_id", "call_domain_res"),

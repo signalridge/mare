@@ -462,79 +462,6 @@ return function(D)
 		return D.results.report_partial(project_result(res), deny_read_partial), frozen, program_out
 	end
 
-	local CORE_ERROR_CODES = {
-		parse_error = true,
-		invalid_request = true,
-		method_not_found = true,
-		invalid_arguments = true,
-		already_provided = true,
-		invalid_result = true,
-		internal = true,
-		cancelled = true,
-		inactive_ctx = true,
-		timed_out = true,
-		disconnected = true,
-		denied = true,
-		unavailable = true,
-		unknown_session = true,
-		stale_session = true,
-		overloaded = true,
-		busy = true,
-		unsupported = true,
-		unsupported_version = true,
-		request_id_conflict = true,
-		persist_failed = true,
-		invalid_namespace = true,
-		invalid_value = true,
-		read_only = true,
-		lock_timeout = true,
-		corrupt = true,
-		revision_exhausted = true,
-		io = true,
-		unknown_state = true,
-	}
-	local TOOL_ERROR_CODES = {
-		tool_timeout = true,
-		presentation_failed = true,
-		tool_result_failed = true,
-		postprocessing_failed = true,
-		execution_error = true,
-		fs_guard = true,
-		binary_file = true,
-		not_text = true,
-		ambiguous_edit = true,
-		edit_not_found = true,
-		sandbox_write = true,
-		sandbox_read = true,
-		sandbox_network = true,
-		sandbox_unavailable = true,
-		sandbox_insufficient = true,
-	}
-	local function safe_meta(v)
-		if type(v) ~= "string" or v == "" or #v > 128 or not v:match("^[A-Za-z0-9_%-%.%:]+$") then
-			return "-"
-		end
-		return v
-	end
-	local function is_domain_error_code(v)
-		local service, name = v:match("^(.-)%.([^.]+)$")
-		if not service or service == "" or not service:match("^[a-z0-9_%.%-]+$") then
-			return false
-		end
-		return name:match("^[a-z][a-z0-9_]*$") ~= nil
-	end
-	local function safe_code(v)
-		if type(v) ~= "string" or #v > 128 then
-			return "-"
-		end
-		if CORE_ERROR_CODES[v] or TOOL_ERROR_CODES[v] or is_domain_error_code(v) then
-			return v
-		end
-		if v:match("^sandbox_[a-z][a-z0-9_]*$") then
-			return v
-		end
-		return "-"
-	end
 	local function clock_ms()
 		if mare.task and mare.task.clock then
 			local ok_clk, now = pcall(mare.task.clock)
@@ -544,9 +471,9 @@ return function(D)
 		end
 		return 0
 	end
-	local function log_tool_debug(msg)
-		if mare.log then
-			pcall(mare.log, "debug", msg)
+	local function record_exec_boundary(info)
+		if mare.exec and mare.exec.record then
+			pcall(mare.exec.record, info)
 		end
 	end
 
@@ -562,32 +489,24 @@ return function(D)
 				update(partial)
 			end
 		end
-		local tool_name = safe_meta(type(safe) == "table" and safe.name or nil)
-		local call_id = safe_meta(type(safe) == "table" and safe.id or nil)
 		local sess = mare.projection.project(D.svc.session and D.svc.session:info() or {})
-		local sid = safe_meta(type(sess) == "table" and sess.session_id or nil)
-		local sepoch = safe_meta(type(sess) == "table" and sess.session_epoch or nil)
+		local trace_meta = {
+			phase = "start",
+			tool = type(safe) == "table" and safe.name or nil,
+			tool_call_id = type(safe) == "table" and safe.id or nil,
+			session_id = type(sess) == "table" and sess.session_id or nil,
+			session_epoch = type(sess) == "table" and sess.session_epoch or nil,
+		}
 		local started_ms = clock_ms()
-		log_tool_debug(
-			("tool_exec phase=start tool=%s tool_call_id=%s session_id=%s session_epoch=%s"):format(
-				tool_name,
-				call_id,
-				sid,
-				sepoch
-			)
-		)
+		record_exec_boundary(trace_meta)
 		local ok, result, frozen, program_out = pcall(execute_guarded, self, caller, safe, options)
 		local elapsed_ms = math.max(0, math.floor(clock_ms() - started_ms))
 		if not ok then
-			log_tool_debug(
-				("tool_exec phase=finish tool=%s tool_call_id=%s session_id=%s session_epoch=%s outcome=error error_code=execution_error duration_ms=%d"):format(
-					tool_name,
-					call_id,
-					sid,
-					sepoch,
-					elapsed_ms
-				)
-			)
+			trace_meta.phase = "finish"
+			trace_meta.outcome = "error"
+			trace_meta.error_code = "execution_error"
+			trace_meta.duration_ms = elapsed_ms
+			record_exec_boundary(trace_meta)
 			error(mare.projection.project(tostring(result)), 0)
 		end
 		local final_result = result
@@ -599,9 +518,9 @@ return function(D)
 			final_result = out
 		end
 		local outcome = "ok"
-		local err_code = "-"
+		local err_code
 		if type(final_result) == "table" then
-			err_code = safe_code(final_result.error_code)
+			err_code = type(final_result.error_code) == "string" and final_result.error_code or nil
 			if final_result.refused then
 				outcome = "refused"
 			elseif final_result.cancelled then
@@ -612,17 +531,11 @@ return function(D)
 				outcome = "error"
 			end
 		end
-		log_tool_debug(
-			("tool_exec phase=finish tool=%s tool_call_id=%s session_id=%s session_epoch=%s outcome=%s error_code=%s duration_ms=%d"):format(
-				tool_name,
-				call_id,
-				sid,
-				sepoch,
-				outcome,
-				err_code,
-				elapsed_ms
-			)
-		)
+		trace_meta.phase = "finish"
+		trace_meta.outcome = outcome
+		trace_meta.error_code = err_code
+		trace_meta.duration_ms = elapsed_ms
+		record_exec_boundary(trace_meta)
 		return final_result,
 			mare.projection.project(frozen or safe),
 			program_out ~= nil and mare.projection.project(program_out) or nil

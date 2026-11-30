@@ -375,6 +375,9 @@ mare.exec = {}
 ---@param ctx {lifetime?: "ephemeral-read-only", tool?: string, tool_call_id?: string, approval_key?: string, approval_snapshot?: string, projection_version?: integer, projection_authorization?: mare.ProjectionAuthorization, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
+--- Emit one metadata-only execution-boundary diagnostic entry under `mare::exec` (`debug` level).
+---@param info {phase: "start"|"finish", tool?: string, tool_call_id?: string, session_id?: string, session_epoch?: string, execution_id?: string, outcome?: "ok"|"error"|"refused"|"cancelled"|"timeout", error_code?: string, duration_ms?: integer}
+function mare.exec.record(info) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).
 --- `denials` lists refusals so far; changing this view cannot change the active policy.
 ---@return {tool?: string, tool_call_id?: string, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil

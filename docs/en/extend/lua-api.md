@@ -901,6 +901,7 @@ Defined in `types/mare/proc.lua`.
 | | |
 |---|---|
 | `mare.exec.run(ctx, fn, ...)` | Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs to the outer call). While a session journal (`mare.store.open`) is open, a new call is admitted only on its durable start — a journal write with `ack = ctx.tool_call_id`; otherwise it raises `EXEC_NOT_DURABLE: <reason>` and `fn` never runs. Each ack admits once. `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent approved is matched by it and escapes the inherited ceiling. lifetime="ephemeral-read-only" skips journal admission only with an explicit confined read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs. |
+| `mare.exec.record(info)` | Emit one metadata-only execution-boundary diagnostic entry under `mare::exec` (`debug` level). |
 | `mare.exec.current()` | A detached, read-only view of the calling code's context (nil outside tool calls). `denials` lists refusals so far; changing this view cannot change the active policy. |
 | `mare.exec.check(op, target)` | Raise if `op` ("write"\|"read"\|"network") on `target` is refused for the calling code. |
 | `mare.exec.check_mutation(operation)` | Refuse a host-state mutation inside ephemeral-read-only execution. Called before changing options or service state; filesystem/network/process operations also enforce their policies. |

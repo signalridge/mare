@@ -86,9 +86,6 @@ return setmetatable({}, {
                 match level.as_str() {
                     "error" => tracing::error!(target: "plugin", "[{plugin}] {msg}"),
                     "warn" => tracing::warn!(target: "plugin", "[{plugin}] {msg}"),
-                    "debug" if plugin == "tools" && msg.starts_with("tool_exec ") => {
-                        tracing::debug!(target: "mare::exec", "{msg}");
-                    }
                     "debug" => tracing::debug!(target: "plugin", "[{plugin}] {msg}"),
                     _ => tracing::info!(target: "plugin", "[{plugin}] {msg}"),
                 }

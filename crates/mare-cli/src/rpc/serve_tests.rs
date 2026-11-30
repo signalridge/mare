@@ -5567,6 +5567,34 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
             let (cr, mut cw) = tokio::io::split(client);
             let mut cr = BufReader::new(cr);
 
+            async fn wait_for_log_substring(buf: &RpcLogBuf, needle: &str) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    if String::from_utf8_lossy(&buf.0.lock().unwrap()).contains(needle) {
+                        return;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "timed out waiting for log entry `{needle}`:\n{}",
+                        String::from_utf8_lossy(&buf.0.lock().unwrap())
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            async fn read_replies_any_order(reader: &mut (impl AsyncBufReadExt + Unpin), expected_ids: &[J]) -> Vec<J> {
+                let mut out = Vec::with_capacity(expected_ids.len());
+                let mut remaining: Vec<J> = expected_ids.to_vec();
+                while !remaining.is_empty() {
+                    let msg = rpc_read(reader).await;
+                    if let Some(pos) = remaining.iter().position(|id| msg["id"] == *id) {
+                        remaining.remove(pos);
+                        out.push(msg);
+                    }
+                }
+                out
+            }
+
             rpc_send(
                 &mut cw,
                 json!({
@@ -5580,19 +5608,35 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
             let init = read_reply(&mut cr, "init-1").await;
             assert!(init.get("result").is_some(), "{init}");
 
-            // Concurrent `session.create` calls share conn_id/method and empty session/turn params,
-            // so `request_id` must correlate each start and finish record distinctly.
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "sess-a", "method": "session.create", "params": {} }))
-                .await;
-            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "sess-b", "method": "session.create", "params": {} }))
-                .await;
-            let rep_a = read_reply(&mut cr, "sess-a").await;
-            let rep_b = read_reply(&mut cr, "sess-b").await;
-            assert!(rep_a.get("result").is_some(), "{rep_a}");
-            assert!(rep_b.get("result").is_some(), "{rep_b}");
+            // Concurrent requests across number, safe string, numeric-lookalike string ("42" vs 42),
+            // and equal-length unsafe strings: replies are collected in any completion order and
+            // every `request_id` tag must stay distinct and lossless.
+            let eq_a = "bad/req secret=A";
+            let eq_b = "bad/req secret=B";
+            assert_eq!(eq_a.len(), eq_b.len());
+            let concurrent_reqs = [
+                (json!("sess-a"), "session.create", json!({})),
+                (json!("sess-b"), "session.create", json!({})),
+                (json!(42), "session.list", json!({})),
+                (json!("42"), "session.list", json!({})),
+                (json!(eq_a), "unknown.probe_a", json!({})),
+                (json!(eq_b), "unknown.probe_b", json!({})),
+            ];
+            for (req_id, method, params) in &concurrent_reqs {
+                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params })).await;
+            }
+            let concurrent_ids: Vec<J> = concurrent_reqs.iter().map(|(id, _, _)| id.clone()).collect();
+            let replies = read_replies_any_order(&mut cr, &concurrent_ids).await;
+            for rep in &replies {
+                if rep["id"] == eq_a || rep["id"] == eq_b {
+                    assert!(rep.get("error").is_some(), "{rep}");
+                } else {
+                    assert!(rep.get("result").is_some(), "{rep}");
+                }
+            }
 
             // Hold reload barrier so a request stalls inside `envelope::reload_settled` before
-            // `handle_with_activations`, then cancel it via `$/cancel_request`.
+            // `handle_with_activations`, observe its `start` record, then cancel via `$/cancel_request`.
             let hold = host.kernel.reload_hold();
             rpc_send(
                 &mut cw,
@@ -5604,9 +5648,7 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
                 }),
             )
             .await;
-            for _ in 0..16 {
-                tokio::task::yield_now().await;
-            }
+            wait_for_log_substring(&buf, "request_id=s:reload-cancel-1").await;
             rpc_send(
                 &mut cw,
                 json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "id": "reload-cancel-1" } }),
@@ -5620,9 +5662,7 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
             let hold2 = host.kernel.reload_hold();
             rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
                 .await;
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
-            }
+            wait_for_log_substring(&buf, "request_id=s:dup-id").await;
             rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
                 .await;
             let dup_err = rpc_read(&mut cr).await;
@@ -5632,15 +5672,6 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
             let dup_ok = read_reply(&mut cr, "dup-id").await;
             assert!(dup_ok.get("result").is_some(), "{dup_ok}");
 
-            // Raw path/secret characters inside request_id are redacted cleanly.
-            rpc_send(
-                &mut cw,
-                json!({ "jsonrpc": "2.0", "id": "bad/req secret=1", "method": "unknown.probe", "params": {} }),
-            )
-            .await;
-            let bad_rep = read_reply(&mut cr, "bad/req secret=1").await;
-            assert!(bad_rep.get("error").is_some(), "{bad_rep}");
-
             rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "shutdown-1", "method": "shutdown", "params": {} }))
                 .await;
             let _ = read_reply(&mut cr, "shutdown-1").await;
@@ -5649,18 +5680,40 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
 
             let raw_logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
             assert!(!raw_logs.contains("RELOAD_SECRET_PAYLOAD"), "{raw_logs}");
-            assert!(!raw_logs.contains("bad/req secret=1"), "{raw_logs}");
+            assert!(!raw_logs.contains(eq_a), "{raw_logs}");
+            assert!(!raw_logs.contains(eq_b), "{raw_logs}");
 
             let records = parse_rpc_records(&raw_logs);
+            let all_starts: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("start")).collect();
+            let all_finishes: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("finish")).collect();
+            let all_rejects: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("reject")).collect();
+            // Accepted requests: init-1, 6 concurrent, reload-cancel-1, dup-id (first), shutdown-1 => 10 start + 10 finish.
+            assert_eq!(all_starts.len(), 10, "expected exact total start records:\n{raw_logs}");
+            assert_eq!(all_finishes.len(), 10, "expected exact total finish records:\n{raw_logs}");
+            assert_eq!(all_rejects.len(), 1, "expected exact total reject records:\n{raw_logs}");
+
             let for_req = |req_id: &str| -> Vec<&BTreeMap<String, String>> {
                 records.iter().filter(|r| r.get("request_id").map(String::as_str) == Some(req_id)).collect()
             };
 
-            for (req_id, method) in [
-                ("init-1", "initialize"),
-                ("sess-a", "session.create"),
-                ("sess-b", "session.create"),
-                ("shutdown-1", "shutdown"),
+            let tag_a = dispatch::safe_request_id(&RequestId::String(eq_a.to_owned()));
+            let tag_b = dispatch::safe_request_id(&RequestId::String(eq_b.to_owned()));
+            assert_ne!(tag_a, tag_b, "distinct equal-length unsafe request IDs must not collide");
+            assert!(tag_a.starts_with("s:sha256:") && tag_b.starts_with("s:sha256:"));
+
+            for (req_id, method, outcome, error_code) in [
+                ("s:init-1", "initialize", "ok", "-"),
+                ("s:sess-a", "session.create", "ok", "-"),
+                ("s:sess-b", "session.create", "ok", "-"),
+                ("n:42", "session.list", "ok", "-"),
+                ("s:42", "session.list", "ok", "-"),
+                (tag_a.as_str(), "unknown.probe_a", "error", "method_not_found"),
+                (tag_b.as_str(), "unknown.probe_b", "error", "method_not_found"),
+                ("s:reload-cancel-1", "session.list", "cancelled", "cancelled"),
+                ("s:shutdown-1", "shutdown", "ok", "-"),
             ] {
                 let req_recs = for_req(req_id);
                 assert_eq!(req_recs.len(), 2, "expected exact start+finish pair for {req_id}:\n{raw_logs}");
@@ -5668,37 +5721,26 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
                 assert_eq!(req_recs[0].get("method").map(String::as_str), Some(method));
                 assert_eq!(req_recs[1].get("phase").map(String::as_str), Some("finish"));
                 assert_eq!(req_recs[1].get("method").map(String::as_str), Some(method));
-                assert_eq!(req_recs[1].get("outcome").map(String::as_str), Some("ok"));
+                assert_eq!(req_recs[1].get("outcome").map(String::as_str), Some(outcome));
+                assert_eq!(req_recs[1].get("error_code").map(String::as_str), Some(error_code));
             }
 
-            let cancel_recs = for_req("reload-cancel-1");
-            assert_eq!(cancel_recs.len(), 2, "expected start+finish for reload-wait cancel:\n{raw_logs}");
-            assert_eq!(cancel_recs[0].get("phase").map(String::as_str), Some("start"));
-            assert_eq!(cancel_recs[0].get("method").map(String::as_str), Some("session.list"));
-            assert_eq!(cancel_recs[1].get("phase").map(String::as_str), Some("finish"));
-            assert_eq!(cancel_recs[1].get("outcome").map(String::as_str), Some("cancelled"));
-            assert_eq!(cancel_recs[1].get("error_code").map(String::as_str), Some("cancelled"));
-
-            let dup_recs = for_req("dup-id");
+            let dup_recs = for_req("s:dup-id");
+            assert_eq!(dup_recs.len(), 3, "expected start + reject + finish for s:dup-id:\n{raw_logs}");
             assert!(
                 dup_recs.iter().any(|r| {
                     r.get("phase").map(String::as_str) == Some("reject")
                         && r.get("error_code").map(String::as_str) == Some("invalid_request")
                 }),
-                "expected duplicate id reject record with request_id:\n{raw_logs}"
+                "expected duplicate id reject record with s:dup-id:\n{raw_logs}"
             );
             assert!(
                 dup_recs.iter().any(|r| {
                     r.get("phase").map(String::as_str) == Some("finish")
                         && r.get("outcome").map(String::as_str) == Some("ok")
                 }),
-                "expected first in-flight dup-id request to finish ok:\n{raw_logs}"
+                "expected first in-flight s:dup-id request to finish ok:\n{raw_logs}"
             );
-
-            let redacted_recs = for_req("redacted_16");
-            assert_eq!(redacted_recs.len(), 2, "expected redacted request_id records:\n{raw_logs}");
-            assert_eq!(redacted_recs[1].get("outcome").map(String::as_str), Some("error"));
-            assert_eq!(redacted_recs[1].get("error_code").map(String::as_str), Some("method_not_found"));
         })
         .await;
 }
