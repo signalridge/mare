@@ -4,9 +4,8 @@ use serde_json::Value;
 
 /// Returns `true` if a JSON number's decimal representation is an exact integer.
 ///
-/// Used to guard `jsonschema 0.61.2`'s `MultipleOfBigIntValidator`, which calls
-/// `as_f64()` before `try_parse_bigfraction` and would otherwise round
-/// `1.00000000000000001` to `1.0`.
+/// Used to guard `jsonschema 0.63.2`'s integer-divisor path, which validates through
+/// `f64` and would otherwise round `1.00000000000000001` to `1.0`.
 fn is_exact_integer_decimal(s: &str) -> bool {
     let s = s.strip_prefix(['-', '+']).unwrap_or(s);
     let (mantissa, exp) = match s.split_once(['e', 'E']) {
