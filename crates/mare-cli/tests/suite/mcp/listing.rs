@@ -883,6 +883,7 @@ return {
                     end
                 end
                 local branch = prompt and prompt:find("branch=grandchild", 1, true) and "grandchild"
+                    or prompt and prompt:find("branch=delegate", 1, true) and "delegate"
                     or prompt and prompt:find("branch=basic", 1, true) and "basic"
                     or prompt and prompt:find("branch=direct", 1, true) and "direct"
                     or prompt and prompt:find("branch=explicit", 1, true) and "explicit"
@@ -893,11 +894,31 @@ return {
                 local turn = steps[branch]
                 local names = {}
                 for _, tool in ipairs(req.tools or {}) do names[#names+1] = tool.name end
-                local signature = table.concat(names, ",")
-                assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
-                if declarations[branch] then assert(declarations[branch] == signature, "non-native declarations changed") end
-                declarations[branch] = signature
-                if branch == "direct" then
+                local signature = mare.json.encode_strict(req.tools or {})
+                local is_proxy_case = req.model.tool_update ~= "addition_only"
+                if is_proxy_case then
+                    assert(not table.find(names, "mcp__cold__echo"), "non-native request must use its fixed proxy")
+                    if declarations[branch] then
+                        assert(declarations[branch] == signature, "non-native declarations changed for " .. branch)
+                    end
+                    declarations[branch] = signature
+                end
+                if branch == "delegate" then
+                    if turn == 1 then
+                        assert(req.model.tool_update == "addition_only", "parent fixture must be native")
+                        assert(not table.find(names, "call_tool"), "native parent must omit call_tool")
+                        assert(table.find(names, "tool_search"), "native parent must include tool_search")
+                        assert(table.find(names, "subagent"), "native parent must include subagent")
+                        return call("subagent", {
+                            prompt = "branch=basic",
+                            model = "coldprobe/echo",
+                            wait = true,
+                        }, "delegate-child")
+                    elseif turn == 2 then
+                        contains(history, "child-done")
+                        return finish("delegate-done")
+                    end
+                elseif branch == "direct" then
                     if turn == 1 then
                         assert(table.find(names, "mcp__direct__echo"), "explicit direct MCP tool was filtered")
                         return call("mcp__direct__echo", { text = "direct-granted" }, "direct-call")
@@ -919,6 +940,8 @@ return {
                     end
                 elseif branch == "basic" then
                     if turn == 1 then
+                        assert(table.find(names, "tool_search"), "child first request must include tool_search")
+                        assert(table.find(names, "call_tool"), "child first request must include call_tool")
                         return call("tool_search", { query = "select:echo" }, "basic-search")
                     elseif turn == 2 then
                         contains(history, "Loaded tools:")
@@ -1087,6 +1110,58 @@ async fn native_parent_gives_nonnative_child_the_deferred_call_proxy() {
             fake.count("tools/call"),
             1,
             "authorized deferred MCP tool must be callable through the child proxy: {:?}",
+            fake.lines()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn native_parent_default_general_child_calls_cold_mcp_through_proxy() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_cold_mcp_discovery_provider(&env);
+        let fake = Fake::new(&env, "native-parent-default-general");
+        let entry = with(fake.entry(json!({ "tools": ["echo"] })), json!({ "tier": "deferred" }));
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "mcp"])
+            .config(json!({
+                "model": "coldprobe/native",
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "approvals": { "policy": "never" },
+                    "mcp": { "servers": { "cold": entry } }
+                }
+            }))
+            .no_session();
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        // Parent has NOT searched `cold` yet; parent model is native so it omits `call_tool`,
+        // then delegates to a default `general` non-native child without specifying `tools` or `type`.
+        assert!(!eval::<bool>(&h, "return T:get('mcp__cold__echo') ~= nil").await);
+        exec(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            assert(llm:set_model("coldprobe/native"))
+            assert(llm:current().tool_update == "addition_only", "parent fixture must be native")
+            "#,
+        )
+        .await;
+
+        let result = h.prompt("branch=delegate", json!({})).await.unwrap();
+        assert!(result["error"].is_null(), "parent prompt failed: {result}");
+        assert_eq!(result["text"], "delegate-done", "{result}");
+        assert_eq!(
+            fake.count("tools/call"),
+            1,
+            "default general non-native child must discover and invoke cold MCP via call_tool proxy: {:?}",
             fake.lines()
         );
         h.shutdown().await;

@@ -546,6 +546,48 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         }
         Some(_) => return Err(StartError::coded("invalid_arguments", "tool_ceiling_denied must be an array")),
     }
+    match spec.get("tool_explicit_declarations") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(values)) => {
+            let allowed: std::collections::HashSet<_> = spec
+                .get(crate::frontend::TOOLS)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let denied: std::collections::HashSet<_> = spec
+                .get("tool_ceiling_denied")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let has_tools_ceiling = spec.get(crate::frontend::TOOLS).is_some_and(serde_json::Value::is_array);
+            let mut explicit = values
+                .iter()
+                .map(|value| {
+                    value.as_str().filter(|name| !name.is_empty()).map(str::to_owned).ok_or_else(|| {
+                        StartError::coded(
+                            "invalid_arguments",
+                            "tool_explicit_declarations must contain nonempty strings",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            explicit.retain(|name| {
+                !denied.contains(name.as_str())
+                    && (!has_tools_ceiling || allowed.contains(name.as_str()))
+                    && inherited_ceiling.as_ref().is_none_or(|ceiling| ceiling.allows_name(name))
+            });
+            explicit.sort();
+            explicit.dedup();
+            spec["tool_explicit_declarations"] = serde_json::json!(explicit);
+        }
+        Some(_) => {
+            return Err(StartError::coded("invalid_arguments", "tool_explicit_declarations must be an array"));
+        }
+    }
     if let Some(ceiling) = &inherited_ceiling {
         let allowed: std::collections::HashSet<_> = spec
             .get(crate::frontend::TOOLS)

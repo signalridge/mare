@@ -384,6 +384,9 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Some(discovered) = args.spec.get("tool_ceiling_discovered").filter(|v| !v.is_null()) {
         child_args.insert("tool_ceiling_discovered".into(), discovered.clone());
     }
+    if let Some(explicit) = args.spec.get("tool_explicit_declarations").filter(|v| !v.is_null()) {
+        child_args.insert("tool_explicit_declarations".into(), explicit.clone());
+    }
     child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
     if let Some(trust) = args.trust.trust_arg {
         child_args.insert("trust".into(), serde_json::Value::String(trust));

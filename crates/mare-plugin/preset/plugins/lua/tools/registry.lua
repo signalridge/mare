@@ -633,7 +633,7 @@ return function(D)
 		if native_tool_update(model) then
 			return record.explicit_allow and not search and "eager" or "defer"
 		end
-		if record.named or (record.explicit_allow and not (search and call)) then
+		if record.named or (record.explicit_allow and not call) then
 			return "eager"
 		end
 		return "omit"
@@ -644,11 +644,23 @@ return function(D)
 		local mode = edit_mode(model)
 		local admit_ctx = admission_context(model, mode, opts)
 		local enabled_tools = mare.config.tools_enabled
+		local has_explicit_declarations = type(opts) == "table" and type(opts.explicit_declarations) == "table"
+		local explicit_set
+		if has_explicit_declarations then
+			explicit_set = {}
+			for _, name in ipairs(opts.explicit_declarations) do
+				if type(name) == "string" then
+					explicit_set[name] = true
+				end
+			end
+		end
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
-			local explicitly_allowed = (names ~= nil and table.find(names, n) ~= nil)
-				or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
+			local explicitly_allowed = (
+				has_explicit_declarations and explicit_set[n] == true
+				or (not has_explicit_declarations and names ~= nil and table.find(names, n) ~= nil)
+			) or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
 			local ok = not excluded(n) and ceiling_allows(n, d)
 			if d.exposure == "nested" and not names then
 				ok = false
@@ -687,7 +699,7 @@ return function(D)
 					definition = d,
 					version = d._version,
 					explicit_allow = explicitly_allowed,
-					named = names ~= nil,
+					named = (not has_explicit_declarations) and names ~= nil,
 					model = model,
 					edit_mode = mode,
 					step_id = opts and opts.step_id or nil,

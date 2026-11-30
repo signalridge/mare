@@ -123,6 +123,11 @@ return function(D)
 
 		local tool_cache = { defs = nil, model = nil, gen = nil }
 		local effective_tools = opts and opts.tools or nil
+		local explicit_declarations = mare.mode == "child"
+				and mare.args
+				and type(mare.args.tool_explicit_declarations) == "table"
+				and require("mare_lib").copy_deep(mare.args.tool_explicit_declarations)
+			or nil
 		local loaded_unsub = nil
 		if
 			type(effective_tools) == "table"
@@ -283,7 +288,8 @@ return function(D)
 					end
 				end,
 			})
-			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation, effective_tools)
+			local req, decl_holder =
+				request.build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 			if not req then
 				emit_step_completed({
 					turn_id = A.turn_id,
