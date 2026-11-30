@@ -544,6 +544,16 @@ jobs:
           "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: cargo build -p mare-cli --bin mare
       - run: python scripts/test_nextest_test_home.py
+      - name: Windows AltGr input regressions
+        if: runner.os == 'Windows'
+        run: >-
+          cargo nextest run -p mare-cli --test all --profile ci --no-capture
+          -E 'test(suite::tui::input::windows_altgr_bindings_precede_editor_and_global_text_fallbacks)
+          | test(suite::tui::input::windows_altgr_global_bindings_precede_transcript_and_select_search_text)
+          | test(suite::tui::input::windows_altgr_help_binding_precedes_filter_text)
+          | test(suite::tui::input::windows_altgr_paste_burst_char_keeps_enter_as_newline)'
+        env:
+          NEXTEST_TEST_THREADS: '3'
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
       - run: cargo nextest run --workspace --lib --profile ci
         env:
