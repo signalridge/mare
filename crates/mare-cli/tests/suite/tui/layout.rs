@@ -369,3 +369,46 @@ async fn oversized_modals_scroll_internally_to_tail() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn repro_437_double_bordered_input_modal_fits_at_max_h_4() {
+    local(async {
+        // 60x5 -> max_h = (5 - 1).max(4) = 4.
+        let mut t = Term::new(json!([]), 60, 5).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                mare.ui.input({ title = "Notes", default = "hello" })
+                mare.ui.input({ title = "Multi", default = "L1\nL2\nL3" })
+                mare.ui.input({ title = "Secret", default = "pass", secret = true })
+            end)
+            "#,
+        )
+        .await;
+        t.until("input modal rendered", |s| s.contains("hello")).await;
+        let screen = t.screen();
+        assert!(
+            screen.contains("─ Notes ─") && screen.contains("hello") && screen.contains('╰'),
+            "at max_h=4 the input modal must fit title, content, and bottom border:\n{screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+
+        t.until("multiline input modal at max_h=4", |s| s.contains("─ Multi ─") && s.contains("L3")).await;
+        let multi = t.screen();
+        assert!(
+            multi.contains("─ Multi ─") && multi.contains("L3") && multi.contains('╰'),
+            "at max_h=4 multiline input modal must fit title, cursor line, and bottom border:\n{multi}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+
+        t.until("secret fallback input modal at max_h=4", |s| s.contains("─ Secret ─") && s.contains("••••")).await;
+        let secret = t.screen();
+        assert!(
+            secret.contains("─ Secret ─") && secret.contains("••••") && secret.contains('╰'),
+            "at max_h=4 secret input modal (Fallback path) must fit title, masked input, and bottom border:\n{secret}"
+        );
+    })
+    .await;
+}

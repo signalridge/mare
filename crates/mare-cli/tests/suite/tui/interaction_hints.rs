@@ -248,6 +248,48 @@ async fn long_tool_command_uses_the_current_expand_binding() {
     }).await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_489_shell_mode_collapsed_output_shows_configured_expand_key() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({ "plugins": { "shell-mode": { "preview_lines": 5 } } }),
+            json!({}),
+            120,
+            24,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            "mare.keymap.set('editor', '<C-o>', false); mare.keymap.set('editor', '<C-x>', 'toggle-expand')",
+        )
+        .await;
+        t.vt.type_str("!!seq 1 20");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("shell output collapsed", |s| s.contains("15 more lines")).await;
+        let screen = t.screen();
+        assert!(
+            screen.contains("Ctrl+X to expand") && !screen.contains("ctrl+o to expand"),
+            "collapsed shell-mode output must show rebound expand key Ctrl+X:\n{screen}"
+        );
+        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false)").await;
+        t.vt.type_str("!!seq 1 12");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("unbound shell output collapsed", |s| s.contains("7 more lines")).await;
+        let unbound_screen = t.screen();
+        let newest = unbound_screen.lines().rfind(|l| l.contains("7 more lines")).unwrap();
+        assert!(
+            !newest.contains("to expand"),
+            "unbound toggle-expand should omit expand key hint in shell-mode: {unbound_screen}"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn review_picker_uses_rebound_viewer_key() {
     local(async {

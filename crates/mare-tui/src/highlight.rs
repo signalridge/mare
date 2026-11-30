@@ -169,7 +169,16 @@ thread_local! {
     static TEST_SYNTAX_SET: std::cell::RefCell<Option<&'static SyntaxSet>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+static FULL_SYNTAX_SET_CLONE_VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn is_syntax_valid(ss: &'static SyntaxSet, syntax: &'static SyntaxReference) -> bool {
+    // Both bundled static syntax sets (curated packdump and syntect's defaults) are exhaustively
+    // verified by `all_selectable_syntaxes_compile_every_pattern`; skip runtime `into_builder()`
+    // cloning on them (~50-80ms per uncached grammar).
+    if std::ptr::eq(ss, syntax_set()) || std::ptr::eq(ss, full_syntax_set()) {
+        return true;
+    }
     let key = syntax as *const SyntaxReference as usize;
     if let Some(&ok) = VALIDATED_SYNTAXES.lock().unwrap().as_ref().and_then(|m| m.get(&key)) {
         return ok;
@@ -177,6 +186,10 @@ fn is_syntax_valid(ss: &'static SyntaxSet, syntax: &'static SyntaxReference) -> 
     let Some(idx) = ss.syntaxes().iter().position(|s| std::ptr::eq(s, syntax)) else {
         return false;
     };
+    #[cfg(test)]
+    if std::ptr::eq(ss, full_syntax_set()) {
+        FULL_SYNTAX_SET_CLONE_VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let defs = ss.clone().into_builder();
     let ok = syntax_patterns_valid(ss, defs.syntaxes(), idx);
     if !ok {
@@ -985,5 +998,19 @@ contexts:
         assert!(tail.is_none());
         assert_eq!(done, full.as_slice(), "streaming and full highlight must match across per-line parse error");
         assert!(done[3].spans.len() > 1, "lines after a per-line syntect Err must still be highlighted");
+    }
+
+    #[test]
+    fn repro_432_full_syntax_validation_does_not_clone_syntax_set() {
+        FULL_SYNTAX_SET_CLONE_VALIDATIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let hs = highlight("module Main where\nmain = putStrLn \"hi\"\n", "haskell", &Theme::default());
+        assert!(hs.iter().any(|l| l.spans.len() > 1), "haskell should highlight");
+        let ml = highlight("let x = 1 + 2\n", "ocaml", &Theme::default());
+        assert!(ml.iter().any(|l| l.spans.len() > 1), "ocaml should highlight");
+        assert_eq!(
+            FULL_SYNTAX_SET_CLONE_VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "bundled full syntax set validation must not clone the whole SyntaxSet"
+        );
     }
 }

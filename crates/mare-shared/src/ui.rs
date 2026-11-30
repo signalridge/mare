@@ -640,6 +640,7 @@ pub enum Osc52Status {
 #[derive(Clone, Copy)]
 pub struct UiHooks {
     pub render: fn(&Node, usize, &Theme) -> Vec<Line>,
+    pub render_with_expand_key: fn(&Node, usize, &Theme, Option<&str>) -> Vec<Line>,
     pub normalize_key: fn(&str) -> String,
     /// OSC 52 through the TUI's single write exit; only writes while the TUI owns the terminal.
     pub osc52: fn(&str) -> Osc52Status,
@@ -698,8 +699,16 @@ impl UiShared {
     /// Render a node with the injected renderer (plain fallback without a TUI layer).
     pub fn render(&self, node: &Node, width: usize) -> Vec<Line> {
         let theme = self.theme.read().unwrap().clone();
+        let expand_key = {
+            let km = self.keymap.read().unwrap();
+            if km.is_unconfigured() {
+                Some("ctrl+o".to_string())
+            } else {
+                km.hint("toggle-expand", &["editor"]).first().map(|k| crate::bindings::key_label(k))
+            }
+        };
         match HOOKS.get() {
-            Some(h) => (h.render)(node, width, &theme),
+            Some(h) => (h.render_with_expand_key)(node, width, &theme, expand_key.as_deref()),
             None => vec![],
         }
     }

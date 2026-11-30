@@ -66,10 +66,101 @@ pub fn spinner_glyph(theme: &Theme, frame: usize) -> &str {
 }
 
 pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Vec<Line> {
+    render_node_with_expand_key(node, width, theme, frame, Some("ctrl+o"))
+}
+
+pub fn render_node_with_expand_key(
+    node: &Node,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+) -> Vec<Line> {
+    render_inner(node, width, theme, frame, expand_key)
+}
+
+fn unwrap_shared(mut node: &Node) -> &Node {
+    while let Node::Shared(inner) = node {
+        node = inner;
+    }
+    node
+}
+
+fn is_diff_node(node: &Node) -> bool {
+    matches!(unwrap_shared(node), Node::Diff { .. } | Node::Unified { .. })
+}
+
+fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &Theme) -> Vec<Line> {
+    let key = expand_key.filter(|k| !k.is_empty());
+    let mut hints = Vec::with_capacity(2);
+    if clipped > 0 {
+        let suffix = key.map(|k| format!(" ({k} to expand)")).unwrap_or_default();
+        hints.push(Line::styled(
+            format!("… {clipped} more line{}{suffix}", if clipped == 1 { "" } else { "s" }),
+            theme.fg("dim"),
+        ));
+    }
+    if omitted > 0 {
+        let suffix = key.map(|k| format!(" ({k} for details)")).unwrap_or_default();
+        hints.push(Line::styled(
+            format!("… {omitted} output line{} omitted{suffix}", if omitted == 1 { "" } else { "s" }),
+            theme.fg("dim"),
+        ));
+    }
+    hints
+}
+
+fn render_clipped_diff_lines(
+    items: &[Node],
+    budget: usize,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+) -> Vec<Line> {
+    let rendered: Vec<Vec<Line>> = items.iter().map(|c| render_inner(c, width, theme, frame, expand_key)).collect();
+    let mut remaining = budget;
+    let mut diffs_left = items.iter().filter(|c| is_diff_node(c)).count();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        if remaining == 0 {
+            let hidden: usize = rendered[i..].iter().map(Vec::len).sum();
+            if hidden > 0 {
+                out.extend(clip_hints(hidden, 0, expand_key, theme));
+            }
+            break;
+        }
+        if !is_diff_node(&items[i]) && i + 1 < items.len() && is_diff_node(&items[i + 1]) {
+            out.extend(rendered[i].iter().cloned());
+            i += 1;
+            continue;
+        }
+        if is_diff_node(&items[i]) {
+            let allow = if remaining >= diffs_left { remaining - (diffs_left - 1) } else { 1 };
+            let lines = &rendered[i];
+            let used = lines.len().min(allow);
+            remaining = remaining.saturating_sub(used);
+            diffs_left -= 1;
+            let clipped = lines.len().saturating_sub(allow);
+            out.extend(lines.iter().take(allow).cloned());
+            if clipped > 0 {
+                out.extend(clip_hints(clipped, 0, expand_key, theme));
+            }
+            i += 1;
+            continue;
+        }
+        out.extend(rendered[i].iter().cloned());
+        i += 1;
+    }
+    out
+}
+
+fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_key: Option<&str>) -> Vec<Line> {
     let width = width.max(4);
     match node {
         Node::Empty => vec![],
-        Node::Shared(child) => render_node(child, width, theme, frame),
+        Node::Shared(child) => render_inner(child, width, theme, frame, expand_key),
         Node::Line(l) => vec![truncate_line(&l.resolve(theme), width)],
         Node::Paragraph { line, indent, hard_wrap } => {
             let wrap = || {
@@ -96,7 +187,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             let mut lines = vec![];
             for item in items {
                 let _offset = super::image::row_offset(lines.len());
-                lines.extend(render_node(item, width, theme, frame));
+                lines.extend(render_inner(item, width, theme, frame, expand_key));
             }
             lines
         }
@@ -120,7 +211,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             let rest: Vec<Span> = rest.iter().map(|s| s.resolve(theme)).collect();
             let fw: usize = first.iter().map(Span::width).sum();
             let rw: usize = rest.iter().map(Span::width).sum();
-            let inner = render_node(child, width.saturating_sub(fw.max(rw)).max(4), theme, frame);
+            let inner = render_inner(child, width.saturating_sub(fw.max(rw)).max(4), theme, frame, expand_key);
             inner
                 .into_iter()
                 .enumerate()
@@ -145,7 +236,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                     || matches!(&src,super::image::Source::Resource(r) if r.resolver.closed())
                     || super::image::failed(&src, *max_cols, *max_rows, width))
             {
-                return render_node(fallback, width, theme, frame);
+                return render_inner(fallback, width, theme, frame, expand_key);
             }
             super::image::render_with_label(
                 &src,
@@ -163,12 +254,12 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             } else {
                 &frames[(anim_millis() / (*ms).max(1)) as usize % frames.len()]
             };
-            render_node(pick, width, theme, frame)
+            render_inner(pick, width, theme, frame, expand_key)
         }
         Node::Row(items) => {
             let mut l = Line::new(vec![]);
             for n in items {
-                if let Some(first) = render_node(n, width, theme, frame).into_iter().next() {
+                if let Some(first) = render_inner(n, width, theme, frame, expand_key).into_iter().next() {
                     l.spans.extend(first.spans);
                 }
             }
@@ -199,7 +290,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                 }
                 c => {
                     let _offset = super::image::row_offset(1);
-                    render_node(c, inner, theme, frame)
+                    render_inner(c, inner, theme, frame, expand_key)
                 }
             };
             frame::boxed(&rows, width, &o)
@@ -210,42 +301,39 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
         }
         Node::Split { left, right, ratio, stack_below } => {
             if width < *stack_below {
-                let mut out = render_node(left, width, theme, frame);
+                let mut out = render_inner(left, width, theme, frame, expand_key);
                 let _offset = super::image::row_offset(out.len());
-                out.extend(render_node(right, width, theme, frame));
+                out.extend(render_inner(right, width, theme, frame, expand_key));
                 return out;
             }
             let lw = ((width as f32) * ratio.clamp(0.1, 0.9)) as usize;
             let rw = width.saturating_sub(lw + 1).max(4);
-            frame::split(render_node(left, lw, theme, frame), render_node(right, rw, theme, frame), 1)
+            frame::split(
+                render_inner(left, lw, theme, frame, expand_key),
+                render_inner(right, rw, theme, frame, expand_key),
+                1,
+            )
         }
         Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content (an animated spinner inside can't be cached)
             let clip = || {
-                let lines = render_node(child, width, theme, frame);
+                if !*tail
+                    && *omitted == 0
+                    && let Node::Lines(items) = unwrap_shared(child)
+                    && items.len() > 1
+                    && items.iter().any(is_diff_node)
+                {
+                    return render_clipped_diff_lines(items, *max, width, theme, frame, expand_key);
+                }
+                let lines = render_inner(child, width, theme, frame, expand_key);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 && *omitted == 0 {
                     return lines;
                 }
                 // These counts have different units: clipped screen rows are still available
                 // on expansion, whereas omitted original output lines are no longer inline.
-                let mut hints = Vec::with_capacity(2);
-                if clipped > 0 {
-                    hints.push(Line::styled(
-                        format!("… {clipped} more line{} (ctrl+o to expand)", if clipped == 1 { "" } else { "s" }),
-                        theme.fg("dim"),
-                    ));
-                }
-                if *omitted > 0 {
-                    hints.push(Line::styled(
-                        format!(
-                            "… {omitted} output line{} omitted (ctrl+o for details)",
-                            if *omitted == 1 { "" } else { "s" }
-                        ),
-                        theme.fg("dim"),
-                    ));
-                }
+                let mut hints = clip_hints(clipped, *omitted, expand_key, theme);
                 if *tail {
                     hints.extend(lines.into_iter().skip(clipped));
                     hints
@@ -256,7 +344,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                     out
                 }
             };
-            match cache::node_key(node, width) {
+            match cache::node_key_with_expand_key(node, width, expand_key) {
                 Some(k) => cache::PREVIEW.get_or_insert(k, clip),
                 None => clip(),
             }
@@ -378,11 +466,16 @@ pub mod cache {
     /// Key for a node, or `None` when its output changes by itself (a spinner animates, an image
     /// registers its sequence with the write exit when drawn).
     pub fn node_key(node: &Node, width: usize) -> Option<u64> {
+        node_key_with_expand_key(node, width, Some("ctrl+o"))
+    }
+
+    pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
         let mut h = hasher();
         hash_node(node, &mut h)?;
         width.hash(&mut h);
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);
+        expand_key.hash(&mut h);
         Some(h.finish())
     }
 
@@ -546,6 +639,52 @@ mod tests {
         let both = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
         assert_eq!(both[2], "… 3 more lines (ctrl+o to expand)");
         assert_eq!(both[3], "… 95 output lines omitted (ctrl+o for details)");
+
+        let rebound = text(&render_node_with_expand_key(
+            &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
+            40,
+            &theme,
+            0,
+            Some("Ctrl+X"),
+        ));
+        assert_eq!(rebound[2], "… 3 more lines (Ctrl+X to expand)");
+        assert_eq!(rebound[3], "… 95 output lines omitted (Ctrl+X for details)");
+
+        let unbound = text(&render_node_with_expand_key(
+            &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
+            40,
+            &theme,
+            0,
+            None,
+        ));
+        assert_eq!(unbound[2], "… 3 more lines");
+        assert_eq!(unbound[3], "… 95 output lines omitted");
+    }
+
+    #[test]
+    fn multifile_diff_clip_enforces_total_budget_across_many_files() {
+        let theme = Theme::default();
+        let mut items = Vec::new();
+        for i in 1..=10 {
+            items.push(Node::Line(Line::raw(format!("file_{i:02}.txt"))));
+            items.push(Node::Diff {
+                old: String::new(),
+                new: (1..=5).map(|n| format!("line_{i}_{n}\n")).collect(),
+                path: Some(format!("file_{i:02}.txt")),
+            });
+        }
+        let clipped = render_node_with_expand_key(
+            &Node::Clip { max: 8, tail: false, omitted: 0, child: Box::new(Node::Lines(items)) },
+            60,
+            &theme,
+            0,
+            Some("Ctrl+X"),
+        );
+        let plain: Vec<String> = clipped.iter().map(Line::plain).collect();
+        let stats_count = plain.iter().filter(|l| l.starts_with("+5 ")).count();
+        assert_eq!(stats_count, 8, "total diff rows across 10 files must not exceed budget 8: {plain:?}");
+        assert!(!plain.iter().any(|l| l == "file_09.txt" || l == "file_10.txt"), "{plain:?}");
+        assert!(plain.last().is_some_and(|l| l.contains("more lines (Ctrl+X to expand)")), "{plain:?}");
     }
 
     #[test]

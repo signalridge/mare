@@ -226,6 +226,8 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         "set_color_mode",
         lua.create_function(move |lua, option: Option<String>| {
             let mode = resolve_color_mode(lua, &s, option.as_deref());
+            s.theme.write().unwrap().color_mode = mode;
+            mare_shared::style::theme_changed();
             if let Ok(mut caps) = s.caps.write() {
                 caps["color_depth"] = serde_json::json!(mode.as_str());
                 caps["truecolor"] = serde_json::json!(mode == mare_shared::style::ColorMode::TrueColor);

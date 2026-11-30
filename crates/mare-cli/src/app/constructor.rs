@@ -22,6 +22,10 @@ impl App {
         let mut renderer = Renderer::new(w as usize);
         renderer.color =
             mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
+        if ui.theme.read().unwrap().color_mode != renderer.color {
+            ui.theme.write().unwrap().color_mode = renderer.color;
+            mare_shared::style::theme_changed();
+        }
         let mut app = Self {
             host,
             ui,

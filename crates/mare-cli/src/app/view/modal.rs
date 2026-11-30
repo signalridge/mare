@@ -734,15 +734,29 @@ impl App {
             }
             Some(Modal::Input { title, editor, secret, placeholder, .. }) => {
                 let iw = pop_w.saturating_sub(4).max(1);
+                let inner_max = max_h.saturating_sub(2).max(1);
+                let single_border = inner_max < 3;
                 let opts = EditorRenderOpts {
                     placeholder: placeholder.clone(),
                     // Editor::render adds 2 inner border rows and Modal::Input wraps it in 2 outer border rows.
-                    max_height: max_h.saturating_sub(4).max(1),
+                    max_height: if single_border { inner_max } else { max_h.saturating_sub(4).max(1) },
                     mask_char: secret.then_some(if theme.icons == "ascii" { '*' } else { '•' }),
                     ..Default::default()
                 };
-                let r = editor.render(iw, theme, &opts);
-                pop_cursor = Some((r.cursor.0 as usize, r.cursor.1 as usize));
+                let mut r = editor.render(iw, theme, &opts);
+                let mut cr = r.cursor.0 as usize;
+                let cc = r.cursor.1 as usize;
+                if single_border && r.lines.len() > 2 {
+                    // Drop the inner editor border rows at max_h <= 4 so the outer modal fits cleanly.
+                    r.lines = r.lines[1..r.lines.len() - 1].to_vec();
+                    cr = cr.saturating_sub(1);
+                    if r.lines.len() > inner_max {
+                        let start = cr.saturating_sub(inner_max - 1).min(r.lines.len() - inner_max);
+                        r.lines = r.lines.drain(start..start + inner_max).collect();
+                        cr -= start;
+                    }
+                }
+                pop_cursor = Some((cr, cc));
                 let fr = if *secret {
                     None
                 } else {

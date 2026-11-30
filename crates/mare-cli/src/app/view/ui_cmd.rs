@@ -82,6 +82,7 @@ impl App {
             UiCmd::Redraw => {}
             UiCmd::ColorMode(mode) => {
                 self.renderer.color = mode;
+                self.ui.theme.write().unwrap().color_mode = mode;
                 {
                     let mut caps = self.ui.caps.write().unwrap();
                     if let Some(obj) = caps.as_object_mut() {

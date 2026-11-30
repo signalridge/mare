@@ -19,6 +19,8 @@ pub struct Theme {
     pub spinner_still: String,
     /// Markdown rendering options: glyph overrides, line numbers, OSC 8 links
     pub md: MdConfig,
+    /// Active terminal color depth (used when rendering palette-sensitive diffs).
+    pub color_mode: ColorMode,
 }
 
 /// The built-in spinner (what `mare.o.spinner` unset draws) and its `reduce_motion` marker.
@@ -186,6 +188,7 @@ impl Default for Theme {
             spinner: SPINNER_FRAMES.iter().map(|g| g.to_string()).collect(),
             spinner_still: SPINNER_STILL.into(),
             md: MdConfig::default(),
+            color_mode: ColorMode::TrueColor,
         }
     }
 }

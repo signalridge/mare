@@ -120,6 +120,10 @@ impl App {
             }
         };
         self.renderer.color = resolved_color;
+        if self.ui.theme.read().unwrap().color_mode != resolved_color {
+            self.ui.theme.write().unwrap().color_mode = resolved_color;
+            mare_shared::style::theme_changed();
+        }
         caps["color_depth"] = serde_json::json!(resolved_color.as_str());
         caps["truecolor"] = serde_json::json!(resolved_color == ColorMode::TrueColor);
         caps["no_color"] = serde_json::json!(resolved_color == ColorMode::NoColor);

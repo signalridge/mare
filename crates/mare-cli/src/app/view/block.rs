@@ -103,10 +103,10 @@ impl Block {
         // /show-reasoning: finished reasoning shows its expanded form instead of "Thought for N s"
         let expanded = self.effective_expanded(expanded, show_reasoning);
         if expanded && let Some(e) = &self.expanded {
-            return render_node(e, width, theme, frame);
+            return mare_tui::render::render_node_with_expand_key(e, width, theme, frame, expand_key);
         }
         if let Some(n) = &self.node {
-            return render_node(n, width, theme, frame);
+            return mare_tui::render::render_node_with_expand_key(n, width, theme, frame, expand_key);
         }
         let Some(md) = self.md.as_mut() else { return vec![] };
         match self.kind.as_str() {

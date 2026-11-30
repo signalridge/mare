@@ -100,13 +100,21 @@ fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme:
         None => Line::styled(text, theme.fg("text")),
     };
     if !row.words.is_empty() {
-        let st = theme.style(if row.kind == Kind::Add { "diff_add_word" } else { "diff_del_word" });
+        let st = if theme.color_mode == ColorMode::Ansi16 {
+            // ANSI-16 lacks distinct pastel word-diff backgrounds; keep changed words readable with bold+underline.
+            Style::new().bold().underline()
+        } else {
+            theme.style(if row.kind == Kind::Add { "diff_add_word" } else { "diff_del_word" })
+        };
         content = emphasize(content, &row.words, st);
     }
+    let bg_of = |name: &str| {
+        (theme.color_mode != ColorMode::Ansi16).then(|| theme.style(name).bg.filter(|&c| c != Color::Reset)).flatten()
+    };
     let (sign, sign_st, bg) = match row.kind {
         Kind::Ctx => (" ", theme.fg("dim"), None),
-        Kind::Add => ("+", theme.fg("diff_add_fg"), Some(theme.get("diff_add_bg"))),
-        Kind::Del => ("-", theme.fg("diff_del_fg"), Some(theme.get("diff_del_bg"))),
+        Kind::Add => ("+", theme.fg("diff_add_fg"), bg_of("diff_add_bg")),
+        Kind::Del => ("-", theme.fg("diff_del_fg"), bg_of("diff_del_bg")),
     };
     let scopes: &[&str] = match row.kind {
         Kind::Add => &["markup.inserted", "diff.inserted"],
@@ -115,13 +123,18 @@ fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme:
     };
     let mut sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
     // Alpha 0x01 (#00000001, decoded as Color::Reset) disables the diff fill and gutter bg.
-    let bg = match sign_st.bg {
-        Some(Color::Reset) => {
-            sign_st.bg = None;
-            None
+    let bg = if theme.color_mode == ColorMode::Ansi16 {
+        sign_st.bg = None;
+        None
+    } else {
+        match sign_st.bg {
+            Some(Color::Reset) => {
+                sign_st.bg = None;
+                None
+            }
+            Some(c) => Some(c),
+            None => bg,
         }
-        Some(c) => Some(c),
-        None => bg,
     };
     let mut line = Line::new(vec![
         Span::styled(format!("{:>gutter$} ", row.num), theme.fg("dim")),
@@ -477,5 +490,27 @@ mod tests {
         assert!(parse_hunk("@@  @@").is_none());
         assert!(parse_hunk("@@  -1 +1 @@").is_none());
         assert!(parse_hunk("@@ é1 +1 @@").is_none());
+    }
+
+    #[test]
+    fn repro_439_light_theme_diff_backgrounds_do_not_collapse_in_ansi16() {
+        let mut light = Theme { color_mode: ColorMode::Ansi16, ..Default::default() };
+        light.set_style("MareDiffAdd", Style::new().bg(Color::Rgb(0xd0, 0xe1, 0xdd)));
+        light.set_style("MareDiffDelete", Style::new().bg(Color::Rgb(0xe9, 0xd5, 0xdf)));
+        light.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(0x2f, 0x8a, 0x5c)));
+        light.set_style("MareDiffDeleteText", Style::new().fg(Color::Rgb(0xc8, 0x40, 0x6a)));
+        light.set_style("MareDiffAddWord", Style::new().bg(Color::Rgb(0xb2, 0xd0, 0xc4)));
+        light.set_style("MareDiffDeleteWord", Style::new().bg(Color::Rgb(0xe3, 0xb8, 0xc9)));
+
+        let lines = render_diff("let x = old_val;\n", "let x = new_val;\n", None, 40, &light);
+        let del_ansi = line_to_ansi(&lines[1], 40, ColorMode::Ansi16);
+        let add_ansi = line_to_ansi(&lines[2], 40, ColorMode::Ansi16);
+        assert!(
+            !del_ansi.contains("\x1b[107m") && !add_ansi.contains("\x1b[107m"),
+            "light-theme diff rows must not collapse to ANSI bright-white 107m bg:\ndel={del_ansi:?}\nadd={add_ansi:?}"
+        );
+        assert!(!del_ansi.contains("\x1b[47m") && !add_ansi.contains("\x1b[47m"));
+        assert!(del_ansi.contains("\x1b[31m") && add_ansi.contains("\x1b[32m"));
+        assert_ne!(del_ansi, add_ansi);
     }
 }

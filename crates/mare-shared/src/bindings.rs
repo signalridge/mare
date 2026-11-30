@@ -252,6 +252,11 @@ impl Keymap {
         self.contexts.get(name)
     }
 
+    /// True before any binding has been installed (e.g. hosts without `keymap-default`).
+    pub fn is_unconfigured(&self) -> bool {
+        self.generation == 0
+    }
+
     /// Check that `context` exists and can be bound in this wave.
     pub fn check_bindable(&self, context: &str) -> Result<(), String> {
         match self.contexts.get(context) {

@@ -187,15 +187,7 @@ fn ansi256_to_16(n: u8) -> u8 {
         n
     } else if n >= 232 {
         let g = (n - 232) * 10 + 8;
-        if g < 64 {
-            0
-        } else if g < 140 {
-            8
-        } else if g < 200 {
-            7
-        } else {
-            15
-        }
+        rgb_to_16(g, g, g)
     } else {
         let idx = n - 16;
         let level = |v: u8| if v == 0 { 0 } else { v * 40 + 55 };
@@ -412,5 +404,17 @@ mod repro_213_tests {
         // NoColor must still emit no color SGR at all (including bright 90..97).
         let no_color = style_sgr(Style::new().fg(Color::Rgb(0xa0, 0xa4, 0xff)), ColorMode::NoColor);
         assert_eq!(no_color, "\x1b[0m");
+    }
+
+    #[test]
+    fn repro_439_ansi256_grayscale_ramp_matches_rgb_to_16_thresholds() {
+        for n in 232..=255u8 {
+            let g = (n - 232) * 10 + 8;
+            assert_eq!(
+                ansi256_to_16(n),
+                rgb_to_16(g, g, g),
+                "indexed gray {n} (level {g}) must use the same ANSI-16 threshold as Rgb({g},{g},{g})"
+            );
+        }
     }
 }
