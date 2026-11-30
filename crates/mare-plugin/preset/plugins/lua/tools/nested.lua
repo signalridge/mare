@@ -245,11 +245,57 @@ return function(D)
 			local function invoke(name, arguments)
 				return run(name, arguments, ordered.reserve({ name = name, arguments = arguments }))
 			end
-			local function batch(calls)
-				assert(type(calls) == "table" and #calls <= 128, "invalid nested batch")
+			local function validate_batch(calls, opts, prefix)
+				local p = prefix and (prefix .. ": ") or ""
+				local shape = '{ name = "<tool name>", arguments = {...} }'
+				local dense, count = require("mare_lib").is_dense_list(calls)
+				if type(calls) ~= "table" then
+					error(p .. ("calls must be an array of %s objects (got %s)"):format(shape, type(calls)), 0)
+				end
+				if not dense then
+					error(p .. ("calls must be a dense array of %s objects"):format(shape), 0)
+				end
+				if count > 128 then
+					error(p .. "calls exceeds maximum batch size of 128", 0)
+				end
+				for index = 1, count do
+					local call = calls[index]
+					if type(call) ~= "table" then
+						if type(call) == "function" then
+							error(p .. ("calls[%d] must be a %s table, not a Lua callback"):format(index, shape), 0)
+						end
+						error(p .. ("calls[%d] must be a %s table (got %s)"):format(index, shape, type(call)), 0)
+					end
+					if type(call.name) ~= "string" then
+						error(p .. ("calls[%d].name must be a string (expected %s)"):format(index, shape), 0)
+					end
+					if call.name == "" then
+						error(p .. ("calls[%d].name must be a non-empty string (expected %s)"):format(index, shape), 0)
+					end
+					if call.arguments ~= nil and type(call.arguments) ~= "table" then
+						error(
+							p
+								.. ("calls[%d].arguments must be a table when provided (expected %s)"):format(
+									index,
+									shape
+								),
+							0
+						)
+					end
+				end
+				if opts ~= nil and type(opts) ~= "table" then
+					error(p .. "opts must be a table when provided", 0)
+				end
+			end
+			local function batch(calls, batch_opts)
+				local label, opts
+				if type(batch_opts) == "table" then
+					label = batch_opts.label
+					opts = batch_opts.opts
+				end
+				validate_batch(calls, opts, label)
 				local tasks, results = {}, mare.json.array()
 				for index, call in ipairs(calls) do
-					assert(type(call) == "table" and type(call.name) == "string", "invalid nested batch call")
 					local phase = ordered.reserve({ name = call.name, arguments = call.arguments })
 					tasks[index] = mare.task.spawn(function()
 						return run(call.name, call.arguments, phase)

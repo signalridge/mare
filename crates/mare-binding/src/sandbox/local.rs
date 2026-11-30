@@ -36,6 +36,7 @@ pub(super) struct Sandbox {
     limits: Arc<Mutex<Limits>>,
     persistent: bool,
     exposed: Mutex<Vec<String>>,
+    preamble: Mutex<Option<String>>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     used: AtomicBool,
     terminated: AtomicBool,
@@ -183,6 +184,7 @@ impl Sandbox {
                 .flatten()
                 .unwrap_or(false),
             exposed: Mutex::new(exposed_names),
+            preamble: Mutex::new(opts.as_ref().map(|o| o.get::<Option<String>>("preamble")).transpose()?.flatten()),
             epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             used: AtomicBool::new(false),
             terminated: AtomicBool::new(false),
@@ -212,6 +214,7 @@ impl UserData for Sandbox {
                 }
             }
             *this.limits.lock().unwrap() = limits;
+            *this.preamble.lock().unwrap() = opts.get::<Option<String>>("preamble")?;
             Ok(())
         });
         m.add_method("stop", |_, this, ()| {
@@ -266,6 +269,23 @@ impl UserData for Sandbox {
                 // keep executing forever. The host observes the sticky token before resume.
                 Ok(VmState::Yield)
             })?;
+            let preamble_fn: Option<Function> = match this.preamble.lock().unwrap().clone() {
+                Some(src) => match this
+                    .vm
+                    .load(&src)
+                    .set_mode(mlua::chunk::ChunkMode::Text)
+                    .set_name("=preamble")
+                    .set_environment(this.env.clone())
+                    .into_function()
+                {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        this.vm.remove_global_hook();
+                        return nil_err(&lua, e);
+                    }
+                },
+                None => None,
+            };
             let f: Function = match this
                 .vm
                 .load(&code)
@@ -292,7 +312,12 @@ impl UserData for Sandbox {
                 _=limits.stopped.cancelled()=>Err(mlua::Error::runtime(limits.message())),
                 _=timeout=>{limits.stop("time limit exceeded");Err(mlua::Error::runtime(limits.message()))},
                 _=completion.cancelled()=>Ok(MultiValue::new()),
-                result=f.call_async::<MultiValue>(())=>result,
+                result=async {
+                    if let Some(p) = preamble_fn {
+                        p.call_async::<()>(()).await?;
+                    }
+                    f.call_async::<MultiValue>(()).await
+                }=>result,
             };
             this.vm.remove_global_hook();
             let output = {

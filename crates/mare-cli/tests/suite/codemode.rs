@@ -26,6 +26,36 @@ fn spawn_rpc_with_probe(home: &std::path::Path) -> RpcClient {
         return { content = "echo:" .. tostring(args.msg), value = { echoed = args.msg } }
       end,
     })
+    ctx.tools:register("nullable_tool", {
+      description = "Nullable argument probe tool for codemode host callback",
+      side_effect = "read",
+      parameters = {
+        type = "object",
+        additionalProperties = false,
+        properties = { value = { type = { "string", "null" } } },
+      },
+      execute = function(args)
+        return {
+          content = "null:" .. tostring(args.value == mare.json.null),
+          value = {
+            saw_null = args.value == mare.json.null,
+            echoed = args.value == nil and mare.json.null or args.value,
+          },
+        }
+      end,
+    })
+    ctx.tools:register("fail_tool", {
+      description = "Failing probe tool for codemode parallel passthrough",
+      side_effect = "read",
+      parameters = {
+        type = "object",
+        additionalProperties = false,
+        properties = {},
+      },
+      execute = function()
+        return { content = "boom from fail_tool: $: unsupported JSON value", is_error = true }
+      end,
+    })
   end,
 }"#,
     )
@@ -81,6 +111,303 @@ fn rpc_sandbox_run_host_callback_and_capabilities() {
     let items = ok["content"].as_array().unwrap();
     assert!(items.iter().any(|item| item["text"].as_str() == Some("before")), "{ok}");
     assert!(items.iter().any(|item| item["text"].as_str().unwrap_or("").contains("log")), "{ok}");
+
+    rpc.shutdown_and_wait();
+}
+
+#[test]
+fn rpc_cells_parallel_valid_batch_and_validation_errors() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rpc = spawn_rpc_with_probe(home.path());
+
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+    let sid = init["session"]["session_id"].as_str().unwrap().to_owned();
+
+    // 1. Valid parallel() batch with { name, arguments } descriptors and { settled = true }.
+    let valid = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "parallel-valid",
+            "code": r#"return parallel({
+                { name = "echo_tool", arguments = { msg = "one" } },
+                { name = "echo_tool", arguments = { msg = "two" } },
+            }, { settled = true })"#,
+            "capabilities": ["echo_tool"]
+        }),
+    );
+    assert_eq!(valid["status"], "completed", "{valid}");
+    assert_eq!(valid["result"][0]["status"], "fulfilled", "{valid}");
+    assert_eq!(valid["result"][0]["value"]["echoed"], "one", "{valid}");
+    assert_eq!(valid["result"][1]["status"], "fulfilled", "{valid}");
+    assert_eq!(valid["result"][1]["value"]["echoed"], "two", "{valid}");
+
+    // 2. Callback list must report expected descriptor shape instead of `$/0: unsupported JSON value`.
+    let callbacks = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "parallel-callbacks",
+            "code": r#"return parallel({ function() return tools.echo_tool({ msg = "x" }) end }, { settled = true })"#,
+            "capabilities": ["echo_tool"]
+        }),
+    );
+    assert_eq!(callbacks["status"], "failed", "{callbacks}");
+    let cb_err = callbacks["error"].as_str().unwrap_or("");
+    assert!(
+        cb_err.contains("calls[1]") && cb_err.contains("name") && cb_err.contains("arguments"),
+        "expected descriptor-shape diagnostic for callback list, got: {cb_err}"
+    );
+
+    // 3. Descriptor using `tool` instead of `name` must report 1-based index, field name, and expected shape.
+    let wrong_field = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "parallel-wrong-field",
+            "code": r#"return parallel({ { tool = "echo_tool", arguments = { msg = "x" } } }, { settled = true })"#,
+            "capabilities": ["echo_tool"]
+        }),
+    );
+    assert_eq!(wrong_field["status"], "failed", "{wrong_field}");
+    let wf_err = wrong_field["error"].as_str().unwrap_or("");
+    assert!(
+        wf_err.contains("calls[1].name") && wf_err.contains("string") && wf_err.contains("arguments"),
+        "expected indexed field diagnostic for wrong descriptor key, got: {wf_err}"
+    );
+
+    // 4. Second item malformed, single-object call, non-table arguments, function in call.name, opts = false, parallel(), parallel(fn), and pcall visibility.
+    let second_bad = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "parallel-second-bad",
+            "code": r#"
+                local ok1, e1 = pcall(parallel, {
+                    { name = "echo_tool", arguments = { msg = "ok" } },
+                    { tool = "echo_tool", arguments = { msg = "bad" } },
+                })
+                local ok2, e2 = pcall(parallel, { name = "echo_tool", arguments = { msg = "obj" } })
+                local ok3, e3 = pcall(parallel, { { name = "echo_tool", arguments = "not-a-table" } })
+                local ok4, e4 = pcall(parallel, { { name = tools.echo_tool, arguments = { msg = "fn" } } })
+                local ok5, e5 = pcall(parallel, {}, false)
+                local ok6, e6 = pcall(parallel)
+                local ok7, e7 = pcall(parallel, function() end)
+                local ok8, e8 = pcall(parallel, { { name = "fail_tool", arguments = {} } })
+                local ok9, e9 = pcall(parallel, { { "echo_tool", arguments = { msg = "x" } } }, { settled = true })
+                return {
+                    ok1 = ok1, e1 = e1, ok2 = ok2, e2 = e2, ok3 = ok3, e3 = e3,
+                    ok4 = ok4, e4 = e4, ok5 = ok5, e5 = e5, ok6 = ok6, e6 = e6,
+                    ok7 = ok7, e7 = e7, ok8 = ok8, e8 = e8, ok9 = ok9, e9 = e9,
+                }
+            "#,
+            "capabilities": ["echo_tool", "fail_tool"]
+        }),
+    );
+    assert_eq!(second_bad["status"], "completed", "{second_bad}");
+    assert_eq!(second_bad["result"]["ok1"], false, "{second_bad}");
+    assert!(second_bad["result"]["e1"].as_str().unwrap_or("").contains("calls[2].name"), "{second_bad}");
+    assert_eq!(second_bad["result"]["ok2"], false, "{second_bad}");
+    assert!(second_bad["result"]["e2"].as_str().unwrap_or("").contains("dense array"), "{second_bad}");
+    assert_eq!(second_bad["result"]["ok3"], false, "{second_bad}");
+    assert!(second_bad["result"]["e3"].as_str().unwrap_or("").contains("calls[1].arguments"), "{second_bad}");
+    assert_eq!(second_bad["result"]["ok4"], false, "{second_bad}");
+    let e4 = second_bad["result"]["e4"].as_str().unwrap_or("");
+    assert!(
+        e4.contains("calls[1].name must be a string") && e4.contains("arguments"),
+        "expected descriptor diagnostic for function in call.name, got: {e4}"
+    );
+    assert_eq!(second_bad["result"]["ok5"], false, "{second_bad}");
+    assert!(second_bad["result"]["e5"].as_str().unwrap_or("").contains("opts must be a table"), "{second_bad}");
+    assert_eq!(second_bad["result"]["ok6"], false, "{second_bad}");
+    let e6 = second_bad["result"]["e6"].as_str().unwrap_or("");
+    assert!(
+        e6.contains(
+            r#"parallel: calls must be an array of { name = "<tool name>", arguments = {...} } objects (got nil)"#
+        ),
+        "expected missing-calls diagnostic for parallel(), got: {e6}"
+    );
+    assert_eq!(second_bad["result"]["ok7"], false, "{second_bad}");
+    assert!(
+        second_bad["result"]["e7"].as_str().unwrap_or("").contains("not a Lua callback"),
+        "expected callback diagnostic for parallel(fn), got: {}",
+        second_bad["result"]["e7"]
+    );
+    assert_eq!(second_bad["result"]["ok8"], false, "{second_bad}");
+    assert!(
+        second_bad["result"]["e8"].as_str().unwrap_or("").contains("boom from fail_tool: $: unsupported JSON value"),
+        "expected ordinary failing tool error to pass through unchanged, got: {}",
+        second_bad["result"]["e8"]
+    );
+    assert_eq!(second_bad["result"]["ok9"], false, "{second_bad}");
+    let e9 = second_bad["result"]["e9"].as_str().unwrap_or("");
+    assert!(
+        e9.contains("calls[1]")
+            && e9.contains(r#"{ name = "<tool name>", arguments = {...} }"#)
+            && !e9.contains("opts"),
+        "expected calls[1] shape error without misattributing to opts, got: {e9}"
+    );
+
+    // 5. Valid parallel() batch containing json.null in arguments must succeed without being rejected.
+    let with_null = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "parallel-json-null",
+            "code": r#"return parallel({
+                { name = "nullable_tool", arguments = { value = json.null } },
+            }, { settled = true })"#,
+            "capabilities": ["nullable_tool"]
+        }),
+    );
+    assert_eq!(with_null["status"], "completed", "{with_null}");
+    assert_eq!(with_null["result"][0]["status"], "fulfilled", "{with_null}");
+    assert_eq!(with_null["result"][0]["value"]["saw_null"], true, "{with_null}");
+    assert_eq!(with_null["result"][0]["value"]["echoed"], json!(null), "{with_null}");
+
+    rpc.shutdown_and_wait();
+}
+
+#[tokio::test]
+async fn nested_batch_validates_descriptors_with_index_and_shape() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("nested_batch_probe.lua"),
+            r#"return {
+                name = "nested-batch-probe",
+                inject = { "tools", "llm" },
+                apply = function(ctx)
+                    ctx.tools:register("probe_leaf", {
+                        description = "Read-only leaf tool",
+                        side_effect = "read",
+                        parameters = {
+                            type = "object",
+                            properties = { v = { type = "string" } },
+                            required = { "v" },
+                        },
+                        execute = function(args)
+                            return { content = args.v, value = args.v }
+                        end,
+                    })
+                    ctx.tools:register("probe_batch_parent", {
+                        description = "Calls bind_tools batch directly",
+                        side_effect = "read",
+                        parameters = {
+                            type = "object",
+                            properties = {},
+                        },
+                        execute = function(_, tctx)
+                            local decls = ctx.tools:definitions(ctx.llm:current(), { "probe_leaf" })
+                            local _, batch = tctx.bind_tools(decls)
+                            local ok = batch({
+                                { name = "probe_leaf", arguments = { v = "a" } },
+                                { name = "probe_leaf", arguments = { v = "b" } },
+                            })
+                            local ok_cb, err_cb = pcall(batch, { function() end })
+                            local ok_tool, err_tool = pcall(batch, { { tool = "probe_leaf", arguments = { v = "a" } } })
+                            local ok_opt_false, err_opt_false = pcall(batch, {}, { opts = false })
+                            return {
+                                content = mare.json.encode_strict({
+                                    ok = ok,
+                                    ok_cb = ok_cb,
+                                    err_cb = err_cb,
+                                    ok_tool = ok_tool,
+                                    err_tool = err_tool,
+                                    ok_opt_false = ok_opt_false,
+                                    err_opt_false = err_opt_false,
+                                }),
+                            }
+                        end,
+                    })
+                end,
+            }"#,
+        )
+        .unwrap();
+
+        let h = env.host().faux(json!([])).user_plugins().no_session().build().await;
+        expose(&h);
+        let out: String = eval(
+            &h,
+            r#"
+            local res = C.cordis:get("tools"):execute({ id = "nb-1", name = "probe_batch_parent", arguments = {} }, {})
+            assert(not res.is_error, tostring(res.content))
+            return res.content
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("invalid JSON ({e}): {out}"));
+        assert_eq!(v["ok"][0]["content"], "a", "{v}");
+        assert_eq!(v["ok"][1]["content"], "b", "{v}");
+        assert_eq!(v["ok_cb"], false, "{v}");
+        assert!(
+            v["err_cb"].as_str().unwrap_or("").contains("calls[1]")
+                && v["err_cb"].as_str().unwrap_or("").contains("Lua callback"),
+            "{v}"
+        );
+        assert_eq!(v["ok_tool"], false, "{v}");
+        assert!(
+            v["err_tool"].as_str().unwrap_or("").contains("calls[1].name")
+                && v["err_tool"].as_str().unwrap_or("").contains("arguments"),
+            "{v}"
+        );
+        assert_eq!(v["ok_opt_false"], false, "{v}");
+        assert!(v["err_opt_false"].as_str().unwrap_or("").contains("opts must be a table"), "{v}");
+    })
+    .await;
+}
+
+#[test]
+fn rpc_cells_internal_preamble_does_not_charge_user_max_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"cells\", { max_bytes = 16384 })\n",
+    )
+    .unwrap();
+
+    let mut rpc = spawn_rpc_with_args(home.path(), &["--yolo"]);
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+    let sid = init["session"]["session_id"].as_str().unwrap().to_owned();
+
+    // ~15 KiB user script without parallel(): must not be rejected because of internal preamble size.
+    let prefix = "local n = 15360\n";
+    let suffix = "\nreturn n\n";
+    let comment_len = 15360 - prefix.len() - suffix.len();
+    let near_limit_code = format!("{prefix}-- {}{suffix}", "x".repeat(comment_len - 3));
+    assert_eq!(near_limit_code.len(), 15360);
+
+    let ok = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "near-max-bytes",
+            "code": near_limit_code,
+        }),
+    );
+    assert_eq!(ok["status"], "completed", "{ok}");
+    assert_eq!(ok["result"], 15360, "{ok}");
+
+    // User script strictly over 16384 bytes must still fail the user-code max_bytes check.
+    let over_limit_code = format!("-- {}\nreturn 1", "x".repeat(16385));
+    let over = rpc.call(
+        "cells.start",
+        json!({
+            "session_id": sid,
+            "cell_id": "over-max-bytes",
+            "code": over_limit_code,
+        }),
+    );
+    assert_eq!(over["status"], "failed", "{over}");
+    assert!(
+        over["error"].as_str().unwrap_or("").contains("byte limit"),
+        "expected byte limit failure for oversized user script: {over}"
+    );
 
     rpc.shutdown_and_wait();
 }

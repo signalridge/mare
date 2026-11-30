@@ -86,6 +86,7 @@ mare は警告とエラーを区別します。
 
 - `/terminal-setup` を実行すると、`Shift+Enter` と `Alt+Enter` が mare に届いているかを確認でき、直し方も表示されます。`Shift+Enter` が使えない場合は、`\` を入力して Enter を押すと改行できます。
 - tmux 内では、`tmux.conf` に `set -g extended-keys on` がないと `Shift+Enter` は Enter として届き、コピーは `set -g set-clipboard on` がある場合にしかシステムのクリップボードに届きません。`mare doctor` は両方を確認します。
+- tmux 内でデスクトップ通知を受け取るには `tmux.conf` に `set -g allow-passthrough on` (または `all`) を設定するか、`notify` プラグインで `bell = true` / `protocol = "bel"` (または `cmd`) を設定してください。[tmux 内での通知設定](../configure/hooks.md#tmux-内での通知設定) を参照してください。
 - `TERM=dumb` を指定すると、カーソル移動のない、1 行ずつ出力する簡易モードになります。
 - `mare doctor` は、ターミナルや OS が横取りしやすいキーバインド (`key conflicts`) を、対処法とともに一覧表示します。`mare.keymap.set` で再割り当てしてください。[キーマップ](../configure/keymaps.md) を参照してください。
 - プログラムが直接ターミナルに書き込んだ後に画面が乱れた場合は、`Ctrl+L` で再描画します。子プロセスを含め、mare の stdout と stderr に書かれた出力は入力ボックスの上に取り込まれます。画面を乱せるのは、ターミナルデバイスを自分で開くプログラムだけです。

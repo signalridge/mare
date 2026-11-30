@@ -11,6 +11,7 @@ pub(super) struct Settings {
     pub expose: Capability,
     pub callbacks: Vec<Function>,
     pub on_output: Option<Function>,
+    pub preamble: Option<String>,
     pub context: Option<Table>,
     pub generation: u64,
     pub persistent: bool,
@@ -93,6 +94,7 @@ impl Sandbox {
             expose,
             callbacks,
             on_output: opts.as_ref().map(|o| o.get::<Option<Function>>("on_output")).transpose()?.flatten(),
+            preamble: opts.as_ref().map(|o| o.get::<Option<String>>("preamble")).transpose()?.flatten(),
             context: mare_shared::exec_ctx::current(lua),
             generation: 0,
             persistent,
@@ -173,6 +175,12 @@ impl Sandbox {
                 .transpose()?
                 .flatten()
                 .or_else(|| self.base.on_output.clone()),
+            preamble: options
+                .as_ref()
+                .map(|o| o.get::<Option<String>>("preamble"))
+                .transpose()?
+                .flatten()
+                .or_else(|| self.base.preamble.clone()),
             context: mare_shared::exec_ctx::current(lua).or_else(|| self.base.context.clone()),
             generation: self.generation.fetch_add(1, Ordering::SeqCst) + 1,
             persistent: self.persistent,

@@ -47,7 +47,7 @@ return {
 		},
 		methods = {
 			start = {
-				doc = "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
+				doc = 'Start an asynchronous script cell in this caller\'s scope and wait up to yield_time_ms for initial output or completion. Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.',
 				expose = "both",
 				access = "primary",
 				admin = true,

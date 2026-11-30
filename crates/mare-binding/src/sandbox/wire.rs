@@ -23,6 +23,8 @@ pub(super) struct Start {
     pub max_output_bytes: usize,
     pub max_pending_calls: usize,
     pub max_instructions: u64,
+    #[serde(default)]
+    pub preamble: Option<String>,
     pub expose: Capability,
 }
 #[derive(Serialize, Deserialize)]

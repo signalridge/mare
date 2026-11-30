@@ -19,6 +19,29 @@ mare.policy.voter("tool/before", function(call)
 end)
 ```
 
+### 子エージェント (`subagent`) での適用範囲
+
+サブエージェントの子ホストは `load_init = false` で起動するため、`~/.config/mare/init.lua` や `.mare/init.lua` は実行されません。したがって、`init.lua` に登録した `mare.on` リスナーおよび `mare.policy.voter` クロージャは**親セッションでのみ有効**であり、子エージェント自身の判断バスには存在しません。
+
+親セッションと委譲されたサブエージェントの両方にポリシー voter を適用したい場合は、ユーザープラグイン (`~/.config/mare/plugins/<name>.lua`) または信頼済みプロジェクトのプラグイン (`.mare/plugins/<name>.lua`) として作成し、`apply(ctx)` 内で `ctx.policy:voter(...)` を登録してください。プラグインの `apply` は親ホストと各子ホスト (サブエージェント内では `mare.mode == "child"`) の両方で実行されます。
+
+```lua
+-- ~/.config/mare/plugins/block-rm-root.lua
+return {
+  name = "block-rm-root",
+  inject = { "policy" },
+  apply = function(ctx)
+    ctx.policy:voter("tool/before", function(call)
+      if call.name == "bash" and (call.arguments.command or ""):find("rm%s+%-rf%s+/%s*$") then
+        return { decision = "deny", reason = "refusing rm -rf /" }
+      end
+    end)
+  end,
+}
+```
+
+詳細は [プラグインの作成](../extend/writing-a-plugin.md) と [サブエージェントとサイドスレッド](../use/subagents.md) を参照してください。
+
 プラグイン側で使える API (`ctx:on`、`ctx.policy:rewriter`、`ctx.bus:waterfall`) の詳細は [サービスとイベント](../extend/services-and-events.md) にまとめています。
 
 ### 主なライフサイクルとポリシーのフックポイント
@@ -95,6 +118,20 @@ mare.plugin("notify", {
   dedupe_ms = 10000,
 })
 ```
+
+### `tmux` 内での通知設定
+
+`TMUX` が設定されている場合、mare は OSC 通知シーケンス (`OSC 9`、`OSC 777`、Kitty `OSC 99`) を tmux の DCS パススルー (`\x1bPtmux;...\x1b\\`) で包んで出力します。tmux は既定でパススルーを無効にしており、`notify` も既定で `bell = false` のため、初期状態の tmux 環境ではデスクトップ通知もベルも届きません。次のいずれかを設定してください。
+
+- **tmux で DCS パススルーを有効にする** (`~/.tmux.conf` に追記し、`tmux source-file ~/.tmux.conf` で再読み込み):
+
+  ```tmux
+  set -g allow-passthrough on
+  ```
+
+  非表示またはバックグラウンドのペイン・ウィンドウからの通知も外側のターミナルへ届けたい場合は、`allow-passthrough all` を指定してください。
+- **端末ベルを使う**: `mare.plugin("notify", { ... })` で `bell = true` (OSC シーケンスの後に `BEL` も送出) または `protocol = "bel"` (OSC パススルーを使わず `BEL` のみ送出) を設定します。
+- **外部コマンドを使う**: 下の `notify.cmd` を設定し、端末のパススルーに依存せず直接通知コマンドを起動します。
 
 ### 外部通知コマンド (`notify.cmd`)
 

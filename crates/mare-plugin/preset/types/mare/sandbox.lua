@@ -16,6 +16,7 @@
 ---@field grace_ms? integer 1..600000, default 3000; diagnostic stream drain
 ---@field max_instructions? integer 1..100000000; default 10000000
 ---@field on_output? fun(text:string) receives bounded printed output in execution context
+---@field preamble? string trusted host Lua run in the sandbox environment before user code (not charged to max_bytes)
 ---@field cancel? mare.Token cooperative cancellation, sticky even when Lua catches errors
 
 ---@class mare.LuaSandbox

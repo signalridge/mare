@@ -19,6 +19,29 @@ mare.policy.voter("tool/before", function(call)
 end)
 ```
 
+### 在子代理（`subagent`）中的生效范围
+
+子代理宿主以 `load_init = false` 启动，不会执行 `~/.config/mare/init.lua` 或 `.mare/init.lua`。因此写在 `init.lua` 里的 `mare.on` 监听器和 `mare.policy.voter` 投票闭包**仅在父会话生效**，不会出现在子代理自己的决策总线上。
+
+如果希望策略投票同时约束父会话与委派的子代理，请将其注册为用户插件（`~/.config/mare/plugins/<name>.lua`）或受信任项目的插件（`.mare/plugins/<name>.lua`），在 `apply(ctx)` 中调用 `ctx.policy:voter(...)`——插件的 `apply` 会在父宿主和子宿主（子代理中 `mare.mode == "child"`）中各自执行：
+
+```lua
+-- ~/.config/mare/plugins/block-rm-root.lua
+return {
+  name = "block-rm-root",
+  inject = { "policy" },
+  apply = function(ctx)
+    ctx.policy:voter("tool/before", function(call)
+      if call.name == "bash" and (call.arguments.command or ""):find("rm%s+%-rf%s+/%s*$") then
+        return { decision = "deny", reason = "refusing rm -rf /" }
+      end
+    end)
+  end,
+}
+```
+
+另见[编写插件](../extend/writing-a-plugin.md)与[子代理与临时旁路对话](../use/subagents.md)。
+
 完整的插件级控制接口（`ctx:on`、`ctx.policy:rewriter`、`ctx.bus:waterfall`）见[服务与事件](../extend/services-and-events.md)。
 
 ### 常用生命周期与策略点
@@ -95,6 +118,20 @@ mare.plugin("notify", {
   dedupe_ms = 10000,
 })
 ```
+
+### 在 `tmux` 中使用通知
+
+检测到 `TMUX` 环境变量时，mare 会把 OSC 通知序列（`OSC 9`、`OSC 777`、Kitty `OSC 99`）封装为 tmux DCS 透传（`\x1bPtmux;...\x1b\\`）。由于 tmux 默认关闭透传且 `notify` 默认 `bell = false`，未额外配置的 tmux 会话既不会弹出桌面通知也不会响铃。可以按下面任一方式启用：
+
+- **在 tmux 中开启 DCS 透传**（写入 `~/.tmux.conf` 并执行 `tmux source-file ~/.tmux.conf` 重载）：
+
+  ```tmux
+  set -g allow-passthrough on
+  ```
+
+  如果还希望非当前可见或后台窗格/窗口的通知也透传到外层终端，请设为 `allow-passthrough all`。
+- **改用终端响铃**：在 `mare.plugin("notify", { ... })` 中设置 `bell = true`（在 OSC 序列后追加 `BEL`）或 `protocol = "bel"`（仅发送 `BEL`，不依赖 OSC 透传）。
+- **改用外部通知命令**：配置下方的 `notify.cmd`，直接调用系统通知程序而不经过终端转义透传。
 
 ### 外部通知命令（`notify.cmd`）
 

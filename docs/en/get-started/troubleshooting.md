@@ -86,6 +86,7 @@ The first-run flow starts by itself in the interactive UI whenever no provider h
 
 - Run `/terminal-setup` to check whether `Shift+Enter` and `Alt+Enter` reach mare and to see how to fix them. Without `Shift+Enter`, type `\` and press Enter for a newline.
 - Inside tmux, `Shift+Enter` arrives as Enter unless `set -g extended-keys on` is in `tmux.conf`, and copying only reaches the system clipboard with `set -g set-clipboard on`. `mare doctor` checks both.
+- Desktop notifications inside tmux require `set -g allow-passthrough on` (or `all`) in `tmux.conf`, or setting `bell = true` / `protocol = "bel"` (or `cmd`) on the `notify` plugin; see [Notifications inside `tmux`](../configure/hooks.md#notifications-inside-tmux).
 - `TERM=dumb` selects a plain line-by-line mode with no cursor movement.
 - `mare doctor` lists key bindings that terminals or the OS commonly intercept (`key conflicts`) with a fix. Rebind with `mare.keymap.set`; see [Key maps](../configure/keymaps.md).
 - The screen is garbled after a program wrote to the terminal directly: press `Ctrl+L` to redraw. Output written to mare's stdout and stderr, including by child processes, is captured above the input box; only programs that open the terminal device themselves can disturb the screen.

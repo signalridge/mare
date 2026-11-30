@@ -49,8 +49,11 @@ fn expose(lua: &Lua, cap: Capability, channel: &Channel, generation: u64) -> mlu
                     if channel.pending.borrow().len() >= channel.pending_limit.get() {
                         return Err(mlua::Error::runtime("sandbox pending callback limit exceeded"));
                     }
-                    let args =
-                        args.into_iter().map(|v| strict_lua_to_json(&lua, v)).collect::<mlua::Result<Vec<_>>>()?;
+                    let args = args
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| super::bridge::convert_call_arg(&lua, v, i + 1))
+                        .collect::<mlua::Result<Vec<_>>>()?;
                     let call_id = channel.sequence.get() + 1;
                     channel.sequence.set(call_id);
                     let (tx, rx) = oneshot::channel();
@@ -139,6 +142,9 @@ pub(super) async fn run() -> anyhow::Result<()> {
         opts.set("max_output_bytes", request.max_output_bytes)?;
         opts.set("max_pending_calls", request.max_pending_calls)?;
         opts.set("max_instructions", request.max_instructions)?;
+        if let Some(preamble) = &request.preamble {
+            opts.set("preamble", preamble.as_str())?;
+        }
         opts.set("expose", expose(&lua, request.expose, &channel, request.generation)?)?;
         if let Some(vm) = &vm {
             vm.call_method::<()>("configure", opts)?;

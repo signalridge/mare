@@ -227,7 +227,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-プラグインは上のように policy サービスの `voter` で投票します (`inject = { "policy" }`)。決定点のリスナー (`ctx:on`) は投票者ではありません。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。
+プラグインは上のように policy サービスの `voter` で投票します (`inject = { "policy" }`)。決定点のリスナー (`ctx:on`) は投票者ではありません。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。なお、サブエージェントの子ホストは `load_init = false` で起動するため、`init.lua` の `mare.policy.voter` は親セッションにのみ適用されます。親と子の両方でポリシーを有効にするにはプラグイン内で `ctx.policy:voter` を登録してください。
 
 書き換えは、それより前の `tool/rewrite` のチェーンで行われます。各書き換え者は、その時点の引数を持つ呼び出しのコピーを受け取り、`nil` または新しい引数のテーブルを返します。エラー、タイムアウト、テーブル以外の結果は書き換えの失敗となり、呼び出しは拒否されます。
 

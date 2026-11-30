@@ -141,6 +141,7 @@ impl Session {
             max_output_bytes: settings.limits.output_bytes,
             max_pending_calls: settings.limits.pending_calls,
             max_instructions: settings.limits.instructions,
+            preamble: settings.preamble.clone(),
             expose: settings.expose.clone(),
         };
         let max =
@@ -276,6 +277,7 @@ mod tests {
             expose: Capability::Table { entries: vec![] },
             callbacks: vec![],
             on_output: None,
+            preamble: None,
             context: None,
             generation: 1,
             persistent: true,
@@ -333,6 +335,7 @@ mod tests {
                 expose: Capability::Table { entries: vec![] },
                 callbacks: vec![],
                 on_output: None,
+                preamble: None,
                 context: None,
                 generation: 1,
                 persistent: true,

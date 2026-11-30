@@ -227,7 +227,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-A plugin votes with the policy service's `voter`, as above (`inject = { "policy" }`); a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
+A plugin votes with the policy service's `voter`, as above (`inject = { "policy" }`); a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`. Note that child subagent hosts start with `load_init = false`, so `mare.policy.voter` in `init.lua` applies only to the parent session; register `ctx.policy:voter` in a plugin to apply the policy in both parent and child hosts.
 
 Rewriting happens earlier, in the `tool/rewrite` chain. Each rewriter gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
 

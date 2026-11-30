@@ -86,6 +86,7 @@ mare 区分警告和错误。
 
 - 运行 `/terminal-setup`，检查 `Shift+Enter` 和 `Alt+Enter` 是否能传到 mare，并查看如何修复。没有 `Shift+Enter` 时，输入 `\` 再按 Enter 即可换行。
 - 在 tmux 内，除非 `tmux.conf` 中有 `set -g extended-keys on`，否则 `Shift+Enter` 到达时就是 Enter；只有设置了 `set -g set-clipboard on`，复制的内容才能到达系统剪贴板。`mare doctor` 会检查这两项。
+- 在 tmux 内接收桌面通知需要 `tmux.conf` 中设置 `set -g allow-passthrough on`（或 `all`），或者在 `notify` 插件中启用 `bell = true` / `protocol = "bel"`（或配置 `cmd`）；见[在 `tmux` 中使用通知](../configure/hooks.md#在-tmux-中使用通知)。
 - `TERM=dumb` 会选择不带光标移动的纯逐行模式。
 - `mare doctor` 会列出终端或操作系统通常会拦截的键位（`key conflicts`）及修复方法。用 `mare.keymap.set` 重新绑定；见[键位映射](../configure/keymaps.md)。
 - 某个程序直接向终端写入后屏幕出现乱码：按 `Ctrl+L` 重绘。写到 mare 标准输出和标准错误的输出（包括子进程的）会被捕获并显示在输入框上方；只有自己打开终端设备的程序才会干扰屏幕。

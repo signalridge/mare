@@ -84,6 +84,12 @@ mare.setup {
   - 若运行中的未锁定子代理在父会话切到更宽松预设后发出沙箱类审批请求，父端会结合自身当前预设判定：属于父当前预设允许范围的请求会直接放行并记录日志，不弹确认框；与主会话 `full-access` 行为一致，危险命令和显式 `prompt` 规则仍会询问，`forbidden` 规则仍会拒绝。
   - 显式锁定为只读的子代理（`explore`、`plan`、`/review` 或显式指定 `permission = "read-only"` / `permission_ceiling`）在续用或审批时均**不会**因父会话提权而放宽。
 
+#### `init.lua` 与插件中策略投票者的生效范围
+
+子代理宿主以 `load_init = false` 启动，不会执行 `~/.config/mare/init.lua` 或 `.mare/init.lua`。因此写在 `init.lua` 里的 `mare.on` 监听器和 `mare.policy.voter` 投票闭包**仅对父会话生效**，不会出现在子代理的决策总线上。
+
+用户插件（`~/.config/mare/plugins/*.lua`）、受信任项目插件（`.mare/plugins/*.lua`）以及已安装的插件包仍会在子宿主中加载（`mare.mode == "child"`）。要让 `tool/before` 等策略投票同时作用于父会话与委派子代理，请在插件的 `apply(ctx)` 中注册 `ctx.policy:voter(...)`（或安装 `mare-plugins` 中的 shell 钩子包）。示例见[钩子、状态栏与通知](../configure/hooks.md#在子代理subagent中的生效范围)。
+
 ### 用 `/agents` 查看子代理
 
 运行 `/agents`（或在空输入框按 `Left` 方向键）打开代理列表，可以看到当前会话的子代理、工作流成员、后台任务，以及 `Peers` 标签页下同机运行的其他 `mare` 会话。

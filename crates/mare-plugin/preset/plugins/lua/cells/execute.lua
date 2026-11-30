@@ -1,3 +1,70 @@
+-- Post-failure formatter translating tagged bridge argument conversion errors without extra serialization.
+local PARALLEL_PREAMBLE = [[
+local _parallel = parallel
+local function _format_calls_error(path, reason, calls)
+	local shape = '{ name = "<tool name>", arguments = {...} }'
+	if path == "$" then
+		if type(calls) == "function" then
+			return ("parallel: calls must be an array of %s objects, not a Lua callback"):format(shape)
+		elseif type(calls) ~= "table" then
+			return ("parallel: calls must be an array of %s objects (got %s)"):format(shape, type(calls))
+		elseif reason == "JSON array must have dense positive integer keys" or reason == "sparse JSON array" then
+			return ("parallel: calls must be a dense array of %s objects"):format(shape)
+		end
+		return nil
+	end
+	local idx_str, field = path:match("^%$/(%d+)/?([^/]*)")
+	if idx_str then
+		local idx = tonumber(idx_str) + 1
+		local call = type(calls) == "table" and calls[idx] or nil
+		if field == "" then
+			if type(call) == "function" then
+				return ("parallel: calls[%d] must be a %s table, not a Lua callback"):format(idx, shape)
+			elseif type(call) ~= "table" then
+				return ("parallel: calls[%d] must be a %s table (got %s)"):format(idx, shape, type(call))
+			end
+			return ("parallel: calls[%d] must be a %s table (%s)"):format(idx, shape, reason)
+		elseif field == "name" then
+			return ("parallel: calls[%d].name must be a string (expected %s)"):format(idx, shape)
+		elseif field == "arguments" then
+			return ("parallel: calls[%d].arguments must be a JSON-serializable table (expected %s): %s"):format(
+				idx,
+				shape,
+				reason
+			)
+		end
+		return ("parallel: calls[%d] must be a %s table (%s: %s)"):format(idx, shape, path, reason)
+	end
+	return ("parallel: calls must be a dense array of %s objects"):format(shape)
+end
+parallel = function(calls, opts)
+	local ok, res
+	if opts == nil then
+		ok, res = pcall(_parallel, calls)
+	else
+		ok, res = pcall(_parallel, calls, opts)
+	end
+	if not ok then
+		local msg = tostring(res)
+		local stripped = msg:gsub("^runtime error:%s*", "")
+		local arg_str, path, reason = stripped:match("^sandbox argument #(%d+):%s*(%$[^:\r\n]*):%s*([^\r\n]+)")
+		if arg_str == "1" then
+			local formatted = _format_calls_error(path, reason, calls)
+			if formatted then
+				error(formatted, 2)
+			end
+		elseif arg_str == "2" then
+			if type(opts) ~= "table" then
+				error("parallel: opts must be a table when provided", 2)
+			end
+			error("parallel: opts must be a JSON-serializable table when provided: " .. reason, 2)
+		end
+		error(msg, 2)
+	end
+	return res
+end
+]]
+
 -- Build the capability table inside execute so its bridges inherit the active tool context.
 return function(ctx, cfg, args, tctx, memory, pool)
 	if #args.code == 0 or #args.code > 65536 then
@@ -26,7 +93,7 @@ return function(ctx, cfg, args, tctx, memory, pool)
 		local ok, result = pcall(task.wait, task)
 		pending[task] = nil
 		if not ok then
-			error(result, 0)
+			error(tostring(result), 0)
 		end
 		return result
 	end
@@ -83,6 +150,7 @@ return function(ctx, cfg, args, tctx, memory, pool)
 		grace_ms = cfg.grace_ms,
 		max_instructions = cfg.max_instructions,
 		on_output = helpers.print,
+		preamble = PARALLEL_PREAMBLE,
 		expose = {
 			text = expose.text,
 			notify = expose.notify,
@@ -96,7 +164,7 @@ return function(ctx, cfg, args, tctx, memory, pool)
 			tools = tools,
 			parallel = function(calls, options)
 				local results = call(function()
-					return batch(calls)
+					return batch(calls, { label = "parallel", opts = options })
 				end)
 				local values = mare.json.array()
 				for index, result in ipairs(results) do

@@ -227,7 +227,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-插件像上面这样用 policy 服务的 `voter` 投票（`inject = { "policy" }`）；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
+插件像上面这样用 policy 服务的 `voter` 投票（`inject = { "policy" }`）；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。注意子代理宿主以 `load_init = false` 启动，因此 `init.lua` 中的 `mare.policy.voter` 仅对父会话生效；若需在父子会话中同时生效，请在插件中注册 `ctx.policy:voter`。
 
 重写发生得更早，在 `tool/rewrite` 链中。每个改写者收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
 

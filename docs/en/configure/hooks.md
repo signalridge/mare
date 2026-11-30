@@ -19,6 +19,29 @@ mare.policy.voter("tool/before", function(call)
 end)
 ```
 
+### Scope in child agents (`subagent`)
+
+Subagent child hosts start with `load_init = false`, so `~/.config/mare/init.lua` and `.mare/init.lua` do not run inside child agents. `mare.on` listeners and `mare.policy.voter` closures registered in `init.lua` apply **only to the parent session** and are absent from child agents' decision buses.
+
+To enforce a policy voter across both the parent session and delegated subagents, register it in a user plugin (`~/.config/mare/plugins/<name>.lua`) or a trusted project plugin (`.mare/plugins/<name>.lua`) via `ctx.policy:voter(...)` inside `apply(ctx)` — plugin `apply` hooks run in both the parent host and each child host (`mare.mode == "child"` inside subagents):
+
+```lua
+-- ~/.config/mare/plugins/block-rm-root.lua
+return {
+  name = "block-rm-root",
+  inject = { "policy" },
+  apply = function(ctx)
+    ctx.policy:voter("tool/before", function(call)
+      if call.name == "bash" and (call.arguments.command or ""):find("rm%s+%-rf%s+/%s*$") then
+        return { decision = "deny", reason = "refusing rm -rf /" }
+      end
+    end)
+  end,
+}
+```
+
+See [Subagent child VMs](../extend/writing-a-plugin.md#subagent-child-vms-maremode--child) and [Subagents and side threads](../use/subagents.md).
+
 For full plugin-level control (`ctx:on`, `ctx.policy:rewriter`, `ctx.bus:waterfall`), see [Services and events](../extend/services-and-events.md).
 
 ### Key lifecycle and policy hook points
@@ -95,6 +118,20 @@ mare.plugin("notify", {
   dedupe_ms = 10000,
 })
 ```
+
+### Notifications inside `tmux`
+
+When `TMUX` is set, mare wraps OSC notifications (`OSC 9`, `OSC 777`, Kitty `OSC 99`) in a tmux DCS passthrough (`\x1bPtmux;...\x1b\\`). Because tmux disables passthrough by default and `notify` defaults to `bell = false`, a default tmux session emits neither desktop notifications nor a bell unless you configure one of the following:
+
+- **Allow DCS passthrough in tmux** (`~/.tmux.conf`, then reload with `tmux source-file ~/.tmux.conf`):
+
+  ```tmux
+  set -g allow-passthrough on
+  ```
+
+  Set `allow-passthrough all` if you also want notifications from non-visible or background panes/windows to reach the outer terminal.
+- **Use the terminal bell instead**: set `bell = true` (also sends `BEL` after the OSC sequence) or `protocol = "bel"` (sends `BEL` only, without OSC passthrough) in `mare.plugin("notify", { ... })`.
+- **Use an external command**: configure `notify.cmd` below to run a desktop notifier directly without relying on terminal escape passthrough.
 
 ### External notification command (`notify.cmd`)
 
