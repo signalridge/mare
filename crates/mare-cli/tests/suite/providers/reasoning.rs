@@ -1097,3 +1097,85 @@ async fn openai_responses_persists_plaintext_reasoning_content_when_summary_is_e
     })
     .await
 }
+
+/// Issue #419: when the final OpenAI Responses reasoning item carries no `summary` and no
+/// `content`, the block must keep the text already streamed as reasoning deltas instead of
+/// persisting empty. The streamed text must also survive a real session close and resume.
+#[tokio::test]
+async fn openai_responses_keeps_streamed_reasoning_when_done_item_carries_no_text() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let server = MockServer::start().await;
+        let sse = concat!(
+            "event: response.reasoning_summary_text.delta\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0,\"delta\":\"step 1: verify inputs\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],\"content\":[]}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"All set.\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"All set.\"}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":8}}}\n\n",
+        );
+        server.route("/openai", vec![Resp::sse(sse.to_string()), Resp::sse(sse.to_string())]);
+        let config = json!({
+            "model": "openai/gpt-6.1-terra",
+            "plugins": {
+                "provider-openai": { "base_url": format!("{}/openai", server.base) },
+                "llm": { "retry_base_ms": 1 },
+            },
+        });
+        let h = env
+            .host()
+            .builtins(&["tools-apply-patch", "mcp", "usage", "compact", "user-config", "jobs"])
+            .config(config.clone())
+            .build_exposed()
+            .await;
+        let reply = h.prompt("hi", json!({})).await.unwrap();
+        assert!(reply["error"].is_null(), "{reply}");
+        let path: String = eval(&h, "return S:info().path").await;
+        h.shutdown().await;
+
+        let records = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let reasoning: Vec<&Value> = records
+            .iter()
+            .filter(|r| r["type"] == "message" && r["message"]["role"] == "assistant")
+            .flat_map(|r| r["message"]["content"].as_array().into_iter().flatten())
+            .filter(|b| b["type"] == "reasoning")
+            .collect();
+        assert_eq!(reasoning.len(), 1, "expected one persisted reasoning block: {records:?}");
+        assert_eq!(
+            reasoning[0]["text"].as_str(),
+            Some("step 1: verify inputs"),
+            "persisted reasoning block lost the streamed text: {reasoning:?}"
+        );
+
+        let resumed = env
+            .host()
+            .builtins(&["tools-apply-patch", "mcp", "usage", "compact", "user-config", "jobs"])
+            .config(config)
+            .resume()
+            .build_exposed()
+            .await;
+        let loaded: String = eval(
+            &resumed,
+            r#"
+            local out = {}
+            for _, m in ipairs(A:list_messages().data) do
+                if m.role == "assistant" then
+                    for _, b in ipairs(m.content) do
+                        if b.type == "reasoning" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "|")
+            "#,
+        )
+        .await;
+        assert_eq!(loaded, "step 1: verify inputs", "reasoning text missing after resume");
+        resumed.shutdown().await;
+    })
+    .await
+}

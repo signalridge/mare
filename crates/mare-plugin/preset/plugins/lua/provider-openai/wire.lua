@@ -698,6 +698,7 @@ function M.new_parser(sink, on_error, opts)
 		usage = nil,
 		stop = "stop",
 		text_idx = {},
+		reasoning_text = {},
 		error = nil,
 	}
 	local function tool_search_block_id(item, output_index)
@@ -756,6 +757,17 @@ function M.new_parser(sink, on_error, opts)
 			P.item_key_by_id[id] = canon
 		end
 		return canon
+	end
+
+	-- Keep the reasoning text the user already saw streamed: a done item may carry no
+	-- summary and no content, and the block must fall back to these deltas (OMP
+	-- `finalizeReasoningThinking`, pi `slot.block.thinking`).
+	local function append_reasoning_text(item_id, output_index, delta)
+		if type(delta) ~= "string" or delta == "" then
+			return
+		end
+		local key = canonical_item_key(item_id, output_index)
+		P.reasoning_text[key] = (P.reasoning_text[key] or "") .. delta
 	end
 
 	local function flush_boundary_sep()
@@ -1040,8 +1052,10 @@ function M.new_parser(sink, on_error, opts)
 				need_part_sep = true
 			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
+			append_reasoning_text(d.item_id, d.output_index, d.delta)
 			sink({ type = "reasoning_delta", delta = d.delta })
 		elseif t == "response.reasoning_summary_part.done" then
+			append_reasoning_text(d.item_id, d.output_index, "\n\n")
 			sink({ type = "reasoning_delta", delta = "\n\n" })
 		elseif t == "response.refusal.delta" then
 			emit_text_delta(d)
@@ -1084,9 +1098,13 @@ function M.new_parser(sink, on_error, opts)
 						end
 					end
 				end
+				local text = table.concat(parts, "\n\n")
+				if text == "" then
+					text = P.reasoning_text[canonical_item_key(item.id, d.output_index)] or ""
+				end
 				table.insert(P.content, {
 					type = "reasoning",
-					text = table.concat(parts, "\n\n"),
+					text = text,
 					native = { [WIRE] = { item = item } },
 				})
 			elseif item.type == "message" then
