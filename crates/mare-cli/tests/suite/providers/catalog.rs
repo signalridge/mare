@@ -1660,7 +1660,7 @@ async fn wire_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys() {
             local fails = {}
             for _, c in ipairs(checks) do
               if c.ok == false and type(c.name) == "string" and c.name:find("^provider directory") then
-                fails[#fails + 1] = c.name .. ":" .. tostring(c.detail or "")
+                fails[#fails + 1] = c.name
               end
             end
             table.sort(keys)
@@ -1681,26 +1681,19 @@ async fn wire_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys() {
         .await;
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["wire"], "swap-target-chat", "the wire switch must move the entry to the target wire");
-        let keys = v["plugin_keys"].as_array().unwrap();
-        assert!(
-            keys.iter().any(|k| k == "provider-field:swap-wire:bogus_extra_field"),
-            "a field neither wire declares must stay a plugin problem: {keys:?}"
+        let keys: Vec<String> =
+            v["plugin_keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            keys,
+            vec!["provider-field:swap-wire:bogus_extra_field".to_string()],
+            "only the never-declared field must stay a plugin problem (no old-wire or config misattribution): {v}"
         );
-        assert!(
-            !keys.iter().any(|k| k == "provider-field:swap-wire:custom_tag"),
-            "the base wire's own custom_tag must be dropped: {keys:?}"
-        );
-        assert!(
-            !keys.iter().any(|k| k == "provider-field:swap-wire:overlay_typo"),
-            "an overlay-declared unknown field must not be blamed on the plugin: {keys:?}"
-        );
-        let fails = v["doctor_fails"].as_array().unwrap();
-        assert!(
-            fails
-                .iter()
-                .any(|f| f.as_str().unwrap_or("").contains("swap-wire")
-                    && f.as_str().unwrap_or("").contains("overlay_typo")),
-            "an overlay-declared unknown field must stay a config doctor problem: {fails:?}"
+        let fails: Vec<String> =
+            v["doctor_fails"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            fails,
+            vec!["provider directory (provider-field:swap-wire:overlay_typo)".to_string()],
+            "only the overlay key must stay a config doctor problem (no old-wire or plugin misattribution): {v}"
         );
         assert_eq!(
             v["factory_seen"],
@@ -1728,7 +1721,71 @@ async fn wire_api_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys(
         let env = TestEnv::new().await;
         let server = MockServer::start().await;
         let base = &server.base;
-        server.route("/swap-wire-api/responses", vec![Resp::sse(responses_text("swap-by-wire-api"))]);
+        server.route(
+            "/swap-wire-api/chat/completions",
+            vec![Resp::sse("data: {\"text\":\"swap-by-wire-api\"}\n\ndata: [DONE]\n\n")],
+        );
+        write_user_plugin(
+            &env,
+            "aaa-responses-probe",
+            r#"
+return {
+  name = "aaa-responses-probe",
+  inject = { "llm" },
+  wires = { "openai-responses" },
+  apply = function(ctx)
+    local llm = ctx.llm
+    llm:register_wire({
+      name = "openai-responses",
+      route = "responses",
+      path = "/responses",
+      auth = { "bearer" },
+      provider_fields = { factory_seen = "string" },
+      encode = function(req, ep)
+        return { method = "POST", url = ep.url, headers = {}, body = { model = req.model.id }, model = req.model.id }
+      end,
+      decoder = function(sink)
+        local text = ""
+        return {
+          event = function(ev)
+            if ev.data and ev.data ~= "[DONE]" then
+              local ok, j = pcall(mare.json.decode, ev.data)
+              if ok and j and j.text then
+                text = text .. j.text
+                sink({ type = "text_delta", delta = j.text })
+              end
+            end
+          end,
+          finish = function()
+            return { role = "assistant", content = { { type = "text", text = text } }, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+      provider = function(name, entry)
+        local stream = llm:wire("openai-responses")
+        local function ep(_req)
+          return { provider = name, base_url = entry.base_url, url = entry.base_url .. "/chat/completions", auth = "bearer", key = "test", no_key = true }
+        end
+        return {
+          route = "responses",
+          wire = "openai-responses",
+          endpoint = ep,
+          no_key = true,
+          is_configured = function()
+            return true
+          end,
+          factory_seen = "custom_tag=" .. tostring(entry.custom_tag)
+            .. " headers=" .. tostring(type(entry.headers) == "table" and entry.headers["x-overlay"] or nil),
+          stream = function(req, sink)
+            return stream(ep, req, sink)
+          end,
+        }
+      end,
+    })
+  end,
+}
+"#,
+        );
         write_user_plugin(
             &env,
             "swap-fixture",
@@ -1765,17 +1822,19 @@ async fn wire_api_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys(
             local fails = {}
             for _, c in ipairs(checks) do
               if c.ok == false and type(c.name) == "string" and c.name:find("^provider directory") then
-                fails[#fails + 1] = c.name .. ":" .. tostring(c.detail or "")
+                fails[#fails + 1] = c.name
               end
             end
             table.sort(keys)
             table.sort(fails)
+            local prov = LLM:provider("swap-wire-api")
             local pc = LLM:provider_config("swap-wire-api") or {}
             return mare.json.encode({
               wire = tostring(st.wire),
               route = tostring(LLM:route_of(m)),
               plugin_keys = keys,
               doctor_fails = fails,
+              factory_seen = prov and prov.factory_seen or nil,
               live_custom_tag = pc.custom_tag,
               live_base_url = pc.base_url,
               live_header = type(pc.headers) == "table" and pc.headers["x-overlay"] or nil,
@@ -1786,24 +1845,24 @@ async fn wire_api_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys(
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["wire"], "openai-responses", "the wire_api switch must move the entry to Responses");
         assert_eq!(v["route"], "responses");
-        let keys = v["plugin_keys"].as_array().unwrap();
-        assert!(
-            keys.iter().any(|k| k == "provider-field:swap-wire-api:bogus_extra_field"),
-            "a field neither wire declares must stay a plugin problem: {keys:?}"
+        let keys: Vec<String> =
+            v["plugin_keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            keys,
+            vec!["provider-field:swap-wire-api:bogus_extra_field".to_string()],
+            "only the never-declared field must stay a plugin problem (no old-wire or config misattribution): {v}"
         );
-        assert!(
-            !keys.iter().any(|k| k == "provider-field:swap-wire-api:custom_tag"),
-            "the base wire's own custom_tag must be dropped: {keys:?}"
+        let fails: Vec<String> =
+            v["doctor_fails"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            fails,
+            vec!["provider directory (provider-field:swap-wire-api:overlay_typo)".to_string()],
+            "only the overlay key must stay a config doctor problem (no old-wire or plugin misattribution): {v}"
         );
-        assert!(
-            !keys.iter().any(|k| k == "provider-field:swap-wire-api:overlay_typo"),
-            "an overlay-declared unknown field must not be blamed on the plugin: {keys:?}"
-        );
-        let fails = v["doctor_fails"].as_array().unwrap();
-        assert!(
-            fails.iter().any(|f| f.as_str().unwrap_or("").contains("swap-wire-api")
-                && f.as_str().unwrap_or("").contains("overlay_typo")),
-            "an overlay-declared unknown field must stay a config doctor problem: {fails:?}"
+        assert_eq!(
+            v["factory_seen"],
+            "custom_tag=nil headers=keep",
+            "the Responses factory must see the filtered entry with the overlay headers: {v}"
         );
         assert_eq!(v["live_custom_tag"], Value::Null, "live config must not reintroduce custom_tag: {v}");
         assert_eq!(
@@ -1815,7 +1874,7 @@ async fn wire_api_switch_drops_old_wire_fields_and_keeps_plugin_and_config_keys(
 
         let msg = ask(&h, "swap-wire-api/swap-model").await;
         assert_eq!(text_of(&msg), "swap-by-wire-api");
-        assert_eq!(server.count("/swap-wire-api/responses"), 1);
+        assert_eq!(server.count("/swap-wire-api/chat/completions"), 1);
 
         h.shutdown().await;
     })
@@ -2283,6 +2342,273 @@ return {
             !v["leaked_target_mode"].as_bool().unwrap_or(false),
             "no params rule may leak past the vendor unload: {v}"
         );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Unloading only the provider's old wire must keep the entry it already moved to the target
+/// wire consistent: factory input, live effective config and diagnostics stay filtered, and
+/// re-registering the old wire keeps them so without reinstalling the active provider.
+#[tokio::test]
+async fn old_wire_unload_keeps_provider_target_and_effective_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route(
+            "/persist/chat/completions",
+            vec![Resp::sse("data: {\"text\":\"persist-ok\"}\n\ndata: [DONE]\n\n")],
+        );
+
+        let old_wire = r#"
+return {
+  name = "zzz-unload-wire",
+  inject = { "llm" },
+  wires = { "zzz-unload-chat" },
+  apply = function(ctx)
+    ctx.llm:register_wire({
+      name = "zzz-unload-chat",
+      route = "chat",
+      path = "/chat/completions",
+      auth = { "bearer" },
+      provider_fields = { custom_tag = "string", base_url = "nonempty_string" },
+      encode = function(req, ep)
+        return { method = "POST", url = ep.url, headers = {}, body = { model = req.model.id }, model = req.model.id }
+      end,
+      decoder = function()
+        return {
+          event = function() end,
+          finish = function()
+            return { role = "assistant", content = {}, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+      provider = function()
+        return {
+          route = "chat",
+          wire = "zzz-unload-chat",
+          is_configured = function()
+            return true
+          end,
+          stream = function()
+            return { role = "assistant", content = {}, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+    })
+  end,
+}
+"#;
+
+        write_user_plugin(
+            &env,
+            "aaa-unload-target",
+            r#"
+return {
+  name = "aaa-unload-target",
+  inject = { "llm" },
+  wires = { "unload-chat" },
+  apply = function(ctx)
+    local llm = ctx.llm
+    llm:register_wire({
+      name = "unload-chat",
+      route = "chat",
+      path = "/chat/completions",
+      auth = { "bearer" },
+      provider_fields = { target_mode = "string", factory_seen = "string" },
+      encode = function(req, ep)
+        return { method = "POST", url = ep.url, headers = {}, body = { model = req.model.id }, model = req.model.id }
+      end,
+      decoder = function(sink)
+        local text = ""
+        return {
+          event = function(ev)
+            if ev.data and ev.data ~= "[DONE]" then
+              local ok, j = pcall(mare.json.decode, ev.data)
+              if ok and j and j.text then
+                text = text .. j.text
+                sink({ type = "text_delta", delta = j.text })
+              end
+            end
+          end,
+          finish = function()
+            return { role = "assistant", content = { { type = "text", text = text } }, stop_reason = "stop", usage = {} }
+          end,
+        }
+      end,
+      provider = function(name, entry)
+        local stream = llm:wire("unload-chat")
+        local function ep(_req)
+          return { provider = name, base_url = entry.base_url, url = entry.base_url .. "/chat/completions", auth = "bearer", key = "test", no_key = true }
+        end
+        return {
+          route = "chat",
+          wire = "unload-chat",
+          endpoint = ep,
+          no_key = true,
+          is_configured = function()
+            return true
+          end,
+          factory_seen = "custom_tag=" .. tostring(entry.custom_tag)
+            .. " target_mode=" .. tostring(entry.target_mode),
+          stream = function(req, sink)
+            return stream(ep, req, sink)
+          end,
+        }
+      end,
+    })
+  end,
+}
+"#,
+        );
+        write_user_plugin(
+            &env,
+            "bbb-unload-vendor",
+            &format!(
+                r#"
+return {{
+  name = "bbb-unload-vendor",
+  inject = {{ "llm" }},
+  providers = {{ "persist" }},
+  apply = function(ctx)
+    ctx.llm:register_provider({{
+      provider = "persist",
+      wire = "zzz-unload-chat",
+      base_url = "{base}/persist",
+      no_key = true,
+      custom_tag = "tag-persist",
+      models = {{ {{ model_id = "m1" }} }},
+    }})
+  end,
+}}
+"#
+            ),
+        );
+        write_user_plugin(&env, "zzz-unload-wire", old_wire);
+
+        let h = env
+            .host()
+            .user_plugins()
+            .config(json!({
+                "providers": { "persist": { "wire": "unload-chat", "target_mode": "keep" } }
+            }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let out: String = eval(
+            &h,
+            r#"
+            local prov = assert(LLM:provider("persist"))
+            local pc = LLM:provider_config("persist") or {}
+            _G.persist_provider = prov
+            return mare.json.encode({
+              factory_seen = prov.factory_seen,
+              live_custom_tag = pc.custom_tag,
+              live_target_mode = pc.target_mode,
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["factory_seen"],
+            "custom_tag=nil target_mode=keep",
+            "the filtered provider must start consistent: {v}"
+        );
+        assert_eq!(v["live_custom_tag"], Value::Null, "live config must not contain custom_tag: {v}");
+        assert_eq!(v["live_target_mode"], "keep");
+        let msg = ask(&h, "persist/m1").await;
+        assert_eq!(text_of(&msg), "persist-ok");
+        assert_eq!(server.count("/persist/chat/completions"), 1);
+
+        let bump = |name: &str| {
+            let path = env.config_dir().join(format!("plugins/{name}/init.lua"));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+                .unwrap();
+        };
+        let inspect = |h: &Host| -> String {
+            h.lua()
+                .load(
+                    r#"
+                    local st = assert(require("llm.directory").status("persist"))
+                    local prov = assert(LLM:provider("persist"))
+                    local pc = LLM:provider_config("persist") or {}
+                    local keys = {}
+                    for _, p in ipairs(mare.plugins.status("bbb-unload-vendor").problems or {}) do
+                      keys[#keys + 1] = tostring(p.key)
+                    end
+                    table.sort(keys)
+                    return mare.json.encode({
+                      state = tostring(st.state),
+                      wire = tostring(st.wire),
+                      factory_seen = prov.factory_seen,
+                      live_custom_tag = pc.custom_tag,
+                      plugin_keys = keys,
+                      same_provider = rawequal(_G.persist_provider, prov),
+                    })
+                    "#,
+                )
+                .set_name("=test")
+                .eval::<String>()
+                .unwrap()
+        };
+
+        // Unload only the old wire: the provider stays registered on its target wire, and the
+        // already-filtered field must not reappear in factory input, live config or diagnostics.
+        std::fs::write(
+            env.config_dir().join("plugins/zzz-unload-wire/init.lua"),
+            r#"return { name = "zzz-unload-wire", inject = { "llm" }, apply = function() end }"#,
+        )
+        .unwrap();
+        bump("zzz-unload-wire");
+        h.kernel.reload(Some("zzz-unload-wire")).await.unwrap();
+
+        let v: Value = serde_json::from_str(&inspect(&h)).unwrap();
+        assert_eq!(v["state"], "registered", "the provider must stay registered on its target wire: {v}");
+        assert_eq!(v["wire"], "unload-chat");
+        assert!(v["same_provider"].as_bool().unwrap_or(false), "unloading the old wire must not reinstall the provider: {v}");
+        assert_eq!(
+            v["factory_seen"],
+            "custom_tag=nil target_mode=keep",
+            "the factory input must stay filtered after the old wire unload: {v}"
+        );
+        assert_eq!(v["live_custom_tag"], Value::Null, "the old-wire-only field must not reappear: {v}");
+        assert!(
+            v["plugin_keys"].as_array().cloned().unwrap_or_default().is_empty(),
+            "the old wire unload must not add plugin problems: {v}"
+        );
+        let msg = ask(&h, "persist/m1").await;
+        assert_eq!(text_of(&msg), "persist-ok");
+        assert_eq!(server.count("/persist/chat/completions"), 2);
+
+        // Re-registering the old wire keeps the same filtered view and the active provider.
+        std::fs::write(env.config_dir().join("plugins/zzz-unload-wire/init.lua"), old_wire).unwrap();
+        bump("zzz-unload-wire");
+        h.kernel.reload(Some("zzz-unload-wire")).await.unwrap();
+
+        let v: Value = serde_json::from_str(&inspect(&h)).unwrap();
+        assert_eq!(v["state"], "registered");
+        assert_eq!(v["wire"], "unload-chat");
+        assert!(
+            v["same_provider"].as_bool().unwrap_or(false),
+            "re-registering the old wire without changing its declarations must not reinstall the provider: {v}"
+        );
+        assert_eq!(v["factory_seen"], "custom_tag=nil target_mode=keep");
+        assert_eq!(v["live_custom_tag"], Value::Null, "live config must stay filtered after re-registration: {v}");
+        assert!(
+            v["plugin_keys"].as_array().cloned().unwrap_or_default().is_empty(),
+            "re-registering the old wire must not add plugin problems: {v}"
+        );
+        let msg = ask(&h, "persist/m1").await;
+        assert_eq!(text_of(&msg), "persist-ok");
+        assert_eq!(server.count("/persist/chat/completions"), 3);
 
         h.shutdown().await;
     })

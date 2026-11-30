@@ -188,24 +188,35 @@ local function new_directory(D)
 	--- Remove the inherited fields only the base entry's own wire declares and the target wire
 	--- does not accept when a config `wire`/`wire_api` moves the entry. Common provider fields
 	--- count as accepted, and fields the base wire never declared or the overlay sets keep their
-	--- plugin/config attribution. Returns true when a field was removed.
-	local function filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj)
+	--- plugin/config attribution. `previous` is this entry's last computed drop set: it keeps the
+	--- entry stable while its base wire is unregistered, and the registry is authoritative again
+	--- whenever the base wire is present. Returns the drop set, or nil when nothing is dropped.
+	local function filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj, previous)
 		if wire_obj == nil or type(overlay) ~= "table" or (overlay.wire == nil and overlay.wire_api == nil) then
-			return false
+			return nil
 		end
 		local base_wire = validate.resolve_wire(pname, raw)
-		local base_obj = type(base_wire) == "string" and D.routes.get_wire(base_wire) or nil
-		if base_obj == nil or base_wire == wire_name then
-			return false
+		if base_wire == wire_name then
+			return nil
 		end
-		local removed = false
-		for field in pairs(wire_provider_fields(base_obj) or {}) do
+		local base_obj = type(base_wire) == "string" and D.routes.get_wire(base_wire) or nil
+		local base_fields
+		if base_obj ~= nil then
+			base_fields = wire_provider_fields(base_obj) or {}
+		else
+			base_fields = previous
+		end
+		if base_fields == nil then
+			return nil
+		end
+		local dropped = {}
+		for field in pairs(base_fields) do
 			if not wire_accepts_provider_field(wire_obj, field) and raw[field] ~= nil and overlay[field] == nil then
 				effective[field] = nil
-				removed = true
+				dropped[field] = true
 			end
 		end
-		return removed
+		return next(dropped) ~= nil and dropped or nil
 	end
 
 	--- The live effective data entry for record `top` (a filtered copy; `top.raw` is untouched).
@@ -214,7 +225,7 @@ local function new_directory(D)
 		local effective, overlay = build_effective(pname, raw, top.origin)
 		local wire_name = validate.resolve_wire(pname, effective)
 		local wire_obj = type(wire_name) == "string" and D.routes.get_wire(wire_name) or nil
-		filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj)
+		filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj, top.wire_move_dropped)
 		return effective
 	end
 
@@ -264,7 +275,8 @@ local function new_directory(D)
 			return false
 		end
 
-		filter_wire_move(pname, rec.raw, effective, overlay, wire_name, wire_obj)
+		rec.wire_move_dropped =
+			filter_wire_move(pname, rec.raw, effective, overlay, wire_name, wire_obj, rec.wire_move_dropped)
 
 		local ok_data, data_err, unknown, bad_field = validate.data_entry(pname, effective, wire_obj.spec)
 		if not ok_data then
@@ -539,7 +551,9 @@ local function new_directory(D)
 		end
 	end
 
-	--- Dispose materialized data entries backed by `wire_name` when that wire unregisters.
+	--- Dispose materialized data entries backed by `wire_name` when that wire unregisters. An
+	--- overlay-moved entry stays on its target wire: its last `wire_move_dropped` set keeps factory
+	--- input, effective config and diagnostics stable until the base wire registers again.
 	function dir.on_wire_removed(wire_name, wire_obj)
 		local names = {}
 		for pname, st in pairs(stacks) do
