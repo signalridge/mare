@@ -137,7 +137,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("web", {
-				acp_args = "mode|search|fetch <value>",
+				args = "[mode|search|fetch <value>]",
 				description = "List or switch search and fetch backends (/web [mode|search|fetch <val>])",
 				run = function(args)
 					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")

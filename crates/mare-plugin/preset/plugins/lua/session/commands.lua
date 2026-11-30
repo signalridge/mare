@@ -210,6 +210,7 @@ return function(D)
 	alias("title", "name")
 	alias("rename", "name")
 	reg("name", {
+		acp_args = "<title>",
 		description = "Name this session (/name <title>)",
 		run = function(args)
 			if args == "" then

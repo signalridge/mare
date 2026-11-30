@@ -60,5 +60,5 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/tree` | Navigate the session tree (branch from any earlier point) |  |
 | `/undo` | Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them |  |
 | `/usage` | Token usage, cost and subscription quota for this session | `/cost` |
-| `/web` | List or switch search and fetch backends (/web [mode\|search\|fetch &lt;val&gt;]) |  |
+| `/web [mode\|search\|fetch <value>]` | List or switch search and fetch backends (/web [mode\|search\|fetch &lt;val&gt;]) |  |
 | `/yolo` | Switch to full-access (no sandbox; explicit prompt rules and dangerous-command checks still ask) — /permission full-access |  |

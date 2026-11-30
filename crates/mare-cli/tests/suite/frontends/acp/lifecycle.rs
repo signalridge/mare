@@ -407,6 +407,10 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
   name = "acp-cmds-test",
   inject = { "commands", "task" },
   apply = function(ctx)
+    ctx.commands:register("workspace-probe", {
+      description = "Read workspace directories",
+      run = function() return table.concat(mare.workspace.dirs(), "\n") end,
+    })
     ctx.commands:register("ping", {
       description = "Echo arguments back",
       args = "<msg>",
@@ -507,6 +511,10 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         let definition = new_cmds.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("missing /{name}"));
         assert_eq!(definition["input"]["hint"], hint);
     }
+    for (name, hint) in [("name", "<title>"), ("add-dir", "<path>"), ("web", "[mode|search|fetch <value>]")] {
+        let command = new_cmds.iter().find(|c| c["name"] == name).unwrap();
+        assert_eq!(command["input"]["hint"], hint);
+    }
     let ping_def = new_cmds.iter().find(|c| c["name"] == "ping").unwrap();
     assert_eq!(ping_def["input"]["hint"], "<msg>");
 
@@ -550,6 +558,45 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     let cmd_text: String =
         cmd_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
     assert_eq!(cmd_text, "pong:hello world", "command output must stream as agent_message_chunk: {cmd_updates:?}");
+
+    for (line, expected) in [("/web mode disabled", "web_search mode: disabled"), ("/web", "mode: disabled")] {
+        let id = rpc.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid, "prompt": [{ "type": "text", "text": line }]
+            }),
+        );
+        let (result, updates) = read_until(&mut rpc, id, Some(&sid));
+        assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+        assert!(
+            updates.iter().any(|u| u["content"]["text"].as_str().is_some_and(|text| text.contains(expected))),
+            "{updates:?}"
+        );
+    }
+    let extra = cwd.join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    let id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid, "prompt": [{ "type": "text", "text": format!("/add-dir {}", extra.display()) }]
+        }),
+    );
+    let (result, _) = read_until(&mut rpc, id, Some(&sid));
+    assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+    let id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid, "prompt": [{ "type": "text", "text": "/workspace-probe" }]
+        }),
+    );
+    let (result, updates) = read_until(&mut rpc, id, Some(&sid));
+    assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+    assert!(
+        updates.iter().any(|u| u["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(&extra.to_string_lossy().to_string()))),
+        "{updates:?}"
+    );
 
     // 3. Normal prompts and filesystem paths still reach the LLM (and persist history for load).
     let id2 =
