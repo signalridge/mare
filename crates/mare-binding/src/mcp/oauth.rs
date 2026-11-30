@@ -62,7 +62,7 @@ fn safe_name(key: &str) -> String {
 /// `<state_dir>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
 pub(crate) fn oauth_file_in(state_dir: &Path, key: &str, url: &str) -> PathBuf {
     let h = sha2::Sha256::digest(url.trim_end_matches('/').as_bytes());
-    let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(&h[..8]);
     state_dir.join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
 }
 

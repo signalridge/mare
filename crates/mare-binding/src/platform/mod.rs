@@ -113,7 +113,7 @@ pub fn pipe_name(path: &std::path::Path) -> String {
     use sha2::Digest;
     let norm = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     let h = sha2::Sha256::digest(norm.as_bytes());
-    let hex: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(&h[..12]);
     format!(r"\\.\pipe\mare-{hex}")
 }
 

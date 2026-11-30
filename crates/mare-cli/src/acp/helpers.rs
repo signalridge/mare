@@ -49,7 +49,7 @@ fn normalize_server_name(name: &str) -> Result<String, String> {
     let trimmed = raw_slug.trim_matches('_');
     let slug = if trimmed.is_empty() { "server" } else { &trimmed[..trimmed.len().min(20)] };
     let digest = sha2::Sha256::digest(name.as_bytes());
-    let hex = format!("{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+    let hex = hex::encode(&digest[..4]);
     let combined = format!("{slug}_{hex}");
     Ok(combined[..combined.len().min(32)].to_string())
 }

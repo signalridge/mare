@@ -10,7 +10,7 @@ use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, 
 pub fn random_hex(n: usize) -> String {
     let mut v = vec![0u8; n];
     rand::fill(&mut v[..]);
-    v.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(v)
 }
 
 // Parse JSON while rejecting duplicate object members (after JSON unescaping) at every depth.
@@ -714,5 +714,13 @@ mod tests {
             .eval()
             .unwrap();
         assert!(ok);
+    }
+
+    #[test]
+    fn random_hex_produces_lowercase_hex_of_double_byte_length() {
+        let h = super::random_hex(16);
+        assert_eq!(h.len(), 32);
+        assert!(h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{h}");
+        assert!(super::random_hex(0).is_empty());
     }
 }

@@ -7,8 +7,7 @@
 //!   startup probe's XTVERSION / DA1 replies (sixel = DA1 attribute 4);
 //!   `mare.o.images_protocol` overrides;
 //! - **encoding**: decode / scale with `image`; Kitty and iTerm2 get PNG (Kitty chunked 4096
-//!   base64 bytes per APC, a stable image id per picture); sixel is quantized
-//!   with `quantette` (Wu) and encoded to sixel;
+//!   base64 bytes per APC, a stable image id per picture); sixel is encoded with `icy_sixel`;
 //!   the work runs off the UI thread on at most 2 workers, deduplicated per picture, queued
 //!   requests wait and are never dropped ([`super::image_queue`]); until a picture is ready
 //!   its final rows are reserved blank (size from
@@ -221,68 +220,26 @@ pub fn encode_iterm2(png: &[u8], cols: usize, rows: usize) -> String {
     )
 }
 
-/// Sixel, after Yazi `yazi-adapter/src/drivers/sixel.rs` (MIT): Wu quantization by `quantette`
-/// (256 colors, index 0 transparent when the image has alpha), one run-length line per pixel row.
+/// Sixel via `icy_sixel`: Wu quantization (256 colors), transparent background (`P2=1`), and
+/// square pixels (`P1=9`, `1:1` raster attributes).
 pub fn encode_sixel(img: &DynamicImage) -> Option<String> {
-    use quantette::PaletteSize;
-    use quantette::deps::palette::{Srgb, cast::ComponentsAs};
-    use quantette::wu::{BinnerU8x3, WuU8x3};
-    use std::fmt::Write as _;
-    if img.width() == 0 || img.height() == 0 {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 {
         return None;
     }
-    let alpha = img.color().has_alpha();
-    let rgb = img.to_rgb8();
-    let rgba = img.to_rgba8();
-    let colors: &[Srgb<u8>] = rgb.as_raw()[..(rgb.pixels().len() * 3)].components_as();
-    let wu = WuU8x3::run_slice(colors, BinnerU8x3::rgb()).ok()?;
-    let map = wu.color_map(PaletteSize::try_from(256u16 - alpha as u16).ok()?);
-    let indices = {
-        use quantette::color_map::IndexedColorMap as _;
-        map.map_to_indices(colors)
-    };
-    let palette = map.into_palette().into_vec();
-    let (w, h) = (img.width(), img.height());
-    let mut s = String::with_capacity(indices.len());
-    let _ = write!(s, "\x1bP9;1q\"1;1;{w};{h}");
-    for (i, c) in palette.iter().enumerate() {
-        let _ = write!(
-            s,
-            "#{};2;{};{};{}",
-            i + alpha as usize,
-            c.red as u16 * 100 / 255,
-            c.green as u16 * 100 / 255,
-            c.blue as u16 * 100 / 255
-        );
-    }
-    for y in 0..h {
-        let ch = (b'?' + (1 << (y % 6))) as char;
-        let (mut last, mut repeat) = (0u8, 0usize);
-        let flush = |s: &mut String, last: u8, repeat: usize| {
-            if repeat > 1 {
-                let _ = write!(s, "#{last}!{repeat}{ch}");
-            } else {
-                let _ = write!(s, "#{last}{ch}");
-            }
-        };
-        for x in 0..w {
-            let idx =
-                if alpha && rgba.get_pixel(x, y)[3] == 0 { 0 } else { indices[(y * w + x) as usize] + alpha as u8 };
-            if idx == last || repeat == 0 {
-                (last, repeat) = (idx, repeat + 1);
-                continue;
-            }
-            flush(&mut s, last, repeat);
-            (last, repeat) = (idx, 1);
-        }
-        flush(&mut s, last, repeat);
-        s.push('$');
-        if y % 6 == 5 {
-            s.push('-');
+    let mut raw = img.to_rgba8().into_raw();
+    // icy_sixel treats alpha < 128 as transparent, whereas mare preserves all non-zero alpha
+    // pixels as visible colors (only alpha == 0 stays transparent under P2=1).
+    for px in raw.as_chunks_mut::<4>().0 {
+        if px[3] > 0 {
+            px[3] = 255;
         }
     }
-    s.push_str("\x1b\\");
-    Some(s)
+    let sixel = icy_sixel::SixelImage::try_from_rgba(raw, w, h)
+        .ok()?
+        .with_aspect_ratio(icy_sixel::PixelAspectRatio::Square)
+        .with_background_mode(icy_sixel::BackgroundMode::Transparent);
+    sixel.encode_with(&icy_sixel::EncodeOptions::default()).ok()
 }
 
 fn png_bytes(img: &DynamicImage) -> Option<Vec<u8>> {

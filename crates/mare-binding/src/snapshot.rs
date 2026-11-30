@@ -711,7 +711,7 @@ fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) ->
     let tmp = parent.join(format!(
         ".{}.mare-rewind.{}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("f"),
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        hex::encode(rnd)
     ));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);

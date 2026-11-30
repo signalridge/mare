@@ -297,7 +297,7 @@ pub fn issue(lua: &Lua, binding: Binding, arguments: J, decision: &str) -> Strin
     }
     let mut bytes = [0u8; 32];
     rand::fill(&mut bytes[..]);
-    let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let token = hex::encode(bytes);
     let responses = lua.app_data_ref::<Responses>().expect("installed above");
     responses.0.lock().unwrap_or_else(|e| e.into_inner()).insert(
         token.clone(),

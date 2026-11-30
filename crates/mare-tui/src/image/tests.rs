@@ -567,3 +567,90 @@ fn path_image_cache_invalidates_on_overwrite_and_recovers_from_partial_write() {
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }
+
+#[test]
+fn sixel_encoding_preserves_dimensions_transparency_and_true_color_quantization() {
+    assert!(encode_sixel(&DynamicImage::ImageRgba8(image::RgbaImage::new(0, 4))).is_none());
+    assert!(encode_sixel(&DynamicImage::ImageRgba8(image::RgbaImage::new(4, 0))).is_none());
+
+    // True-color source (>256 distinct colors) quantizes cleanly to <=256 registers and round-trips.
+    let mut grad = image::RgbaImage::new(32, 16);
+    for (x, y, p) in grad.enumerate_pixels_mut() {
+        *p = image::Rgba([(x * 8) as u8, (y * 16) as u8, ((x + y) * 5) as u8, 255]);
+    }
+    let grad_sixel = encode_sixel(&DynamicImage::ImageRgba8(grad)).expect("true-color sixel");
+    assert!(grad_sixel.starts_with("\x1bP9;1;0q\"1;1;32;16"), "{grad_sixel}");
+    assert!(grad_sixel.ends_with("-\x1b\\"));
+    let decoded_grad = icy_sixel::SixelImage::decode(grad_sixel.as_bytes()).expect("decode true-color sixel");
+    assert_eq!(decoded_grad.width, 32);
+    assert!(decoded_grad.height >= 16, "height={}", decoded_grad.height);
+    assert_eq!(decoded_grad.aspect_ratio, icy_sixel::PixelAspectRatio::Square);
+    assert_eq!(decoded_grad.background_mode, icy_sixel::BackgroundMode::Transparent);
+    // Rows 0..16 hold the opaque source gradient; band padding rows 16..height stay transparent.
+    for y in 0..decoded_grad.height {
+        for x in 0..32 {
+            let off = (y * 32 + x) * 4;
+            let expected_alpha = if y < 16 { 255 } else { 0 };
+            assert_eq!(decoded_grad.pixels[off + 3], expected_alpha, "at ({x},{y})");
+        }
+    }
+
+    // Transparent regions stay transparent (`P2=1`, alpha == 0) while opaque pixels keep color.
+    let mut alpha_img = image::RgbaImage::from_pixel(8, 6, image::Rgba([0, 0, 0, 0]));
+    for y in 0..6 {
+        for x in 4..8 {
+            alpha_img.put_pixel(x, y, image::Rgba([220, 40, 30, 255]));
+        }
+    }
+    let alpha_sixel = encode_sixel(&DynamicImage::ImageRgba8(alpha_img)).expect("transparent sixel");
+    assert!(alpha_sixel.starts_with("\x1bP9;1;0q\"1;1;8;6"), "{alpha_sixel}");
+    let decoded_alpha = icy_sixel::SixelImage::decode(alpha_sixel.as_bytes()).expect("decode transparent sixel");
+    assert_eq!((decoded_alpha.width, decoded_alpha.height), (8, 6));
+    assert_eq!(decoded_alpha.background_mode, icy_sixel::BackgroundMode::Transparent);
+    for y in 0..6 {
+        for x in 0..8 {
+            let off = (y * 8 + x) * 4;
+            let px = &decoded_alpha.pixels[off..off + 4];
+            if x < 4 {
+                assert_eq!(px[3], 0, "left half ({x},{y}) must remain transparent");
+            } else {
+                assert_eq!(px[3], 255, "right half ({x},{y}) must remain opaque");
+                assert!(px[0] > 180 && px[1] < 80 && px[2] < 80, "unexpected color at ({x},{y}): {px:?}");
+            }
+        }
+    }
+
+    // All-transparent image encodes without failing.
+    let empty_alpha = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 0]));
+    let empty_sixel = encode_sixel(&DynamicImage::ImageRgba8(empty_alpha)).expect("all-transparent sixel");
+    let decoded_empty = icy_sixel::SixelImage::decode(empty_sixel.as_bytes()).expect("decode all-transparent");
+    assert_eq!(decoded_empty.width, 4);
+    assert!(decoded_empty.height >= 4, "height={}", decoded_empty.height);
+    assert!(decoded_empty.pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 0));
+
+    // Translucent pixels (alpha in 1..=127) must remain visible rather than dropped as transparent,
+    // while alpha == 0 remains transparent.
+    let alphas = [0u8, 1, 64, 127, 128, 255];
+    let mut translucent = image::RgbaImage::new(alphas.len() as u32, 6);
+    for y in 0..6 {
+        for (x, &a) in alphas.iter().enumerate() {
+            translucent.put_pixel(x as u32, y, image::Rgba([40, 200, 80, a]));
+        }
+    }
+    let translucent_sixel = encode_sixel(&DynamicImage::ImageRgba8(translucent)).expect("translucent sixel");
+    let decoded_translucent =
+        icy_sixel::SixelImage::decode(translucent_sixel.as_bytes()).expect("decode translucent sixel");
+    assert_eq!((decoded_translucent.width, decoded_translucent.height), (alphas.len(), 6));
+    for y in 0..6 {
+        for (x, &a) in alphas.iter().enumerate() {
+            let off = (y * alphas.len() + x) * 4;
+            let px = &decoded_translucent.pixels[off..off + 4];
+            if a == 0 {
+                assert_eq!(px[3], 0, "alpha=0 at ({x},{y}) must stay transparent");
+            } else {
+                assert_eq!(px[3], 255, "alpha={a} at ({x},{y}) must remain visible");
+                assert!(px[1] > 150 && px[0] < 90 && px[2] < 130, "alpha={a} color at ({x},{y}): {px:?}");
+            }
+        }
+    }
+}

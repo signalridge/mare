@@ -29,7 +29,7 @@ fn random_hex(n: usize) -> std::io::Result<String> {
     use std::io::Read;
     let mut buf = vec![0u8; n];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex::encode(buf))
 }
 
 /// Constant-time comparison of the shared secret.
@@ -769,5 +769,13 @@ mod tests {
 
         let too_long = PathBuf::from(format!("/{}", "b".repeat(90)));
         assert_ne!(socket_parent_dir(&too_long), too_long, "oversized runtime_dir must fall back cleanly");
+    }
+
+    #[test]
+    fn random_hex_produces_lowercase_hex_of_double_byte_length() {
+        let h = super::random_hex(16).unwrap();
+        assert_eq!(h.len(), 32);
+        assert!(h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{h}");
+        assert!(super::random_hex(0).unwrap().is_empty());
     }
 }

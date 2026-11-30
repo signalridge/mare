@@ -243,7 +243,7 @@ pub(crate) fn with_path_acl_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, S
     let key = crate::realpath::canonical_path_key(path)
         .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/").to_lowercase());
     let digest = Sha256::digest(key.as_bytes());
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(&digest[..16]);
     let dir = mare_shared::paths::state_dir().join("acl-locks");
     mare_shared::private::create_dir_all(&dir).map_err(|e| format!("acl lock dir: {e}"))?;
     let lock_path = dir.join(format!("{hex}.lock"));

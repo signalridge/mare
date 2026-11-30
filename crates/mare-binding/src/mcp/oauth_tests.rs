@@ -686,7 +686,7 @@ async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale
     let base_url = format!("http://127.0.0.1:{port}/mcp");
     let cred_path = {
         let h = sha2::Sha256::digest(base_url.trim_end_matches('/').as_bytes());
-        let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let hex = hex::encode(&h[..8]);
         dir.path().join("state").join("mcp-oauth").join(format!("srv-race-{hex}.json"))
     };
     let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({

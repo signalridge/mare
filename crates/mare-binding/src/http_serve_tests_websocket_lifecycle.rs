@@ -570,15 +570,15 @@ async fn ws_dropping_handles_interrupts_blocked_send_and_tasks_finish() {
             let hooks = Arc::new(super::ws::ServeTestHooks::default());
             let (server_io, client_io) = tokio::io::duplex(64 * 1024);
             let (server_r, server_w) = tokio::io::split(server_io);
-            let io = PumpIo {
-                reader: server_r,
-                writer: super::ws::TestWriteHalf {
+            let io = tokio::io::join(
+                server_r,
+                super::ws::TestWriteHalf {
                     inner: server_w,
                     hooks: Some(hooks.clone()),
                     upgrade_phase: Arc::new(AtomicU8::new(UPGRADE_SUCCEEDED)),
                     upgraded_phase_val: UPGRADE_SUCCEEDED,
                 },
-            };
+            );
             let server_stream = tokio_tungstenite::WebSocketStream::from_raw_socket(
                 io,
                 tokio_tungstenite::tungstenite::protocol::Role::Server,

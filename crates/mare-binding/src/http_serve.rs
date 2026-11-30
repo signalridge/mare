@@ -20,7 +20,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -40,7 +40,7 @@ mod support;
 
 pub use host::{is_loopback_host, is_valid_loopback_host_header};
 use host::{is_loopback_ip, is_valid_host_header, parse_trusted_hosts};
-use stream::{PeerGone, PumpIo, collect_headers_vec, peer_gone, wait_handler_abort};
+use stream::{PeerGone, collect_headers_vec, peer_gone, wait_handler_abort};
 use support::{
     ReceiverStreamBody, accept_next, acquire_permit, empty_body, full_body, header_contains_token, parse_limit,
     plain_status_response, serve_with_binder,
@@ -489,7 +489,7 @@ async fn serve_stream(
     };
     let header_read_timeout = ctx.header_read_timeout;
     let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_ctx.clone()));
-    let io = PumpIo { reader: duplex_rx, writer: write_half };
+    let io = tokio::io::join(duplex_rx, write_half);
     let mut builder = http1::Builder::new();
     builder.half_close(true).timer(TokioTimer::new()).header_read_timeout(header_read_timeout);
     let mut conn = builder.serve_connection(TokioIo::new(io), svc).with_upgrades();

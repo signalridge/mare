@@ -16,6 +16,8 @@ workspace = true
 lru.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+jsonc-parser.workspace = true
+percent-encoding.workspace = true
 nucleo-matcher.workspace = true
 mare-shared.workspace = true
 termina.workspace = true
@@ -25,7 +27,7 @@ unicode-segmentation.workspace = true
 similar.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-quantette.workspace = true
+icy_sixel.workspace = true
 image = { workspace = true, default-features = false, features = ["png"] }
 base64.workspace = true
 mare-edit.workspace = true

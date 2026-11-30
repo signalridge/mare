@@ -33,87 +33,27 @@ pub fn settings_candidates(local_app_data: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Drop `//` and `/* */` comments outside strings (settings.json is JSONC).
-fn strip_jsonc(s: &str) -> String {
-    let (mut out, mut chars) = (String::with_capacity(s.len()), s.chars().peekable());
-    let (mut in_str, mut esc) = (false, false);
-    while let Some(c) = chars.next() {
-        if in_str {
-            out.push(c);
-            if esc {
-                esc = false;
-            } else if c == '\\' {
-                esc = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match (c, chars.peek()) {
-            ('"', _) => {
-                in_str = true;
-                out.push(c);
-            }
-            ('/', Some('/')) => {
-                for n in chars.by_ref() {
-                    if n == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            ('/', Some('*')) => {
-                chars.next();
-                let mut prev = ' ';
-                for n in chars.by_ref() {
-                    if prev == '*' && n == '/' {
-                        break;
-                    }
-                    prev = n;
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    // trailing commas are accepted by Windows Terminal too
-    strip_trailing_commas(&out)
-}
-
-fn strip_trailing_commas(s: &str) -> String {
-    let b: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len());
-    let mut in_str = false;
-    let mut esc = false;
-    for (i, &c) in b.iter().enumerate() {
-        if in_str {
-            out.push(c);
-            if esc {
-                esc = false;
-            } else if c == '\\' {
-                esc = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        if c == '"' {
-            in_str = true;
-        }
-        if c == ',' {
-            let next = b[i + 1..].iter().find(|c| !c.is_whitespace());
-            if matches!(next, Some(']' | '}')) {
-                continue;
-            }
-        }
-        out.push(c);
-    }
-    out
-}
+const JSONC_OPTIONS: jsonc_parser::ParseOptions = jsonc_parser::ParseOptions {
+    allow_comments: true,
+    allow_trailing_commas: true,
+    allow_loose_object_property_names: false,
+    allow_missing_commas: false,
+    allow_single_quoted_strings: false,
+    allow_hexadecimal_numbers: false,
+    allow_unary_plus_numbers: false,
+    allow_bare_decimal_point_numbers: false,
+    allow_non_finite_numbers: false,
+    allow_extended_string_escapes: false,
+};
 
 /// Which of the keys mare needs are forwarded: a `sendInput` action, or `unbound` (the key then
-/// reaches the application). Returns `(shift_enter, alt_enter)`; None if the file isn't JSON.
+/// reaches the application). Returns `(shift_enter, alt_enter)`; None if the file isn't JSONC.
 pub fn forwarded_keys(settings: &str) -> Option<(bool, bool)> {
-    let v: serde_json::Value = serde_json::from_str(&strip_jsonc(mare_shared::strip_utf8_bom(settings))).ok()?;
+    let v = jsonc_parser::parse_to_serde_value::<Option<serde_json::Value>>(
+        mare_shared::strip_utf8_bom(settings),
+        &JSONC_OPTIONS,
+    )
+    .ok()??;
     let mut found = (false, false);
     let mut by_id = std::collections::HashMap::new();
     for list in ["actions", "keybindings"] {
@@ -170,17 +110,28 @@ mod tests {
 
     #[test]
     fn reads_forwarded_keys_from_jsonc() {
-        let s = r#"{
-            // comment with "quotes" and a url http://x
-            "actions": [
-                { "command": { "action": "sendInput", "input": "\u001b[13;2u" }, "keys": "shift+enter" },
-                /* block */ { "command": "toggleFullscreen", "keys": "alt+enter" },
-            ],
-        }"#;
+        let s = "\u{feff}{\n\
+            // comment with \"quotes\" and a url http://x\n\
+            \"actions\": [\n\
+                { \"command\": { \"action\": \"sendInput\", \"input\": \"\\u001b[13;2u\" }, \"keys\": \"Shift+Enter\", },\n\
+                /* block */ { \"command\": \"toggleFullscreen\", \"keys\": \"alt+enter\" },\n\
+            ],\n\
+        }";
         assert_eq!(forwarded_keys(s), Some((true, false)));
         let split = r#"{ "actions": [ { "id": "User.fwd", "command": { "action": "sendInput", "input": "\u001b\r" } } ],
-                        "keybindings": [ { "id": "User.fwd", "keys": "alt+enter" }, { "command": "unbound", "keys": "shift+enter" } ] }"#;
+                        "keybindings": [ { "id": "User.fwd", "keys": ["ctrl+a", "alt+enter"] }, { "command": "unbound", "keys": "shift+enter" } ] }"#;
         assert_eq!(forwarded_keys(split), Some((true, true)));
         assert_eq!(forwarded_keys("not json"), None);
+        assert_eq!(forwarded_keys(""), None);
+        assert_eq!(forwarded_keys("  \n  // only a comment"), None);
+        assert_eq!(forwarded_keys(r#"{ "actions": [ }"#), None);
+        // JSON5 extensions beyond comments and trailing commas stay rejected.
+        assert_eq!(forwarded_keys("{ actions: [] }"), None);
+        assert_eq!(forwarded_keys("{ 'actions': [] }"), None);
+        assert_eq!(forwarded_keys("{ \"a\": [1 2] }"), None);
+        assert_eq!(forwarded_keys("{ \"a\": 0x1 }"), None);
+        assert_eq!(forwarded_keys("{ \"a\": +1 }"), None);
+        assert_eq!(forwarded_keys("{ \"a\": .5 }"), None);
+        assert_eq!(forwarded_keys("{ \"a\": Infinity }"), None);
     }
 }

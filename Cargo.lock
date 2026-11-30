@@ -1668,6 +1668,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "icy_sixel"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c917a041c4c1e8438172eb0dc7a4cb0eba2f22975fbf6681c51e78e4f507e996"
+dependencies = [
+ "quantette",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1994,6 +2004,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "jsonschema"
 version = "0.63.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2291,6 +2310,7 @@ dependencies = [
  "dirs",
  "dunce",
  "futures-util",
+ "hex",
  "http",
  "http-body-util",
  "hyper",
@@ -2449,6 +2469,7 @@ dependencies = [
  "tempfile",
  "tokio-util",
  "toml",
+ "walkdir",
  "windows-sys 0.61.2",
 ]
 
@@ -2516,15 +2537,17 @@ name = "mare-tui"
 version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
+ "icy_sixel",
  "image",
  "insta",
+ "jsonc-parser",
  "libc",
  "lru",
  "mare-edit",
  "mare-shared",
  "nucleo-matcher",
+ "percent-encoding",
  "pulldown-cmark",
- "quantette",
  "rustc-hash",
  "serde_json",
  "similar 3.2.1",
@@ -3315,6 +3338,8 @@ dependencies = [
  "num-traits",
  "ordered-float 5.5.1",
  "palette",
+ "rand 0.10.4",
+ "rand_xoshiro",
  "ref-cast",
  "wide",
 ]
@@ -3470,6 +3495,15 @@ name = "rand_pcg"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
+dependencies = [
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rand_xoshiro"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "905ba3ffb2d41441ed3382287a8c9d7cde1bdf49c33db808956e9f01ebb13436"
 dependencies = [
  "rand_core 0.10.1",
 ]

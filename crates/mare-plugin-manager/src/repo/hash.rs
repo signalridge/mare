@@ -6,24 +6,20 @@ use crate::*;
 /// Every file under `dir` (symlinks not followed, `.git` skipped) as (`/`-separated relative
 /// path, full path), sorted by the relative path.
 pub(crate) fn walk_files(dir: &Path) -> Vec<(String, PathBuf)> {
-    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if e.file_name() == ".git" {
-                continue;
-            }
-            let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                go(base, &p, out);
-            } else {
-                let rel = p.strip_prefix(base).unwrap_or(&p);
-                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                out.push((rel.join("/"), p));
-            }
-        }
-    }
-    let mut out = vec![];
-    go(dir, dir, &mut out);
+    let mut out = walkdir::WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git")
+        .filter_map(std::result::Result::ok)
+        .filter(|e| !e.file_type().is_dir())
+        .map(|e| {
+            let p = e.into_path();
+            let rel = p.strip_prefix(dir).unwrap_or(&p);
+            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            (rel.join("/"), p)
+        })
+        .collect::<Vec<_>>();
     out.sort();
     out
 }
@@ -156,5 +152,31 @@ mod tests {
                 assert!(matches!(res, HashCheck::Mismatch(_)));
             }
         }
+    }
+
+    #[test]
+    fn walk_files_skips_git_and_symlink_cycles_and_sorts_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("z/sub")).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::write(root.join("z/sub/file.lua"), "return 1\n").unwrap();
+        std::fs::write(root.join("a/init.lua"), "return 2\n").unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join(".git/objects/obj"), "ignored\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("loop_dir")).unwrap();
+
+        let rels: Vec<String> = walk_files(root).into_iter().map(|(rel, _)| rel).collect();
+        #[cfg(unix)]
+        assert_eq!(rels, vec!["a/init.lua", "loop_dir", "z/sub/file.lua"]);
+        #[cfg(not(unix))]
+        assert_eq!(rels, vec!["a/init.lua", "z/sub/file.lua"]);
+
+        let h_before = content_hash(root).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert_eq!(content_hash(root).unwrap(), h_before, ".git changes must not affect content hash");
+        assert!(walk_files(&root.join("does-not-exist")).is_empty());
     }
 }

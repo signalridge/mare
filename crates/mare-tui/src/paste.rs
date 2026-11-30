@@ -121,7 +121,7 @@ pub fn dropped_paths(text: &str) -> Vec<String> {
     let finish = |cur: &mut String, out: &mut Vec<String>| {
         let p = std::mem::take(cur);
         out.push(match p.strip_prefix("file://") {
-            Some(rest) => percent_decode(rest),
+            Some(rest) => percent_encoding::percent_decode_str(rest).decode_utf8_lossy().into_owned(),
             None => p,
         });
     };
@@ -156,25 +156,6 @@ pub fn dropped_paths(text: &str) -> Vec<String> {
         finish(&mut cur, &mut out);
     }
     out
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
-        {
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -242,6 +223,9 @@ mod tests {
         assert_eq!(dropped_paths("\"C:\\Users\\me\\a b.png\""), vec!["C:\\Users\\me\\a b.png"]);
         assert_eq!(dropped_paths("C:\\Users\\me\\a.png"), vec!["C:\\Users\\me\\a.png"], "a Windows path keeps `\\`");
         assert_eq!(dropped_paths("file:///tmp/a%20b.png\nfile:///tmp/c.png"), vec!["/tmp/a b.png", "/tmp/c.png"]);
+        assert_eq!(dropped_paths("file:///tmp/caf%C3%A9%20%E2%9C%93%2f.png"), vec!["/tmp/café ✓/.png"]);
+        assert_eq!(dropped_paths("file:///tmp/%FF%FE.png"), vec!["/tmp/\u{FFFD}\u{FFFD}.png"]);
+        assert_eq!(dropped_paths("file:///tmp/100%25%zz%2.png%"), vec!["/tmp/100%%zz%2.png%"]);
         assert!(dropped_paths("'unclosed").is_empty());
         assert!(dropped_paths("  ").is_empty());
     }

@@ -143,12 +143,17 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 agent-client-protocol = { version = "5.0", features = ["stdio"] }
 tokio-util = "0.7"
 url = "2.5"
+percent-encoding = "2.3"
+walkdir = "2.5"
+jsonc-parser = { version = "0.34", features = ["serde"] }
+icy_sixel = "0.7"
 # HTTP/1.x request-head parsing for the sandbox proxy (already built via hyper)
 httparse = "1.10"
 libc = "0.2"
 signal-hook-registry = "1.4"
 bytes = "1.12"
 sha2 = "0.11"
+hex = "0.4.3"
 subtle = "2.6"
 base64 = "0.23"
 rand = "0.10"
@@ -187,7 +192,6 @@ toml = { version = "1.2", default-features = false }
 file-rotate = "0.9"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 rustc-hash = "2.1"
-quantette = { version = "0.6", default-features = false }
 # Exact pin (=0.63.2, matching Cargo.lock) for multiple_of workaround; see crates/mare-shared/src/schema/multiple_of.rs
 jsonschema = { version = "=0.63.2", default-features = false, features = ["arbitrary-precision"] }
 
