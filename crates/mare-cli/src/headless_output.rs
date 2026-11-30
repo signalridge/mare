@@ -6,7 +6,7 @@
 use mare_shared::wire_projection::WireProjector;
 use serde_json::Value;
 use std::io::{self, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
 type Record = (String, oneshot::Sender<io::Result<()>>);
@@ -17,10 +17,21 @@ pub(crate) enum StdoutError {
     Io(String),
 }
 
+fn classify_io_error(err: &io::Error) -> StdoutError {
+    if err.kind() == io::ErrorKind::BrokenPipe { StdoutError::BrokenPipe } else { StdoutError::Io(err.to_string()) }
+}
+
+fn record_error_slot(slot: &Mutex<Option<StdoutError>>, err: StdoutError) {
+    let mut guard = slot.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(err);
+    }
+}
+
 pub(crate) struct Output {
     sender: mpsc::Sender<Record>,
     projector: Option<WireProjector>,
-    first_error: Mutex<Option<StdoutError>>,
+    first_error: Arc<Mutex<Option<StdoutError>>>,
 }
 
 pub(crate) enum Line {
@@ -43,36 +54,29 @@ impl Output {
         projector: Option<WireProjector>,
     ) -> io::Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Record>(1);
+        let first_error = Arc::new(Mutex::new(None));
+        let thread_error = Arc::clone(&first_error);
         std::thread::Builder::new().name("mare-headless-stdout".into()).spawn(move || {
             while let Some((line, done)) = receiver.blocking_recv() {
                 let result =
                     file.write_all(line.as_bytes()).and_then(|_| file.write_all(b"\n")).and_then(|_| file.flush());
-                let failed = result.is_err();
-                let _ = done.send(result);
-                if failed {
+                if let Err(ref err) = result {
+                    record_error_slot(&thread_error, classify_io_error(err));
+                    let _ = done.send(result);
                     break;
                 }
+                let _ = done.send(result);
             }
         })?;
-        Ok(Self { sender, projector, first_error: Mutex::new(None) })
+        Ok(Self { sender, projector, first_error })
     }
 
     pub fn record_error(&self, err: &io::Error) {
-        let mut slot = self.first_error.lock().unwrap();
-        if slot.is_none() {
-            *slot = Some(if err.kind() == io::ErrorKind::BrokenPipe {
-                StdoutError::BrokenPipe
-            } else {
-                StdoutError::Io(err.to_string())
-            });
-        }
+        record_error_slot(&self.first_error, classify_io_error(err));
     }
 
     pub fn record_broken_pipe(&self) {
-        let mut slot = self.first_error.lock().unwrap();
-        if slot.is_none() {
-            *slot = Some(StdoutError::BrokenPipe);
-        }
+        record_error_slot(&self.first_error, StdoutError::BrokenPipe);
     }
 
     pub fn first_error(&self) -> Option<StdoutError> {
@@ -246,5 +250,56 @@ pub(crate) mod tests {
         let output_pipe = Output::from_writer(io::sink(), None).unwrap();
         output_pipe.record_error(&io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"));
         assert_eq!(output_pipe.first_error(), Some(super::StdoutError::BrokenPipe));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelling_in_flight_write_preserves_writer_thread_error() {
+        struct FailingGatedWriter {
+            entered: Option<oneshot::Sender<()>>,
+            release: Option<mpsc::Receiver<()>>,
+        }
+        impl Write for FailingGatedWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                if let Some(tx) = self.entered.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.take() {
+                    let _ = rx.recv();
+                }
+                Err(io::Error::new(io::ErrorKind::StorageFull, "No space left on device"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let output =
+            Output::from_writer(FailingGatedWriter { entered: Some(entered_tx), release: Some(release_rx) }, None)
+                .unwrap();
+
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let mut fut = Box::pin(output.line(Line::Event("event-1".into())));
+        tokio::select! {
+            biased;
+            _ = &mut fut => panic!("expected first write to block at gate"),
+            _ = entered_rx => {
+                // Simulate --timeout dropping the awaiting future before the writer returns its error.
+                let _ = cancelled_tx.send(());
+            }
+        }
+        drop(fut);
+        cancelled_rx.await.unwrap();
+        release_tx.send(()).unwrap();
+
+        // Wait until the writer thread finishes processing the failure and closes the channel.
+        let second_err = output.line(Line::Event("settled".into())).await.unwrap_err();
+        output.record_error(&second_err);
+        assert!(
+            matches!(output.first_error(), Some(super::StdoutError::Io(ref msg)) if msg.contains("No space left")),
+            "writer thread Io error must not be lost or overwritten: {:?}",
+            output.first_error()
+        );
     }
 }

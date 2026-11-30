@@ -83,10 +83,23 @@ async fn repro_274_graceful_shutdown_drains_dispatched_oauth_refresh() {
         })
         .await;
 
-        // Release the delayed token response 600ms after graceful shutdown begins (well within shutdown_grace_ms = 4000ms).
+        // Release the delayed token response once `app/shutdown` is observed (and after yielding
+        // so `llm`'s shutdown handler enters `drain_refreshes`).
+        let shutdown_seen = Arc::new(tokio::sync::Notify::new());
+        let seen_cb = shutdown_seen.clone();
+        let cb = h
+            .lua()
+            .create_function(move |_, ()| {
+                seen_cb.notify_one();
+                Ok(())
+            })
+            .unwrap();
+        h.lua().globals().set("SIGNAL_SHUTDOWN", cb).unwrap();
+        exec(&h, r#"C.cordis:on("app/shutdown", function() SIGNAL_SHUTDOWN() end, { prepend = true })"#).await;
         let rel = release.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        tokio::task::spawn_local(async move {
+            shutdown_seen.notified().await;
+            tokio::task::yield_now().await;
             rel.notify_one();
         });
 
@@ -371,10 +384,7 @@ async fn lock_waiter_released_during_agent_tree_drain_never_dispatches_oauth_ref
                     end)
                     ctx:on("app/shutdown", function()
                         assert(mare.fs.write(mare.cwd .. "/child-in-shutdown", "yes"))
-                        for _ = 1, 200 do
-                            if mare.fs.stat(mare.cwd .. "/release-child") then
-                                break
-                            end
+                        while not mare.fs.stat(mare.cwd .. "/release-child") do
                             mare.task.sleep(10)
                         end
                     end)
@@ -468,6 +478,7 @@ async fn lock_waiter_released_during_agent_tree_drain_never_dispatches_oauth_ref
     .await
 }
 
+<<<<<<< HEAD
 #[cfg(unix)]
 #[tokio::test]
 async fn credential_lock_shared_across_symlink_alias_and_first_creation() {
@@ -595,6 +606,58 @@ async fn credential_lock_shared_across_symlink_alias_and_first_creation() {
         assert!(real_auth_new.exists(), "first creation must write through to physical auth.json");
         ha.shutdown().await;
         hb.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_402_shutdown_cancelled_lock_wait_refuses_prepare_even_when_budget_exhausted() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(
+                200,
+                r#"{"access_token":"must-not-send","refresh_token":"must-not-send","expires_in":3600}"#,
+            )],
+        );
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+        let lock_path = eval::<String>(&h, "return (mare.fs.realpath(mare.paths.auth) or mare.paths.auth)..'.lock'").await;
+        let contended = mare_shared::private::testing::watch_contended(std::path::Path::new(&lock_path));
+        // Hold the auth lock so `LLM:prepare` waits in `mare.lock.file`, advance clock past
+        // prepare's 5000ms retry budget before `app/shutdown` fires `D.drain_refreshes()` and
+        // cancels `flight.admission`, then verify `LLM:prepare` REFUSES instead of letting the
+        // request proceed.
+        exec(
+            &h,
+            r#"
+            LOGIN('expired', 'initial-refresh', 0, 'fixture-account')
+            local lock_target = (mare.fs.realpath(mare.paths.auth) or mare.paths.auth) .. ".lock"
+            GUARD = mare.lock.file(lock_target, { timeout_ms = 5000 })
+            NOW = 1000
+            mare.task.clock = function() return NOW end
+            PREPARE = mare.task.spawn(function()
+                READY, WHY = LLM:prepare(LLM:resolve("openai/gpt-6.1-terra"))
+            end)
+            "#,
+        )
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), contended.wait())
+            .await
+            .expect("refresh owner never reached contended auth lock wait");
+
+        // Exhaust prepare's retry budget while lock wait is blocked, then emit app/shutdown.
+        exec(&h, "NOW = 20000").await;
+        h.emit_json("app/shutdown", json!({})).await;
+        exec(&h, "PREPARE:wait(); GUARD:release()").await;
+
+        let (ready, why): (bool, String) = eval(&h, "return READY == true, tostring(WHY)").await;
+        assert!(!ready, "shutdown-cancelled lock wait must refuse prepare, not let request proceed: {why}");
+        assert!(why.contains("shutting down"), "expected shutdown refusal reason, got: {why}");
+        assert_eq!(server.count("/auth/oauth/token"), 0);
+        h.shutdown().await;
     })
     .await
 }

@@ -25,6 +25,7 @@ return function(D)
 				if refreshes[key] == flight then
 					refreshes[key] = nil
 				end
+				flight.shutdown = true
 				flight.admission:cancel()
 			end
 		end
@@ -127,6 +128,9 @@ return function(D)
 						return next_credential
 					end)
 					flight.ok, flight.result = ok, result
+					if not ok and (D.is_shutting_down() or flight.shutdown) then
+						flight.result = shutdown_error()
+					end
 					if refreshes[key] == flight then
 						refreshes[key] = nil
 					end
@@ -165,6 +169,9 @@ return function(D)
 				flight.done:wait()
 			end
 			if not flight.ok then
+				if D.is_shutting_down() or flight.shutdown then
+					return nil, shutdown_error()
+				end
 				return nil, flight.result
 			end
 			if flight.result and not same_account(initial, flight.result) then

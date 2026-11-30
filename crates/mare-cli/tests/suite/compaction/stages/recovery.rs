@@ -669,3 +669,156 @@ async fn prune_respects_prompt_cache_boundary_until_over_threshold() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_262_auto_compact_stops_repeating_length_capped_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 400) * 10 / 9;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let (after_first, after_second, after_growth, notice_count): (i64, i64, i64, i64) = eval(
+            &h,
+            r###"local now = 1000000
+               local orig_clock = mare.task.clock
+               mare.task.clock = function() return now end
+               local calls, notices = 0, 0
+               C.cordis:on("host/notice", function(ev)
+                   if type(ev) == "table" and type(ev.text) == "string" and ev.text:find("token cap", 1, true) then
+                       notices = notices + 1
+                   end
+               end)
+               L.complete = function()
+                   calls = calls + 1
+                   return {
+                       role = "assistant",
+                       stop_reason = "length",
+                       content = { { type = "text", text = "## Goal\npartial" } },
+                   }
+               end
+               A:set_messages({
+                   { role = "user", content = { { type = "text", text = string.rep("history ", 400) } } },
+                   { role = "assistant", content = { { type = "text", text = string.rep("answer ", 400) } } },
+                   { role = "user", content = { { type = "text", text = "tail" } } },
+               })
+               PREPARE_REQUEST()
+               local after_first = calls
+               now = now + 700000
+               PREPARE_REQUEST()
+               local after_second = calls
+               local msgs = A:list_messages().data
+               msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "new message changes input" } } }
+               A:set_messages(msgs)
+               PREPARE_REQUEST()
+               local after_growth = calls
+               mare.task.clock = orig_clock
+               return after_first, after_second, after_growth, notices"###,
+        )
+        .await;
+        assert_eq!(after_first, 1, "first auto-compaction attempt must run");
+        assert_eq!(
+            after_second, 1,
+            "unchanged input/model/budget must not repeat length-capped auto-compaction after backoff (after_first={after_first}, after_second={after_second})"
+        );
+        assert_eq!(after_growth, 2, "changing history must allow a fresh attempt (after_growth={after_growth})");
+        assert!(notice_count >= 1, "expected actionable notice on deterministic length cap");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_262_budget_or_model_change_clears_length_cap_and_keeps_transient_backoff_separate() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = (base + 400) * 10 / 9;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "summary_max_tokens": 256,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let (calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait): (i64, i64, i64, i64) = eval(
+            &h,
+            r###"local now = 1000000
+               local orig_clock = mare.task.clock
+               mare.task.clock = function() return now end
+               local calls, mode = 0, "length"
+               L.complete = function(self, req)
+                   calls = calls + 1
+                   if mode == "length" then
+                       return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+                   elseif mode == "server" then
+                       error({ message = "transient server failure", kind = "server" })
+                   else
+                       return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "## Goal\nRecovered summary" } } }
+                   end
+               end
+               A:set_messages({
+                   { role = "user", content = { { type = "text", text = string.rep("history ", 400) } } },
+                   { role = "assistant", content = { { type = "text", text = string.rep("answer ", 400) } } },
+                   { role = "user", content = { { type = "text", text = "tail" } } },
+               })
+               -- 1. Hit deterministic length cap once; advancing clock alone must not retry.
+               PREPARE_REQUEST()
+               local calls_length = calls
+               now = now + 700000
+               PREPARE_REQUEST()
+               local calls_after_backoff = calls
+
+               -- 2. Raising the summary budget allows a fresh attempt; have it fail transiently
+               --    and verify normal backoff still schedules a retry after 30s.
+               mode = "server"
+               local cur = L:current()
+               cur.max_output = 2048
+               local old_resolve = L.resolve
+               -- Also verify cfg/budget change via summary_max_tokens / model max_output change.
+               cur.max_output = 2048
+               PREPARE_REQUEST()
+               local calls_after_budget = calls
+               now = now + 29999
+               PREPARE_REQUEST()
+               assert(calls == calls_after_budget, "transient error must respect 30s backoff")
+               mode = "ok"
+               now = now + 1
+               PREPARE_REQUEST()
+               local calls_after_transient_wait = calls
+               mare.task.clock = orig_clock
+               return calls_length, calls_after_backoff, calls_after_budget, calls_after_transient_wait"###,
+        )
+        .await;
+        assert_eq!(calls_length, 1);
+        assert_eq!(calls_after_backoff, 1);
+        assert_eq!(calls_after_budget, 2, "model max_output change must allow a fresh attempt");
+        assert_eq!(calls_after_transient_wait, 3, "transient failure after budget change must still retry after backoff");
+        h.shutdown().await;
+    })
+    .await
+}

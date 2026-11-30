@@ -112,6 +112,37 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 end
 
 local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
+	local function length_cap_key(req, history)
+		local sm = req.model
+		if cfg.summary_model then
+			local ok_r, resolved = pcall(ctx.llm.resolve, ctx.llm, cfg.summary_model)
+			if ok_r and resolved then
+				sm = resolved
+			end
+		end
+		local sb = sm and metrics.budgets(sm)
+		local out_cap = sb and math.min(cfg.summary_max_tokens or sb.headroom, (sm and sm.max_output) or sb.headroom)
+		local ok, key = pcall(function()
+			return mare.crypto.sha256(mare.json.encode({
+				history = history,
+				model = req.model and req.model.ref or nil,
+				summary_model = sm and sm.ref or nil,
+				summary_max_output = sm and sm.max_output or nil,
+				summary_window = sm and sm.context_window or nil,
+				summary_max_tokens = cfg.summary_max_tokens,
+				headroom_tokens = cfg.headroom_tokens,
+				out_cap = out_cap,
+				keep_recent_tokens = cfg.keep_recent_tokens,
+				recent_user_tokens = cfg.recent_user_tokens,
+				retain_ratio = cfg.retain_ratio,
+				system = req.system,
+				tools = req.tools,
+				stages = cfg.stages,
+			}))
+		end)
+		return ok and key or nil
+	end
+
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	return function(req, history)
 		local msgs, model = req.messages, req.model
@@ -130,13 +161,18 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			if S.svc.usage and S.usage_version == S.version and S.usage_model == model.ref then
 				used = math.max(used, S.svc.usage:context_tokens() or 0)
 			end
-			if S.stalled and limit and used <= limit * 0.9 then
+			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
+			end
+			local cap_key = S.length_cap_key and length_cap_key(req, history) or nil
+			if S.length_cap_key and cap_key ~= S.length_cap_key then
+				S.length_cap_key = nil
 			end
 			if
 				limit
 				and used > limit
 				and not S.stalled
+				and not S.length_cap_key
 				and (not S.last_compacted or local_used > S.last_compacted)
 				and mare.task.clock() >= (S.retry_at or 0)
 			then
@@ -178,10 +214,21 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				if changed then
 					msgs = lib.replace_history(msgs, start, #history, after)
 				end
+				local res_kind = not called and type(res) == "table" and type(res.data) == "table" and res.data.kind
+					or nil
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
-					S.fail_backoff, S.retry_at = nil, 0
+					S.fail_backoff, S.retry_at, S.length_cap_key = nil, 0, nil
 					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
+				elseif res_kind == "length" then
+					S.length_cap_key = length_cap_key(req, history)
+					S.fail_backoff, S.retry_at = nil, 0
+					local msg = type(res) == "table" and res.message or "summary hit the token cap and is incomplete"
+					ctx.bus:emit("host/notice", {
+						level = "warning",
+						text = "Automatic compaction paused: " .. tostring(msg),
+					})
 				else
+					S.length_cap_key = nil
 					S.fail_backoff =
 						math.min((S.fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 					S.retry_at = mare.task.clock() + S.fail_backoff

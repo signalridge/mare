@@ -1551,3 +1551,235 @@ async fn degenerate_summary_routes_through_summary_model_and_waterfall_fallbacks
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_445_trim_result_respects_per_result_budget_and_never_grows_just_over_2000() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([
+                overflow,
+                { "text": "## Summary\nS1" },
+                overflow,
+                { "text": "## Summary\nS2" },
+                overflow,
+                { "text": "## Summary\nS3" },
+                overflow,
+                { "text": "## Summary\nS4" },
+                overflow,
+                { "text": "## Summary\nS5" }
+            ]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+
+        // 1. Error tool_result just over 2000 chars (2005 chars) must NOT become longer after trim.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local just_over = string.rep("E", 800) .. "MID_5" .. string.rep("T", 1200)
+            assert(#just_over == 2005)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "FIRST" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c1", is_error = true, content = { { type = "text", text = just_over } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok1, retry1_len): (bool, i64) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len = 0
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then len = len + (utf8.len(b.text) or #b.text) end
+            end
+            return r.status == "compacted", len
+            "#,
+        )
+        .await;
+        assert!(ok1);
+        assert!(
+            retry1_len <= 2005,
+            "trimmed error tool_result just over 2000 chars must not grow longer (got {retry1_len} > 2005)"
+        );
+
+        // 2. Multi-block tool_result (two 1500-char text blocks = 3000 chars total) must be
+        //    budgeted per tool_result (<= 2000 chars content + marker, not 3000 chars untouched).
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "SECOND" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c2", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c2", content = {
+                    { type = "text", text = string.rep("A", 1500) },
+                    { type = "text", text = string.rep("B", 1500) },
+                } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok2, retry2_len, has_trunc): (bool, i64, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len, joined = 0, ""
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then
+                    len = len + (utf8.len(b.text) or #b.text)
+                    joined = joined .. b.text
+                end
+            end
+            return r.status == "compacted", len, joined:find("truncated", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok2);
+        assert!(
+            has_trunc && retry2_len < 2200,
+            "multi-block tool_result (3000 chars) must be budgeted across the whole tool_result, not per block (len={retry2_len}, has_trunc={has_trunc})"
+        );
+
+        // 3. Non-error tool_result just over 2000 chars (2001 chars) must never grow longer
+        //    (when marker overhead prevents token savings, it stays untouched at 2001).
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local just_over_ok = string.rep("x1 ", 667)
+            assert(#just_over_ok == 2001)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "THIRD" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c3", name = "read", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c3", content = { { type = "text", text = just_over_ok } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok3, retry3_len): (bool, i64) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len = 0
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then len = len + (utf8.len(b.text) or #b.text) end
+            end
+            return r.status == "compacted", len
+            "#,
+        )
+        .await;
+        assert!(ok3);
+        assert!(retry3_len <= 2001, "2001-char tool_result must not grow longer (got {retry3_len})");
+
+        // 4. Error tool_result of 2100 chars shrinks cleanly to <= 2000 chars including marker.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local err_2100 = "H2100 " .. string.rep("e", 2088) .. " T2100"
+            assert(#err_2100 == 2100)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "THREE-B" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c3b", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c3b", is_error = true, content = { { type = "text", text = err_2100 } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok3b, retry3b_len, has_h3b, has_t3b, has_o3b): (bool, i64, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local txt = (tr and tr.content and tr.content[1] and tr.content[1].text) or ""
+            return r.status == "compacted", utf8.len(txt) or #txt,
+                txt:find("H2100", 1, true) ~= nil,
+                txt:find("T2100", 1, true) ~= nil,
+                txt:find("characters omitted", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok3b);
+        assert!(retry3b_len <= 2000, "trimmed 2100-char error tool_result must fit <= 2000 chars (got {retry3b_len})");
+        assert!(has_h3b && has_t3b && has_o3b, "2100-char error tool_result must keep head, tail, and marker");
+
+        // 4. Error tool_result of 5000 chars preserves both head and tail within the 2000-char budget.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local big_err = "ERR-HEAD " .. string.rep("x", 4980) .. " ERR-TAIL"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "FOURTH" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c4", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c4", is_error = true, content = { { type = "text", text = big_err } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok4, retry4_len, has_head, has_tail, has_omit): (bool, i64, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local txt = (tr and tr.content and tr.content[1] and tr.content[1].text) or ""
+            return r.status == "compacted", utf8.len(txt) or #txt,
+                txt:find("ERR-HEAD", 1, true) ~= nil,
+                txt:find("ERR-TAIL", 1, true) ~= nil,
+                txt:find("characters omitted", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok4);
+        assert!(retry4_len <= 2000, "trimmed error tool_result must fit 2000-char budget (got {retry4_len})");
+        assert!(has_head && has_tail && has_omit, "error tool_result must preserve head, tail, and omission marker");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -73,12 +73,30 @@ return function(D)
 							touch(a.path, false)
 						elseif (b.name == "write" or b.name == "edit") and a.path then
 							touch(a.path, true)
-						elseif b.name == "apply_patch" and a.input then
-							for _, path in string.gmatch(a.input, "%*%*%* (%a+) File: ([^\r\n]-)%s*\r?\n") do
-								touch(path, true)
-							end
-							for path in string.gmatch(a.input, "%*%*%* Move to: ([^\r\n]-)%s*\r?\n") do
-								touch(path, true)
+						elseif b.name == "apply_patch" and type(a.input) == "string" then
+							local parsed = mare
+								and mare.text
+								and mare.text.patch_paths
+								and mare.text.patch_paths(a.input)
+							if type(parsed) == "table" then
+								for _, hunk in ipairs(parsed) do
+									touch(hunk.path, true)
+									if hunk.move_to then
+										touch(hunk.move_to, true)
+									end
+								end
+							else
+								for line in string.gmatch(a.input, "[^\r\n]+") do
+									local _, path = line:match("^%*%*%* (%a+) File: (.-)%s*$")
+									if path then
+										touch(path, true)
+									else
+										local move = line:match("^%*%*%* Move to: (.-)%s*$")
+										if move then
+											touch(move, true)
+										end
+									end
+								end
 							end
 						end
 					end

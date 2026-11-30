@@ -440,7 +440,7 @@ return function(D)
 			if #errs == 0 and not cancelled and not st.exhausted and not st.stop and reason ~= "model_switch" then
 				return { status = "nothing_to_compact", tokens_before = before, tokens_after = after }
 			end
-			return nil, err, cancelled and "cancelled" or nil
+			return nil, err, (cancelled and "cancelled") or (st.length_capped and "length") or nil
 		end
 		return {
 			status = (did or summarized or S.version > version_before) and "compacted" or "unchanged",

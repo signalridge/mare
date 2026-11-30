@@ -54,16 +54,20 @@ fn schedule_abort(host: Arc<Host>) -> tokio::sync::oneshot::Receiver<()> {
     rx
 }
 
-/// Unix: is `fd` a pipe/FIFO (`S_ISFIFO`) whose read end has gone away?
+/// Unix: is `fd` a pipe/FIFO (`S_ISFIFO`) or Unix socket (`S_IFSOCK`) whose peer has closed?
 /// `poll` reports `POLLERR | POLLHUP` on both a broken pipe and a closed PTY slave, even though
 /// writing to a closed PTY slave fails with `EIO` rather than `BrokenPipe`. Restricting the
-/// poll-based pre-check to confirmed FIFOs ensures non-pipe outputs (PTYs, regular files,
-/// `/dev/full`) report their actual write error instead of exiting quietly with 141.
+/// poll-based pre-check to confirmed FIFOs and sockets ensures non-pipe outputs (PTYs, regular
+/// files, `/dev/full`) report their actual write error instead of exiting quietly with 141.
 #[cfg(unix)]
-fn fifo_reader_gone_on_fd(fd: libc::c_int) -> bool {
+fn fifo_or_socket_reader_gone_on_fd(fd: libc::c_int) -> bool {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: valid stat pointer for `fd`.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return false;
+    }
+    let kind = st.st_mode & libc::S_IFMT;
+    if kind != libc::S_IFIFO && kind != libc::S_IFSOCK {
         return false;
     }
     let mut p = libc::pollfd { fd, events: 0, revents: 0 };
@@ -74,7 +78,7 @@ fn fifo_reader_gone_on_fd(fd: libc::c_int) -> bool {
 
 #[cfg(unix)]
 fn stdout_reader_gone() -> bool {
-    fifo_reader_gone_on_fd(libc::STDOUT_FILENO)
+    fifo_or_socket_reader_gone_on_fd(crate::protocol_stdout_raw_fd())
 }
 #[cfg(not(unix))]
 fn stdout_reader_gone() -> bool {
@@ -282,7 +286,7 @@ pub async fn run(
                 crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
                 host.shutdown().await;
                 crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
-                if json {
+                if json && !output.has_error() {
                     let err = event_error("timed_out", "timeout; event delivery interrupted", None);
                     write_line(
                         &output,
@@ -301,6 +305,9 @@ pub async fn run(
                         })?,
                     )
                     .await;
+                }
+                if let Some(code) = settle_stdout_error(&output) {
+                    return Ok(code);
                 }
                 Ok(4)
             }
@@ -460,6 +467,9 @@ async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_o
     }
     output.stderr(&format!("mare: {err}"));
     host.shutdown().await;
+    if let Some(code) = settle_stdout_error(output) {
+        return Ok(Some(code));
+    }
     Ok(Some(1))
 }
 
@@ -1068,5 +1078,38 @@ mod tests {
 
         let written = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
         assert!(written.contains("HEADLESS_DRAIN_RECORD"), "selected output record was lost: {written:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_detects_closed_fifo_and_unix_socket_but_not_closed_pty() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::net::UnixStream;
+
+        // 1. Open and closed Unix socket pair.
+        let (sock_r, sock_w) = UnixStream::pair().unwrap();
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(sock_w.as_raw_fd()));
+        drop(sock_r);
+        assert!(super::fifo_or_socket_reader_gone_on_fd(sock_w.as_raw_fd()));
+
+        // 2. Open and closed pipe (FIFO).
+        let mut fds = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let pipe_r = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let pipe_w = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(pipe_w.as_raw_fd()));
+        drop(pipe_r);
+        assert!(super::fifo_or_socket_reader_gone_on_fd(pipe_w.as_raw_fd()));
+
+        // 3. Closed PTY slave must return false so write() reports EIO instead of BrokenPipe.
+        let (mut master, mut slave) = (-1, -1);
+        assert_eq!(
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) },
+            0
+        );
+        let master_file = unsafe { std::fs::File::from_raw_fd(master) };
+        let slave_file = unsafe { std::fs::File::from_raw_fd(slave) };
+        drop(master_file);
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(slave_file.as_raw_fd()));
     }
 }

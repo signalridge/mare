@@ -2751,8 +2751,8 @@ fn headless_closed_pty_slave_stdout_reports_io_error_not_broken_pipe() {
 
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
-    // Delay slightly so the turn loop's `pipe_check` ticks while the PTY master is already closed.
-    std::fs::write(&script, json!([{ "text": "hello pty", "delay_ms": 250 }]).to_string()).unwrap();
+    // `run_turn_loop`'s `pipe_check` ticks immediately at t=0 via `biased; select!` before `fut`.
+    std::fs::write(&script, json!([{ "text": "hello pty" }]).to_string()).unwrap();
 
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
@@ -2789,5 +2789,82 @@ fn headless_closed_pty_slave_stdout_reports_io_error_not_broken_pipe() {
     assert!(
         err.contains("failed to write stdout"),
         "closed PTY slave stdout must report failed stdout write diagnostic; stderr={err:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repro_406_headless_json_resume_unknown_to_dev_full_reports_stdout_error_and_socket_eof() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    // 1. `--resume <unknown>` with `--json` to `/dev/full` must report the stdout write error.
+    let home = tempfile::tempdir().unwrap();
+    let dev_full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--json", "--model", "faux/echo", "--resume", "missing-session-id", "go"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(dev_full))
+        .stderr(Stdio::piped());
+    let out = wait_output_timeout(ChildGroup::spawn(&mut cmd).unwrap(), Duration::from_secs(15));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr={err:?}");
+    assert!(
+        err.contains("failed to write stdout"),
+        "`--resume <unknown> --json` to /dev/full must report failed stdout write diagnostic; stderr={err:?}"
+    );
+
+    // 2. Under Unix `--json`, stdout as a Unix socket (not a pipe) with closed peer must still
+    //    be detected by the probe even when the model hasn't emitted another record yet.
+    let home2 = tempfile::tempdir().unwrap();
+    let script = home2.path().join("slow.json");
+    std::fs::write(&script, json!([{ "text": "delayed", "delay_ms": 10000 }]).to_string()).unwrap();
+    let (reader, writer) = UnixStream::pair().unwrap();
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "go"])
+        .env("MARE_HOME", home2.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home2.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::piped());
+    let child = ChildGroup::spawn(&mut cmd2).unwrap();
+    let mut r = BufReader::new(reader);
+    let mut first = String::new();
+    r.read_line(&mut first).unwrap();
+    assert!(first.contains("\"session\""), "{first}");
+    drop(r); // peer closes socket while model is sleeping 10s
+    let started = std::time::Instant::now();
+    let out2 = wait_output_timeout(child, Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    assert_eq!(
+        out2.status.code(),
+        Some(141),
+        "closed Unix socket stdout under --json must exit 141 promptly (elapsed={elapsed:?}); stderr={err2:?}"
+    );
+
+    // 3. `--timeout` + `--json` with `/dev/full` stdout must report the stdout error and exit 1
+    //    rather than dropping the error when `--timeout` runs.
+    let home3 = tempfile::tempdir().unwrap();
+    let slow3 = home3.path().join("slow3.json");
+    std::fs::write(&slow3, json!([{ "text": "delayed", "delay_ms": 10000 }]).to_string()).unwrap();
+    let dev_full3 = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let mut cmd3 = mare_cmd();
+    cmd3.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "3000ms", "go"])
+        .env("MARE_HOME", home3.path())
+        .env("MARE_FAUX_SCRIPT", &slow3)
+        .current_dir(home3.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(dev_full3))
+        .stderr(Stdio::piped());
+    let out3 = wait_output_timeout(ChildGroup::spawn(&mut cmd3).unwrap(), Duration::from_secs(15));
+    let err3 = String::from_utf8_lossy(&out3.stderr);
+    assert_eq!(out3.status.code(), Some(1), "`--timeout --json` to /dev/full must exit 1; stderr={err3:?}");
+    assert!(
+        err3.contains("failed to write stdout"),
+        "`--timeout --json` to /dev/full must report failed stdout write diagnostic; stderr={err3:?}"
     );
 }

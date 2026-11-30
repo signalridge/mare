@@ -429,6 +429,9 @@ return function(D)
 				st.stop = err
 				return false, err
 			end
+			if kind == "length" then
+				st.length_capped = true
+			end
 			-- A provider/request failure is not evidence that the context cannot converge.
 			-- The auto-compaction caller applies its normal backoff before trying again.
 			return false, err

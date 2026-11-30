@@ -127,6 +127,7 @@ return {
 			warned_near = false,
 			last_compacted = nil, -- suppress another auto run until the context grows
 			stalled = false, -- circuit open until the context has room or is reset
+			length_cap_key = nil, -- deterministic length-cap key for the failing auto-compaction input/budget
 			fail_backoff = nil,
 			retry_at = 0,
 		}
@@ -134,6 +135,7 @@ return {
 			S.warned_near = false
 			S.last_compacted = nil
 			S.stalled = false
+			S.length_cap_key = nil
 			S.fail_backoff = nil
 			S.retry_at = 0
 		end

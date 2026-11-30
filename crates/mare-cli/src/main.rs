@@ -91,6 +91,13 @@ pub(crate) fn clone_protocol_stdout() -> std::io::Result<std::fs::File> {
     }
 }
 
+/// Raw fd of the real protocol stdout (falls back to `STDOUT_FILENO` when not detached).
+#[cfg(unix)]
+pub(crate) fn protocol_stdout_raw_fd() -> libc::c_int {
+    use std::os::fd::AsRawFd;
+    PROTOCOL_STDOUT.get().map_or(libc::STDOUT_FILENO, AsRawFd::as_raw_fd)
+}
+
 /// Write one newline-delimited protocol record to the dedicated protocol stdout.
 pub(crate) fn write_protocol_stdout_line(line: &str) -> std::io::Result<()> {
     use std::io::Write;

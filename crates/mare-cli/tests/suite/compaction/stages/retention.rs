@@ -1939,3 +1939,103 @@ async fn local_summary_reuses_cached_prefix_after_cache_breaking_prune_when_budg
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_398_apply_patch_ranks_moved_file_in_patch_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 50,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+
+        let (status, has_moved, has_file_01, has_file_40, mod_count, full_mod): (
+            String,
+            bool,
+            bool,
+            bool,
+            i64,
+            i64,
+        ) = eval(
+            &h,
+            r###"
+            L.complete = function()
+                return {
+                    role = "assistant",
+                    stop_reason = "stop",
+                    content = { { type = "text", text = "## Goal\nPatch files\n## Progress\nMoved old.rs and added 40 files" } },
+                }
+            end
+            local patch = {
+                "*** Begin Patch",
+                "*** Update File: src/old.rs",
+                "*** Move to: src/moved.rs",
+                "@@",
+                "-old",
+                "+new",
+            }
+            for i = 1, 40 do
+                patch[#patch + 1] = string.format("*** Add File: src/file_%02d.rs", i)
+                patch[#patch + 1] = "+pub fn f() {}"
+            end
+            patch[#patch + 1] = "*** End Patch"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "move old.rs and add 40 files" } } },
+                {
+                    role = "assistant",
+                    content = {
+                        {
+                            type = "tool_call",
+                            id = "p1",
+                            name = "apply_patch",
+                            arguments = { input = table.concat(patch, "\n") },
+                        },
+                    },
+                },
+                { role = "tool_result", tool_call_id = "p1", tool_name = "apply_patch", content = { { type = "text", text = "ok" } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "tail" } } },
+                { role = "assistant", content = { { type = "text", text = "ack" } } },
+            })
+            local r = K:run()
+            local first = A:list_messages().data[1] or {}
+            local summary = (first.content and first.content[1] and first.content[1].text) or ""
+            local details = first.details or {}
+            local open_tag = "<modified-files>\n"
+            local close_tag = "\n</modified-files>"
+            local s = summary:find(open_tag, 1, true)
+            local e = s and summary:find(close_tag, s + #open_tag, true)
+            local body = (s and e) and summary:sub(s + #open_tag, e - 1) or ""
+            local n = 0
+            for line in body:gmatch("[^\n]+") do
+                if line:match("^src/") then n = n + 1 end
+            end
+            return tostring(r and r.status or "failed"),
+                body:find("src/moved.rs", 1, true) ~= nil,
+                body:find("src/file_01.rs", 1, true) ~= nil,
+                body:find("src/file_40.rs", 1, true) ~= nil,
+                n,
+                type(details.modified_files) == "table" and #details.modified_files or 0
+            "###,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(status, "compacted");
+        assert_eq!(mod_count, 40, "expected 40 modified files under count cap");
+        assert!(!has_moved, "earlier src/moved.rs must rank before later-added src/file_01..40.rs and be omitted");
+        assert!(has_file_01, "later-added src/file_01.rs must stay in <modified-files>");
+        assert!(has_file_40, "later-added src/file_40.rs must stay in <modified-files>");
+        assert_eq!(full_mod, 42, "details must retain old.rs, moved.rs, and all 40 added files");
+    })
+    .await
+}
