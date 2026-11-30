@@ -289,7 +289,7 @@ return function(D)
 		args[n + 1] = { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 		local ok, r = pcall(client[method], client, table.unpack(args, 1, n + 1))
 		if not ok then
-			handle_request_error(e, r, true)
+			handle_request_error(e, r, true, client)
 			require("mare_lib").fail("mcp.request_failed", tostring(r))
 		end
 		return r

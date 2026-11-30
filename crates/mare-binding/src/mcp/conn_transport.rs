@@ -83,14 +83,28 @@ impl From<McpError> for String {
 }
 
 /// Walk `err`'s `source()` chain to classify typed rmcp transport / OAuth errors without losing
-/// refresh-rejection or transient-refresh-failure semantics.
+/// refresh-rejection or transient-refresh-failure semantics. Only OAuth-configured connections
+/// (`observer.is_some()`) emit `AuthRequired` / `RefreshTransient`; non-OAuth HTTP servers keep
+/// normal `Other` errors so static Bearer 401s do not enter OAuth-only `needs_login`.
 pub(crate) fn classify_error_chain(
     server_name: &str,
     err: &(dyn std::error::Error + 'static),
     observer: Option<&super::oauth::RefreshObserver>,
 ) -> McpError {
-    let refresh_rejected = observer.is_some_and(super::oauth::RefreshObserver::take_rejected);
-    let retry_after_ms = observer.and_then(super::oauth::RefreshObserver::take_retry_after_ms);
+    let Some(observer) = observer else {
+        return McpError::Other(err.to_string());
+    };
+    let refresh_rejected = observer.take_rejected();
+    let retry_after_ms = observer.take_retry_after_ms();
+    classify_error_chain_with_state(server_name, err, refresh_rejected, retry_after_ms)
+}
+
+fn classify_error_chain_with_state(
+    server_name: &str,
+    err: &(dyn std::error::Error + 'static),
+    refresh_rejected: bool,
+    retry_after_ms: Option<u64>,
+) -> McpError {
     let mut cur: Option<&(dyn std::error::Error + 'static)> =
         match err.downcast_ref::<rmcp::service::ClientInitializeError>() {
             Some(rmcp::service::ClientInitializeError::TransportError { error, .. }) => Some(error.error.as_ref()),
@@ -965,7 +979,7 @@ pub(super) async fn prefetch(
     let peer = svc.peer().clone();
     let caps = svc.peer_info().map(|i| serde_json::to_value(&i.capabilities).unwrap_or_default()).unwrap_or_default();
     let has = |k: &str| caps.get(k).is_some_and(|v| !v.is_null());
-    let empty = || Ok::<_, String>((serde_json::json!([]), false));
+    let empty = || Ok::<_, rmcp::ServiceError>((serde_json::json!([]), false));
     // Always request tools/list even when `capabilities.tools` is omitted (matching Codex
     // `codex-mcp/src/rmcp_client.rs:1374`), falling back to empty only if an unadvertised
     // server rejects `tools/list` with JSON-RPC `-32601 Method not found` (rmcp 3.12 default).
@@ -979,28 +993,27 @@ pub(super) async fn prefetch(
                     mcp_log(server, "info", "tools/list returned method not found; capabilities.tools omitted");
                     Ok((serde_json::json!([]), false))
                 }
-                Err(e) => Err(classify_error_chain(server, &e, observer)),
+                Err(e) => Err(e),
             }
         },
-        async {
-            if has("resources") {
-                list_all!(peer, list_resources, resources).map_err(|e| e.to_string())
-            } else {
-                empty()
-            }
-        },
-        async {
-            if has("resources") {
-                list_all!(peer, list_resource_templates, resource_templates).map_err(|e| e.to_string())
-            } else {
-                empty()
-            }
-        },
-        async {
-            if has("prompts") { list_all!(peer, list_prompts, prompts).map_err(|e| e.to_string()) } else { empty() }
-        },
+        async { if has("resources") { list_all!(peer, list_resources, resources) } else { empty() } },
+        async { if has("resources") { list_all!(peer, list_resource_templates, resource_templates) } else { empty() } },
+        async { if has("prompts") { list_all!(peer, list_prompts, prompts) } else { empty() } },
     );
-    let (tools, t_trunc) = tools.map_err(|e| match e {
+    // Snapshot observer state once after all concurrent list requests finish so every branch
+    // sees the same `refresh_rejected` / `retry_after_ms` without racing to consume it.
+    let (refresh_rejected, retry_after_ms) = match observer {
+        Some(obs) => (obs.take_rejected(), obs.take_retry_after_ms()),
+        None => (false, None),
+    };
+    let classify = |e: &rmcp::ServiceError| -> McpError {
+        if observer.is_some() {
+            classify_error_chain_with_state(server, e, refresh_rejected, retry_after_ms)
+        } else {
+            McpError::Other(e.to_string())
+        }
+    };
+    let (tools, t_trunc) = tools.map_err(|e| match classify(&e) {
         McpError::Other(m) => McpError::Other(format!("tools/list: {m}")),
         typed => typed,
     })?;
@@ -1020,10 +1033,15 @@ pub(super) async fn prefetch(
                     l.truncated.push(kind);
                 }
             }
-            Err(e) => {
-                mcp_log(server, "warn", &format!("{kind}/list: {e}"));
-                *slot = serde_json::json!([]);
-            }
+            Err(e) => match classify(&e) {
+                typed @ (McpError::AuthRequired { .. } | McpError::RefreshTransient { .. }) => {
+                    return Err(typed);
+                }
+                McpError::Other(msg) => {
+                    mcp_log(server, "warn", &format!("{kind}/list: {msg}"));
+                    *slot = serde_json::json!([]);
+                }
+            },
         }
     }
     for kind in &l.truncated {

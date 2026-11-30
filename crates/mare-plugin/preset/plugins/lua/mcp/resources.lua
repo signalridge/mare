@@ -130,11 +130,13 @@ return function(D)
 		side_effect = "read",
 		unconfined = true,
 		execute = function(a)
+			local req_client = nil
 			local ok, r = pcall(function()
 				if not servers[a.server] then
 					error("no MCP server named " .. tostring(a.server))
 				end
 				local client = client_of(a.server)
+				req_client = client
 				local e = servers[a.server]
 				return client:read_resource(
 					tostring(a.uri),
@@ -142,7 +144,7 @@ return function(D)
 				)
 			end)
 			if not ok then
-				D.connection.handle_request_error(servers[a.server], r, true)
+				D.connection.handle_request_error(servers[a.server], r, true, req_client)
 				return { content = ("MCP %s: %s"):format(tostring(a.server), tostring(r)), is_error = true }
 			end
 			local parts = mare.json.array()

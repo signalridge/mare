@@ -89,7 +89,7 @@ return function(D)
 								{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 							)
 							if not ok then
-								D.connection.handle_request_error(e, r, true)
+								D.connection.handle_request_error(e, r, true, client)
 								error(r, 0)
 							end
 							local texts, images = {}, {}

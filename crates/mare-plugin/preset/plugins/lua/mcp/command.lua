@@ -79,7 +79,7 @@ return function(D, args)
 		local acts = {}
 		if st == "connected" then
 			acts = { "tools", "reconnect", e.srv.oauth and "logout" or nil, "disable" }
-		elseif st == "needs_login" then
+		elseif st == "needs_login" and e.srv.oauth then
 			acts = { "login", "disable" }
 		elseif st == "needs_approval" then
 			acts = { "enable", "tools" }
