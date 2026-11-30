@@ -607,8 +607,9 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> Option<usize> {
         if a == "--" {
             return Some(i + 1);
         }
+        let arg = script_operand(a);
         if wrapper == "env"
-            && (a == "-S" || a == "--split-string" || a.starts_with("-S") || a.starts_with("--split-string="))
+            && (arg == "-S" || arg == "--split-string" || arg.starts_with("-S") || arg.starts_with("--split-string="))
         {
             return None;
         }
@@ -1071,6 +1072,11 @@ mod tests {
             assert_eq!(bash(s), Some(Match::ForcedRm), "{s}");
         }
         assert_eq!(bash("env -S 'echo safe'"), None);
+    }
+
+    #[test]
+    fn env_inline_split_string_analyzes_dynamic_script_arguments() {
+        assert_eq!(bash("env --split-string=\"sh -c 'rm -rf $TARGET'\""), Some(Match::ForcedRm));
     }
 
     #[test]
