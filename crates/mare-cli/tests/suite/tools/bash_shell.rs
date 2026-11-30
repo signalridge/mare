@@ -1464,10 +1464,10 @@ async fn long_one_shot_scripts_select_the_environment_transport_on_windows() {
 }
 
 /// #259 on Windows: the Git Bash and PowerShell tools run a long script through the environment on
-/// the jobs path (`workdir` forces a one-shot) and on the direct path (no jobs plugin).
+/// the jobs path (`workdir` forces a one-shot).
 #[cfg(windows)]
 #[tokio::test]
-async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
+async fn long_one_shot_scripts_run_on_windows_jobs() {
     local(async {
         eprintln!("step: jobs host");
         let (_env, h) = windows_long_script_host(true).await;
@@ -1500,30 +1500,37 @@ async fn long_one_shot_scripts_run_on_windows_jobs_and_direct() {
             assert!(out.contains(want), "powershell must run the whole script: {out}");
         }
         h.shutdown().await;
-        drop(_env);
+    })
+    .await
+}
 
+/// #259 on Windows: the direct paths (no jobs plugin) carry the same long Git Bash and PowerShell
+/// scripts through the environment. A test of its own, so only one `TestEnv`/host exists at a time.
+#[cfg(windows)]
+#[tokio::test]
+async fn long_one_shot_scripts_run_on_windows_direct() {
+    local(async {
         eprintln!("step: direct host");
-        let (_env2, h2) = windows_long_script_host(false).await;
-        let cwd2 = _env2.cwd.to_string_lossy().into_owned();
+        let (_env, h) = windows_long_script_host(false).await;
+        let cwd = _env.cwd.to_string_lossy().into_owned();
         eprintln!("step: bash direct");
         let script = format!(
             "printf 'START\\n'; # {}\nprintf 'DONE\\n'\np='{}'; printf 'len=%s\\n' \"${{#p}}\"",
             "a ".repeat(4_500),
             "b".repeat(9_000)
         );
-        let r =
-            call_with_ctx(&h2, "bash", json!({ "command": script, "workdir": cwd2, "timeout_ms": 30000 }), ALLOW_CTX)
-                .await;
+        let r = call_with_ctx(&h, "bash", json!({ "command": script, "workdir": cwd, "timeout_ms": 30000 }), ALLOW_CTX)
+            .await;
         let out = text(&r);
         assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
         assert!(out.contains("DONE") && out.contains("len=9000"), "direct bash must run the whole script: {out}");
         eprintln!("step: powershell direct");
         let script = format!("$p = '{}'; Write-Output $p.Length", "e".repeat(40_000));
-        let r = call_with_ctx(&h2, "powershell", json!({ "command": script, "timeout_ms": 30000 }), ALLOW_CTX).await;
+        let r = call_with_ctx(&h, "powershell", json!({ "command": script, "timeout_ms": 30000 }), ALLOW_CTX).await;
         let out = text(&r);
         assert!(!r["is_error"].as_bool().unwrap_or(false), "{out}");
         assert!(out.contains("40000"), "direct powershell must run the whole script: {out}");
-        h2.shutdown().await;
+        h.shutdown().await;
     })
     .await
 }
