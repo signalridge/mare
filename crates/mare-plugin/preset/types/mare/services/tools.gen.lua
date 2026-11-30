@@ -29,11 +29,12 @@ function M:concurrency_safe(call) end
 ---@return string
 function M:cwd() end
 
---- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`).
+--- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`.
 ---@param model? mare.Model
 ---@param names? string[]
+---@param opts? {include_deferred_candidates?: boolean, step_id?: string}
 ---@return table<string, any>[]
-function M:definitions(model, names) end
+function M:definitions(model, names, opts) end
 
 --- Disable tool `name` for this session.
 ---@param name string

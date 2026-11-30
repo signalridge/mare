@@ -48,7 +48,8 @@ return function(D)
 	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools)
 		local gen = ctx.tools.revision and ctx.tools:revision() or 0
 		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
-			tool_cache.defs, tool_cache.model = ctx.tools:definitions(model, opt_tools), frozen_model
+			tool_cache.defs, tool_cache.model =
+				ctx.tools:definitions(model, opt_tools, { include_deferred_candidates = true }), frozen_model
 			tool_cache.gen = gen
 			local names = {}
 			for _, d in ipairs(tool_cache.defs or {}) do
@@ -291,7 +292,8 @@ return function(D)
 				fallback_req[key] = incoming[key]
 			end
 			fallback_req.model = fallback_model
-			fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
+			fallback_req.tools =
+				ctx.tools:definitions(fallback_model, opts.tools, { include_deferred_candidates = true })
 			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
 			if
 				fallback_req.model ~= fallback_model

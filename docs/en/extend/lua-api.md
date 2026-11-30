@@ -619,7 +619,7 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:command(def)` | Register a declarative command tool (`mare.CommandTool`). |
 | `ctx.tools:concurrency_safe(call)` | Whether tool call `call` is safe to run concurrently with adjacent calls. |
 | `ctx.tools:cwd()` | Current working directory used by tool execution. |
-| `ctx.tools:definitions(model, names)` | Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). |
+| `ctx.tools:definitions(model, names, opts)` | Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`. |
 | `ctx.tools:disable(name)` | Disable tool `name` for this session. |
 | `ctx.tools:edit_mode(model)` | Active edit tool strategy for `model` (`apply_patch` or `replace`). |
 | `ctx.tools:enable(name)` | Re-enable a previously disabled tool `name`. |

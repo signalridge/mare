@@ -160,7 +160,9 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if cancel:is_cancelled() or side.cancel:is_cancelled() then
 			return { text = answer, error = "cancelled", messages = added, usage = usage, final_message = final_message }
 		end
-		local base_defs = tools and tools:definitions(side.model, side.tool_names) or {}
+		local base_defs = tools
+				and tools:definitions(side.model, side.tool_names, { include_deferred_candidates = true })
+			or {}
 		local req = {
 			model = side.model,
 			params = side.params,

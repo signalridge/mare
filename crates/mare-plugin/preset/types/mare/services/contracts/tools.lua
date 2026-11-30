@@ -171,12 +171,18 @@ return {
 				lua_result = "mare.ToolDef[]",
 			},
 			definitions = {
-				doc = "Build wire-ready tool declaration tables for `model` (optionally filtered to `names`).",
+				doc = "Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). "
+					.. "Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines "
+					.. "that run hooks/constraints and immediately finalize via `bind_declarations`.",
 				poisoned = "allow",
 				lua_unchecked = true,
-				params = object({ names = { type = "array", items = string } }),
+				params = object({
+					names = { type = "array", items = string },
+					step_id = string,
+					include_deferred_candidates = boolean,
+				}),
 				lua = { model = "mare.Model?" },
-				order = { "model", "names" },
+				order = { "model", "names", "..." },
 				result = { type = "array", items = { type = "object", additionalProperties = true } },
 			},
 			bind_declarations = {
