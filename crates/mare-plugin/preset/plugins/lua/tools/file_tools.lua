@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local tools = D.registry.tools
+	local result_codes = require("tools.result_codes")
 	local function abs(p)
 		return D.file_guard.abs(p)
 	end
@@ -187,7 +188,7 @@ return function(D)
 						sn.size
 					),
 					is_error = true,
-					error_code = "binary_file",
+					error_code = result_codes.BINARY_FILE,
 				}
 			end
 			local offset = a.offset or 1
@@ -197,7 +198,7 @@ return function(D)
 					a.path
 				),
 				is_error = true,
-				error_code = "not_text",
+				error_code = result_codes.NOT_TEXT,
 			}
 			local sel, total
 			if (st.size or 0) >= cfg.read_stream_min_bytes then
@@ -286,12 +287,12 @@ return function(D)
 			return tools.with_file_lock(tools, ctx, { path }, function()
 				local cur, gerr = guard(path, "write", "write")
 				if not cur then
-					return { content = gerr, is_error = true, error_code = "fs_guard" }
+					return { content = gerr, is_error = true, error_code = result_codes.FS_GUARD }
 				end
 				local old = cur.data
 				local ok, werr = commit(path, a.content, cur, "write")
 				if not ok then
-					return { content = werr, is_error = true, error_code = "fs_guard" }
+					return { content = werr, is_error = true, error_code = result_codes.FS_GUARD }
 				end
 				local lines = #mare.text.split_lines(a.content)
 				-- a new file: its content is the call's own `content` argument, stored once; old
@@ -393,7 +394,7 @@ return function(D)
 			return tools.with_file_lock(tools, ctx, { path }, function()
 				local cur, gerr = guard(path, "edit", "edit")
 				if not cur then
-					return { content = gerr, is_error = true, error_code = "fs_guard" }
+					return { content = gerr, is_error = true, error_code = result_codes.FS_GUARD }
 				end
 				local old = cur.data
 				local new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
@@ -403,7 +404,8 @@ return function(D)
 						content = msg,
 						is_error = true,
 						-- distinguish "several matches" from "not found"
-						error_code = string.find(msg, "^ambiguous_edit") and "ambiguous_edit" or "edit_not_found",
+						error_code = string.find(msg, "^ambiguous_edit") and result_codes.AMBIGUOUS_EDIT
+							or result_codes.EDIT_NOT_FOUND,
 					}
 				end
 				-- an edit that leaves the bytes unchanged is a mistake, not a success
@@ -415,7 +417,7 @@ return function(D)
 				end
 				local ok, werr = commit(path, new, cur, "edit")
 				if not ok then
-					return { content = werr, is_error = true, error_code = "fs_guard" }
+					return { content = werr, is_error = true, error_code = result_codes.FS_GUARD }
 				end
 				local details, add, del = stored_change(path, old, new)
 				local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)

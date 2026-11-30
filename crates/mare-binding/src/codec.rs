@@ -563,6 +563,11 @@ mod tests {
         crate::text::install(&lua, &mare, std::env::temp_dir()).unwrap();
         lua.globals().set("mare", mare).unwrap();
 
+        let result_codes_src = include_str!("../../mare-plugin/preset/plugins/lua/tools/result_codes.lua");
+        let result_codes_tbl: mlua::Table =
+            lua.load(result_codes_src).set_name("@preset/tools/result_codes.lua").eval().unwrap();
+        lua.globals().set("RESULT_CODES", result_codes_tbl).unwrap();
+
         let results_src = include_str!("../../mare-plugin/preset/plugins/lua/tools/results.lua");
         let loader: mlua::Function = lua.load(results_src).set_name("@preset/tools/results.lua").eval().unwrap();
         lua.globals().set("LOAD_RESULTS", loader).unwrap();
@@ -578,6 +583,7 @@ mod tests {
             package.loaded.mare_lib = {
                 truncate_utf8 = function(s) return s, false end,
             }
+            package.loaded["tools.result_codes"] = RESULT_CODES
 
             local seen_calls = {}
             local bus = {

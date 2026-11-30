@@ -28,29 +28,22 @@ pub(super) async fn read_policy_image(
     })
 }
 
-pub(super) fn is_safe_meta_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'#'))
-}
-
 pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
-    params.as_ref().and_then(|v| v.get(key)).and_then(J::as_str).filter(|s| is_safe_meta_id(s)).unwrap_or("-")
+    params
+        .as_ref()
+        .and_then(|v| v.get(key))
+        .and_then(J::as_str)
+        .filter(|s| mare_shared::diagnostics::is_safe_metadata_id(s))
+        .unwrap_or("-")
 }
 
 pub(super) fn safe_request_id(id: &RequestId) -> String {
     match id {
         RequestId::Number(n) => format!("n:{n}"),
-        RequestId::String(s) if is_safe_meta_id(s) => format!("s:{s}"),
+        RequestId::String(s) if mare_shared::diagnostics::is_safe_metadata_id(s) => format!("s:{s}"),
         RequestId::String(s) => {
-            use sha2::Digest;
-            let digest = sha2::Sha256::digest(s.as_bytes());
-            let mut hex_prefix = String::with_capacity(16);
-            for byte in &digest[..8] {
-                use std::fmt::Write as _;
-                let _ = write!(hex_prefix, "{byte:02x}");
-            }
-            format!("s:sha256:{hex_prefix}")
+            let hex = mare_binding::update::sha256_hex(s.as_bytes());
+            format!("s:sha256:{}", &hex[..16])
         }
     }
 }

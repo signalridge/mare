@@ -5703,6 +5703,7 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
             let tag_b = dispatch::safe_request_id(&RequestId::String(eq_b.to_owned()));
             assert_ne!(tag_a, tag_b, "distinct equal-length unsafe request IDs must not collide");
             assert!(tag_a.starts_with("s:sha256:") && tag_b.starts_with("s:sha256:"));
+            assert_eq!(dispatch::safe_request_id(&RequestId::String("/".to_owned())), "s:sha256:8a5edab282632443");
 
             for (req_id, method, outcome, error_code) in [
                 ("s:init-1", "initialize", "ok", "-"),

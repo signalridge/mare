@@ -3,6 +3,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local truncate_utf8 = require("mare_lib").truncate_utf8
+	local result_codes = require("tools.result_codes")
 	local function truncate_result(res)
 		if type(res.output_notice) == "string" and type(res.content) == "string" then
 			res.content = mare.text.retain(
@@ -127,7 +128,7 @@ return function(D)
 			else
 				display.content = "Tool output presentation failed: " .. tostring(content)
 				display.is_error = true
-				display.error_code = "presentation_failed"
+				display.error_code = result_codes.PRESENTATION_FAILED
 				display.details = display.details or {}
 				display.details.presentation_error = tostring(content)
 			end
@@ -165,7 +166,7 @@ return function(D)
 			display = {
 				content = "Tool result post-processing failed.",
 				is_error = true,
-				error_code = "tool_result_failed",
+				error_code = result_codes.TOOL_RESULT_FAILED,
 			}
 		elseif type(wf_res) == "table" and wf_res.result ~= nil then
 			display = wf_res.result
@@ -176,7 +177,7 @@ return function(D)
 			type(display.changes) ~= "table"
 			and type(raw) == "table"
 			and type(raw.changes) == "table"
-			and display.error_code ~= "tool_result_failed"
+			and display.error_code ~= result_codes.TOOL_RESULT_FAILED
 		then
 			display.changes = clone_json(raw.changes)
 		end

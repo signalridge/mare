@@ -547,11 +547,7 @@ fn safe_meta_field(ctx: &Table, key: &str) -> String {
     ctx.get::<Option<String>>(key)
         .ok()
         .flatten()
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'#'))
-        })
+        .filter(|s| mare_shared::diagnostics::is_safe_metadata_id(s))
         .unwrap_or_else(|| "-".to_owned())
 }
 
@@ -578,29 +574,19 @@ impl ExecMeta {
     }
 }
 
-fn safe_exec_error_code(code: Option<&str>) -> &str {
-    let Some(code) = code.filter(|c| c.len() <= 128) else {
-        return "-";
+fn safe_exec_error_code(code: Option<&str>) -> std::borrow::Cow<'_, str> {
+    let Some(raw) = code else {
+        return std::borrow::Cow::Borrowed("-");
     };
-    if mare_shared::lua_error::is_valid_error_code(code)
-        || matches!(
-            code,
-            "tool_timeout"
-                | "presentation_failed"
-                | "tool_result_failed"
-                | "postprocessing_failed"
-                | "execution_error"
-                | "fs_guard"
-                | "binary_file"
-                | "not_text"
-                | "ambiguous_edit"
-                | "edit_not_found"
-        )
-        || code.strip_prefix("sandbox_").is_some_and(mare_shared::errors::valid_name)
-    {
-        code
+    let normalized = crate::ossandbox::normalize_diagnostic_error_code(raw);
+    let candidate = normalized.as_deref().unwrap_or(raw);
+    if candidate.len() <= 128 && mare_shared::lua_error::is_valid_error_code(candidate) {
+        match normalized {
+            Some(owned) => std::borrow::Cow::Owned(owned),
+            None => std::borrow::Cow::Borrowed(raw),
+        }
     } else {
-        "-"
+        std::borrow::Cow::Borrowed("-")
     }
 }
 

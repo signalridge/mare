@@ -123,6 +123,17 @@ pub const SANDBOX_INVALID_ROOT: &str = "SANDBOX_INVALID_ROOT";
 /// Error code prefix when the backend lacks a capability the call requires.
 pub const SANDBOX_INSUFFICIENT: &str = "SANDBOX_INSUFFICIENT";
 
+/// Map native lowercase `SANDBOX_*` error codes into the shared `sandbox.<reason>` diagnostic
+/// vocabulary without introducing open-ended prefix exceptions.
+pub fn normalize_diagnostic_error_code(code: &str) -> Option<String> {
+    [SANDBOX_UNAVAILABLE, SANDBOX_INVALID_ROOT, SANDBOX_INSUFFICIENT, SANDBOX_MSYS_UNSUPPORTED].into_iter().find_map(
+        |prefix| {
+            let lower = prefix.to_ascii_lowercase();
+            (code == lower).then(|| format!("sandbox.{}", lower.strip_prefix("sandbox_").unwrap_or(&lower)))
+        },
+    )
+}
+
 #[derive(Clone, Debug)]
 pub enum Network {
     Open,

@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local protected_call = pcall
 	local projection = require("tools.projection")
+	local result_codes = require("tools.result_codes")
 	projection.observe(ctx)
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -337,7 +338,7 @@ return function(D)
 						content = "Tool result could not be projected; completed effects were not rolled back: "
 							.. tostring(projected),
 						is_error = true,
-						error_code = "postprocessing_failed",
+						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
 				if type(result) == "table" and ectx.denials then
 					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
@@ -374,7 +375,7 @@ return function(D)
 						content = "Tool postprocessing failed; completed effects were not rolled back: "
 							.. tostring(display),
 						is_error = true,
-						error_code = "postprocessing_failed",
+						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
 					canonical = display
 				end
@@ -425,7 +426,7 @@ return function(D)
 				return D.results.report_partial({
 					content = ("Tool timed out after %d ms"):format(timeout),
 					is_error = true,
-					error_code = "tool_timeout",
+					error_code = result_codes.TOOL_TIMEOUT,
 				}, deny_read_partial)
 			end
 			return D.results.report_partial(
@@ -442,7 +443,7 @@ return function(D)
 		if timed_out then
 			-- stopped by its own token after the timeout: still a timeout to the caller
 			res.is_error = true
-			res.error_code = "tool_timeout"
+			res.error_code = result_codes.TOOL_TIMEOUT
 		end
 		-- refusals recorded by the core policy layer: reliable evidence for targeted hints
 		if ectx.denials then
@@ -504,7 +505,7 @@ return function(D)
 		if not ok then
 			trace_meta.phase = "finish"
 			trace_meta.outcome = "error"
-			trace_meta.error_code = "execution_error"
+			trace_meta.error_code = result_codes.qualify(result_codes.EXECUTION_ERROR)
 			trace_meta.duration_ms = elapsed_ms
 			record_exec_boundary(trace_meta)
 			error(mare.projection.project(tostring(result)), 0)
@@ -517,23 +518,24 @@ return function(D)
 			end
 			final_result = out
 		end
+		local safe_result = mare.projection.project(final_result)
 		local outcome = "ok"
 		local err_code
-		if type(final_result) == "table" then
-			err_code = type(final_result.error_code) == "string" and final_result.error_code or nil
-			if final_result.refused then
+		if type(safe_result) == "table" then
+			err_code = type(safe_result.error_code) == "string" and safe_result.error_code or nil
+			if safe_result.refused then
 				outcome = "refused"
-			elseif final_result.cancelled then
+			elseif safe_result.cancelled then
 				outcome = "cancelled"
-			elseif err_code == "tool_timeout" then
+			elseif err_code == result_codes.TOOL_TIMEOUT then
 				outcome = "timeout"
-			elseif final_result.is_error then
+			elseif safe_result.is_error then
 				outcome = "error"
 			end
 		end
 		trace_meta.phase = "finish"
 		trace_meta.outcome = outcome
-		trace_meta.error_code = err_code
+		trace_meta.error_code = result_codes.qualify(err_code)
 		trace_meta.duration_ms = elapsed_ms
 		record_exec_boundary(trace_meta)
 		return final_result,
