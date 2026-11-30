@@ -69,6 +69,30 @@ fn current_status(host: &Host) -> J {
         .unwrap_or(J::Null)
 }
 
+struct ActiveHostState<'a> {
+    tracked_host: &'a mut Arc<Host>,
+    cursor: &'a mut mare_kernel::EventCursor,
+    cursor_open: &'a mut bool,
+    published: &'a mut tokio::sync::watch::Receiver<serde_json::Map<String, J>>,
+    published_open: &'a mut bool,
+    projector: &'a mut Option<mare_shared::wire_projection::WireProjector>,
+}
+
+fn switch_active_host(state: ActiveHostState<'_>, next: Option<Arc<Host>>, entry: &RefCell<J>) -> Option<J> {
+    let next = next?;
+    if Arc::ptr_eq(state.tracked_host, &next) {
+        return None;
+    }
+    *state.tracked_host = next;
+    *state.cursor = state.tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
+    *state.cursor_open = true;
+    *state.published = peers::published(state.tracked_host.lua());
+    *state.published_open = true;
+    *state.projector = mare_shared::wire_projection::hook(state.tracked_host.lua());
+    entry.borrow_mut()["cwd"] = json!(state.tracked_host.cwd.to_string_lossy());
+    Some(current_status(state.tracked_host))
+}
+
 fn write_projected_self(proj: Option<&mare_shared::wire_projection::WireProjector>, entry: &J) -> std::io::Result<()> {
     if let Some(proj) = proj.filter(|p| p.is_active()) {
         let mut projected = entry.clone();
@@ -235,19 +259,20 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     }
                 } => match r {
                     Ok(()) => {
-                        if let Some(next) = rpc_watch.as_ref().and_then(|r| r.active_peer_host())
-                            && !Arc::ptr_eq(&tracked_host, &next)
-                        {
-                            tracked_host = next;
-                            cursor = tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
-                            cursor_open = true;
-                            published = peers::published(tracked_host.lua());
-                            published_open = true;
-                            projector = mare_shared::wire_projection::hook(tracked_host.lua());
-                            e2.borrow_mut()["cwd"] = json!(tracked_host.cwd.to_string_lossy());
-                            Some(current_status(&tracked_host))
-                        } else {
-                            continue;
+                        match switch_active_host(
+                            ActiveHostState {
+                                tracked_host: &mut tracked_host,
+                                cursor: &mut cursor,
+                                cursor_open: &mut cursor_open,
+                                published: &mut published,
+                                published_open: &mut published_open,
+                                projector: &mut projector,
+                            },
+                            rpc_watch.as_ref().and_then(|r| r.active_peer_host()),
+                            &e2,
+                        ) {
+                            Some(status) => Some(status),
+                            None => continue,
                         }
                     }
                     Err(_) => break,
@@ -279,17 +304,19 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                         }
                     } => match r {
                         Ok(()) => {
-                            if let Some(next) = rpc_watch.as_ref().and_then(|r| r.active_peer_host())
-                                && !Arc::ptr_eq(&tracked_host, &next)
-                            {
-                                tracked_host = next;
-                                cursor = tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
-                                cursor_open = true;
-                                published = peers::published(tracked_host.lua());
-                                published_open = true;
-                                projector = mare_shared::wire_projection::hook(tracked_host.lua());
-                                e2.borrow_mut()["cwd"] = json!(tracked_host.cwd.to_string_lossy());
-                                latest = Some(current_status(&tracked_host));
+                            if let Some(status) = switch_active_host(
+                                ActiveHostState {
+                                    tracked_host: &mut tracked_host,
+                                    cursor: &mut cursor,
+                                    cursor_open: &mut cursor_open,
+                                    published: &mut published,
+                                    published_open: &mut published_open,
+                                    projector: &mut projector,
+                                },
+                                rpc_watch.as_ref().and_then(|r| r.active_peer_host()),
+                                &e2,
+                            ) {
+                                latest = Some(status);
                             }
                         }
                         Err(_) => break,
@@ -371,45 +398,26 @@ async fn send_over_stream<S>(stream: S, socket: &str, body: String, timeout: std
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
     let (r, mut w) = tokio::io::split(stream);
     let mut lines = BufReader::new(r).lines();
-    let send = |id: u64, method: &str, params: J| {
-        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
-    };
     let deadline = tokio::time::Instant::now() + timeout;
-    let timeout_err = || anyhow::anyhow!("no answer from {socket} within {}s", timeout.as_secs());
 
     // 1. Complete the `initialize` handshake before sending `peer.message`.
-    tokio::time::timeout_at(
+    let _ = request_over_stream(
+        &mut w,
+        &mut lines,
+        socket,
         deadline,
-        w.write_all(
-            send(
-                1,
-                mare_protocol::methods::INITIALIZE,
-                json!({ "protocol_version": mare_protocol::PROTOCOL_VERSION, "client": { "name": "mare peer send" } }),
-            )
-            .as_bytes(),
-        ),
+        timeout,
+        StreamRequest {
+            id: 1,
+            method: mare_protocol::methods::INITIALIZE,
+            params: json!({ "protocol_version": mare_protocol::PROTOCOL_VERSION, "client": { "name": "mare peer send" } }),
+            default_error: "initialize failed",
+        },
     )
-    .await
-    .map_err(|_| timeout_err())??;
-    tokio::time::timeout_at(deadline, w.flush()).await.map_err(|_| timeout_err())??;
-
-    loop {
-        let line = tokio::time::timeout_at(deadline, lines.next_line())
-            .await
-            .map_err(|_| timeout_err())??
-            .ok_or_else(|| anyhow::anyhow!("{socket} closed the connection"))?;
-        let Ok(v) = serde_json::from_str::<J>(&line) else { continue };
-        if v.get("id").and_then(J::as_u64) != Some(1) {
-            continue;
-        }
-        if let Some(e) = v.get("error") {
-            anyhow::bail!("{socket}: {}", e.get("message").and_then(J::as_str).unwrap_or("initialize failed"));
-        }
-        break;
-    }
+    .await?;
 
     // 2. Send `peer.message` and wait for its reply under the same overall deadline.
     let from = json!({
@@ -420,28 +428,69 @@ where
         // this session" when it matches its own)
         "session_id": std::env::var("MARE_SESSION_ID").ok().filter(|s| !s.is_empty()),
     });
-    tokio::time::timeout_at(
+    let response = request_over_stream(
+        &mut w,
+        &mut lines,
+        socket,
         deadline,
-        w.write_all(send(2, mare_protocol::methods::PEER_MESSAGE, json!({ "text": body, "from": from })).as_bytes()),
+        timeout,
+        StreamRequest {
+            id: 2,
+            method: mare_protocol::methods::PEER_MESSAGE,
+            params: json!({ "text": body, "from": from }),
+            default_error: "refused",
+        },
     )
-    .await
-    .map_err(|_| timeout_err())??;
-    tokio::time::timeout_at(deadline, w.flush()).await.map_err(|_| timeout_err())??;
+    .await?;
+    let status = response.pointer("/result/status").and_then(J::as_str).unwrap_or("sent");
+    Ok(status.to_string())
+}
+
+struct StreamRequest<'a> {
+    id: u64,
+    method: &'a str,
+    params: J,
+    default_error: &'a str,
+}
+
+async fn request_over_stream<R>(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    lines: &mut tokio::io::Lines<R>,
+    socket: &str,
+    deadline: tokio::time::Instant,
+    timeout: std::time::Duration,
+    request: StreamRequest<'_>,
+) -> Result<J>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+
+    let timeout_err = || anyhow::anyhow!("no answer from {socket} within {}s", timeout.as_secs());
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "id": request.id,
+        "method": request.method,
+        "params": request.params,
+    })
+    .to_string()
+        + "\n";
+    tokio::time::timeout_at(deadline, writer.write_all(frame.as_bytes())).await.map_err(|_| timeout_err())??;
+    tokio::time::timeout_at(deadline, writer.flush()).await.map_err(|_| timeout_err())??;
 
     loop {
         let line = tokio::time::timeout_at(deadline, lines.next_line())
             .await
             .map_err(|_| timeout_err())??
             .ok_or_else(|| anyhow::anyhow!("{socket} closed the connection"))?;
-        let Ok(v) = serde_json::from_str::<J>(&line) else { continue };
-        if v.get("id").and_then(J::as_u64) != Some(2) {
+        let Ok(response) = serde_json::from_str::<J>(&line) else { continue };
+        if response.get("id").and_then(J::as_u64) != Some(request.id) {
             continue;
         }
-        if let Some(e) = v.get("error") {
-            anyhow::bail!("{socket}: {}", e.get("message").and_then(J::as_str).unwrap_or("refused"));
+        if let Some(error) = response.get("error") {
+            anyhow::bail!("{socket}: {}", error.get("message").and_then(J::as_str).unwrap_or(request.default_error));
         }
-        let status = v.pointer("/result/status").and_then(J::as_str).unwrap_or("sent");
-        return Ok(status.to_string());
+        return Ok(response);
     }
 }
 

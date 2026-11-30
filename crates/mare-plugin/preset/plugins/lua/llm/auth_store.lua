@@ -2,6 +2,7 @@
 return function(D)
 	local ctx, llm = D.ctx, D.llm
 	local lib = require("mare_lib")
+	local same = require("mare_lib.same_state")
 	local AUTH_VERSION = 1
 
 	--- auth.json helpers shared by providers.
@@ -103,25 +104,6 @@ return function(D)
 	--- e.g. an OAuth refresh); a corrupt file is never overwritten.
 	-- Compare the persisted credential record, including its current token generation.
 	-- Never compare only account_id: a new login to the same account must also win.
-	local function same(a, b)
-		if type(a) ~= type(b) then
-			return false
-		end
-		if type(a) ~= "table" then
-			return a == b
-		end
-		for k, v in pairs(a) do
-			if not same(v, b[k]) then
-				return false
-			end
-		end
-		for k in pairs(b) do
-			if a[k] == nil then
-				return false
-			end
-		end
-		return true
-	end
 	function llm.auth_set(_, _, key, value, opts)
 		if key == "version" then
 			error("auth.json: 'version' is reserved for the file format", 0)

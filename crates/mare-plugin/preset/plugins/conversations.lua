@@ -7,6 +7,12 @@ return {
 	provide = { "conversations" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
+		local load_project_value = lib.lazy(function()
+			return require("conversations.project_value")
+		end)
+		local function project_value(value)
+			return load_project_value()(value)
+		end
 		local follow_session = lib.follow(ctx, "session")
 		local follow_context = lib.follow(ctx, "context")
 		local loop = require("conversations.side_loop")
@@ -28,13 +34,6 @@ return {
 		local side_turns = {}
 		local side_turns_live = {}
 		local side_turn_order = {}
-
-		local function project_value(v)
-			if mare.projection and type(mare.projection.project) == "function" then
-				return mare.projection.project(v, { preserve_invalid = true })
-			end
-			return v
-		end
 
 		local function session_id()
 			local sess = follow_session()
@@ -828,6 +827,7 @@ return {
 		ctx:inject({ "commands" }, function(sub)
 			for _, cmd_name in ipairs({ "side", "btw" }) do
 				sub.commands:register(cmd_name, {
+					acp_args = false,
 					description = "Open or control an ephemeral side conversation (/"
 						.. cmd_name
 						.. " [<question> | back | close])",

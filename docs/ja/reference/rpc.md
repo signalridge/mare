@@ -361,9 +361,26 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
 
+#### `commands.get_match`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `line` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `args` | `string` | はい |  |
+| `invoked` | `string` | はい |  |
+| `name` | `string` | はい |  |
+| `submits_prompt` | `boolean` |  |  |
+
 #### `commands.list`
 
-パラメーターなし。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
 
 結果:
 
@@ -375,6 +392,7 @@ Parameters for `baseline.read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `acp_args` | `string \| false` |  |  |
 | `alias_of` | `string` |  |  |
 | `args` | `string` |  |  |
 | `auto_execute` | `boolean` |  |  |
@@ -383,6 +401,7 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
 | `replace` | `boolean` |  |  |
+| `submits_prompt` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

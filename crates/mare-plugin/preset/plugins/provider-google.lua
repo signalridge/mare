@@ -179,46 +179,18 @@ return {
 		end
 
 		local function google_provider_factory(name, entry)
-			local envs = (type(entry.api_key_env) == "string" and entry.api_key_env ~= "") and { entry.api_key_env }
-				or {}
-			local cfg_has_key = type(((mare.config.providers or {})[name] or {}).api_key) ~= "nil"
-			local raw_key = not cfg_has_key
-					and type(entry.api_key) == "string"
-					and entry.api_key ~= ""
-					and entry.api_key
-				or nil
-
-			local function live_entry()
-				local eff = llm:provider_config(name)
-				if type(eff) == "table" and next(eff) ~= nil then
-					return eff
-				end
-				return entry
-			end
+			local auth = lib.provider_auth(llm, name, entry)
+			local live_entry = auth.live_entry
 
 			local function live_base_url(eff)
 				return llm:base_url(name, (eff and eff.base_url) or entry.base_url)
 			end
 
-			local function custom_api_key(eff)
-				if eff and eff.no_key then
-					return nil
-				end
-				return raw_key or llm:api_key(name, envs)
-			end
-
 			local function custom_endpoint(_req)
 				local eff = live_entry()
-				local key = custom_api_key(eff)
+				local key = auth.api_key(eff, true)
 				if not key and not eff.no_key then
-					error({
-						message = ("%s is not configured: run /login %s or set %s"):format(
-							name,
-							name,
-							eff.api_key_env or "an API key"
-						),
-						retryable = false,
-					})
+					error(auth.missing_key_error(eff))
 				end
 				local merged_headers = {}
 				for k, v in pairs(eff.headers or {}) do
@@ -249,19 +221,12 @@ return {
 					return wire_stream(custom_endpoint, req, sink)
 				end,
 				no_key = entry.no_key or nil,
-				login = not entry.no_key and {
-					methods = { "api_key" },
-					run = function(lio)
-						llm:login_api_key(name, nil, lio)
-					end,
-				} or nil,
-				login_label = "API key",
+				login = auth.login,
+				login_label = auth.login_label,
 				default_context = 1048576,
 				default_max_output = 65536,
 				default_reasoning = entry.reasoning ~= false,
-				is_configured = function()
-					return entry.no_key or raw_key ~= nil or llm:has_api_key(name, envs)
-				end,
+				is_configured = auth.is_configured,
 				errors = wire_errors,
 				catalog_target = entry.list_models ~= false and function()
 					local eff = live_entry()
@@ -272,12 +237,7 @@ return {
 						query_params = eff.query_params,
 					}
 				end or nil,
-				catalog_scope = entry.list_models ~= false and function()
-					if live_entry().no_key then
-						return "no_key"
-					end
-					return raw_key ~= nil and ("api_key:" .. mare.crypto.sha256(raw_key)) or nil
-				end or nil,
+				catalog_scope = entry.list_models ~= false and auth.catalog_scope or nil,
 				catalog = entry.list_models ~= false and function(for_fetch)
 					local eff = live_entry()
 					local headers = {}
@@ -291,7 +251,7 @@ return {
 						url = base .. "/models?pageSize=1000",
 						headers = headers,
 						auth = "x-goog-api-key",
-						key = for_fetch and custom_api_key(eff) or nil,
+						key = for_fetch and auth.api_key(eff, true) or nil,
 						no_key = eff.no_key,
 						decode = decode_google_models(label),
 					}

@@ -141,6 +141,14 @@ pub(crate) fn new_image_id() -> mlua::Result<u32> {
 }
 
 pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
+    node_from_shared(theme, v, &mut std::collections::HashMap::new())
+}
+
+pub(crate) fn node_from_shared(
+    theme: &Theme,
+    v: Value,
+    shared: &mut std::collections::HashMap<usize, std::sync::Arc<Node>>,
+) -> mlua::Result<Node> {
     let t = match v {
         Value::Nil => return Ok(Node::Empty),
         Value::String(s) => {
@@ -158,11 +166,21 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
         // plain array of nodes
         let mut out = vec![];
         for v in t.sequence_values::<Value>() {
-            out.push(node_from(theme, v?)?);
+            out.push(node_from_shared(theme, v?, shared)?);
         }
         return Ok(Node::Lines(out));
     };
     Ok(match ty.as_str() {
+        "shared" => {
+            let identity = t.to_pointer() as usize;
+            if let Some(node) = shared.get(&identity) {
+                Node::Shared(node.clone())
+            } else {
+                let node = std::sync::Arc::new(node_from_shared(theme, t.get("child")?, shared)?);
+                shared.insert(identity, node.clone());
+                Node::Shared(node)
+            }
+        }
         "span" => Node::Line(Line::new(span_from(theme, Value::Table(t))?)),
         "line" => {
             let line = line_from(theme, &t)?;
@@ -183,7 +201,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             let mut out = vec![];
             if let Some(items) = t.get::<Option<Table>>("items")? {
                 for v in items.sequence_values::<Value>() {
-                    out.push(node_from(theme, v?)?);
+                    out.push(node_from_shared(theme, v?, shared)?);
                 }
             }
             Node::Lines(out)
@@ -202,7 +220,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
                 {
                     return Err(mlua::Error::external("invalid or duplicate fenced-block start"));
                 }
-                blocks.insert(start, node_from(theme, entry.get("node")?)?);
+                blocks.insert(start, node_from_shared(theme, entry.get("node")?, shared)?);
             }
             Node::PresentedMarkdown { text, blocks }
         }
@@ -227,7 +245,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
                 }
                 v => spans_from(theme, v)?,
             };
-            Node::Indent { first, rest, child: Box::new(node_from(theme, t.get("child")?)?) }
+            Node::Indent { first, rest, child: Box::new(node_from_shared(theme, t.get("child")?, shared)?) }
         }
         "gap" => {
             let n = t.get::<Option<usize>>("n")?.unwrap_or(1);
@@ -241,7 +259,10 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
                 return Err(mlua::Error::external("image resource cannot retain inline bytes or path"));
             }
             Node::Image {
-                fallback: t.get::<Option<Value>>("fallback")?.map(|v| node_from(theme, v).map(Box::new)).transpose()?,
+                fallback: t
+                    .get::<Option<Value>>("fallback")?
+                    .map(|v| node_from_shared(theme, v, shared).map(Box::new))
+                    .transpose()?,
                 resource: t
                     .get::<Option<Table>>("resource")?
                     .map(|r| {
@@ -270,12 +291,12 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             let mut frames = vec![];
             if let Some(items) = t.get::<Option<Table>>("frames")? {
                 for v in items.sequence_values::<Value>() {
-                    frames.push(node_from(theme, v?)?);
+                    frames.push(node_from_shared(theme, v?, shared)?);
                 }
             }
             let still = match t.get::<Value>("still")? {
                 Value::Nil => frames.first().cloned().unwrap_or(Node::Empty),
-                v => node_from(theme, v)?,
+                v => node_from_shared(theme, v, shared)?,
             };
             Node::Frames { frames, ms: t.get::<Option<u64>>("ms")?.unwrap_or(100).max(16), still: Box::new(still) }
         }
@@ -283,7 +304,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             let mut out = vec![];
             if let Some(items) = t.get::<Option<Table>>("items")? {
                 for v in items.sequence_values::<Value>() {
-                    out.push(node_from(theme, v?)?);
+                    out.push(node_from_shared(theme, v?, shared)?);
                 }
             }
             Node::Row(out)
@@ -296,7 +317,7 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             footer: t.get("footer")?,
             border_style: t.get::<Option<String>>("border_style")?.unwrap_or_else(|| "MareBorder".into()),
             border: t.get("border")?,
-            child: Box::new(node_from(theme, t.get("child")?)?),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
         },
         "list" => {
             let mut items = vec![];
@@ -314,15 +335,16 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             }
         }
         "split" => Node::Split {
-            left: Box::new(node_from(theme, t.get("left")?)?),
-            right: Box::new(node_from(theme, t.get("right")?)?),
+            left: Box::new(node_from_shared(theme, t.get("left")?, shared)?),
+            right: Box::new(node_from_shared(theme, t.get("right")?, shared)?),
             ratio: t.get::<Option<f32>>("ratio")?.unwrap_or(0.4),
             stack_below: t.get::<Option<usize>>("stack_below")?.unwrap_or(84),
         },
         "clip" => Node::Clip {
             max: t.get::<Option<usize>>("max")?.unwrap_or(5),
+            omitted: t.get::<Option<usize>>("omitted")?.unwrap_or(0),
             tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
-            child: Box::new(node_from(theme, t.get("child")?)?),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
         },
         _ => Node::Empty,
     })

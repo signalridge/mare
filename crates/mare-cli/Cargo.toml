@@ -61,7 +61,7 @@ shlex.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
 mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 tracing.workspace = true

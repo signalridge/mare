@@ -42,7 +42,7 @@ Compaction walks `stages` in order (`{ "prune", "offload", "remote", "local" }`)
 
 Stage details:
 
-1. **`prune`**: Trims old tool outputs longer than `prune_tool_result_chars` (8192 chars) to head (4096) and tail (1024), leaving the most recent `prune_protect_tokens` (40,000) untouched. In automatic runs, it applies only when it saves at least `prune_min_saving_tokens` (20,000); overflow recovery may bypass that floor.
+1. **`prune`**: Trims old tool outputs longer than `prune_tool_result_chars` (8192 chars) to head (4096) and tail (1024). It first uses the configured `prune_protect_tokens` (40,000) tail and `prune_min_saving_tokens` (20,000) floor. When usage is over threshold and these settings do not let pruning make enough progress, it retries with a lower saving floor (at most one quarter of the available threshold budget), then, if needed, a smaller protected tail (at most one half). Overflow recovery may bypass the saving floor when the configured protected tail already permits pruning; it reduces that tail only if the configured tier cannot make progress.
 2. **`offload`**: Moves older inline images to attachment files referenced by path, keeping the newest `offload_keep_images` (2) inline.
 3. **`remote`**: Uses provider-side compaction (such as OpenAI `/responses/compact`) when supported by the provider.
 4. **`local`**: Calls the model (or a cheaper `summary_model`) to write a structured summary, keeping the most recent `keep_recent_tokens` (20,000) and up to `recent_user_tokens` (20,000) of older user messages verbatim. Non-converging summaries that fail to shrink context are rejected before saving.

@@ -22,11 +22,11 @@ def write_jsonl(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-def write_fake_binary(directory, name, machine, arch, revision, version):
+def write_fake_binary(directory, name, machine, arch, revision, version, date="2026-11-22"):
     header = bytearray(64)
     header[:6] = b"\x7fELF\x02\x01"
     header[18:20] = machine.to_bytes(2, "little")
-    body = bytes(header) + f"{version}\ncommit: {revision[:12]}\ndate: 2026-11-22\ntarget: {arch}-unknown-linux-musl".encode()
+    body = bytes(header) + f"{version}\ncommit: {revision[:12]}\ndate: {date}\ntarget: {arch}-unknown-linux-musl".encode()
     (directory / name).write_bytes(body)
     return body
 
@@ -538,13 +538,22 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("binary validation: ValueError: binary manifest version or commit SHA mismatch", errors.getvalue())
 
     def test_container_build_can_stamp_the_mounted_checkout(self):
+        regular_clone = self.root / "regular-clone"
+        (regular_clone / ".git").mkdir(parents=True)
         with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run, "sh") as execute:
-            run.build()
+            run.build(src_dir=regular_clone)
         command = execute.call_args.args[0]
         pairs = list(itertools.pairwise(command))
         self.assertIn(("-e", "GIT_CONFIG_COUNT=1"), pairs)
         self.assertIn(("-e", "GIT_CONFIG_KEY_0=safe.directory"), pairs)
         self.assertIn(("-e", "GIT_CONFIG_VALUE_0=/src"), pairs)
+        self.assertFalse(any(k == "-e" and v.startswith("GIT_DIR=") for k, v in pairs), pairs)
+
+        with mock.patch.object(run, "BIN_DIR", self.root), mock.patch.object(run, "sh") as execute_root:
+            run.build()
+        root_pairs = list(itertools.pairwise(execute_root.call_args.args[0]))
+        self.assertIn(("-e", "GIT_CONFIG_KEY_0=safe.directory"), root_pairs)
+        self.assertIn(("-e", "GIT_CONFIG_VALUE_0=/src"), root_pairs)
 
     def test_dataset_task_identity_preserves_double_underscore(self):
         add_result(self.root, "django__django-11179")

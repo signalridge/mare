@@ -16,6 +16,7 @@ use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, InsufficientScopeError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -101,6 +102,29 @@ fn response_session_id(resp: &StreamableHttpPostResponse) -> Option<&str> {
     }
 }
 
+fn normalize_legacy_session_expiry(
+    eligible_request: bool,
+    response: StreamableHttpPostResponse,
+) -> Result<StreamableHttpPostResponse, StreamableHttpError<reqwest::Error>> {
+    if !eligible_request {
+        return Ok(response);
+    }
+
+    // rmcp has parsed the JSON body by this point, so the HTTP status is no longer available.
+    // This is the narrow legacy prevalidation error used by rmcp's discovery fallback; an HTTP
+    // 200 carrying this identical JSON error cannot be distinguished here.
+    match response {
+        StreamableHttpPostResponse::Json(rmcp::model::ServerJsonRpcMessage::Error(error), _)
+            if error.id.is_none()
+                && error.error.code.0 == -32000
+                && error.error.message.trim() == "Bad Request: No valid session ID provided" =>
+        {
+            Err(StreamableHttpError::SessionExpired)
+        }
+        response => Ok(response),
+    }
+}
+
 /// Keep a server's reply to a client response out of the JSON-RPC dispatcher.
 /// The guard sits below AuthClient so both authenticated and plain requests use it.
 #[derive(Clone)]
@@ -162,6 +186,9 @@ impl StreamableHttpClient for ReplyGuard {
         ) {
             self.post_message_with_max_sse_event_size(uri, message, session_id, auth, headers, 0).await
         } else {
+            let eligible_request = session_id.is_some()
+                && matches!(&message, rmcp::model::ClientJsonRpcMessage::Request(_))
+                && !is_initialize_request(&message);
             let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
             let resp = self
                 .client
@@ -173,7 +200,7 @@ impl StreamableHttpClient for ReplyGuard {
             {
                 self.record_handshake_session(u, sid, a, h);
             }
-            Ok(resp)
+            normalize_legacy_session_expiry(eligible_request, resp)
         }
     }
 
@@ -188,6 +215,9 @@ impl StreamableHttpClient for ReplyGuard {
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         use rmcp::model::ClientJsonRpcMessage;
         if !matches!(message, ClientJsonRpcMessage::Response(_) | ClientJsonRpcMessage::Error(_)) {
+            let eligible_request = session_id.is_some()
+                && matches!(&message, ClientJsonRpcMessage::Request(_))
+                && !is_initialize_request(&message);
             let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
             let resp = self
                 .client
@@ -199,7 +229,7 @@ impl StreamableHttpClient for ReplyGuard {
             {
                 self.record_handshake_session(u, sid, a, h);
             }
-            return Ok(resp);
+            return normalize_legacy_session_expiry(eligible_request, resp);
         }
         let mut request =
             self.client.post(uri.as_ref()).header(reqwest::header::ACCEPT, "application/json, text/event-stream");
@@ -243,6 +273,46 @@ impl StreamableHttpClient for ReplyGuard {
                 format!("MCP reply POST expected 202 or 204, got HTTP {status}").into(),
             )),
         }
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: rmcp::model::ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth: Option<String>,
+        headers: HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        use rmcp::model::ClientJsonRpcMessage;
+        if matches!(message, ClientJsonRpcMessage::Response(_) | ClientJsonRpcMessage::Error(_)) {
+            return self
+                .post_message_with_max_sse_event_size(
+                    uri,
+                    message,
+                    session_id,
+                    auth,
+                    headers,
+                    limits.max_sse_event_size,
+                )
+                .await;
+        }
+
+        let eligible_request = session_id.is_some()
+            && matches!(&message, ClientJsonRpcMessage::Request(_))
+            && !is_initialize_request(&message);
+        let track = is_initialize_request(&message).then(|| (uri.clone(), auth.clone(), headers.clone()));
+        let resp = self
+            .client
+            .post_message_with_response_limits(uri, message, session_id, auth, headers, limits)
+            .await
+            .map_err(reclassify_forbidden)?;
+        if let Some((u, a, h)) = track
+            && let Some(sid) = response_session_id(&resp)
+        {
+            self.record_handshake_session(u, sid, a, h);
+        }
+        normalize_legacy_session_expiry(eligible_request, resp)
     }
 
     async fn delete_session(
@@ -543,6 +613,11 @@ pub(super) async fn spawn_stdio(
     Ok((svc, proc))
 }
 
+/// The server's configured `tls.ca_bundle`, shared by the transport and OAuth clients.
+pub(super) fn spec_ca_bundle(spec: &Spec) -> Option<&str> {
+    spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str())
+}
+
 pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(h) = spec.raw.get("headers").and_then(|h| h.as_object()) {
@@ -561,15 +636,8 @@ pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> 
     // from `headers` / `env_http_headers`) never follow cross-origin hops.
     let mut b =
         crate::http::base_builder()?.redirect(crate::http::same_origin_redirect_policy()).default_headers(headers);
-    if let Some(ca) = spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str()) {
-        let pem = std::fs::read(ca).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-        if certs.is_empty() {
-            return Err(format!("tls.ca_bundle {ca}: no certificates found"));
-        }
-        for c in certs {
-            b = b.add_root_certificate(c);
-        }
+    if let Some(ca) = spec_ca_bundle(spec) {
+        b = super::oauth::add_ca_bundle(b, ca)?;
     }
     crate::http::build_client(b)
 }
@@ -605,13 +673,21 @@ pub(super) async fn connect_http_with_guard(
         let reply_guard = ReplyGuard::with_guards(http, reply_expired.clone(), handshake_guard.slot());
         let res = if let Some(o) = oauth {
             let key = o.get("key").and_then(|k| k.as_str()).unwrap_or(&spec.name).to_string();
-            let opts = super::oauth::OAuthOpts::from_json(Some(o));
+            let mut opts = super::oauth::OAuthOpts::from_json(Some(o));
+            opts.ca_bundle = spec_ca_bundle(spec).map(str::to_string);
             let not_logged_in = || format!("not logged in to this MCP server — run `/mcp login {}`", spec.name);
-            let mut m = super::oauth::auth_manager(&url, &key).await?;
+            let mut m = super::oauth::auth_manager_with_ca(&url, &key, opts.ca_bundle.as_deref()).await?;
             if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url)).load_present().await? {
                 return Err(not_logged_in());
             }
-            super::oauth::discover(&mut m, &url, &opts).await?;
+            super::oauth::discover(
+                &mut m,
+                &url,
+                &opts,
+                &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()),
+                false,
+            )
+            .await?;
             if !m.initialize_from_store().await.map_err(|e| e.to_string())? {
                 return Err(not_logged_in());
             }

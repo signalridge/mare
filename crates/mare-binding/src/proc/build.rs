@@ -152,6 +152,7 @@ fn build_sandboxed_command(
     args: &[String],
     sb: &Prepared,
 ) -> mlua::Result<(Command, Vec<(String, String)>)> {
+    sb.confined_program_error(prog).map_err(rt_err)?;
     let w = sb.wrap_monitored(prog, args);
     let mut c = Command::new(w.prog);
     c.args(w.args);

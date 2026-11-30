@@ -310,10 +310,12 @@ async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema()
     local(async {
         let env = TestEnv::new().await;
         let fake = Fake::new(&env, "invalid-schema");
-        let entry = fake.entry(json!({ "tools": ["echo", "change", "broken", "huge"],
-            "changed_tools": ["echo", "change", "broken", "huge"], "invalid_initial": true, "invalid_large": true, "invalid_after_change": true }));
+        let entry = fake.entry(json!({ "tools": ["echo", "change", "broken", "huge", "unsupported"],
+            "changed_tools": ["echo", "change", "broken", "huge", "unsupported"],
+            "invalid_initial": true, "invalid_large": true, "invalid_external_ref": true, "invalid_after_change": true }));
         let h = env
-            .host().builtins(&["mcp"])
+            .host()
+            .builtins(&["mcp"])
             .config(servers(json!({ "fake": with(entry, json!({ "tier": "direct" })) })))
             .no_session()
             .build()
@@ -322,15 +324,15 @@ async fn mcp_invalid_schemas_are_isolated_and_refresh_withdraws_the_old_schema()
         wait_until(15, "valid tools survive an invalid schema", || {
             let h = h.clone();
             async move {
-                eval::<bool>(
-                    &h,
-                    "return T:get('mcp__fake__echo') ~= nil and T:get('mcp__fake__change') ~= nil",
-                )
-                .await
+                eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil and T:get('mcp__fake__change') ~= nil").await
             }
         })
         .await;
-        let bad_present: bool = eval(&h, "return T:get('mcp__fake__broken') ~= nil or T:get('mcp__fake__huge') ~= nil").await;
+        let bad_present: bool = eval(
+            &h,
+            "return T:get('mcp__fake__broken') ~= nil or T:get('mcp__fake__huge') ~= nil or T:get('mcp__fake__unsupported') ~= nil",
+        )
+        .await;
         assert!(!bad_present);
         exec(
             &h,
@@ -688,6 +690,103 @@ async fn mcp_disconnect_disposes_client_effect_without_leaking() {
                 "cycle {cycle}: disconnecting MCP server must dispose client_effect cleanly"
             );
         }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_registers_static_external_schema_and_preserves_constraints() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "standard-schema");
+        let entry = fake.entry(json!({
+            "tools": ["query_items"],
+            "input_schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "$defs": { "tag": { "type": "string", "pattern": "^[a-z]+$" } },
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+                    "filter": { "anyOf": [{ "$ref": "#/$defs/tag" }, { "type": "null" }] },
+                    "mode": { "oneOf": [{ "enum": ["fast"] }, { "enum": ["safe"] }] },
+                    "email": { "type": "string", "format": "email" },
+                    "text": { "type": "string", "minLength": 1 }
+                },
+                "required": ["limit", "text"]
+            }
+        }));
+        let h = env
+            .host()
+            .builtins(&["mcp"])
+            .config(servers(json!({ "std": with(entry, json!({ "tier": "direct" })) })))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "standard-schema MCP tool registered", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__std__query_items') ~= nil").await }
+        })
+        .await;
+
+        let (
+            bad_min,
+            bad_pattern,
+            bad_mode,
+            good_text,
+            bind_ok,
+            bind_error,
+            shadow_ok,
+            shadow_error,
+            shadow_bind_ok,
+            shadow_bind_error,
+            strict_rejected,
+        ): (bool, bool, bool, String, bool, String, bool, String, bool, String, bool) = eval(
+            &h,
+            r#"
+            local name = "mcp__std__query_items"
+            local bad_min = T:execute({ id = "min", name = name, arguments = { limit = 0, text = "ok" } }, {})
+            local bad_pattern = T:execute({ id = "pattern", name = name, arguments = { limit = 1, filter = "BAD123", text = "ok" } }, {})
+            local bad_mode = T:execute({ id = "mode", name = name, arguments = { limit = 1, mode = "slow", text = "ok" } }, {})
+            local good = T:execute({ id = "good", name = name, arguments = {
+                limit = 2, filter = "ok", mode = "fast", email = "a@b.com", text = "ok"
+            } }, {})
+            local good_text = type(good.content) == "table" and good.content[1] and good.content[1].text or good.content
+            local declarations = T:definitions(nil, { name })
+            local bind_ok, bind_error = pcall(T.bind_declarations, T, declarations)
+
+            local definition = T:get(name)
+            definition.description = "shadowed MCP schema"
+            local shadow_ok, shadow_error = pcall(T.shadow, T, name, definition)
+            local shadow_bind_ok, shadow_bind_error = false, "shadow failed"
+            if shadow_ok then
+                shadow_bind_ok, shadow_bind_error = pcall(T.bind_declarations, T, T:definitions(nil, { name }))
+            else
+                shadow_bind_error = shadow_error
+            end
+
+            local strict_rejected = not pcall(T.register, T, "strict_schema_stays_builtin", {
+                description = "plain tools keep the built-in schema subset",
+                parameters = { type = "object", properties = { limit = { type = "integer", minimum = 1 } } },
+                execute = function() return "unused" end,
+            })
+            return bad_min.is_error == true, bad_pattern.is_error == true, bad_mode.is_error == true,
+                tostring(good_text), bind_ok, tostring(bind_error), shadow_ok, tostring(shadow_error),
+                shadow_bind_ok, tostring(shadow_bind_error), strict_rejected
+            "#,
+        )
+        .await;
+
+        assert!(bad_min, "minimum must reject limit = 0");
+        assert!(bad_pattern, "$defs/$ref pattern must reject invalid filters");
+        assert!(bad_mode, "oneOf must reject unsupported modes");
+        assert_eq!(good_text, "echo: ok");
+        assert!(bind_ok, "external MCP schema must bind to declarations: {bind_error}");
+        assert!(shadow_ok, "a full definition from tools:get must retain external schema policy for shadow: {shadow_error}");
+        assert!(shadow_bind_ok, "shadowed external MCP schema must bind to declarations: {shadow_bind_error}");
+        assert!(strict_rejected, "a plain tool table must keep the strict built-in schema compiler");
+        assert_eq!(fake.count("tools/call"), 1, "invalid arguments must be rejected before dispatch");
         h.shutdown().await;
     })
     .await

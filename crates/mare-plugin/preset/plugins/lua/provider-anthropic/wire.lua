@@ -13,33 +13,18 @@ local function IMAGE_LIMIT(msg)
 		or (m:find("maximum of", 1, true) ~= nil and m:find("images", 1, true) ~= nil)
 end
 
-local function OVERFLOW(msg)
-	local m = string.lower(tostring(msg or ""))
-	return m:find("prompt is too long", 1, true) ~= nil
-		or m:find("context_length_exceeded", 1, true) ~= nil
-		or m:find("maximum context length", 1, true) ~= nil
-		or m:find("context window", 1, true) ~= nil
-		or m:find("exceeds the maximum number of tokens", 1, true) ~= nil
-		or m:find("input token count", 1, true) ~= nil
-end
+local OVERFLOW = require("mare_lib.context_overflow")
 
 local VERSION = "2023-06-01"
 local WIRE = "anthropic-messages"
+local native_of = require("mare_lib.native_of")
 
 local M = {}
-
-local function native_of(obj)
-	return type(obj) == "table"
-			and type(obj.native) == "table"
-			and type(obj.native[WIRE]) == "table"
-			and obj.native[WIRE]
-		or nil
-end
 
 local function make_cache_applier(max_blocks)
 	local used = 0
 	return function(out_block, src_block)
-		local na = native_of(src_block)
+		local na = native_of(src_block, WIRE)
 		if na and type(na.cache_control) == "table" and used < max_blocks then
 			out_block.cache_control = table.copy(na.cache_control)
 			used = used + 1
@@ -240,7 +225,7 @@ function M.convert_messages(messages, no_cache, opts)
 			local unsigned_ok = same and opts.replay_unsigned and i > turn_start
 			local blocks = {}
 			for _, b in ipairs(m.content) do
-				local na = same and native_of(b) or nil
+				local na = same and native_of(b, WIRE) or nil
 				if b.type == "reasoning" then
 					if same and b.redacted then
 						local data = na and na.redacted_data

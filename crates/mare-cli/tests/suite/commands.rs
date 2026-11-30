@@ -1713,3 +1713,59 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
     })
     .await
 }
+
+#[tokio::test]
+async fn commands_list_available_evaluates_live_busy_state() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact"]).faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let ok: bool = eval(
+            &h,
+            r#"
+            CM:register("running-only", { availability = "running", run = function() end })
+            CM:register("idle-only", { availability = "idle", run = function() end })
+            CM:register("idle-alias", { alias_of = "idle-only" })
+            CM:register("local-cmd", { local_only = true, run = function() end })
+            CM:register("tui-cmd", { availability = "tui", run = function() end })
+
+            local function names(opts)
+              local set = {}
+              for _, d in ipairs(CM:list(opts).data) do set[d.name] = true end
+              return set
+            end
+
+            local idle_set = names({ available = true })
+            assert(idle_set["idle-only"], "idle-only available when idle")
+            assert(not idle_set["running-only"], "running-only excluded when idle")
+            assert(not idle_set["local-cmd"], "local_only excluded by default")
+            assert(not idle_set["tui-cmd"], "tui command excluded headless")
+            local idle_alias = CM:get_match("/idle-alias foo")
+            assert(idle_alias and idle_alias.name == "idle-only" and idle_alias.args == "foo", "get_match resolves an available alias")
+
+            local agent = C.cordis:get("agent")
+            local orig_activity = agent.activity
+            agent.activity = function() return { busy = true } end
+            local busy_set = names({ available = true })
+            local busy_mid = CM:get_match("/running-only arg")
+            local busy_idle = CM:get_match("/idle-only")
+            agent.activity = orig_activity
+            assert(busy_set["running-only"], "running-only available when busy")
+            assert(not busy_set["idle-only"], "idle-only excluded when busy")
+            assert(busy_mid and busy_mid.name == "running-only" and busy_mid.args == "arg", "get_match running-only when busy")
+            assert(busy_idle == nil, "get_match excludes idle-only when busy")
+
+            assert(CM:get_match("/etc/hosts") == nil, "paths are not slash commands")
+            assert(CM:get_match("/") == nil, "bare slash is not a command")
+            assert(CM:get_match("plain text") == nil, "plain text is not a command")
+            assert(CM:get_match("/local-cmd") == nil, "get_match excludes local_only by default")
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}

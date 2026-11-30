@@ -48,8 +48,10 @@ function M.refusal(ctx, def, running)
 			if running then
 				return "while a turn is running (Esc stops it)", "idle"
 			end
-		elseif c == "main" and mare.mode == "child" then
-			return "in a child agent", "main"
+		elseif c == "main" then
+			if mare.mode == "child" then
+				return "in a child agent", "main"
+			end
 		elseif c == "session" then
 			local why = store_unavailable(ctx)
 			if why then

@@ -390,3 +390,745 @@ fn acp_session_list_returns_rfc3339_updated_at_and_ignores_file_mtime_drift() {
 
     rpc.kill_and_wait();
 }
+
+/// ACP `session/new` and `session/load` must advertise executable slash commands via
+/// `available_commands_update` (respecting `local_only` and `availability`), and advertised
+/// commands must actually execute when sent via `session/prompt`.
+#[test]
+fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("acp-cmds-test.lua"),
+        r#"return {
+  name = "acp-cmds-test",
+  inject = { "commands", "task" },
+  apply = function(ctx)
+    ctx.commands:register("workspace-probe", {
+      description = "Read workspace directories",
+      run = function() return table.concat(mare.workspace.dirs(), "\n") end,
+    })
+    ctx.commands:register("ping", {
+      description = "Echo arguments back",
+      args = "<msg>",
+      run = function(args)
+        return "pong:" .. tostring(args or "")
+      end,
+    })
+    ctx.commands:register("local-secret", {
+      description = "Local TUI only",
+      local_only = true,
+      run = function()
+        return "must not run over ACP"
+      end,
+    })
+    ctx.commands:register("tui-only", {
+      description = "Requires connected TUI",
+      availability = "tui",
+      run = function()
+        return "must not run headless"
+      end,
+    })
+    ctx.commands:register("running-only", {
+      description = "Only during an active turn",
+      availability = "running",
+      run = function()
+        return "must not advertise idle"
+      end,
+    })
+    ctx.task:spawn(function()
+      while not mare.fs.exists("register-command") do mare.task.sleep(10) end
+      local dispose = ctx.commands:register("late-command", {
+        description = "Registered while idle",
+        run = function() return "late" end,
+      })
+      while not mare.fs.exists("remove-command") do mare.task.sleep(10) end
+      dispose()
+    end)
+  end,
+}
+"#,
+    )
+    .unwrap();
+
+    let mut rpc = acp_in_home(
+        home.path(),
+        json!([
+            { "text": "llm reply 1" },
+            { "text": "llm reply 2" }
+        ]),
+        &[],
+        &[],
+    );
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    // 1. `session/new` publishes `available_commands_update` immediately after `NewSessionResponse`.
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("session/new failed: {s}")).to_string();
+
+    let new_cmds_msg = rpc.read();
+    assert_eq!(new_cmds_msg["method"], "session/update", "expected session/update: {new_cmds_msg}");
+    assert_eq!(new_cmds_msg["params"]["sessionId"], sid);
+    assert_eq!(new_cmds_msg["params"]["update"]["sessionUpdate"], "available_commands_update");
+    let new_cmds = new_cmds_msg["params"]["update"]["availableCommands"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing availableCommands: {new_cmds_msg}"));
+    let new_names: Vec<&str> = new_cmds.iter().filter_map(|c| c["name"].as_str()).collect();
+    assert!(new_names.contains(&"ping"), "custom executable command must be advertised: {new_names:?}");
+    assert!(new_names.contains(&"compact"), "built-in /compact must be advertised: {new_names:?}");
+    assert!(!new_names.contains(&"local-secret"), "local_only command must be excluded: {new_names:?}");
+    assert!(!new_names.contains(&"tui-only"), "tui-only command must be excluded: {new_names:?}");
+    assert!(!new_names.contains(&"running-only"), "running-only command must be excluded: {new_names:?}");
+    assert!(!new_names.contains(&"lua"), "local_only /lua must be excluded: {new_names:?}");
+    for tui_cmd in [
+        "help",
+        "status",
+        "debug",
+        "config",
+        "doctor",
+        "hotkeys",
+        "terminal-setup",
+        "show-reasoning",
+        "commands",
+        "skills",
+        "theme",
+        "login",
+        "context",
+        "profile",
+        "plugins",
+        "news",
+        "agents",
+        "session",
+        "exit",
+        "init",
+    ] {
+        assert!(!new_names.contains(&tui_cmd), "TUI-only /{tui_cmd} must be excluded from ACP: {new_names:?}");
+    }
+    for (name, hint) in [("model", "provider/id"), ("effort", "level"), ("memory", "add [--user] <text>")] {
+        let definition = new_cmds.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("missing /{name}"));
+        assert_eq!(definition["input"]["hint"], hint);
+    }
+    for (name, hint) in [("name", "<title>"), ("add-dir", "<path>"), ("web", "[mode|search|fetch <value>]")] {
+        let command = new_cmds.iter().find(|c| c["name"] == name).unwrap();
+        assert_eq!(command["input"]["hint"], hint);
+    }
+    let add_dir = new_cmds.iter().find(|c| c["name"] == "add-dir").unwrap();
+    assert_eq!(add_dir["description"], "Add a directory to the workspace (/add-dir <path>)");
+    let ping_def = new_cmds.iter().find(|c| c["name"] == "ping").unwrap();
+    assert_eq!(ping_def["input"]["hint"], "<msg>");
+
+    // Registry changes while idle must publish without any session/prompt.
+    std::fs::write(cwd.join("register-command"), "").unwrap();
+    let late = rpc.read();
+    assert_eq!(late["params"]["update"]["sessionUpdate"], "available_commands_update", "{late}");
+    assert!(
+        late["params"]["update"]["availableCommands"].as_array().unwrap().iter().any(|c| c["name"] == "late-command"),
+        "{late}"
+    );
+    std::fs::write(cwd.join("remove-command"), "").unwrap();
+    let removed = rpc.read();
+    assert_eq!(removed["params"]["update"]["sessionUpdate"], "available_commands_update", "{removed}");
+    assert!(
+        !removed["params"]["update"]["availableCommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "late-command"),
+        "{removed}"
+    );
+    std::fs::remove_file(cwd.join("register-command")).unwrap();
+    std::fs::remove_file(cwd.join("remove-command")).unwrap();
+
+    // 2. Executing an advertised command via `session/prompt` runs `commands.run`, not the LLM.
+    let id1 = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/ping hello world" }] }),
+    );
+    let mut cmd_updates = Vec::new();
+    let p1 = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            cmd_updates.push(m);
+        } else if m["id"] == id1 {
+            break m;
+        }
+    };
+    assert_eq!(p1["result"]["stopReason"], "end_turn", "slash command prompt failed: {p1}");
+    let cmd_text: String =
+        cmd_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
+    assert_eq!(cmd_text, "pong:hello world", "command output must stream as agent_message_chunk: {cmd_updates:?}");
+
+    for (line, expected) in [("/web mode disabled", "web_search mode: disabled"), ("/web", "mode: disabled")] {
+        let id = rpc.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid, "prompt": [{ "type": "text", "text": line }]
+            }),
+        );
+        let (result, updates) = read_until(&mut rpc, id, Some(&sid));
+        assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+        assert!(
+            updates.iter().any(|u| u["content"]["text"].as_str().is_some_and(|text| text.contains(expected))),
+            "{updates:?}"
+        );
+    }
+    let extra = cwd.join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    let id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid, "prompt": [{ "type": "text", "text": format!("/add-dir {}", extra.display()) }]
+        }),
+    );
+    let (result, _) = read_until(&mut rpc, id, Some(&sid));
+    assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+    let id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid, "prompt": [{ "type": "text", "text": "/workspace-probe" }]
+        }),
+    );
+    let (result, updates) = read_until(&mut rpc, id, Some(&sid));
+    assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+    assert!(
+        updates.iter().any(|u| u["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(&extra.to_string_lossy().to_string()))),
+        "{updates:?}"
+    );
+
+    // 3. Normal prompts and filesystem paths still reach the LLM (and persist history for load).
+    let id2 =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hello llm" }] }));
+    let mut llm_updates = Vec::new();
+    let p2 = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            llm_updates.push(m);
+        } else if m["id"] == id2 {
+            break m;
+        }
+    };
+    assert_eq!(p2["result"]["stopReason"], "end_turn", "{p2}");
+    let llm_text: String =
+        llm_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
+    assert!(llm_text.contains("llm reply 1"), "normal prompt must still hit LLM: {llm_text:?}");
+
+    // 4. Built-in advertised command (`/name`) executes cleanly too.
+    let id3 = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/name Named Via ACP" }] }),
+    );
+    let p3 = loop {
+        let m = rpc.read();
+        if m["id"] == id3 {
+            break m;
+        }
+    };
+    assert_eq!(p3["result"]["stopReason"], "end_turn", "/name command failed: {p3}");
+
+    let memory_id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [{ "type": "text", "text": "/memory add --user ACP memory sentinel" }]
+        }),
+    );
+    let (memory_result, _) = read_until(&mut rpc, memory_id, Some(&sid));
+    assert_eq!(memory_result["result"]["stopReason"], "end_turn", "{memory_result}");
+    let memory_path = home.path().join("config/AGENTS.md");
+    let deadline =
+        std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(10));
+    while !std::fs::read_to_string(&memory_path).is_ok_and(|s| s.contains("ACP memory sentinel")) {
+        assert!(std::time::Instant::now() < deadline, "ACP /memory did not write the instruction");
+        // sleep-ok: poll the existing asynchronous command's real file write.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    // Close and reload via `session/load` to verify discovery + execution on loaded sessions.
+    let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(closed.get("error").is_none(), "session/close failed: {closed}");
+
+    let listing = rpc.call_raw("session/list", json!({ "cwd": cwd }), |_| json!(null));
+    assert!(
+        listing["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|session| { session["sessionId"] == sid && session["title"] == "Named Via ACP" }),
+        "{listing}"
+    );
+
+    let load_id = rpc.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
+    let loaded = loop {
+        let m = rpc.read();
+        if m["id"] == load_id {
+            break m;
+        }
+    };
+    assert!(loaded.get("error").is_none(), "session/load failed: {loaded}");
+    let load_cmd_update = rpc.read();
+    assert_eq!(load_cmd_update["method"], "session/update", "expected session/update after load: {load_cmd_update}");
+    assert_eq!(load_cmd_update["params"]["sessionId"], sid);
+    assert_eq!(load_cmd_update["params"]["update"]["sessionUpdate"], "available_commands_update");
+    let load_names: Vec<&str> = load_cmd_update["params"]["update"]["availableCommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(load_names.contains(&"ping"), "loaded session must advertise /ping: {load_names:?}");
+    assert!(!load_names.contains(&"local-secret"), "loaded session must exclude local_only: {load_names:?}");
+    assert!(!load_names.contains(&"tui-only"), "loaded session must exclude tui-only: {load_names:?}");
+    assert!(!load_names.contains(&"theme"), "loaded session must exclude TUI-only /theme: {load_names:?}");
+
+    // Execute advertised command on the loaded session.
+    let id4 = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/ping after-load" }] }),
+    );
+    let mut after_updates = Vec::new();
+    let p4 = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            after_updates.push(m);
+        } else if m["id"] == id4 {
+            break m;
+        }
+    };
+    assert_eq!(p4["result"]["stopReason"], "end_turn", "loaded-session slash command failed: {p4}");
+    let after_text: String =
+        after_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
+    assert_eq!(after_text, "pong:after-load", "{after_updates:?}");
+
+    rpc.kill_and_wait();
+}
+
+/// Live `commands.list({ available = true })` reflects active turn busy state, and advertised
+/// mid-turn commands execute while idle-only commands remain unavailable.
+#[test]
+fn acp_available_commands_track_live_busy_state() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("acp-live-sync.lua"),
+        r#"return {
+  name = "acp-live-sync",
+   inject = { "commands", "tools" },
+  apply = function(ctx)
+    local release_tx, release_rx = mare.task.channel()
+    ctx.commands:register("midturn-only", {
+      description = "Only available while a turn runs",
+      availability = "running",
+      run = function()
+        release_tx:send(true)
+        return "midturn-executed"
+      end,
+    })
+    ctx.tools:register("probe_and_add_provider", {
+       description = "Inspect live available commands mid-turn",
+      side_effect = "external",
+      parameters = { type = "object", additionalProperties = false },
+      execute = function()
+        local live = ctx.commands:list({ available = true }).data
+        local names = {}
+        for _, c in ipairs(live) do
+          names[c.name] = true
+        end
+        assert(names["midturn-only"], "midturn-only must be available while busy")
+        assert(not names["compact"], "idle-only /compact must be excluded while busy")
+        local ok = mare.task.timeout(10000, function()
+          return release_rx:recv()
+        end)
+        assert(ok, "timed out waiting for /midturn-only to run mid-turn")
+        return { content = "probed-ok" }
+      end,
+    })
+  end,
+}
+"#,
+    )
+    .unwrap();
+
+    let mut rpc = acp_in_home(
+        home.path(),
+        json!([
+            { "tool_calls": [{ "name": "probe_and_add_provider", "arguments": {} }] },
+            { "text": "all-synced" }
+        ]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    // Drain initial available_commands_update (idle state).
+    let init_cmds = rpc.read();
+    assert_eq!(init_cmds["params"]["update"]["sessionUpdate"], "available_commands_update");
+
+    let p1 =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run probe" }] }));
+    let mut updates = Vec::new();
+    // Wait until turn 1 advertises `/midturn-only` (and drops `/compact`).
+    loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            let u = m["params"]["update"].clone();
+            let has_midturn = u["sessionUpdate"] == "available_commands_update"
+                && u["availableCommands"].as_array().is_some_and(|arr| {
+                    let names: Vec<&str> = arr.iter().filter_map(|c| c["name"].as_str()).collect();
+                    names.contains(&"midturn-only") && !names.contains(&"compact")
+                });
+            updates.push(u);
+            if has_midturn {
+                break;
+            }
+        } else {
+            panic!("unexpected response before mid-turn available_commands_update: {m}");
+        }
+    }
+
+    // Idle-only `/compact` must still be rejected while turn 1 is in flight.
+    let p_idle =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/compact" }] }));
+    let r_idle = loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            updates.push(m["params"]["update"].clone());
+        } else if m["id"] == p_idle {
+            break m;
+        }
+    };
+    assert_eq!(r_idle["error"]["code"], -32602, "idle-only /compact must fail while busy: {r_idle}");
+
+    // Advertised `/midturn-only` MUST succeed mid-turn (releasing turn 1's probe tool).
+    let p_mid = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/midturn-only" }] }),
+    );
+    let mut r_mid = None;
+    let mut r1 = None;
+    while r_mid.is_none() || r1.is_none() {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            updates.push(m["params"]["update"].clone());
+        } else if m["id"] == p_mid {
+            r_mid = Some(m);
+        } else if m["id"] == p1 {
+            r1 = Some(m);
+        }
+    }
+    let r_mid = r_mid.unwrap();
+    let r1 = r1.unwrap();
+    assert_eq!(r_mid["result"]["stopReason"], "end_turn", "/midturn-only must succeed mid-turn: {r_mid}");
+    assert_eq!(r1["result"]["stopReason"], "end_turn", "{r1}");
+    assert!(
+        updates.iter().any(|u| {
+            u["sessionUpdate"] == "agent_message_chunk"
+                && u["content"]["text"].as_str().is_some_and(|t| t.contains("midturn-executed"))
+        }),
+        "expected /midturn-only output in session updates: {updates:?}"
+    );
+    rpc.kill_and_wait();
+}
+
+/// An ACP slash skill with an attached image must go through the shared command expansion path
+/// and deliver both the expanded instructions and original image to the provider.
+#[test]
+fn acp_skill_slash_prompt_with_image_expands_and_preserves_attachment() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let skills = home.path().join("skills");
+    std::fs::create_dir_all(skills.join("img-skill")).unwrap();
+    std::fs::write(
+        skills.join("img-skill/SKILL.md"),
+        "---\nname: img-skill\ndescription: inspect the attached image\n---\nACP_IMAGE_SKILL_SENTINEL: inspect the screenshot.\n",
+    )
+    .unwrap();
+    let config_dir = home.path().join("config");
+    let plugins_dir = config_dir.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        config_dir.join("init.lua"),
+        format!("mare.plugin('context', {{ skill_dirs = {{ {:?} }} }})\n", skills.to_string_lossy()),
+    )
+    .unwrap();
+    std::fs::write(
+        plugins_dir.join("acp-image-capture.lua"),
+        r#"return {
+  name = "acp-image-capture",
+  inject = { "commands", "llm", "agent", "task" },
+  apply = function(ctx)
+    local captured = {}
+    ctx.task:spawn(function()
+      for i = 1, 2 do
+        while not mare.fs.exists("start-background-" .. i) do mare.task.sleep(10) end
+        ctx.agent:prompt("BACKGROUND_" .. i)
+      end
+    end)
+    ctx:on("queue/changed", function(ev)
+      if ev.items and #ev.items > 0 then
+        mare.fs.write("skill-queued", "yes")
+      end
+    end)
+    local disposer, err = ctx.llm:register_provider({
+      provider = "capture",
+      no_key = true,
+      default_model = "m1",
+      models = { { model_id = "m1", name = "Capture", input = { "text", "image" }, reasoning = false } },
+      stream = function(req, sink)
+        local text, images = {}, {}
+        local last_user
+        for _, message in ipairs(req.messages or {}) do
+          if message.role == "user" then last_user = message end
+        end
+        for _, block in ipairs(last_user and last_user.content or {}) do
+          local i = type(block.text) == "string" and block.text:match("^BACKGROUND_(%d+)$")
+          if i then
+            mare.fs.write("background-started-" .. i, "yes")
+            while not mare.fs.exists("release-background-" .. i) do mare.task.sleep(10) end
+            mare.fs.write("background-finished-" .. i, "yes")
+            sink({ type = "text_delta", delta = "background finished" })
+            return { role = "assistant", content = { { type = "text", text = "background finished" } }, stop_reason = "stop" }
+          end
+        end
+        for _, message in ipairs(req.messages or {}) do
+          if message.role == "user" then
+            for _, block in ipairs(type(message.content) == "table" and message.content or {}) do
+              if block.type == "text" then
+                text[#text + 1] = tostring(block.text or "")
+              elseif block.type == "image" then
+                images[#images + 1] = { mime = block.mime, data = block.data }
+              end
+            end
+          end
+        end
+        captured = { text = table.concat(text, "\n"), images = images }
+        local payload = mare.json.encode(captured)
+        sink({ type = "text_delta", delta = payload })
+        return { role = "assistant", content = { { type = "text", text = payload } }, stop_reason = "stop" }
+      end,
+    })
+    assert(disposer, tostring(err))
+  end,
+}
+"#,
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "capture/m1", "acp"]).env("MARE_HOME", home.path()).stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("session/new failed: {session}"));
+    assert_eq!(rpc.read()["params"]["update"]["sessionUpdate"], "available_commands_update");
+
+    let image_data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, super::core_and_media::PNG_1X1);
+    let prompt_id = rpc.request(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [
+                { "type": "text", "text": "/skill:img-skill inspect this screenshot" },
+                { "type": "image", "data": image_data.clone(), "mimeType": "image/png" }
+            ]
+        }),
+    );
+    let (prompt, updates) = read_until(&mut rpc, prompt_id, Some(sid));
+    assert_eq!(prompt["result"]["stopReason"], "end_turn", "skill slash prompt failed: {prompt}");
+    let output = updates
+        .iter()
+        .filter_map(|u| u["content"]["text"].as_str())
+        .find(|text| text.starts_with('{'))
+        .unwrap_or_else(|| panic!("provider capture payload missing: {updates:?}"));
+    let captured: Value =
+        serde_json::from_str(output).unwrap_or_else(|e| panic!("invalid captured payload {output:?}: {e}"));
+    assert!(
+        captured["text"].as_str().is_some_and(|text| text.contains("ACP_IMAGE_SKILL_SENTINEL")),
+        "ACP skill command must expand before the provider prompt: {captured}"
+    );
+    assert_eq!(
+        captured["images"].as_array().map(Vec::len),
+        Some(1),
+        "image attachment must survive expansion: {captured}"
+    );
+    assert_eq!(captured["images"][0]["data"], image_data, "provider must receive the original image data: {captured}");
+
+    // A background turn has no ACP prompt in flight. The skill must wait for its own queued input,
+    // and cancelling a queued skill must not cancel the preceding background turn.
+    let wait_for_file = |path: &std::path::Path| {
+        let deadline =
+            std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(10));
+        while !path.exists() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {path:?}");
+            // sleep-ok: poll a cross-process marker emitted by the actual queue/provider.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    for i in 1..=2 {
+        let queued = cwd.join("skill-queued");
+        let _ = std::fs::remove_file(&queued);
+        std::fs::write(cwd.join(format!("start-background-{i}")), "").unwrap();
+        wait_for_file(&cwd.join(format!("background-started-{i}")));
+        let id = rpc.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": format!("/skill:img-skill queued-{i}") }]
+            }),
+        );
+        wait_for_file(&queued);
+        if i == 2 {
+            rpc.notify("session/cancel", json!({ "sessionId": sid }));
+            let (result, _) = read_until(&mut rpc, id, Some(sid));
+            assert_eq!(result["result"]["stopReason"], "cancelled", "{result}");
+            assert!(!cwd.join("background-finished-2").exists());
+        }
+        std::fs::write(cwd.join(format!("release-background-{i}")), "").unwrap();
+        wait_for_file(&cwd.join(format!("background-finished-{i}")));
+        if i == 1 {
+            let (result, updates) = read_until(&mut rpc, id, Some(sid));
+            assert_eq!(result["result"]["stopReason"], "end_turn", "{result}");
+            assert!(
+                updates.iter().any(|u| u["content"]["text"]
+                    .as_str()
+                    .is_some_and(|v| v.contains("queued-1") && v.contains("ACP_IMAGE_SKILL_SENTINEL"))),
+                "{updates:?}"
+            );
+        }
+    }
+
+    rpc.kill_and_wait();
+}
+
+/// Concurrent mid-turn slash commands must join the session's `session/cancel` lifecycle:
+/// cancelling while a mid-turn command is awaiting external work cancels both the command
+/// and the main turn, reporting `stopReason == "cancelled"` without emitting stale output.
+#[test]
+fn acp_midturn_command_joins_session_cancel_lifecycle() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let started_flag = cwd.join("midturn-cmd-started.flag");
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let flag_escaped = started_flag.to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(
+        plugins_dir.join("acp-midturn-cancel.lua"),
+        format!(
+            r#"return {{
+  name = "acp-midturn-cancel",
+  inject = {{ "commands", "tools" }},
+  apply = function(ctx)
+    local never_tx, never_rx = mare.task.channel()
+    ctx.commands:register("slow-midturn", {{
+      description = "Waits on external work mid-turn until cancelled",
+      availability = "running",
+      run = function()
+        assert(not never_tx:is_closed(), "the blocking sender must stay alive with the command")
+        mare.fs.write("{flag_escaped}", "started")
+        never_rx:recv()
+        return "must-not-complete-after-cancel"
+      end,
+    }})
+    ctx.tools:register("wait_forever", {{
+      description = "Holds turn open until cancelled",
+      side_effect = "read",
+      parameters = {{ type = "object", additionalProperties = false }},
+      execute = function(_, tool_ctx)
+        while not (tool_ctx and tool_ctx.cancelled and tool_ctx.cancelled()) do
+          mare.task.sleep(25)
+        end
+        return {{ content = "cancelled" }}
+      end,
+    }})
+  end,
+}}
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut rpc = acp_in_home(
+        home.path(),
+        json!([
+            { "tool_calls": [{ "name": "wait_forever", "arguments": {} }] },
+            { "text": "unreachable" }
+        ]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    // Drain initial available_commands_update.
+    let init_cmds = rpc.read();
+    assert_eq!(init_cmds["params"]["update"]["sessionUpdate"], "available_commands_update");
+
+    // Start main turn and wait until `/slow-midturn` is advertised.
+    let p_main =
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hold turn" }] }));
+    loop {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            let u = &m["params"]["update"];
+            let advertised = u["sessionUpdate"] == "available_commands_update"
+                && u["availableCommands"].as_array().is_some_and(|arr| arr.iter().any(|c| c["name"] == "slow-midturn"));
+            if advertised {
+                break;
+            }
+        } else {
+            panic!("unexpected response before /slow-midturn advertised: {m}");
+        }
+    }
+
+    // Launch `/slow-midturn` mid-turn and wait on its deterministic started signal before cancelling.
+    let p_cmd = rpc.request(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/slow-midturn" }] }),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !started_flag.exists() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for /slow-midturn to start");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    // Cancel the session: both the mid-turn command and main turn must settle as `cancelled`.
+    rpc.notify("session/cancel", json!({ "sessionId": sid }));
+    let mut r_cmd = None;
+    let mut r_main = None;
+    let mut post_cancel_updates = Vec::new();
+    while r_cmd.is_none() || r_main.is_none() {
+        let m = rpc.read();
+        if m["method"] == "session/update" {
+            post_cancel_updates.push(m["params"]["update"].clone());
+        } else if m["id"] == p_cmd {
+            r_cmd = Some(m);
+        } else if m["id"] == p_main {
+            r_main = Some(m);
+        }
+    }
+    let r_cmd = r_cmd.unwrap();
+    let r_main = r_main.unwrap();
+    assert_eq!(r_cmd["result"]["stopReason"], "cancelled", "mid-turn command must report cancelled: {r_cmd}");
+    assert_eq!(r_main["result"]["stopReason"], "cancelled", "main turn must report cancelled: {r_main}");
+    assert!(
+        !post_cancel_updates.iter().any(|u| {
+            u["sessionUpdate"] == "agent_message_chunk"
+                && u["content"]["text"].as_str().is_some_and(|t| t.contains("must-not-complete-after-cancel"))
+        }),
+        "cancelled mid-turn command must not emit stale completion text: {post_cancel_updates:?}"
+    );
+
+    rpc.kill_and_wait();
+}

@@ -1336,6 +1336,94 @@ async fn external_editor_defers_app_set_editor_and_reacquire_clears_open_transcr
     .await
 }
 
+/// A background clipboard text completion must not restart the paste guard and swallow an
+/// unrelated Enter in the modal the user is currently using.
+#[tokio::test]
+async fn background_clipboard_completion_does_not_swallow_modal_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.capture_clipboard_target();
+        exec(
+            &t.vt.host,
+            r#"
+            PASTE_GUARD_RES = 'pending'
+            mare.task.spawn(function()
+                local v, err = mare.ui.input({ title = 'PasteGuard' })
+                PASTE_GUARD_RES = { v = v, err = err }
+            end)
+            "#,
+        )
+        .await;
+        t.until("input dialog open", |s| s.contains("PasteGuard")).await;
+
+        t.vt.send_clipboard_text_msg("background completion");
+        t.vt.drain_pending();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+
+        assert_eq!(
+            eval::<String>(&t.vt.host, "return type(PASTE_GUARD_RES) == 'table' and 'accepted' or 'pending'").await,
+            "accepted",
+            "background paste completion must not restart the paste guard and swallow the modal Enter"
+        );
+    })
+    .await
+}
+
+/// An async clipboard result for the draft must not modify the hidden TUI editor during an
+/// external-editor handoff (where the returned text would overwrite it), and must not land in
+/// the draft after the handoff replaced it.
+#[cfg(unix)]
+#[tokio::test]
+async fn external_editor_handoff_defers_and_drops_inflight_clipboard_paste() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let release = dir.path().join("release");
+        let script = dir.path().join("editor.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'returned text\\n' > \"$1\"\n",
+                ready.display(),
+                release.display(),
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut t =
+            Term::build(json!([]), json!({ "editor": script.to_string_lossy().as_ref() }), json!({}), 80, 20, |_| {})
+                .await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        t.vt.capture_clipboard_target();
+        t.ctrl('g');
+        wait_vt(&mut t, "editor process started", |_| ready.exists()).await;
+
+        // The clipboard read finishes while the external editor owns the draft.
+        t.vt.send_clipboard_text_msg("pasted during handoff");
+        t.vt.drain_pending();
+        assert!(
+            !t.vt.editor_text().contains("pasted during handoff"),
+            "async paste must not modify the hidden TUI editor during handoff"
+        );
+
+        std::fs::write(&release, "go").unwrap();
+        wait_vt(&mut t, "returned text applied", |t| t.vt.editor_text() == "returned text").await;
+
+        // A result for the pre-handoff draft arriving after the replacement is dropped.
+        t.vt.send_clipboard_text_msg("late paste");
+        t.vt.drain_pending();
+        assert_eq!(t.vt.editor_text(), "returned text", "paste for the replaced draft must be dropped");
+    })
+    .await
+}
+
 /// Activating a select modal while mouse select mode is active must leave select mode so keys are
 /// delivered to the modal rather than trapped in selection mode.
 #[tokio::test]

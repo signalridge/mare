@@ -8,9 +8,19 @@ local OS_NAMES = { macos = "macOS", linux = "Linux", windows = "Windows" }
 return function(D)
 	local ctx, context = D.ctx, D.context
 
+	local logged_shell_error = false
 	local function shell()
 		local tools = D.tools()
-		return tools and tools:shell() or nil
+		if not tools then
+			return nil
+		end
+		local sh, err = tools:shell()
+		if not sh and err and not logged_shell_error then
+			-- a shell the sandbox cannot start (Windows default tier): keep the diagnostic
+			logged_shell_error = true
+			mare.log("warn", "no shell for model commands: " .. tostring(err))
+		end
+		return sh
 	end
 
 	-- OS and shell, so commands follow the platform's conventions

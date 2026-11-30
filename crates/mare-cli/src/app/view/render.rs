@@ -186,6 +186,8 @@ impl App {
         // 3. height-insufficient clipping: `live` -> slots -> `working` -> `status` non-`keep`
         //    -> `editor` (keeping at least the cursor row)
         clip_regions(&mut regions, max_h, &mut live_stream_end, || self.status_line(w, &theme, frame, true));
+        let completion_visible = regions.iter().any(|r| r.kind == StackRegion::Completion && !r.lines.is_empty());
+        self.completion.set_rendered_visible(completion_visible);
 
         let mut live: Vec<Line> = vec![];
         let mut stream_end = 0usize;

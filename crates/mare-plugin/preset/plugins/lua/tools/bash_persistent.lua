@@ -391,6 +391,25 @@ local function finish_shell_exit(s, st, h, sh_state, sc, notes)
 	return res
 end
 
+local function register_background_job(s, a, h, sc, jobs)
+	local res = sc.so_far(true)
+	local job = jobs:track({
+		kind = "bash",
+		description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
+		handle = new_command_handle(s, h, sc),
+		background = true,
+	})
+	return res, job and job.job_id, job and job.over_limit
+end
+
+local function add_over_limit_note(notes, job_over_limit)
+	if job_over_limit then
+		notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
+			job_over_limit
+		)
+	end
+end
+
 local function finish_background_left(s, a, st, h, sh_state, sc, notes)
 	reset_shell(s, false)
 	local rest = h:read(SHELL_READ)
@@ -406,15 +425,7 @@ local function finish_background_left(s, a, st, h, sh_state, sc, notes)
 	local job_over_limit
 	local res
 	if J then
-		res = sc.so_far(true)
-		local job = J:track({
-			kind = "bash",
-			description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
-			handle = new_command_handle(s, h, sc),
-			background = true,
-		})
-		id = job and job.job_id
-		job_over_limit = job and job.over_limit
+		res, id, job_over_limit = register_background_job(s, a, h, sc, J)
 	else
 		pcall(h.stop, h, { grace_ms = 500 })
 		res = sc.so_far()
@@ -426,11 +437,7 @@ local function finish_background_left(s, a, st, h, sh_state, sc, notes)
 				id
 			)
 		or "[the command exited; background processes it started were stopped]"
-	if id and job_over_limit then
-		notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
-			job_over_limit
-		)
-	end
+	add_over_limit_note(notes, id and job_over_limit)
 	notes[#notes + 1] = SHELL_RESET
 	res.code, res.notes, res.failed, res.job_id = st.code, notes, id == nil, id
 	return res
@@ -446,15 +453,7 @@ local function promote_to_background(s, a, h, sc, notes, limit, now, t0, stalled
 	local job_over_limit
 	local res
 	if J then
-		res = sc.so_far(true)
-		local job = J:track({
-			kind = "bash",
-			description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
-			handle = new_command_handle(s, h, sc),
-			background = true,
-		})
-		id = job and job.job_id
-		job_over_limit = job and job.over_limit
+		res, id, job_over_limit = register_background_job(s, a, h, sc, J)
 	else
 		pcall(h.stop, h, { grace_ms = 500 })
 	end
@@ -471,11 +470,7 @@ local function promote_to_background(s, a, h, sc, notes, limit, now, t0, stalled
 		notes[#notes + 1] = id and ("[still running after %dms; moved to background job %s]"):format(limit, id)
 			or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
 	end
-	if id and job_over_limit then
-		notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
-			job_over_limit
-		)
-	end
+	add_over_limit_note(notes, id and job_over_limit)
 	res = res or sc.so_far()
 	local hint = s.input_prompt_hint(res.out)
 	if hint then

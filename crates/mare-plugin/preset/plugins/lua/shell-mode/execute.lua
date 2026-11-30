@@ -1,10 +1,78 @@
 -- Shell execution and transcript rendering, loaded only when a shell command is submitted.
-return function(ctx, cfg, running, mark_end)
+return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
-	local function show(cmd, out, code, private)
+	local preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
+	local function node(head, body, expanded, footer, omitted)
+		if not expanded then
+			body = ui.Clip(body, preview_lines, false, omitted)
+		end
+		if footer then
+			body = ui.Lines({ body, ui.Line({ ui.Span(footer):hl("MareDim") }) })
+		end
+		return ui.Lines({ head, U.ToolCall:body(body) })
+	end
+
+	-- Cut at a UTF-8 byte boundary first, so even a single oversized line retains its beginning.
+	-- The text truncator then supplies the line budget; its marker is rendered by Clip instead.
+	local function bounded_head(text, bytes, lines)
+		local prefix = mare.text.cut(text, bytes)
+		local preview, info = mare.text.truncate(prefix, {
+			max_lines = lines,
+			max_bytes = bytes * 2 + 2,
+			keep = "head",
+		})
+		if info.omitted_lines > 0 then
+			preview = preview:match("^(.*)\n[^\n]*$") or ""
+		end
+		return preview, info.shown_lines
+	end
+
+	local function shared_body(text, code)
+		return { type = "shared", child = U.ToolCall:result_text(text, code ~= 0, true) }
+	end
+
+	local function save_output(owner, text)
+		if type(owner) ~= "string" or owner == "" then
+			return nil
+		end
+		local ok, ref = pcall(function()
+			local spill = ctx:get("spill")
+			if not spill then
+				return nil
+			end
+			return spill:save_owned(owner, text, { suggested_name = "shell" })
+		end)
+		return ok and type(ref) == "table" and ref or nil
+	end
+
+	local function output_footer(ref, total_lines, total_bytes)
+		local locator = type(ref) == "table" and (ref.path or ref.retrieval_hint)
+		if type(locator) == "string" and locator ~= "" then
+			return ("[full output (%d lines, %d bytes): %s]"):format(total_lines, total_bytes, locator)
+		end
+		return ("[output truncated (%d lines, %d bytes)]"):format(total_lines, total_bytes)
+	end
+
+	local function evict_retained(max_blocks)
+		if type(retained) ~= "table" then
+			return
+		end
+		while #retained > max_blocks do
+			local old = table.remove(retained, 1)
+			local ref = old.spill or (old.text and save_output(old.owner, old.text))
+			old.text = nil
+			local body = shared_body(old.preview, old.code)
+			pcall(U.update, old.id, {
+				node = node(old.head, body, false, nil, old.omitted),
+				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes)),
+			})
+		end
+	end
+
+	local function show(cmd, out, code, private, owner, is_current)
 		if not U.connected() then
 			io.stderr:write(out, "\n")
-			return
+			return true
 		end
 		-- Shell mode: the command shows as "! cmd", output hangs below it
 		local head = ui.Paragraph(
@@ -19,14 +87,52 @@ return function(ctx, cfg, running, mark_end)
 		if text == "" then
 			text = "(no output)"
 		end
-		local function node(expanded)
-			local body = U.ToolCall:result_text(text, code ~= 0, true)
-			if not expanded then
-				body = ui.Clip(body, cfg.preview_lines)
+		local _, preview_info = mare.text.truncate(text, {
+			max_lines = preview_lines,
+			max_bytes = 4096,
+			keep = "head",
+		})
+		local preview, preview_shown = bounded_head(text, 4096, preview_lines)
+		local max_inline = math.max(4096, tonumber(cfg.expanded_max_bytes) or (64 * 1024))
+		local max_blocks = math.max(1, tonumber(cfg.retained_blocks) or 20)
+		local inline = #text <= max_inline
+		local body, omitted, spill_ref
+		if inline then
+			body = shared_body(text, code)
+			omitted = 0
+		else
+			local head_text, shown = bounded_head(text, max_inline, 2000)
+			spill_ref = save_output(owner, text)
+			if is_current and not is_current() then
+				return false
 			end
-			return ui.Lines({ head, U.ToolCall:body(body) })
+			body = shared_body(head_text, code)
+			omitted = math.max(0, preview_info.total_lines - shown)
 		end
-		U.finish(U.push("tool", { node = node(false), expanded = node(true) }))
+		local collapsed = node(head, body, false, nil, omitted)
+		local expanded =
+			node(head, body, true, not inline and output_footer(spill_ref, preview_info.total_lines, #text) or nil)
+		if is_current and not is_current() then
+			return false
+		end
+		local id = U.push("tool", { node = collapsed, expanded = expanded })
+		U.finish(id)
+		if (preview ~= text or not inline) and type(retained) == "table" then
+			retained[#retained + 1] = {
+				id = id,
+				head = head,
+				preview = preview,
+				omitted = math.max(0, preview_info.total_lines - preview_shown),
+				code = code,
+				owner = owner,
+				total_lines = preview_info.total_lines,
+				total_bytes = #text,
+				text = inline and text or nil,
+				spill = spill_ref,
+			}
+			evict_retained(max_blocks)
+		end
+		return true
 	end
 
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that

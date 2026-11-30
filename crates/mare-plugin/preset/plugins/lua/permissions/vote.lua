@@ -37,6 +37,20 @@ return function(D)
 		return ""
 	end
 
+	--- The approval dialog renders `Requested access:` from the structured scope. Keep the
+	--- request in reason_details only when it adds information beyond that line: a resolved
+	--- path or the actually-added remainder differs, so it stays visible.
+	local function request_detail_shown(scope, note)
+		if type(scope) ~= "string" then
+			return false
+		end
+		local requested = scope:match("^%s*(.-)%s*$")
+		if requested == "" or requested == "all" or requested == "danger-full-access" then
+			return false
+		end
+		return note == "requests " .. requested
+	end
+
 	--- the dangerous-command rule a command representation hits (built-in or added), or nil
 	local function dangerous_match(repr)
 		if not (repr and (repr.kind == "shell" or repr.kind == "argv")) then
@@ -142,12 +156,14 @@ return function(D)
 		end
 		local structured = D.request.vote(call, info)
 		if structured then
+			structured.reason_details = structured.reason_details or {}
 			if rule and rule.decision == "prompt" and structured.decision ~= "deny" then
 				structured.decision = "ask"
 				structured.categories = structured.categories or {}
 				structured.categories[#structured.categories + 1] = "rules"
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "")
 					.. "a rule asks before this call"
+				structured.reason_details[#structured.reason_details + 1] = "a rule asks before this call"
 			end
 			if structured.decision == "deny" then
 				return structured
@@ -157,6 +173,7 @@ return function(D)
 				structured.categories = structured.categories or {}
 				structured.categories[#structured.categories + 1] = "tool"
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. sensitive_reason
+				structured.reason_details[#structured.reason_details + 1] = sensitive_reason
 				structured.amendment = nil
 			end
 		end
@@ -164,15 +181,17 @@ return function(D)
 		local danger = dangerous_match(repr)
 		if danger and not exact_allow(sv) then
 			record("request", { tool = call.name, command = cmd_text, result = "dangerous", rule = danger })
-			local reason = ("%s%s · dangerous command (%s) — asks in every preset"):format(
-				source_tag(),
-				label_of(call, repr),
-				danger
-			)
+			local danger_note = ("dangerous command (%s) — asks in every preset"):format(danger)
+			local reason = ("%s%s · %s"):format(source_tag(), label_of(call, repr), danger_note)
+			local danger_details = { danger_note }
 			local st = segments_text(sv)
-			reason = st and (reason .. " · " .. st) or reason
+			if st then
+				reason = reason .. " · " .. st
+				danger_details[#danger_details + 1] = st
+			end
 			if sensitive_reason then
 				reason = reason .. " · " .. sensitive_reason
+				danger_details[#danger_details + 1] = sensitive_reason
 			end
 			if structured then
 				structured.decision = "ask"
@@ -190,6 +209,9 @@ return function(D)
 					end
 				end
 				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. reason
+				for _, d in ipairs(danger_details) do
+					structured.reason_details[#structured.reason_details + 1] = d
+				end
 				return structured
 			end
 			local danger_categories = {}
@@ -206,6 +228,7 @@ return function(D)
 				category = danger_categories[1],
 				categories = #danger_categories > 0 and danger_categories or nil,
 				reason = reason,
+				reason_details = danger_details,
 				sandbox = danger_sandbox,
 			}
 		end
@@ -330,8 +353,26 @@ return function(D)
 			and not (sandbox and sandbox.network == true)
 			and "network is not controlled; this command may access the network"
 		local function ask(reason, category)
+			local details = {}
+			if request then
+				local note = "requests " .. inc_text(request)
+				if not request_detail_shown(scope, note) then
+					details[#details + 1] = note
+				end
+			elseif scope then
+				local note = "requests " .. scope
+				if not request_detail_shown(scope, note) then
+					details[#details + 1] = note
+				end
+			elseif info.unconfined then
+				details[#details + 1] = "unconfined tool"
+			end
+			if reason then
+				details[#details + 1] = reason
+			end
 			if net_note then
 				reason = reason and (reason .. " · " .. net_note) or net_note
+				details[#details + 1] = net_note
 			end
 			local text = ("%s%s · %s%s · cwd %s%s"):format(
 				source_tag(),
@@ -348,21 +389,28 @@ return function(D)
 			local st = segments_text(sv)
 			if st then
 				text = text .. " · " .. st
+				details[#details + 1] = st
 			end
 			if scope and scope:match("%.git") then
-				text = text .. " · careful: write access to .git allows changing hooks that run outside the sandbox"
+				local git_warn = "careful: write access to .git allows changing hooks that run outside the sandbox"
+				text = text .. " · " .. git_warn
+				details[#details + 1] = git_warn
 			elseif request and type(request.write) == "table" then
 				for _, dir in ipairs(request.write) do
 					if not E.is_dot_git_path(dir) and mare.fs.stat(dir .. "/.git") ~= nil then
-						text = text
-							.. " · note: .git inside granted directory stays read-only unless write:<repo>/.git is granted"
+						local git_note =
+							"note: .git inside granted directory stays read-only unless write:<repo>/.git is granted"
+						text = text .. " · " .. git_note
+						details[#details + 1] = git_note
 						break
 					end
 				end
 			end
 			if scope and not (request and request.all) then
-				text = text
-					.. " · scope: Allow once = this call only; Allow for this session = reused until session or permissions change"
+				local scope_note =
+					"scope: Allow once = this call only; Allow for this session = reused until session or permissions change"
+				text = text .. " · " .. scope_note
+				details[#details + 1] = scope_note
 			end
 			local amendment
 			if info.unconfined then
@@ -394,6 +442,7 @@ return function(D)
 				decision = "ask",
 				category = category or "sandbox",
 				reason = text,
+				reason_details = details,
 				sandbox = sandbox,
 				amendment = amendment,
 				key = key,
@@ -443,14 +492,14 @@ return function(D)
 			local reason = (repr and repr.dynamic)
 					and ("%s%s · %s"):format(source_tag(), label_of(call, repr), sensitive_reason)
 				or sensitive_reason
+			local details = { sensitive_reason }
 			if rule and rule.decision == "prompt" then
 				categories[#categories + 1] = "rules"
-				reason = reason
-					.. " · "
-					.. (
-						unresolved and "a permission rule may apply to this command, which could not be analyzed"
-						or "a rule asks before this command"
-					)
+				local rule_note = unresolved
+						and "a permission rule may apply to this command, which could not be analyzed"
+					or "a rule asks before this command"
+				reason = reason .. " · " .. rule_note
+				details[#details + 1] = rule_note
 			end
 			if
 				needs
@@ -464,15 +513,24 @@ return function(D)
 			then
 				categories[#categories + 1] = "sandbox"
 				if request then
-					reason = reason .. " · requests " .. inc_text(request)
+					local req_note = "requests " .. inc_text(request)
+					reason = reason .. " · " .. req_note
+					if not request_detail_shown(scope, req_note) then
+						details[#details + 1] = req_note
+					end
 				elseif scope and needs then
-					reason = reason .. " · requests " .. scope
+					local req_note = "requests " .. scope
+					reason = reason .. " · " .. req_note
+					if not request_detail_shown(scope, req_note) then
+						details[#details + 1] = req_note
+					end
 				end
 				if why and needs then
 					reason = reason .. " · because: " .. why
 				end
 				if net_note then
 					reason = reason .. " · " .. net_note
+					details[#details + 1] = net_note
 				end
 			end
 			record("request", { tool = call.name, command = cmd_text, scope = scope, justification = why })
@@ -481,6 +539,7 @@ return function(D)
 				category = "tool",
 				categories = categories,
 				reason = reason,
+				reason_details = details,
 				amendment = amendment,
 				sandbox = sandbox,
 				request = request,

@@ -58,6 +58,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("help", {
 		description = "Show commands and keyboard shortcuts",
+		acp_args = false,
 		run = function()
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
@@ -81,6 +82,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("exit", {
 		description = "Exit mare",
+		acp_args = false,
 		run = function()
 			ui.exit()
 		end,
@@ -95,6 +97,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("status", {
 		description = "Show version, model, session and working directory",
+		acp_args = false,
 		run = function()
 			return require("commands.status")(ctx)
 		end,
@@ -103,6 +106,7 @@ local function register_core(ctx, commands, stacks, registry)
 	reg("init", {
 		description = "Analyze the codebase and create or update AGENTS.md",
 		availability = "idle",
+		acp_args = false,
 		run = function()
 			local prompt = "Analyze this codebase and create (or update, if it exists) an AGENTS.md file at the "
 				.. "repository root for future coding agents. Include: build, lint and test commands (and how to run "
@@ -125,6 +129,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("config", {
 		description = "Show options, their values and where each was set",
+		acp_args = false,
 		run = function(args)
 			return require("commands.config")(ctx, args)
 		end,
@@ -133,6 +138,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("model", {
 		description = "Select model",
+		acp_args = "provider/id",
 		args = "[provider/id]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -157,6 +163,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("commands", {
 		description = "Browse slash commands; Enter runs one",
+		acp_args = false,
 		run = function()
 			browse(commands, run_local, "Commands", function(n)
 				return string.sub(n, 1, 6) ~= "skill:"
@@ -166,6 +173,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("skills", {
 		description = "Browse skills; Enter loads one",
+		acp_args = false,
 		run = function()
 			browse(commands, run_local, "Skills", function(n)
 				return string.sub(n, 1, 6) == "skill:"
@@ -176,6 +184,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 	local show_reasoning = false
 	reg("show-reasoning", {
 		description = "Toggle showing full reasoning instead of “Thought for N s”",
+		acp_args = false,
 		run = function(args)
 			if args == "on" then
 				show_reasoning = true
@@ -191,6 +200,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("effort", {
 		description = "Set reasoning effort (/effort [level] [--session]; lists the model's levels)",
+		acp_args = "level",
 		args = "[level]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -216,6 +226,7 @@ local function register_ops(ctx, commands)
 
 	reg("doctor", {
 		description = "Check the installation, credentials, plugins and MCP servers",
+		acp_args = false,
 		run = function()
 			ctx:spawn(function()
 				require("commands.doctor")(ctx)
@@ -225,6 +236,7 @@ local function register_ops(ctx, commands)
 
 	reg("theme", {
 		description = "Pick the theme flavor (auto / dark / light / installed flavors)",
+		acp_args = false,
 		args = "[flavor]",
 		auto_execute = true,
 		run = function(args)
@@ -236,6 +248,7 @@ local function register_ops(ctx, commands)
 
 	reg("terminal-setup", {
 		description = "Check this terminal's keys (Shift+Enter, Alt+Enter) and show how to fix them",
+		acp_args = false,
 		run = function()
 			require("commands.terminal_setup")(ctx)
 		end,
@@ -243,6 +256,7 @@ local function register_ops(ctx, commands)
 
 	reg("memory", {
 		description = "Show the instruction files (AGENTS.md) in effect; /memory add [--user] <text>",
+		acp_args = "add [--user] <text>",
 		args = "[add [--user] <text>]",
 		auto_execute = true,
 		run = function(args)
@@ -275,6 +289,7 @@ local function register_ops(ctx, commands)
 
 	reg("hotkeys", {
 		description = "Show key bindings",
+		acp_args = false,
 		run = function()
 			return require("commands.hotkeys")(ctx)
 		end,
@@ -282,13 +297,15 @@ local function register_ops(ctx, commands)
 
 	reg("login", {
 		description = "Log in to a provider (/login [provider])",
+		acp_args = false,
 		run = function(args)
 			return require("commands.login")(ctx, args)
 		end,
 	})
 
 	reg("add-dir", {
-		description = "Add a directory to the workspace (/add-dir <path>; no arg lists them)",
+		acp_args = "<path>",
+		description = "Add a directory to the workspace (/add-dir <path>)",
 		run = function(args)
 			return require("commands.add_dir")(ctx, args)
 		end,
@@ -296,6 +313,7 @@ local function register_ops(ctx, commands)
 
 	reg("debug", {
 		description = "Show recent log lines and the latest crash report",
+		acp_args = false,
 		run = function()
 			return require("commands.debug")(ctx)
 		end,
@@ -303,6 +321,7 @@ local function register_ops(ctx, commands)
 
 	reg("logout", {
 		description = "Remove a provider's stored credentials (/logout [provider])",
+		acp_args = "provider",
 		complete = function(prefix)
 			local out = {}
 			for _, n in ipairs(ctx:get("llm"):logged_in()) do

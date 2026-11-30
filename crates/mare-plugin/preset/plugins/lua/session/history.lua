@@ -4,7 +4,9 @@
 return function(D)
 	local ctx, S, disabled = D.ctx, D.S, D.disabled
 	local hydrate = D.store.hydrate
-	local maybe_yield = require("mare_lib").maybe_yield
+	local mare_lib = require("mare_lib")
+	local maybe_yield = mare_lib.maybe_yield
+	local summary_messages = mare_lib.compaction_summary_messages
 
 	--- Resolve a semantic item id through the Rust item projection to its owning entry in `source`.
 	function D.resolve_item_entry(source, item_id)
@@ -91,30 +93,19 @@ return function(D)
 		end
 		local msgs = {}
 		if summary then
-			-- recent user messages kept verbatim come first, the summary last
-			for _, pm in ipairs(summary.preserved or {}) do
-				local m = table.copy(pm)
-				m.preserved = true
-				msgs[#msgs + 1] = m
+			for _, message in
+				ipairs(
+					summary_messages(
+						summary.preserved,
+						summary.summary,
+						summary.details,
+						summary.method,
+						summary.remote
+					)
+				)
+			do
+				msgs[#msgs + 1] = message
 			end
-			msgs[#msgs + 1] = {
-				role = "user",
-				content = {
-					{
-						type = "text",
-						text = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
-							.. summary.summary
-							.. "\n</summary>",
-					},
-				},
-				compaction = true,
-				summary = summary.summary,
-				details = summary.details,
-				method = summary.method,
-				-- provider-native compacted history (remote compaction): providers that
-				-- understand it replay these items instead of the text above
-				remote = summary.remote,
-			}
 			-- A subsequent compaction may summarize this checkpoint itself. Keep its log ID so
 			-- the new range and recovery footer can refer to the previous compaction entry.
 			S.ids[msgs[#msgs]] = summary.entry_id

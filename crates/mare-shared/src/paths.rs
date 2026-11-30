@@ -118,6 +118,21 @@ pub fn expand(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+/// Normalize `.` and `..` components without touching the filesystem.
+pub fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            component => out.push(component),
+        }
+    }
+    out
+}
+
 /// A normalized input spelling and the physical target it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPath {

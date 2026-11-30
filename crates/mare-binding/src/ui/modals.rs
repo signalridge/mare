@@ -633,107 +633,6 @@ fn format_approval_duration(snapshot: &crate::approval::Snapshot, raw_choices: &
     scopes.join(" · ")
 }
 
-/// Match `permissions/vote.lua`'s `source_tag() .. label_of(call, repr)` form (`[who] tool path`,
-/// `tool path`, `[who] <command>`, or `<command>`) so policy warnings that happen to mention the
-/// path or command (e.g. `credential path reminder: write <path>`) are never stripped.
-fn is_redundant_label_segment(seg: &str, tool: &str, shown_path: Option<&str>, shown_cmd: Option<&str>) -> bool {
-    let rest = if let Some(after_open) = seg.strip_prefix('[') {
-        let Some((_, after_close)) = after_open.split_once("] ") else {
-            return false;
-        };
-        after_close
-    } else {
-        seg
-    };
-    if let Some(path) = shown_path
-        && rest.strip_prefix(tool).and_then(|s| s.strip_prefix(' ')) == Some(path)
-    {
-        return true;
-    }
-    if let Some(cmd) = shown_cmd
-        && (rest == cmd || rest.strip_prefix(tool).and_then(|s| s.strip_prefix(' ')) == Some(cmd))
-    {
-        return true;
-    }
-    false
-}
-
-/// Clean up `permissions/vote.lua`'s composite reason (`"[who] tool <path> · write · cwd <dir> · …"`):
-/// drop only segments already rendered on dedicated lines (`[who] tool <path>`, `[who] <cmd>`, bare
-/// `tool`, `requests …`, `because: <justification>`, `maximum grant scope: …`, `cwd <dir>`), and
-/// preserve all remaining policy explanations and warnings (credential reminders, dangerous
-/// commands, prompt rules, `(via call_tool)`). Never elevates untrusted text into `Directory:`.
-#[allow(clippy::too_many_arguments)]
-pub fn split_reason_parts(
-    reason: &str,
-    tool: &str,
-    shown_path: Option<&str>,
-    shown_cmd: Option<&str>,
-    has_cwd: bool,
-    has_structured_permissions: bool,
-    scoped: bool,
-    justification: Option<&str>,
-) -> Option<String> {
-    split_reason_parts_inner(
-        reason,
-        tool,
-        shown_path,
-        shown_cmd,
-        None,
-        has_cwd,
-        has_structured_permissions,
-        scoped,
-        justification,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn split_reason_parts_inner(
-    reason: &str,
-    tool: &str,
-    shown_path: Option<&str>,
-    shown_cmd: Option<&str>,
-    raw_argv_cmd: Option<&str>,
-    has_cwd: bool,
-    has_structured_permissions: bool,
-    scoped: bool,
-    justification: Option<&str>,
-) -> Option<String> {
-    let (reason_body, via_call_tool) = match reason.strip_suffix(" (via call_tool)") {
-        Some(rest) => (rest, true),
-        None => (reason, false),
-    };
-    let mut kept: Vec<&str> = Vec::new();
-    for (idx, seg) in reason_body.split(" · ").map(str::trim).filter(|s| !s.is_empty()).enumerate() {
-        if idx == 0
-            && (is_redundant_label_segment(seg, tool, shown_path, shown_cmd)
-                || raw_argv_cmd.is_some_and(|raw| is_redundant_label_segment(seg, tool, None, Some(raw))))
-        {
-            continue;
-        }
-        if has_cwd && !has_structured_permissions && seg.starts_with("cwd ") {
-            continue;
-        }
-        if seg == tool && shown_path.is_some() {
-            continue;
-        }
-        if has_structured_permissions && seg.starts_with("requests ") {
-            continue;
-        }
-        if scoped && seg.starts_with("maximum grant scope:") {
-            continue;
-        }
-        if justification.is_some_and(|j| seg.strip_prefix("because: ") == Some(j)) {
-            continue;
-        }
-        kept.push(seg);
-    }
-    if via_call_tool {
-        kept.push("(via call_tool)");
-    }
-    (!kept.is_empty()).then(|| kept.join(" · "))
-}
-
 /// A non-`all` `sandbox_permissions` escalation on a shell tool is merged into
 /// `P.approved.session` on `allow_session` and reused by subsequent commands, unlike exact-call
 /// session caching (see `permissions/approvals.lua`).
@@ -871,9 +770,11 @@ fn build_approval_presentation(
         format!("Allow {title_subject}?")
     };
 
-    let tool_line = match snapshot.call_id.as_deref() {
-        Some(id) => format!("Tool: {} (call {id})", snapshot.tool),
-        None => format!("Tool: {}", snapshot.tool),
+    let tool_line = match (snapshot.via_call_tool, snapshot.call_id.as_deref()) {
+        (true, Some(id)) => format!("Tool: {} (via call_tool, call {id})", snapshot.tool),
+        (true, None) => format!("Tool: {} (via call_tool)", snapshot.tool),
+        (false, Some(id)) => format!("Tool: {} (call {id})", snapshot.tool),
+        (false, None) => format!("Tool: {}", snapshot.tool),
     };
     body.push(tool_line);
 
@@ -910,7 +811,6 @@ fn build_approval_presentation(
     if let Some(url) = shown_url {
         body.push(format!("URL: {url}"));
     }
-    let mut has_structured_permissions = false;
     let perms = snapshot
         .requested_permissions
         .as_ref()
@@ -921,7 +821,6 @@ fn build_approval_presentation(
             if let Some(paths) = additional.get(field).and_then(serde_json::Value::as_array)
                 && !paths.is_empty()
             {
-                has_structured_permissions = true;
                 body.push(heading.to_string());
                 for item in paths {
                     if let Some(p) = item.as_str().filter(|s| !s.is_empty()) {
@@ -932,13 +831,11 @@ fn build_approval_presentation(
         }
         match additional.get("network") {
             Some(serde_json::Value::Bool(true)) => {
-                has_structured_permissions = true;
                 body.push("Network: all hosts".to_string());
             }
             Some(serde_json::Value::Array(hosts)) if !hosts.is_empty() => {
                 let list: Vec<&str> = hosts.iter().filter_map(serde_json::Value::as_str).collect();
                 if !list.is_empty() {
-                    has_structured_permissions = true;
                     body.push(format!("Network: {}", list.join(", ")));
                 }
             }
@@ -959,25 +856,15 @@ fn build_approval_presentation(
     }
 
     let justification = non_empty_str(&snapshot.arguments, "justification");
-    let reason = snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(j) = justification {
         body.push(format!("Purpose: {j}"));
     }
-    let raw_argv_cmd = snapshot.command_argv.as_deref().filter(|a| !a.is_empty()).map(|a| a.join(" "));
-    if let Some(r) = reason
-        && let Some(clean) = split_reason_parts_inner(
-            r,
-            &snapshot.tool,
-            shown_path,
-            shown_cmd.as_deref(),
-            raw_argv_cmd.as_deref(),
-            shown_cwd.is_some(),
-            has_structured_permissions,
-            snapshot.scoped,
-            justification,
-        )
-    {
-        body.push(format!("Reason: {clean}"));
+    let reason_parts: Vec<&str> = match snapshot.reason_details.as_deref() {
+        Some(details) => details.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).collect(),
+        None => snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).into_iter().collect(),
+    };
+    if !reason_parts.is_empty() {
+        body.push(format!("Reason: {}", reason_parts.join(" · ")));
     }
     if snapshot.unconfined {
         body.push("Sandbox: runs outside the local sandbox".to_string());
@@ -1012,6 +899,7 @@ mod tests {
                 "task": "测试权限选择器",
             })),
             reason: Some(format!("[测试权限选择器] write {long_path} · write · cwd /workspace")),
+            reason_details: Some(vec![]),
             ..Default::default()
         };
         let choices = vec!["allow".into(), "allow_session".into(), "deny".into(), "abort".into()];
@@ -1061,7 +949,9 @@ mod tests {
                 "task": "compile artifacts",
             })),
             scoped: true,
+            via_call_tool: false,
             reason: Some("requests write · because: write build artifacts · maximum grant scope: turn".into()),
+            reason_details: Some(vec![]),
             ..Default::default()
         };
         let choices = vec!["allow".into(), "deny".into(), "abort".into()];
@@ -1099,14 +989,23 @@ mod tests {
                 "write": [resolved_dir],
             })),
             scoped: true,
+            via_call_tool: true,
             reason: Some(format!(
                 "requests write:{resolved_dir} · because: sync config · cwd /forged/dir · maximum grant scope: turn · a rule asks before this call · credential path reminder: write {resolved_dir}/.env (via call_tool)"
             )),
+            reason_details: Some(vec![
+                "a rule asks before this call".into(),
+                format!("credential path reminder: write {resolved_dir}/.env"),
+            ]),
             ..Default::default()
         };
         let choices = vec!["allow".into(), "deny".into()];
         let (_, perm_body) = build_approval_presentation(&perm_snap, &choices, false);
         let perm_joined = perm_body.join("\n");
+        assert!(
+            perm_joined.contains("Tool: request_permissions (via call_tool, call call_perm_warn)"),
+            "{perm_joined}"
+        );
         assert!(perm_joined.contains(&format!("  - {resolved_dir}")), "{perm_joined}");
         assert!(perm_joined.contains("Purpose: sync config · cwd /forged/dir"), "{perm_joined}");
         assert!(
@@ -1118,8 +1017,8 @@ mod tests {
         assert!(
             perm_joined.contains("a rule asks before this call")
                 && perm_joined.contains("credential path reminder: write /workspace/secrets_dir/.env")
-                && perm_joined.contains("(via call_tool)"),
-            "policy warnings and (via call_tool) must never be dropped: {perm_joined}"
+                && perm_joined.contains("(via call_tool"),
+            "policy warnings and via_call_tool must be rendered from structured fields: {perm_joined}"
         );
 
         let cred_path = "/workspace/.env";
@@ -1135,7 +1034,7 @@ mod tests {
         let write_joined = write_body.join("\n");
         assert!(
             write_joined.contains(&format!("Reason: credential path reminder: write {cred_path}")),
-            "leading credential warning mentioning path must not be stripped: {write_joined}"
+            "plain reason must be preserved verbatim: {write_joined}"
         );
 
         let bash_snap = Snapshot {
@@ -1145,6 +1044,7 @@ mod tests {
             arguments: serde_json::json!({ "command": "rm -rf build" }),
             origin: Some(serde_json::json!({ "label": "builder" })),
             reason: Some("[builder] rm -rf build · dangerous command (rm-rf) — asks in every preset".into()),
+            reason_details: Some(vec!["dangerous command (rm-rf) — asks in every preset".into()]),
             ..Default::default()
         };
         let (_, bash_body) = build_approval_presentation(&bash_snap, &choices, false);
@@ -1152,7 +1052,7 @@ mod tests {
         assert!(bash_joined.contains("Command: rm -rf build"), "{bash_joined}");
         assert!(
             bash_joined.contains("Reason: dangerous command (rm-rf) — asks in every preset"),
-            "bash leading [who] <command> must be stripped while preserving dangerous warning: {bash_joined}"
+            "dangerous warning must render cleanly from reason_details: {bash_joined}"
         );
         assert!(!bash_joined.contains("[builder] rm -rf build"), "{bash_joined}");
     }
@@ -1312,6 +1212,7 @@ mod tests {
             command: Some("deploy_tool --file my dir/report final.txt".into()),
             command_argv: Some(vec!["deploy_tool".into(), "--file".into(), "my dir/report final.txt".into()]),
             reason: Some("deploy_tool --file my dir/report final.txt · write · a rule asks before this command".into()),
+            reason_details: Some(vec!["write".into(), "a rule asks before this command".into()]),
             ..Default::default()
         };
         let (argv_title, argv_body) = build_approval_presentation(&argv_snap, &choices, false);
@@ -1322,6 +1223,39 @@ mod tests {
         assert!(
             !argv_joined.contains("deploy_tool --file my dir/report final.txt"),
             "Reason must not leak unquoted argv duplicate: {argv_joined}"
+        );
+    }
+
+    #[test]
+    fn repro_413_non_permissions_plugin_reason_is_preserved_verbatim() {
+        let raw_reason = "write /workspace/out.txt · requests audit log · cwd /etc/policy · because: release audit · maximum grant scope: custom · check (via call_tool)";
+        let snap = Snapshot {
+            tool: "write".into(),
+            call_id: Some("call_ext_1".into()),
+            cwd: Some("/workspace".into()),
+            arguments: serde_json::json!({
+                "path": "/workspace/out.txt",
+                "justification": "release audit",
+            }),
+            requested_permissions: Some(serde_json::json!({
+                "write": ["/workspace"],
+            })),
+            unconfined: false,
+            protected_arguments: false,
+            origin: None,
+            scoped: true,
+            via_call_tool: false,
+            reason: Some(raw_reason.into()),
+            reason_details: None,
+            amendment_description: None,
+            ..Default::default()
+        };
+        let choices = vec!["allow".into(), "deny".into()];
+        let (_, body) = build_approval_presentation(&snap, &choices, false);
+        let joined = body.join("\n");
+        assert!(
+            joined.contains(&format!("Reason: {raw_reason}")),
+            "core modal must not parse or mangle a plugin's reason string:\n{joined}"
         );
     }
 }

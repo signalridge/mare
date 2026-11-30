@@ -29,10 +29,8 @@ return function(D)
 		if type(value) ~= "string" or value == "" then
 			return
 		end
-		for _, existing in ipairs(list) do
-			if existing == value then
-				return
-			end
+		if table.find(list, value) ~= nil then
+			return
 		end
 		list[#list + 1] = value
 	end

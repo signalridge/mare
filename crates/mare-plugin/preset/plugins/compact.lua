@@ -66,16 +66,17 @@ return {
 			default = { "prune", "offload", "remote", "local" },
 			desc = "Compaction stages, in order.",
 		},
-		-- prune: protect the most recent tokens; only worth it when it saves at least this much
+		-- The configured protect tail and saving floor are the first prune tier. When the context is
+		-- over threshold and that tier cannot progress, the fallback scales them to the target budget.
 		prune_protect_tokens = {
 			type = "integer",
 			default = 40000,
-			desc = "Prune stage: most recent tokens left untouched.",
+			desc = "Preferred recent-token tail; over-threshold fallback may reduce it to at most half of the target budget if needed to make progress.",
 		},
 		prune_min_saving_tokens = {
 			type = "integer",
 			default = 20000,
-			desc = "Prune stage: least saving that makes it worth running.",
+			desc = "Preferred minimum saving; over-threshold fallback may reduce it to at most one quarter of the target budget. Overflow may bypass this floor when the configured tail permits pruning.",
 		},
 		-- tool-result pruner defaults (code points): outputs over 8192 keep the first 4096 and
 		-- the last 1024

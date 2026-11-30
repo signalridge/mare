@@ -290,7 +290,7 @@ async fn oauth_login_and_refresh_send_the_same_server_published_resource() {
     // 1. Login path (authorize URL + code exchange)
     let mut login_mgr = auth_manager(&server_url, "res-test").await.unwrap();
     login_mgr.set_credential_store(FileCredentialStore(cred_path.clone()));
-    discover(&mut login_mgr, &server_url, &opts).await.unwrap();
+    discover(&mut login_mgr, &server_url, &opts, &process_env, false).await.unwrap();
     let req = AuthorizationRequest::new("http://127.0.0.1:1/callback")
         .with_client_name("mare")
         .with_preregistered_client("test-client");
@@ -304,7 +304,7 @@ async fn oauth_login_and_refresh_send_the_same_server_published_resource() {
     // 2. Reconnect + refresh path (fresh AuthorizationManager, as in connect_http)
     let mut refresh_mgr = auth_manager(&server_url, "res-test").await.unwrap();
     refresh_mgr.set_credential_store(FileCredentialStore(cred_path));
-    discover(&mut refresh_mgr, &server_url, &opts).await.unwrap();
+    discover(&mut refresh_mgr, &server_url, &opts, &process_env, false).await.unwrap();
     assert!(refresh_mgr.initialize_from_store().await.unwrap());
     refresh_mgr.refresh_token().await.unwrap();
 

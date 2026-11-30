@@ -4,19 +4,9 @@
 -- part of the `llm` plugin (plugins/llm.lua).
 return function(P, D)
 	local ctx = D.ctx
+	local copy = require("mare_lib.copy_plain")
 
 	-- ---- wire ---------------------------------------------------------------------------------
-
-	local function copy(v)
-		if type(v) ~= "table" then
-			return v
-		end
-		local t = {}
-		for k, x in pairs(v) do
-			t[k] = copy(x)
-		end
-		return t
-	end
 
 	local function split(path)
 		local parts = {}

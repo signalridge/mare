@@ -374,6 +374,7 @@ return {
 				alias("cost", "usage") -- /cost alias
 			end)
 			ctx.commands:register("usage", {
+				acp_args = false,
 				description = "Token usage, cost and subscription quota for this session",
 				run = function()
 					local function row(name, v)

@@ -32,10 +32,8 @@ return function(D)
 		if not A.quarantine_paths then
 			A.quarantine_paths = {}
 		end
-		for _, existing in ipairs(A.quarantine_paths) do
-			if existing == path then
-				return
-			end
+		if table.find(A.quarantine_paths, path) then
+			return
 		end
 		A.quarantine_paths[#A.quarantine_paths + 1] = path
 	end

@@ -8,6 +8,7 @@
 -- history) is only patched into the request copy.
 return function(D)
 	local ctx, A, append = D.ctx, D.A, D.append
+	local repair_tool_order = require("mare_lib.repair_tool_order")
 	local M = {}
 
 	--- Result text for a call that has no result, by its recorded state: never
@@ -55,49 +56,7 @@ return function(D)
 	--- placed next to their owning assistant message, and results without a matching call are
 	--- dropped (remove_orphan_outputs). Request copy only; stored history is untouched.
 	function M.repair(history)
-		local calls, results_by_id = {}, {}
-		for _, m in ipairs(history) do
-			if m.role == "assistant" then
-				for _, b in ipairs(m.content or {}) do
-					if b.type == "tool_call" and not b.hosted and b.id then
-						calls[b.id] = true
-					end
-				end
-			end
-		end
-		for _, m in ipairs(history) do
-			if
-				m.role == "tool_result"
-				and m.tool_call_id
-				and calls[m.tool_call_id]
-				and not results_by_id[m.tool_call_id]
-			then
-				results_by_id[m.tool_call_id] = m
-			end
-		end
-		local out, emitted = {}, {}
-		for _, m in ipairs(history) do
-			if m.role ~= "tool_result" then
-				out[#out + 1] = m
-				if m.role == "assistant" then
-					for _, b in ipairs(m.content or {}) do
-						if b.type == "tool_call" and not b.hosted and b.id and not emitted[b.id] then
-							emitted[b.id] = true
-							out[#out + 1] = results_by_id[b.id] or result(b)
-						end
-					end
-				end
-			end
-		end
-		if #out ~= #history then
-			return out
-		end
-		for i = 1, #history do
-			if out[i] ~= history[i] then
-				return out
-			end
-		end
-		return history
+		return repair_tool_order(history, result)
 	end
 
 	--- Write missing results for every unanswered tool call in the loaded history (not only

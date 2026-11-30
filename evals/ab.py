@@ -47,7 +47,8 @@ BASELINE_BIN_ROOT = ROOT / "target" / "eval-bin-baseline"
 
 
 def _clean_git_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    """Environment without inherited Git repo overrides (shared with the runner)."""
+    return eval_run.clean_git_env()
 
 
 def default_baseline_ref(repo: Path = ROOT) -> str:

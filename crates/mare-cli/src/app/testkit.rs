@@ -1,5 +1,12 @@
 use super::*;
 
+/// A controllable clipboard result for testkit-driven paste entries.
+#[derive(Clone, Debug)]
+pub enum ClipboardFixture {
+    Text(String),
+    Image { data: String },
+}
+
 pub struct Vt {
     app: App,
     ui: Arc<UiShared>,
@@ -10,8 +17,11 @@ pub struct Vt {
     startup: Option<tokio::task::JoinHandle<()>>,
     taps: mare_kernel::EventCursor,
     turns_ended: usize,
+    completion_reply_labels: std::collections::HashSet<String>,
     loop_state: Option<Box<super::event_loop::LoopState>>,
     event_tx: Option<mpsc::Sender<tty::TimedEvent>>,
+    /// paste target captured for a later injected clipboard result
+    paste_target: Option<PasteTarget>,
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -52,8 +62,10 @@ impl Vt {
             startup: None,
             taps,
             turns_ended: 0,
+            completion_reply_labels: Default::default(),
             loop_state: None,
             event_tx: None,
+            paste_target: None,
             _lock: lock,
         })
     }
@@ -87,19 +99,7 @@ impl Vt {
             let h = self.host.clone();
             let tx = self.app.app_tx.clone();
             self.startup = Some(tokio::task::spawn_local(async move {
-                h.restore_startup_gc();
-                if let Err(error) = settle_and_ask_trust(&h).await {
-                    let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
-                    return;
-                }
-                h.emit_json("app/ready", serde_json::json!({})).await;
-                if let Some(error) = crate::headless::resume_error(&h).await {
-                    let _ = tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
-                    return;
-                }
-                let _ = tx.send(AppMsg::StartupReady);
-                // as the TUI does (event_loop.rs)
-                crate::app::startup::gate::finish_startup(&h).await;
+                crate::app::startup::gate::complete_startup(h, tx, false).await;
             }));
             for _ in 0..4 {
                 tokio::task::yield_now().await;
@@ -137,6 +137,16 @@ impl Vt {
         self.drain();
     }
 
+    /// The popup's internal and rendered visibility, respectively.
+    pub fn completion_popup_state(&self) -> (bool, bool) {
+        (self.app.completion.is_open(), self.app.completion.is_rendered_visible())
+    }
+
+    /// Whether the frame driver has delivered a completion response containing this label.
+    pub fn completion_reply_seen(&self, label: &str) -> bool {
+        self.completion_reply_labels.contains(label)
+    }
+
     /// Whether a modal is currently open.
     pub fn has_modal(&self) -> bool {
         self.app.modal.is_some()
@@ -152,6 +162,11 @@ impl Vt {
             self.app.handle_cmd(c);
         }
         while let Ok(msg) = self.app_rx.try_recv() {
+            // Record the actual response that this frame delivers to the app, including
+            // responses rejected as stale by its completion sequence check.
+            if let AppMsg::Completions(_, items, _) = &msg {
+                self.completion_reply_labels.extend(items.iter().map(|item| item.label.clone()));
+            }
             super::event_loop::handle_app_msg(&mut self.app, msg);
         }
     }
@@ -375,6 +390,11 @@ impl Vt {
         }
     }
 
+    /// Snapshots of actual retained tool block nodes, including their shared Arc backing.
+    pub fn tool_block_nodes(&self) -> Vec<(Node, Node)> {
+        self.app.blocks.iter().filter(|b| b.kind == "tool").filter_map(|b| b.stored_nodes()).collect()
+    }
+
     /// Transcript blocks still in the live area (not yet committed to the scrollback).
     pub fn live_blocks(&self) -> usize {
         self.app.blocks.len() - self.app.committed
@@ -451,6 +471,51 @@ impl Vt {
         let _ = self.app.app_tx.send(AppMsg::SetEditor(text.to_string()));
     }
 
+    /// Capture the current paste target, e.g. before a modal or external editor opens.
+    pub fn capture_clipboard_target(&mut self) {
+        self.paste_target = Some(self.app.capture_paste_target());
+    }
+
+    /// Reserve the start order for a clipboard paste without completing it yet.
+    pub fn start_clipboard_paste(&mut self) -> u64 {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
+        self.app.begin_paste(target)
+    }
+
+    /// Complete a previously started clipboard text paste through the `AppMsg` path.
+    pub fn send_clipboard_text_for(&mut self, sequence: u64, text: &str) {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
+        let _ = self.app.app_tx.send(AppMsg::ClipboardPasteReady {
+            sequence,
+            target,
+            report_error: true,
+            result: Ok(Some(ClipboardPaste::Text(text.to_string()))),
+        });
+    }
+
+    /// Queue a clipboard text result through the same `AppMsg` path as a background read.
+    pub fn send_clipboard_text_msg(&mut self, text: &str) {
+        let sequence = self.start_clipboard_paste();
+        self.send_clipboard_text_for(sequence, text);
+    }
+
+    /// Queue a clipboard image result through the same `AppMsg` path as a background read.
+    pub fn send_clipboard_image_msg(&mut self, data: &str) {
+        let target = self.paste_target.unwrap_or_else(|| self.app.capture_paste_target());
+        let sequence = self.app.begin_paste(target);
+        let _ = self.app.app_tx.send(AppMsg::ClipboardPasteReady {
+            sequence,
+            target,
+            report_error: false,
+            result: Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                mime: "image/png",
+                data: data.to_string(),
+                width: 1,
+                height: 1,
+            }))),
+        });
+    }
+
     /// Current active image-hold deadline (if any committable front block is waiting on an image).
     pub fn image_hold_deadline(&self) -> Option<Instant> {
         self.app.image_hold_deadline()
@@ -469,6 +534,26 @@ impl Vt {
     /// Run a keymap action as its key would.
     pub fn action(&mut self, a: &str) {
         self.app.run_action(a);
+    }
+
+    /// Route both paste entries through a controlled clipboard reader.
+    pub fn set_clipboard_reader<F>(&mut self, reader: F)
+    where
+        F: Fn(bool) -> std::result::Result<Option<ClipboardFixture>, String> + Send + Sync + 'static,
+    {
+        self.app.set_clipboard_reader(move |read_text| {
+            reader(read_text).map(|fixture| {
+                fixture.map(|fixture| match fixture {
+                    ClipboardFixture::Text(text) => ClipboardPaste::Text(text),
+                    ClipboardFixture::Image { data } => ClipboardPaste::Image(mare_binding::image::Encoded {
+                        mime: "image/png",
+                        data,
+                        width: 1,
+                        height: 1,
+                    }),
+                })
+            })
+        });
     }
 }
 

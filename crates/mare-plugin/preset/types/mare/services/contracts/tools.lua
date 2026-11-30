@@ -88,6 +88,7 @@ return {
 				lua = {
 					description = "string|fun(): string",
 					parameters = "table|fun(model?: mare.Model): table",
+					external_schema = "boolean",
 					admit = "fun(): boolean|string|nil",
 					summary = "string|fun(args: table): string",
 					preview = "fun(args: table, cwd?: string): mare.Node|nil",

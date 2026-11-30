@@ -63,7 +63,7 @@ mare.plugin("mcp", {
 | `command`、`args`、`env`、`env_file`、`cwd`、`env_include`、`env_exclude` | stdio サーバー。`env_file` は dotenv ファイルで、`env` がそれを上書きします。 |
 | `url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var` | ストリーミング可能な HTTP サーバー。`env_http_headers` はヘッダー名を環境変数に対応付けます。 |
 | `oauth` | `true`、または `scopes`、`client_id`、`client_secret`、`client_name`、`callback_port`、`auth_server_metadata_url` を持つテーブル。 |
-| `tls` | プライベート認証局向けの `{ ca_bundle = "..." }`。 |
+| `tls` | プライベート認証局向けの `{ ca_bundle = "..." }`。バンドル（または `MARE_CA_CERTIFICATE`）はトランスポートと OAuth の検出・ログイン・トークン更新で使われます。 |
 | `enabled` | `false` でサーバーを無効にします。 |
 | `required` | `true`: リクエストはこのサーバーが接続するまで時間制限なしで待ちます。失敗した場合は、理由を添えてリクエストが拒否されます。 |
 | `tier` | 公開レベル。後述。 |

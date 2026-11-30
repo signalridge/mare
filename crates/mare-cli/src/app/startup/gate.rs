@@ -16,6 +16,29 @@ pub(in crate::app) struct StartupGate {
     pub(in crate::app) watch: Vec<mlua::Function>,
 }
 
+pub(in crate::app) async fn complete_startup(
+    host: Arc<Host>,
+    tx: mpsc::UnboundedSender<AppMsg>,
+    yield_after_ready: bool,
+) {
+    host.restore_startup_gc();
+    if let Err(error) = settle_and_ask_trust(&host).await {
+        let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
+        return;
+    }
+    host.emit_json("app/ready", serde_json::json!({})).await;
+    if let Some(error) = crate::headless::resume_error(&host).await {
+        let _ = tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
+        return;
+    }
+    let _ = tx.send(AppMsg::StartupReady);
+    if yield_after_ready {
+        tokio::task::yield_now().await;
+    }
+    // ui/ready once the first frame is drawn (a startup block that lifts later sends it then)
+    finish_startup(&host).await;
+}
+
 impl StartupGate {
     /// Startup in progress: nothing failed, no prompt held, nothing watched.
     pub(in crate::app) fn new() -> Self {

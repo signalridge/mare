@@ -39,6 +39,7 @@ pub(in crate::app) struct CompletionState {
     popup_token: Option<String>,
     pending_scope: Option<(usize, usize, bool)>,
     pending_token: Option<String>,
+    rendered_visible: bool,
     seq: u64,
     shell_level: u8,
 }
@@ -67,6 +68,7 @@ impl CompletionState {
         self.popup_token = None;
         self.pending_scope = None;
         self.pending_token = None;
+        self.rendered_visible = false;
         self.seq += 1;
     }
 
@@ -77,12 +79,22 @@ impl CompletionState {
             self.popup = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
             self.popup_scope = self.popup.as_ref().and(self.pending_scope);
             self.popup_token = if self.popup.is_some() { self.pending_token.clone() } else { None };
+            self.rendered_visible &= self.popup.is_some();
             self.hint = hint;
         }
     }
 
     pub(in crate::app) fn is_open(&self) -> bool {
         self.popup.is_some()
+    }
+
+    /// Whether the last layout actually displayed the popup.
+    pub(in crate::app) fn set_rendered_visible(&mut self, visible: bool) {
+        self.rendered_visible = self.popup.is_some() && visible;
+    }
+
+    pub(in crate::app) fn is_rendered_visible(&self) -> bool {
+        self.popup.is_some() && self.rendered_visible
     }
 }
 

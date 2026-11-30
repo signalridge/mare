@@ -1,6 +1,9 @@
 -- agent.service_session: session revision, adoption, resume, queue, and state methods on the `agent` service.
 return function(S)
 	local ctx, cfg, A, persist, D, agent = S.ctx, S.cfg, S.A, S.persist, S.D, S.agent
+	local load_notify_reset = require("mare_lib").lazy(function()
+		return require("mare_lib.crash_guard_reset")
+	end)
 
 	-- The token belongs to this provider instance. Snapshot the raw table graph because
 	-- messages() exposes mutable tables, including nested message content.
@@ -130,21 +133,13 @@ return function(S)
 		local prev = math.floor(tonumber(rec.attempt) or 0)
 		local clean = type(opts) == "table" and opts.clean == true
 		local attempt = clean and prev or prev + 1
-		local function notify_reset(ok, reset_path)
-			if ok and reset_path then
-				local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
-					tostring(reset_path)
-				)
-				mare.log("warn", note)
-				if mare.ui and mare.ui.notify then
-					mare.ui.notify(note, "warning")
-				end
-			end
-		end
 		if clean then
 			-- the session closed cleanly: a crash-guard mark still left for this request is no
 			-- crash (the next begin must not count one); earlier real crashes keep their count
-			notify_reset(pcall(mare.crash.release, "req:" .. rec.request_id))
+			local ok, reset_path = pcall(mare.crash.release, "req:" .. rec.request_id)
+			if ok and reset_path then
+				load_notify_reset()(reset_path)
+			end
 		end
 		local ok, err = persist({
 			kind = "request-aborted",
@@ -156,7 +151,10 @@ return function(S)
 		end
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
-			notify_reset(pcall(mare.crash.finish, "req:" .. rec.request_id))
+			local crash_ok, reset_path = pcall(mare.crash.finish, "req:" .. rec.request_id)
+			if crash_ok and reset_path then
+				load_notify_reset()(reset_path)
+			end
 			ctx.bus:emit("host/notice", {
 				level = "warning",
 				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(

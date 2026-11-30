@@ -129,6 +129,7 @@ return function(D)
 	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("permission", {
+			acp_args = false,
 			description = "Permission preset (read-only / auto / full-access) · /permission log · /permission caps",
 			args = "[read-only|auto|full-access|log|caps]",
 			run = function(args)
@@ -162,6 +163,7 @@ return function(D)
 			end,
 		})
 		ctx.commands:register("yolo", {
+			acp_args = false,
 			description = "Switch to full-access (no sandbox; explicit prompt rules and dangerous-command checks still ask) — /permission full-access",
 			run = function()
 				local ok, err = set_preset("full-access", { source = "user", confirm = true })

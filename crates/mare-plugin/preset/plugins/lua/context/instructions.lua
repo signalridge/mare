@@ -112,9 +112,7 @@ return function(D)
 			end
 			return nil
 		end
-		if s:sub(1, 3) == "\239\187\191" then
-			s = s:sub(4)
-		end
+		s = require("mare_lib").strip_utf8_bom(s)
 		if not s:find("%S") then
 			return nil
 		end

@@ -238,7 +238,10 @@ pub(crate) fn check_offline_proxy_env_with(env: &dyn Fn(&str) -> Option<String>)
     Ok(())
 }
 
-struct OfflineDnsResolver;
+/// The DNS resolver every `mare.http` client starts with; OAuth layers its metadata address
+/// policy on top of it.
+#[derive(Clone)]
+pub(crate) struct OfflineDnsResolver;
 
 impl reqwest::dns::Resolve for OfflineDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -277,7 +280,7 @@ pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<
         .connect_timeout(Duration::from_secs(30))
         .dns_resolver(std::sync::Arc::new(OfflineDnsResolver))
         .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS));
-    for cert in custom_ca()? {
+    for cert in custom_ca(env)? {
         b = b.add_root_certificate(cert);
     }
     Ok(b)
@@ -289,9 +292,14 @@ pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
 }
 
 /// The custom CA certificates (`crate::cacerts`: `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE` +
-/// `SSL_CERT_DIR`) as reqwest roots.
-fn custom_ca() -> Result<Vec<reqwest::Certificate>, String> {
-    crate::cacerts::load_from_env()?
+/// `SSL_CERT_DIR`) as reqwest roots, read through the same `env` as the proxy settings.
+fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certificate>, String> {
+    let loaded = crate::cacerts::load(env)?;
+    for warning in &loaded.warnings {
+        tracing::warn!("{warning}");
+    }
+    loaded
+        .certs
         .iter()
         .map(|der| reqwest::Certificate::from_der(der.as_ref()).map_err(|e| format!("custom CA certificate: {e}")))
         .collect()

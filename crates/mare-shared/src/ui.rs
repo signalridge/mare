@@ -39,6 +39,9 @@ impl Mode {
 #[derive(Clone, Debug)]
 pub enum Node {
     Empty,
+    /// A node shared by multiple transcript views, so cloning a block view does not clone its
+    /// backing content.
+    Shared(Arc<Self>),
     Line(Line),
     /// A line that is wrapped; continuation lines are prefixed with `indent`.
     /// When `hard_wrap` is true, wide unbreakable tokens (e.g. long URLs) split at width.
@@ -108,6 +111,8 @@ pub enum Node {
     Clip {
         max: usize,
         tail: bool,
+        /// Logical lines omitted before this bounded node was built, reported separately from clipped screen rows.
+        omitted: usize,
         child: Box<Self>,
     },
     /// A bordered panel: title embedded in the top border, footer (`3 of 42`) at
@@ -160,6 +165,7 @@ impl Node {
     pub fn contains_images(&self) -> bool {
         match self {
             Self::Image { .. } => true,
+            Self::Shared(node) => node.contains_images(),
             Self::Lines(items) | Self::Row(items) => items.iter().any(Self::contains_images),
             Self::Markdown(text) => crate::markdown::has_images(text),
             Self::PresentedMarkdown { text, blocks } => {
@@ -177,6 +183,7 @@ impl Node {
     /// Whether any branch of this node tree contains an active animated node (`Spinner` or non-empty `Frames`).
     pub fn has_animation(&self) -> bool {
         match self {
+            Self::Shared(node) => node.has_animation(),
             Self::Spinner(_) => true,
             Self::Frames { frames, still, .. } => {
                 if frames.is_empty() {

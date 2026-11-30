@@ -746,6 +746,26 @@ async fn forward_delete_with_at_completion_and_equal_len_replace_emit_editor_cha
     .await
 }
 
+/// A full replacement through the synchronous `mare.ui.set_editor` API must invalidate an
+/// in-flight main-editor clipboard paste, so its text and image do not enter the new draft.
+#[tokio::test]
+async fn synchronous_set_editor_invalidates_inflight_clipboard_paste() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.capture_clipboard_target();
+        exec(&t.vt.host, "mare.ui.set_editor('new draft')").await;
+        t.vt.send_clipboard_text_msg("stale text");
+        t.vt.send_clipboard_image_msg("AAAA");
+        t.vt.drain_pending();
+
+        assert_eq!(t.vt.editor_text(), "new draft");
+        assert!(!t.vt.editor_text().contains("[Image #"), "old image attachment entered the new draft");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn slash_command_popup_clears_when_arguments_and_enter_arrive_together() {
     local(async {

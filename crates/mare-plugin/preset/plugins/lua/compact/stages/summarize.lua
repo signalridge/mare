@@ -4,6 +4,7 @@
 return function(D)
 	local ctx, cfg, S = D.ctx, D.cfg, D.S
 	local tokens, msg_tokens, estimate, budgets = D.tokens, D.msg_tokens, D.estimate, D.budgets
+	local repair_tool_order = require("mare_lib.repair_tool_order")
 	local SYSTEM = D.prompts.SYSTEM
 
 	local function text_of(m)
@@ -336,63 +337,6 @@ return function(D)
 			return nil, "summary is longer than what it summarizes", "nonshrinking"
 		end
 		return text
-	end
-
-	--- Reorder out-of-place `tool_result` messages (e.g., earlier orphaned calls settled at the
-	--- tail of the log) so every result sits immediately after its owning `assistant` message.
-	--- Orphan results whose call is absent from `msgs` are dropped; genuinely unanswered tool
-	--- calls stay unanswered so `missing_result` still detects corrupt history.
-	local function repair_tool_order(msgs)
-		local calls, results_by_id = {}, {}
-		for _, m in ipairs(msgs) do
-			if m.role == "assistant" then
-				for _, b in ipairs(m.content or {}) do
-					if b.type == "tool_call" and not b.hosted and b.id then
-						calls[b.id] = true
-					end
-				end
-			end
-		end
-		for _, m in ipairs(msgs) do
-			if
-				m.role == "tool_result"
-				and m.tool_call_id
-				and calls[m.tool_call_id]
-				and not results_by_id[m.tool_call_id]
-			then
-				results_by_id[m.tool_call_id] = m
-			end
-		end
-		local out, emitted = {}, {}
-		for _, m in ipairs(msgs) do
-			if m.role ~= "tool_result" then
-				out[#out + 1] = m
-				if m.role == "assistant" then
-					for _, b in ipairs(m.content or {}) do
-						if b.type == "tool_call" and not b.hosted and b.id and not emitted[b.id] then
-							emitted[b.id] = true
-							local r = results_by_id[b.id]
-							if r then
-								out[#out + 1] = r
-							end
-						end
-					end
-				end
-			end
-		end
-		if #out == #msgs then
-			local same = true
-			for i = 1, #msgs do
-				if out[i] ~= msgs[i] then
-					same = false
-					break
-				end
-			end
-			if same then
-				return msgs
-			end
-		end
-		return out
 	end
 
 	--- protocol units: an assistant message with tool calls and the results of those calls form

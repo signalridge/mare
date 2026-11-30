@@ -40,12 +40,7 @@ return function(D)
 		if type(methods) ~= "table" then
 			return false
 		end
-		for _, m in ipairs(methods) do
-			if m == target then
-				return true
-			end
-		end
-		return false
+		return table.find(methods, target) ~= nil
 	end
 
 	local function login_capable_names()

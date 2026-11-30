@@ -120,7 +120,7 @@ impl Output {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{Line, Output};
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex, mpsc};
@@ -145,10 +145,10 @@ mod tests {
         assert!(written.ends_with('\n'));
     }
 
-    struct GatedWriter {
-        lines: Arc<Mutex<Vec<u8>>>,
-        entered: Option<oneshot::Sender<()>>,
-        release: Option<mpsc::Receiver<()>>,
+    pub(crate) struct GatedWriter {
+        pub(crate) lines: Arc<Mutex<Vec<u8>>>,
+        pub(crate) entered: Option<oneshot::Sender<()>>,
+        pub(crate) release: Option<mpsc::Receiver<()>>,
     }
 
     impl Write for GatedWriter {

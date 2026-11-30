@@ -14,29 +14,6 @@ return function(D)
 	local side_calls = D.side_calls
 	local active_by_coro = setmetatable({}, { __mode = "k" })
 
-	local function activate(entry)
-		entry._live = true
-		entry._active_cancels = {}
-		entry._wrapped_stream = nil
-		entry._wrapped_stream_src = nil
-		entry._wrapped_compact = nil
-		entry._wrapped_compact_src = nil
-		entry._accessor = nil
-	end
-
-	local function deactivate(entry)
-		if not entry then
-			return
-		end
-		entry._live = false
-		local cancels = entry._active_cancels
-		if cancels then
-			for tok in pairs(cancels) do
-				tok:cancel()
-			end
-		end
-	end
-
 	local function ensure_live(pname, entry)
 		if not entry._live then
 			error("provider " .. tostring(pname) .. " was replaced or withdrawn", 0)
@@ -104,17 +81,15 @@ return function(D)
 			active_by_coro[co] = scoped
 			scoped[entry] = true
 		end
-		local _guard <close> = setmetatable({}, {
-			__close = function()
-				side_calls[side_entry] = nil
-				if entry._active_cancels then
-					entry._active_cancels[call_cancel] = nil
-				end
-				if scoped then
-					scoped[entry] = nil
-				end
-			end,
-		})
+		local _guard <close> = require("mare_lib").guard(function()
+			side_calls[side_entry] = nil
+			if entry._active_cancels then
+				entry._active_cancels[call_cancel] = nil
+			end
+			if scoped then
+				scoped[entry] = nil
+			end
+		end)
 		return get_projection().call(function()
 			local projected_req = get_projection().request(owned)
 			local results = table.pack(body(projected_req, call_cancel, false))
@@ -258,5 +233,5 @@ return function(D)
 		return proxy
 	end
 
-	return { activate = activate, deactivate = deactivate, wrap = wrap }
+	return { wrap = wrap }
 end

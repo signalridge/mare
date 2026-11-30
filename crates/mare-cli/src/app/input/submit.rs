@@ -15,6 +15,7 @@ impl App {
             return;
         }
         self.record_editor_activity(app_now());
+        self.bump_draft_generation();
         self.history.record(&text);
         self.history.reset();
         // a completion request still on its way is for the text just sent: it must not reopen
@@ -29,7 +30,11 @@ impl App {
     /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
     /// images; a slash command or a `!cmd` goes through [`Self::submit`] like Enter instead.
     pub(super) fn send_special(&mut self, event: &'static str) {
+        if self.block_submit_while_pasting() {
+            return;
+        }
         let (text, elements) = self.ed().text_with_elements();
+        self.bump_draft_generation();
         self.ed().clear();
         if is_command_or_shell(&text) {
             self.ed().set_submitted_elements(elements);
@@ -49,5 +54,21 @@ impl App {
         let (images, image_markers) = self.take_images(&elements);
         self.emit(event, serde_json::json!({ "text": text, "images": images, "image_markers":image_markers }));
         self.sync_editor_state();
+    }
+
+    /// Block submit/steer/follow-up while a main-editor paste is still encoding. The draft stays
+    /// intact and the user confirms again after the paste lands; no held submit can fire after
+    /// the user changes their mind.
+    pub(super) fn block_submit_while_pasting(&mut self) -> bool {
+        if !self.pending_main_editor_pastes() {
+            return false;
+        }
+        self.push_notice_for_id(
+            "Paste is still in progress — try again when it finishes",
+            "info",
+            Duration::from_secs(3),
+            "paste-pending",
+        );
+        true
     }
 }

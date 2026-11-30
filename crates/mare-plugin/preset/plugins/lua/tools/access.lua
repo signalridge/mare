@@ -14,11 +14,9 @@ return function(D)
 		local copied = clone(args)
 		local original = mare.json.encode_strict(copied)
 		evaluating = true
-		local _guard <close> = setmetatable({}, {
-			__close = function()
-				evaluating = false
-			end,
-		})
+		local _guard <close> = require("mare_lib").guard(function()
+			evaluating = false
+		end)
 		local co = coroutine.create(def.access)
 		local ok, value = coroutine.resume(co, copied, { cwd = cwd })
 		assert(ok and coroutine.status(co) == "dead", "access declaration failed or yielded")

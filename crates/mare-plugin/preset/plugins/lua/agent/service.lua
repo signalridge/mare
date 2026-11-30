@@ -2,14 +2,16 @@
 -- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply.
 local outcome = require("agent.outcome")
 local wakeup = require("agent.wakeup")(outcome)
+local load_typed_err = require("mare_lib").lazy(function()
+	return require("agent.typed_err")
+end)
+local load_notify_reset = require("mare_lib").lazy(function()
+	return require("mare_lib.crash_guard_reset")
+end)
 local poison_reason = mare.task.session_error
 
-local function typed_err(code, message, phase)
-	return setmetatable({ code = code, message = tostring(message), phase = phase }, {
-		__tostring = function(t)
-			return t.message
-		end,
-	})
+local function typed_err(...)
+	return load_typed_err()(...)
 end
 
 local function enqueue(s, queue, text, opts, operation, on_commit, expected_owner, sess_override)
@@ -564,23 +566,14 @@ local function finish_prompt(s, text, opts, turn_id)
 	if s.A.resume_request then
 		local okc, reset_path = pcall(mare.crash.finish, "req:" .. s.A.resume_request.request_id)
 		if okc and reset_path then
-			local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
-				tostring(reset_path)
-			)
-			mare.log("warn", note)
-			if mare.ui and mare.ui.notify then
-				mare.ui.notify(note, "warning")
-			end
+			load_notify_reset()(reset_path)
 		end
 		s.A.resume_request = nil
 	end
 	local voters_before_transform = s.D.inputs.has_input_ready_voters()
 	local run_opts = opts
 	if voters_before_transform then
-		run_opts = {}
-		for k, v in pairs(opts or {}) do
-			run_opts[k] = v
-		end
+		run_opts = table.copy(opts or {})
 		run_opts.initial_voters_seen = true
 	end
 	local run_session_id = s.A.session_id
@@ -640,10 +633,7 @@ local function strip_expected_session(opts)
 	if not opts or opts.expected_session == nil then
 		return nil, opts
 	end
-	local own = {}
-	for k, v in pairs(opts) do
-		own[k] = v
-	end
+	local own = table.copy(opts)
 	own.expected_session = nil
 	return opts.expected_session, own
 end
@@ -704,10 +694,7 @@ local function agent_prompt(s, _, _, raw_input, opts)
 	if tools_err then
 		lib.fail("invalid_arguments", tools_err)
 	end
-	local run_opts = {}
-	for k, v in pairs(opts) do
-		run_opts[k] = v
-	end
+	local run_opts = table.copy(opts)
 	run_opts.internal_notification = nil
 	run_opts.notification = nil
 	run_opts.images = images and lib.copy_deep(images) or nil
@@ -918,10 +905,7 @@ local function agent_continue(s, self, caller, opts)
 	if compacting(s) then
 		lib.fail("busy", "compaction in progress; retry")
 	end
-	local run_opts = {}
-	for k, v in pairs(opts) do
-		run_opts[k] = v
-	end
+	local run_opts = table.copy(opts)
 	if not self.interrupted(self, caller) then
 		if #s.A.steer > 0 or #s.A.follow > 0 then
 			run_opts.queued = true
@@ -964,10 +948,7 @@ local function agent_steer(s, _, _, raw_input, opts)
 	then
 		lib.fail("invalid_arguments", "steer input must not be empty")
 	end
-	local run_opts = {}
-	for k, v in pairs(opts) do
-		run_opts[k] = v
-	end
+	local run_opts = table.copy(opts)
 	run_opts.internal_notification = nil
 	run_opts.notification = nil
 	run_opts.images = images and lib.copy_deep(images) or nil
@@ -1523,10 +1504,7 @@ return function(D)
 		if text:match("^%s*$") and not (images and #images > 0) and not (content and #content > 0) then
 			lib.fail("invalid_arguments", "enqueue input must not be empty")
 		end
-		local run_opts = {}
-		for k, v in pairs(opts) do
-			run_opts[k] = v
-		end
+		local run_opts = table.copy(opts)
 		run_opts.images = images and lib.copy_deep(images) or nil
 		run_opts.image_markers = image_markers and lib.copy_deep(image_markers) or nil
 		run_opts.content = content and lib.copy_deep(content) or nil

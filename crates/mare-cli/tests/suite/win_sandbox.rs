@@ -102,6 +102,160 @@ async fn inner() {
     h.shutdown().await;
 }
 
+/// A Microsoft Store / MSIX PowerShell (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`) is an App
+/// execution alias, which the default tier's restricted token cannot activate: the default confined
+/// shell selection must resolve an unpackaged PowerShell from PATH and run it, and a launch that is
+/// handed the alias directly must be rewritten to the unpackaged one (issue #299). The
+/// default-selection half runs on every default-tier Windows host; the alias half needs the Store
+/// build installed (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`).
+#[tokio::test]
+async fn store_powershell_alias_falls_back_under_the_default_tier() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    let alias = std::env::var_os("LOCALAPPDATA")
+        .map(|dir| std::path::PathBuf::from(dir).join(r"Microsoft\WindowsApps\pwsh.exe"))
+        .filter(|alias| std::fs::symlink_metadata(alias).is_ok());
+    if alias.is_none() {
+        eprintln!(
+            "note: no Store pwsh alias at %LOCALAPPDATA%\\Microsoft\\WindowsApps\\pwsh.exe; \
+                   checking the default selection only"
+        );
+    }
+    local(async move {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let mut b = env.host().no_session().config(serde_json::json!({
+            "plugins": { "permissions": { "enabled": true, "preset": "read-only" } }
+        }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        if mech != "windows-acl" {
+            eprintln!("skipped: the default tier is not the active mechanism ({mech})");
+            return h.shutdown().await;
+        }
+        // the default confined shell, resolved through PATH: never a Store/MSIX alias, and it runs
+        let (chosen, code, out, run_mech, failed): (String, i64, String, String, Option<String>) = eval(
+            &h,
+            r#"
+            local sh = assert(mare.proc.shell({ model = true }), "no confined shell")
+            local r = mare.proc.run({
+                cmd = sh.path,
+                args = { "-NoProfile", "-NonInteractive", "-Command", "Write-Output chosen-ok" },
+                sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } },
+                timeout_ms = 120000,
+            })
+            return sh.path, r.code, r.stdout, r.sandbox and r.sandbox.mechanism or "", r.sandbox_failed
+        "#,
+        )
+        .await;
+        assert!(
+            !chosen.to_ascii_lowercase().contains(r"\windowsapps\"),
+            "the default confined shell is a Store/MSIX alias: {chosen}"
+        );
+        assert_eq!(run_mech, "windows-acl", "the chosen shell must run under the default tier");
+        assert_eq!(failed, None, "the sandbox failed to start the chosen shell: {out}");
+        assert_eq!(code, 0, "the chosen default shell did not run: {out}");
+        assert!(out.contains("chosen-ok"), "unexpected output: {out:?}");
+        // a caller that passes the Store alias directly is rewritten to the unpackaged PowerShell
+        if let Some(alias) = alias {
+            h.lua().globals().set("STORE_PWSH", alias.to_string_lossy().to_string()).unwrap();
+            let (code, out, run_mech, failed): (i64, String, String, Option<String>) = eval(
+                &h,
+                r#"
+                local r = mare.proc.run({
+                    cmd = STORE_PWSH,
+                    args = { "-NoProfile", "-NonInteractive", "-Command", "Write-Output store-pwsh-ok" },
+                    sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } },
+                    timeout_ms = 120000,
+                })
+                return r.code, r.stdout, r.sandbox and r.sandbox.mechanism or "", r.sandbox_failed
+            "#,
+            )
+            .await;
+            assert_eq!(run_mech, "windows-acl");
+            assert_eq!(failed, None, "the sandbox failed to start the fallback: {out}");
+            assert_eq!(code, 0, "the confined Store alias did not fall back to an unpackaged PowerShell: {out}");
+            assert!(out.contains("store-pwsh-ok"), "unexpected output: {out:?}");
+        }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// The same session, an approved unconfined PowerShell call must run the configured build, not
+/// the confined fallback: the selection follows the call's own sandbox policy, not the session's
+/// (issue #299). Ignored by default: it is the permission-policy contrast acceptance, needs two
+/// distinct PowerShell images (Store and unpackaged) and the default tier, and must not be reported
+/// as passed on a host without them. Run it on the #299 repro host with `--run-ignored all`.
+#[ignore = "acceptance: needs two distinct PowerShell images (Store + unpackaged) and the default tier; run with --run-ignored all"]
+#[tokio::test]
+async fn unconfined_powershell_call_keeps_the_configured_build() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let mut b = env.host().no_session().config(serde_json::json!({
+            "plugins": { "permissions": { "enabled": true, "preset": "read-only" } }
+        }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        assert_eq!(mech, "windows-acl", "this acceptance requires the default tier");
+        expose(&h);
+        let (expected, direct_code, fallback, fallback_code): (String, i64, String, i64) = eval(
+            &h,
+            r#"
+            local probe = "[System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName"
+            local function image(path)
+                local r = mare.proc.run({ cmd = path, args = {
+                    "-NoProfile", "-NonInteractive", "-Command", probe,
+                }, timeout_ms = 120000 })
+                return tostring(r.stdout or ""), r.code
+            end
+            local configured = assert(mare.proc.powershell())
+            local confined = assert(mare.proc.shell({ model = true, powershell = true }))
+            local expected, direct_code = image(configured.path)
+            local fallback, fallback_code = image(confined.path)
+            return expected, direct_code, fallback, fallback_code
+        "#,
+        )
+        .await;
+        let norm = |p: &str| p.trim().trim_start_matches(r"\\?\").to_ascii_lowercase();
+        assert_eq!(direct_code, 0, "the configured PowerShell must run unconfined: {expected}");
+        let expected = norm(&expected);
+        assert!(!expected.is_empty(), "the configured PowerShell did not report its image path");
+        assert_eq!(fallback_code, 0, "the confined fallback must run unconfined: {fallback}");
+        let fallback = norm(&fallback);
+        assert!(!fallback.is_empty(), "the confined fallback did not report its image path");
+        assert_ne!(
+            expected, fallback,
+            "this acceptance needs two distinct PowerShell images (Store and unpackaged); run it on the #299 repro host"
+        );
+        let (is_error, tool_code, content): (bool, i64, String) = eval(
+            &h,
+            r#"
+            local probe = "[System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName"
+            local r = T:execute({ id = "ps-all", name = "powershell", arguments = {
+                command = probe,
+                sandbox_permissions = "all",
+                justification = "issue 299 unconfined contrast",
+            } }, { approve = function() return { decision = "allow", source = "user" } end })
+            return r.is_error == true, r.details and r.details.code or -1, tostring(r.content)
+        "#,
+        )
+        .await;
+        assert!(!is_error, "an approved unconfined call must run the configured PowerShell: {content}");
+        assert_eq!(tool_code, 0, "the unconfined call must complete successfully: {content}");
+        let actual = norm(&content);
+        assert_eq!(actual, expected, "the unconfined call did not run the configured executable");
+        assert_ne!(actual, fallback, "the unconfined call ran the confined fallback: {actual}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn default_tier_runs_restricted_network_as_partial_via_permissions() {
     if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {

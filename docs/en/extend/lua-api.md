@@ -121,8 +121,9 @@ Defined in `types/mare/services/commands.gen.lua`.
 | | |
 |---|---|
 | `ctx.commands:get(name)` | Current definition data of command `name` (or alias), or nil if absent. |
-| `ctx.commands:list()` | Registered non-alias slash commands, sorted by name (data only, no callbacks). |
-| `ctx.commands:register(name, opts)` | Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition. |
+| `ctx.commands:get_match(line)` | Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil. |
+| `ctx.commands:list(opts)` | Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state. |
+| `ctx.commands:register(name, opts)` | Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition. |
 | `ctx.commands:run(line, input, opts)` | Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure. |
 
 ## ctx.compact
@@ -969,6 +970,7 @@ Defined in `types/mare/ui.lua`.
 | `mare.image.clipboard(opts)` |  |
 | `mare.image.is_image(path)` |  |
 | `mare.image.to_png(data)` | Decode base64-encoded image bytes within safety limits, reusing fitting PNG/JPEG bytes or downscaling and encoding opaque images as the smaller of PNG/JPEG (transparent images stay PNG) within the attachment size limit. |
+| `mare.image.validate(data)` | Validate base64-encoded image bytes by magic bytes and bounded decode, returning the detected MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`) and normalized base64. |
 
 ## mare.install
 
@@ -1103,7 +1105,6 @@ Defined in `types/mare/config.lua`, `types/mare/plugins.lua`.
 | `mare.plugins.fetch_catalog()` |  |
 | `mare.plugins.mare_news()` |  |
 | `mare.plugins.ensure_runtime()` | Ensure mare's bundled runtime assets (`mare.paths.runtime`, including `skills/`, `types/`, and `plugins/`) are extracted and up to date for this binary, waiting on the cross-process runtime lock if a background refresh is already in progress. |
-| `mare.plugins.bundled_models_dev()` |  |
 | `mare.plugins.read_resource(path, opts)` | Read a UTF-8 read-only resource from an installed package's `resources/<path>` directory (in load order, or scoped to `opts.package`), falling back to built-in `preset/resources/<path>`. Files ending in `.gz` are transparently gunzipped. Returns `nil` when not found. |
 | `mare.plugins.dirs(kind)` | The installed packages' `skills/`, `prompts/`, `themes/` or `types/` directories (or custom paths declared in `mare-plugin.toml`, or package roots when `kind` is omitted), in load order (`context` reads skills and prompts, `theme-default` reads themes). Empty under `--no-user-plugins` (`mare.no_user_plugins`): no package loads, nor its content. |
 
@@ -1121,7 +1122,7 @@ Defined in `types/mare/proc.lua`.
 
 | | |
 |---|---|
-| `mare.proc.shell(opts)` | Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh. Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe → %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked. `model = true`: the default for model commands under the current sandbox — PowerShell inside the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set. |
+| `mare.proc.shell(opts)` | Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh. Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe → %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked. `model = true`: the default for model commands under the current sandbox — PowerShell inside the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set. `model = true, powershell = true`: the PowerShell that can start under this call's sandbox (an unpackaged build), `nil` when this call does not need a Windows default-tier PowerShell replacement, or an actionable error when the default tier has no launchable PowerShell. |
 | `mare.proc.powershell()` | PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`; Windows only. |
 | `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
 | `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
@@ -1221,6 +1222,7 @@ Defined in `types/mare/schema.lua`.
 | | |
 |---|---|
 | `mare.schema.compile(schema)` | Compile an object-root JSON Schema into a reusable tool argument validator. |
+| `mare.schema.compile_external(schema)` | Compile an object-root external JSON Schema (for example an MCP tool inputSchema). |
 | `mare.schema.compile_output(schema)` | Compile a tool output JSON Schema (or clone an existing `OutputSchema`). |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
 | `mare.schema.redact(schema, value)` | Schema-directed removal, independent from key/pattern-based mare.text.redact. Structural JSON Schema subset: properties, additionalProperties schema, items, allOf/anyOf/oneOf. Annotate a secret node with ["x-mare-secret"]=true. Every union branch is visited conservatively; duplicate paths merge set=true. Object slots include missing ones; record/array slots include only existing entries. JSON null is set=true; Lua nil is unset. Array removals leave JSON null preserving zero-based string indexes in sidecar paths. Does not mutate input. Schema depth 64/nodes 10000; unsupported constructs (including $ref/conditionals) and malformed annotations error rather than silently exposing values. |
@@ -1504,7 +1506,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.Spinner(label)` |  |
 | `ui.Frames(frames, ms, still)` | A frame animation the core plays by wall-clock time (`still` under reduce_motion). |
 | `ui.Row(items)` | Nodes side by side on one row (the first line of each). |
-| `ui.Clip(child, max, tail)` |  |
+| `ui.Clip(child, max, tail, omitted)` |  |
 | `ui.Block(child, opts)` | Bordered panel: title in the top border, footer (`3 of 42`) in the bottom one. `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the charset follows `mare.o.border` unless `border` is given. |
 | `ui.List(items, opts)` | Virtually scrolled list: only `height` rows around `selected` (1-based) are drawn; inside a Block it gets a scrollbar. Selection = full-width MareSelection when focused, bold otherwise. |
 | `ui.Split(left, right, opts)` | Two panes (list + preview); stacked when narrower than `stack_below` (default 84) columns. |

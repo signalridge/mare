@@ -253,6 +253,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     schemas.set(
+        "compile_external",
+        lua.create_function(|lua, value: Value| {
+            let wire = strict_lua_to_json(lua, value)?;
+            let schema = mare_shared::schema::Schema::compile_external(wire.clone()).map_err(rt_err)?;
+            lua.create_userdata(ToolSchema { schema, wire })
+        })?,
+    )?;
+    schemas.set(
         "compile_output",
         lua.create_function(|lua, value: Value| {
             if let Value::UserData(ud) = &value
@@ -678,5 +686,33 @@ mod tests {
         )
         .exec()
         .unwrap();
+    }
+
+    #[test]
+    fn external_tool_schema_compiles_tables_without_relaxing_builtin_schema() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let ok: bool = lua
+            .load(
+                r#"
+                local schema = mare.schema.compile_external({
+                    type = "object",
+                    properties = { limit = { type = "integer", minimum = 1 } },
+                    required = { "limit" },
+                })
+                schema:validate({ limit = 1 })
+                assert(not pcall(schema.validate, schema, { limit = 0 }), "external minimum must be enforced")
+                assert(not pcall(mare.schema.compile, {
+                    type = "object",
+                    properties = { limit = { type = "integer", minimum = 1 } },
+                }), "built-in schemas must keep their strict keyword subset")
+                return true
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert!(ok);
     }
 }

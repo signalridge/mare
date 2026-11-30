@@ -4,14 +4,7 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply.
 local M = {}
 local WIRE = "openai-responses"
-
-local function native_of(obj)
-	return type(obj) == "table"
-			and type(obj.native) == "table"
-			and type(obj.native[WIRE]) == "table"
-			and obj.native[WIRE]
-		or nil
-end
+local native_of = require("mare_lib.native_of")
 
 --- Convert provider usage to mare's uncached input and separate cache counts.
 function M.usage(u)
@@ -138,7 +131,7 @@ function M.convert_messages(messages, model_id, provider, opts)
 	local wire_tools_by_name = type(opts.wire_tools_by_name) == "table" and opts.wire_tools_by_name or nil
 	local client_tool_search = opts.client_tool_search == true
 	local heal_pattern = type(opts.markup_healing) == "string" and opts.markup_healing or nil
-	local healer_mod = heal_pattern and require("provider-openai.dsml_strip") or nil
+	local healer_mod = heal_pattern and require("mare_lib.dsml_strip") or nil
 	local function deferred_wire_tool(name)
 		local existing = wire_tools_by_name and wire_tools_by_name[name] or nil
 		if type(existing) == "table" then
@@ -247,7 +240,7 @@ function M.convert_messages(messages, model_id, provider, opts)
 				and (model_id == nil or m.model_id == nil or m.model_id == model_id)
 			local turn_items, has_reasoning, has_call = {}, false, false
 			for _, b in ipairs(m.content) do
-				local nr = same_provider and native_of(b) or nil
+				local nr = same_provider and native_of(b, WIRE) or nil
 				if b.type == "reasoning" then
 					if nr and type(nr.item) == "table" then
 						has_reasoning = true
@@ -689,7 +682,7 @@ function M.new_parser(sink, on_error, opts)
 	opts = opts or {}
 	local stream = require("mare_lib")
 	local heal_pattern = type(opts.markup_healing) == "string" and opts.markup_healing or nil
-	local healer_mod = heal_pattern and require("provider-openai.dsml_strip") or nil
+	local healer_mod = heal_pattern and require("mare_lib.dsml_strip") or nil
 	local AMBIGUOUS_INDEX = {}
 	local P = {
 		content = {},

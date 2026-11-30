@@ -2,13 +2,8 @@
 -- Turns any data-tier provider entry (shipped preset, vendor-pack plugin, or `mare.provider`)
 -- into runtime hooks (`endpoint`, `stream`, `warm_url`, `login`, `catalog`, `errors`, `params`).
 -- All quirks follow explicit narrow fields -> `entry.dialect` -> host detection (never provider name).
-local function host_matches(url, domain)
-	if type(url) ~= "string" then
-		return false
-	end
-	local h = (url:match("^https?://([^/:?#]+)") or ""):lower()
-	return h == domain or (#h > #domain and h:sub(-(#domain + 1)) == "." .. domain)
-end
+local host_match = require("mare_lib").host_match
+local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local EFFORT_WIRE = {
 	openrouter = {
@@ -42,23 +37,23 @@ local function resolve_reasoning_format(entry, base_url)
 	elseif entry.effort_param == "reasoning_effort" then
 		return "reasoning_effort"
 	end
-	local url = base_url or entry.base_url
+	local host = host_of(base_url or entry.base_url)
 	local d = type(entry.dialect) == "string" and entry.dialect:lower() or ""
-	if d == "openrouter" or host_matches(url, "openrouter.ai") then
+	if d == "openrouter" or host_matches(host, "openrouter.ai") then
 		return "openrouter"
-	elseif d == "deepseek" or host_matches(url, "deepseek.com") then
+	elseif d == "deepseek" or host_matches(host, "deepseek.com") then
 		return "deepseek"
 	elseif
 		d == "kimi"
-		or host_matches(url, "moonshot.ai")
-		or host_matches(url, "moonshot.cn")
-		or host_matches(url, "kimi.com")
-		or host_matches(url, "kimi.ai")
+		or host_matches(host, "moonshot.ai")
+		or host_matches(host, "moonshot.cn")
+		or host_matches(host, "kimi.com")
+		or host_matches(host, "kimi.ai")
 	then
 		return "kimi"
-	elseif d == "zai" or host_matches(url, "z.ai") or host_matches(url, "bigmodel.cn") then
+	elseif d == "zai" or host_matches(host, "z.ai") or host_matches(host, "bigmodel.cn") then
 		return "zai"
-	elseif d == "together" or host_matches(url, "together.xyz") then
+	elseif d == "together" or host_matches(host, "together.xyz") then
 		return "together"
 	elseif d == "qwen" then
 		return "qwen"
@@ -201,42 +196,22 @@ return function(D)
 
 	return function(name, entry)
 		local wire_stream = llm:wire("openai-chat")
-		local envs = (type(entry.api_key_env) == "string" and entry.api_key_env ~= "") and { entry.api_key_env } or {}
-		local cfg_has_key = type(((mare.config.providers or {})[name] or {}).api_key) ~= "nil"
-		-- Config-defined credentials (`{ cmd = ... }`, uppercase ENV_NAME, or literal string)
-		-- resolve through `llm:api_key`; plugin/RPC literal `api_key` stays available when config
-		-- does not set one.
-		local raw_key = not cfg_has_key and type(entry.api_key) == "string" and entry.api_key ~= "" and entry.api_key
-			or nil
-
-		local function live_entry()
-			local eff = llm:provider_config(name)
-			if type(eff) == "table" and next(eff) ~= nil then
-				return eff
-			end
-			return entry
-		end
+		local auth = require("mare_lib").provider_auth(llm, name, entry)
+		local live_entry, raw_key = auth.live_entry, auth.raw_key
 
 		local function live_base_url(eff)
 			return llm:base_url(name, (eff and eff.base_url) or entry.base_url)
 		end
 
 		local function api_key()
-			return raw_key or llm:api_key(name, envs)
+			return auth.api_key(nil, false)
 		end
 
 		local function endpoint(_req)
 			local eff = live_entry()
 			local key = api_key()
 			if not key and not eff.no_key then
-				error({
-					message = ("%s is not configured: run /login %s or set %s"):format(
-						name,
-						name,
-						eff.api_key_env or "an API key"
-					),
-					retryable = false,
-				})
+				error(auth.missing_key_error(eff))
 			end
 			-- plugin-wide headers first, the endpoint's own win
 			local merged_headers = {}
@@ -267,7 +242,7 @@ return function(D)
 		end
 
 		local dialect_lc = type(entry.dialect) == "string" and entry.dialect:lower() or ""
-		local use_cerebras_map = dialect_lc == "cerebras" or host_matches(entry.base_url, "cerebras.ai")
+		local use_cerebras_map = dialect_lc == "cerebras" or host_matches(host_of(entry.base_url), "cerebras.ai")
 
 		return {
 			route = "chat",
@@ -279,18 +254,11 @@ return function(D)
 			model_defaults = require("mare_lib").APPLY_PATCH_MODEL_DEFAULTS,
 			-- a keyless endpoint (ollama, lmstudio) is no reason to skip the first-run guide
 			no_key = entry.no_key or nil,
-			login = not entry.no_key and {
-				methods = { "api_key" },
-				run = function(lio)
-					llm:login_api_key(name, nil, lio)
-				end,
-			} or nil,
-			login_label = "API key",
+			login = auth.login,
+			login_label = auth.login_label,
 			-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters
 			tool_id_policy = { max = 40 },
-			is_configured = function()
-				return entry.no_key or raw_key ~= nil or llm:has_api_key(name, envs)
-			end,
+			is_configured = auth.is_configured,
 			errors = setmetatable({}, {
 				__index = function(_, k)
 					local w = ensure_wire()

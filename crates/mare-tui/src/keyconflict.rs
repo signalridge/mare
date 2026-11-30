@@ -68,6 +68,23 @@ pub fn builtin() -> Vec<Entry> {
     ]
 }
 
+/// Append user-configured conflicts in declaration order, skipping entries without a key.
+pub fn append_config_entries(table: &mut Vec<Entry>, config: &serde_json::Value) {
+    if let Some(list) = config.get("key_conflicts").and_then(|v| v.as_array()) {
+        for e in list {
+            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            if let Some(key) = s("key") {
+                table.push(Entry {
+                    key,
+                    terminal: s("terminal").unwrap_or_else(|| "any".into()),
+                    by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
+                    fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
+                });
+            }
+        }
+    }
+}
+
 /// The terminals (and multiplexers) mare is running inside, from the environment.
 pub fn terminal_id(var: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
     let prog = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();

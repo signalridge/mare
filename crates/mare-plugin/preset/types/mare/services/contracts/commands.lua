@@ -28,6 +28,18 @@ local command_info_or_nil = {
 	additionalProperties = false,
 }
 
+local resolved_command_or_nil = {
+	type = { "object", "null" },
+	properties = {
+		name = string,
+		invoked = string,
+		args = string,
+		submits_prompt = boolean,
+	},
+	required = { "name", "invoked", "args" },
+	additionalProperties = false,
+}
+
 local command_input = object({
 	content = {
 		type = "array",
@@ -54,6 +66,14 @@ local completion_item = object({
 return {
 	["commands"] = {
 		doc = "Slash-command registry and dispatch.",
+		events = {
+			changed = {
+				doc = "Registered slash commands changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+			},
+		},
 		errors = {
 			unknown_command = { doc = "no registered command has that name, or its alias target is missing" },
 			command_unavailable = { doc = "the command's availability condition does not hold right now" },
@@ -62,9 +82,11 @@ return {
 		},
 		methods = {
 			list = {
-				doc = "Registered non-alias slash commands, sorted by name (data only, no callbacks).",
+				doc = "Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.",
 				expose = "both",
 				access = "peer",
+				params = object({ available = boolean }),
+				order = { "..." },
 				result = list_of(command_info),
 			},
 			get = {
@@ -74,6 +96,14 @@ return {
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
 				result = command_info_or_nil,
+			},
+			get_match = {
+				doc = "Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil.",
+				expose = "both",
+				access = "peer",
+				params = object({ line = string }, { "line" }),
+				order = { "line" },
+				result = resolved_command_or_nil,
 			},
 			run = {
 				doc = "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",
@@ -86,7 +116,7 @@ return {
 				errors = { "unknown_command", "command_unavailable", "command_failed", "local_only" },
 			},
 			register = {
-				doc = "Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
+				doc = "Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
 				expose = "both",
 				access = "primary",
 				admin = true,
@@ -95,6 +125,8 @@ return {
 					name = string,
 					description = string,
 					args = string,
+					acp_args = { oneOf = { string, { type = "boolean", enum = { false } } } },
+					submits_prompt = boolean,
 					auto_execute = boolean,
 					local_only = boolean,
 					availability = availability,

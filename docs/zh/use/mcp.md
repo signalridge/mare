@@ -63,7 +63,7 @@ mare.plugin("mcp", {
 | `command`、`args`、`env`、`env_file`、`cwd`、`env_include`、`env_exclude` | stdio 服务器。`env_file` 是 dotenv 文件；`env` 会覆盖它。 |
 | `url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var` | streamable HTTP 服务器。`env_http_headers` 把请求头名称映射到环境变量。 |
 | `oauth` | `true`，或包含 `scopes`、`client_id`、`client_secret`、`client_name`、`callback_port`、`auth_server_metadata_url` 的表。 |
-| `tls` | `{ ca_bundle = "..." }`，用于私有证书颁发机构。 |
+| `tls` | `{ ca_bundle = "..." }`，用于私有证书颁发机构。该捆绑包（或 `MARE_CA_CERTIFICATE`）用于传输以及 OAuth 发现、登录和令牌刷新。 |
 | `enabled` | `false` 关闭该服务器。 |
 | `required` | `true`：请求会等待此服务器连接，没有时间限制；连接失败时请求被拒绝并给出原因。 |
 | `tier` | 暴露级别；见下文。 |

@@ -130,8 +130,9 @@ function ui.Row(items) end
 ---@param child mare.Node
 ---@param max integer
 ---@param tail? boolean
+---@param omitted? integer # logical output lines already omitted, reported separately from folded screen rows
 ---@return mare.Node
-function ui.Clip(child, max, tail) end
+function ui.Clip(child, max, tail, omitted) end
 --- Bordered panel: title in the top border, footer (`3 of 42`) in the bottom one.
 --- `border_style` is a named style (MareBorder / MareBorderActive / MareBorderSearch); the
 --- charset follows `mare.o.border` unless `border` is given.
@@ -874,6 +875,11 @@ function mare.image.is_image(path) end
 ---@param data string
 ---@return {mime: string, data: string}|nil, string|nil err
 function mare.image.to_png(data) end
+--- Validate base64-encoded image bytes by magic bytes and bounded decode, returning the detected MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`) and normalized base64.
+---@async
+---@param data string
+---@return {mime: string, data: string}|nil, string|nil err
+function mare.image.validate(data) end
 
 --- Desktop notification (OSC 9 / 777 / kitty 99, tmux & screen passthrough, BEL fallback);
 --- returns false when suppressed.

@@ -41,18 +41,10 @@ return function(D)
 		return out
 	end
 
-	local mdev_mod
-	local function mdev()
-		if not mdev_mod then
-			mdev_mod = require("llm.mdev")
-		end
-		return mdev_mod
-	end
-	local MIN_CONTEXT_WINDOW = 2048
-	local function valid_window(n)
-		n = tonumber(n)
-		return (n and n >= MIN_CONTEXT_WINDOW) and n or nil
-	end
+	local mdev = lib.lazy(function()
+		return require("llm.mdev")
+	end)
+	local valid_window = lib.valid_window
 
 	local function init_sources(ref, m, base_source, p)
 		local src = {}
@@ -150,21 +142,14 @@ return function(D)
 	end
 
 	local function with_catalog_lock(name, fn)
-		local l = catalog_locks[name]
-		if not l then
-			local tx, rx = mare.task.channel()
-			tx:send(true)
-			l = { tx = tx, rx = rx }
-			catalog_locks[name] = l
+		local mutex = catalog_locks[name]
+		if not mutex then
+			mutex = lib.mutex()
+			catalog_locks[name] = mutex
 		end
 		local done_tx, done_rx = mare.task.channel()
 		mare.task.spawn(function()
-			l.rx:recv()
-			local release_guard <close> = setmetatable({}, {
-				__close = function()
-					l.tx:send(true)
-				end,
-			})
+			local lease <close> = mutex:acquire()
 			local ok, res = pcall(fn)
 			pcall(done_tx.send, done_tx, { ok = ok, res = res })
 		end)
@@ -1460,11 +1445,9 @@ return function(D)
 		end
 		scheduled_catalog[pname] = true
 		ctx:spawn(function()
-			local _guard <close> = setmetatable({}, {
-				__close = function()
-					scheduled_catalog[pname] = nil
-				end,
-			})
+			local _guard <close> = lib.guard(function()
+				scheduled_catalog[pname] = nil
+			end)
 			hydrate_one(pname)
 		end)
 	end

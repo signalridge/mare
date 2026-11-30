@@ -4,27 +4,16 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local now, owner_of, status_text, elapsed = D.format.now, D.format.owner_of, D.format.status_text, D.format.elapsed
 	local notify = D.notify.notify
+	local session_identity = require("mare_lib").session_identity
 
 	local jobs = {} -- id -> job
 	local order = {} -- ids in start order
-
-	local function current_session()
-		local s = D.svc.session
-		if not (s and s.info) then
-			return nil, nil
-		end
-		local ok, info = pcall(s.info, s)
-		if not ok or type(info) ~= "table" then
-			return nil, nil
-		end
-		return info.session_id, info.session_epoch
-	end
 
 	local function belongs_to_current(job)
 		if not job then
 			return false
 		end
-		local sid, sepoch = current_session()
+		local sid, sepoch = session_identity(D.svc.session)
 		if job.session_id == nil and sid == nil then
 			return true
 		end
@@ -209,24 +198,12 @@ return function(D)
 
 	local service = {}
 
-	local function current_session_identity()
-		local session = D.svc.session
-		if not (session and session.info) then
-			return nil, nil
-		end
-		local ok, info = pcall(session.info, session)
-		if ok and type(info) == "table" then
-			return info.session_id, info.session_epoch
-		end
-		return nil, nil
-	end
-
 	--- track(spec) -> job: register anything with the handle interface as a job.
 	--- spec = {kind, description, handle, owner?, background?}
 	function service.track(_, _, spec)
 		local kind = spec.kind or "job"
-		local sid, sepoch = current_session()
-		local launch_sid, launch_epoch = current_session_identity()
+		local sid, sepoch = session_identity(D.svc.session)
+		local launch_sid, launch_epoch = session_identity(D.svc.session)
 		local launch_sb_gen = mare.proc
 				and mare.proc.sandbox
 				and mare.proc.sandbox.generation
@@ -462,7 +439,7 @@ return function(D)
 			return false, ("job %s is not running [status: %s]"):format(j.job_id, status_text(j))
 		end
 		if j.launch_session_id ~= nil or j.launch_session_epoch ~= nil then
-			local cur_sid, cur_epoch = current_session_identity()
+			local cur_sid, cur_epoch = session_identity(D.svc.session)
 			if cur_sid ~= j.launch_session_id or cur_epoch ~= j.launch_session_epoch then
 				return false, "cannot write to a job created in another session"
 			end
@@ -613,7 +590,7 @@ return function(D)
 		if not (D.svc.session and D.svc.session.list_records) then
 			return
 		end
-		local sid, sepoch = current_session()
+		local sid, sepoch = session_identity(D.svc.session)
 		local open = {}
 		local recs = require("mare_lib").all_records(D.svc.session, "job")
 		for _, r in ipairs(recs or {}) do
@@ -678,16 +655,20 @@ return function(D)
 	--- notifications (`notify`) do not drain unread output out from under the caller.
 	local function with_reader(j, fn)
 		j.reading = (j.reading or 0) + 1
-		local _guard <close> = setmetatable({}, {
-			__close = function()
-				j.reading = math.max(0, (j.reading or 1) - 1)
-				if j.reading == 0 and j.status ~= "running" and not j.notified then
-					notify_tx:send(j)
-				end
-			end,
-		})
+		local _guard <close> = require("mare_lib").guard(function()
+			j.reading = math.max(0, (j.reading or 1) - 1)
+			if j.reading == 0 and j.status ~= "running" and not j.notified then
+				notify_tx:send(j)
+			end
+		end)
 		return fn()
 	end
 
-	return { service = service, with_reader = with_reader, raw_list = raw_list, read_unread = read_unread }
+	return {
+		service = service,
+		with_reader = with_reader,
+		raw_list = raw_list,
+		read_unread = read_unread,
+		resolve_read_max = resolve_read_max,
+	}
 end

@@ -42,7 +42,7 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 
 各阶段行为：
 
-1. **`prune`**：把超过 `prune_tool_result_chars`（8192 字符）的旧工具输出裁剪为头部（4096）和尾部（1024），最近 `prune_protect_tokens`（40,000）保留不动。自动压缩时只有预计至少省下 `prune_min_saving_tokens`（20,000）才会执行，溢出恢复可越过该下限。
+1. **`prune`**：把超过 `prune_tool_result_chars`（8192 字符）的旧工具输出裁剪为头部（4096）和尾部（1024）。首先使用配置的 `prune_protect_tokens`（40,000）保护尾部及 `prune_min_saving_tokens`（20,000）节省下限。用量超过阈值且原设置无法充分推进时，会先把节省下限降至可用阈值预算的至多 1/4；仍无法推进时，才会把保护尾部缩小至至多 1/2。溢出恢复时，若配置保护范围外已有可裁剪内容，可以忽略节省下限；只有原保护档位无法推进时才会缩小保护范围。
 2. **`offload`**：把较早的内联图片转存为附件文件并在消息里改为路径引用，仅保留最近 `offload_keep_images`（2 张）内联。
 3. **`remote`**：如果当前 provider 支持服务端压缩（如 OpenAI `/responses/compact`），优先调用远端压缩。
 4. **`local`**：调用模型（或指定的廉价 `summary_model`）生成结构化摘要，原样保留最近 `keep_recent_tokens`（20,000）以及最多 `recent_user_tokens`（20,000）的较早用户消息。未能缩减体积的摘要会在落盘前被拒收。

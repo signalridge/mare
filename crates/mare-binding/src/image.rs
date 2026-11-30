@@ -301,6 +301,22 @@ pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result
             }
         })?,
     )?;
+    // validate(base64_data) -> { mime, data } | nil, err (async)
+    t.set(
+        "validate",
+        lua.create_async_function(|lua, data_b64: String| async move {
+            match tokio::task::spawn_blocking(move || validate_base64(&data_b64)).await {
+                Ok(Ok(img)) => {
+                    let out = lua.create_table()?;
+                    out.set("mime", img.mime)?;
+                    out.set("data", img.data)?;
+                    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
+                }
+                Ok(Err(e)) => nil_err(&lua, e),
+                Err(e) => nil_err(&lua, e),
+            }
+        })?,
+    )?;
     mare.set("image", t)?;
     Ok(())
 }

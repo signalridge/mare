@@ -68,6 +68,7 @@ return function(D)
 						args_doc[#args_doc + 1] = a.required and ("<%s>"):format(a.name) or ("[%s]"):format(a.name)
 					end
 					e.prompt_cmds[cmd] = commands:register(cmd, {
+						acp_args = false,
 						description = ("[MCP %s prompt] %s%s"):format(
 							e.name,
 							p.description or pname,

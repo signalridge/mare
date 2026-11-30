@@ -171,9 +171,6 @@ return {
 					return ensure_login().spec.run(lio)
 				end,
 			},
-			login = function(lio)
-				return ensure_login().login(lio)
-			end,
 			revoke = function(key, entry)
 				return ensure_login().revoke(key, entry)
 			end,

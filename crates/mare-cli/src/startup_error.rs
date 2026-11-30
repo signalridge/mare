@@ -183,7 +183,7 @@ pub(crate) async fn ask(
                 ui.width.store(cols, std::sync::atomic::Ordering::Relaxed);
                 ui.height.store(rows, std::sync::atomic::Ordering::Relaxed);
                 if let (Some(pw), Some(ph)) = (size.pixel_width, size.pixel_height) {
-                    let (cw, ch) = (pw as u32 / cols as u32, ph as u32 / rows as u32);
+                    let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, cols, rows);
                     if cw > 0 && ch > 0 {
                         mare_tui::image::set_cell_px(cw, ch);
                     }
@@ -216,7 +216,7 @@ pub(crate) async fn ask(
                     ui.width.store(cols, std::sync::atomic::Ordering::Relaxed);
                     ui.height.store(rows, std::sync::atomic::Ordering::Relaxed);
                     if let (Some(pw), Some(ph)) = (ws.pixel_width, ws.pixel_height) {
-                        let (cw, ch) = (pw as u32 / cols as u32, ph as u32 / rows as u32);
+                        let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, cols, rows);
                         if cw > 0 && ch > 0 {
                             mare_tui::image::set_cell_px(cw, ch);
                         }

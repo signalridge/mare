@@ -40,8 +40,12 @@ def wait_output(pane, text, timeout_ms=TIMEOUT_MS, source="recent"):
     herdr("pane", "wait-output", "--match", text, "--source", source, "--timeout", str(timeout_ms), pane)
 
 
-def read(pane, source="visible"):
-    return herdr("pane", "read", "--source", source, pane)
+def read(pane, source="visible", lines=None):
+    args = ["pane", "read", "--source", source]
+    if lines is not None:
+        args += ["--lines", str(lines)]
+    args.append(pane)
+    return herdr(*args)
 
 
 def pane_info(pane):

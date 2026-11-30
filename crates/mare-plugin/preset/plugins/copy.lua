@@ -335,6 +335,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("copy", {
+				acp_args = false,
 				description = "Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown",
 				run = function(args)
 					local n = tonumber((args or ""):match("^%s*(%d+)"))

@@ -2,12 +2,13 @@
 //! model/reasoning config options, and session listing/resolution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionInfo,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, EmbeddedResourceResource,
+    ListSessionsResponse, McpServer, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectGroup, SessionConfigSelectOption, SessionConfigSelectOptions, SessionInfo, SessionUpdate,
+    UnstructuredCommandInput,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -152,10 +153,12 @@ fn push_image_block(images: &mut Vec<J>, content: &mut Vec<J>, data: String, mim
     content.push(image);
 }
 
-fn supported_blob_image_mime(mime_type: Option<&str>) -> Option<String> {
-    let raw = mime_type?.trim();
-    let media_type = raw.split(';').next()?.trim().to_ascii_lowercase();
-    matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp").then_some(media_type)
+fn is_declared_image_mime(mime_type: Option<&str>) -> bool {
+    mime_type
+        .map(str::trim)
+        .filter(|mime| !mime.is_empty())
+        .and_then(|mime| mime.split(';').next())
+        .is_some_and(|media_type| media_type.trim().to_ascii_lowercase().starts_with("image/"))
 }
 
 /// Extract ordered text and image blocks from an ACP `session/prompt` request.
@@ -174,7 +177,7 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt,
                 }
                 EmbeddedResourceResource::BlobResourceContents(blob) => {
                     if let Some(declared) = blob.mime_type.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                        && supported_blob_image_mime(Some(declared)).is_none()
+                        && !is_declared_image_mime(Some(declared))
                     {
                         return Err("binary embedded resource prompt content is not supported".into());
                     }
@@ -190,7 +193,9 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt,
                 push_text_block(&mut texts, &mut content, format!("[resource_link name={name} uri={uri}]"));
             }
             ContentBlock::Image(img) => {
-                push_image_block(&mut images, &mut content, img.data.clone(), img.mime_type.clone());
+                let validated = mare_binding::image::validate_base64(&img.data)
+                    .map_err(|e| format!("invalid image prompt content: {e}"))?;
+                push_image_block(&mut images, &mut content, validated.data, validated.mime.to_string());
             }
             ContentBlock::Audio(_) => return Err("audio prompt content is not supported".into()),
             _ => return Err("unsupported ACP prompt content".into()),
@@ -352,22 +357,6 @@ fn acp_tool_kind_for(info: Option<&J>, arguments: &J, replay_details: Option<&J>
     }
 }
 
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
-}
-
 /// Resolve a tool file path to an absolute path against `cwd`, skipping empty or `~`-relative paths.
 fn resolve_tool_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if raw.is_empty() || raw.starts_with('~') {
@@ -380,7 +369,7 @@ fn resolve_tool_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         let base = cwd.filter(|c| c.is_absolute())?;
         base.join(candidate)
     };
-    Some(normalize_lexical_path(&abs))
+    Some(mare_shared::paths::lexical(&abs))
 }
 
 fn location_json(path: &Path, line: Option<u32>) -> J {
@@ -1161,6 +1150,69 @@ pub(super) async fn set_config_option(
     Ok(config_options(host).await)
 }
 
+/// Parse and resolve a slash-command line via the Lua `commands.get_match` service (following
+/// aliases and evaluating live availability without duplicating the parser in Rust).
+pub(super) async fn resolve_available_command(host: &Host, line: &str) -> Option<bool> {
+    if !line.starts_with('/') {
+        return None;
+    }
+    let Ok(val) = call_service(host, "commands", "get_match", vec![json!(line)]).await else {
+        return None;
+    };
+    val.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(|_| val["submits_prompt"] == true)
+}
+
+/// Project pre-evaluated executable entries from `commands.list({ available = true })` into ACP
+/// `AvailableCommand` descriptors without re-implementing availability rules in Rust.
+pub(super) fn commands_to_acp(list: &J) -> Vec<AvailableCommand> {
+    let Some(entries) = list.get("data").and_then(J::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(J::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let description = entry.get("description").and_then(J::as_str).unwrap_or("").to_string();
+        let mut cmd = AvailableCommand::new(name, description);
+        if let Some(args) = entry.get("args").and_then(J::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            cmd = cmd.input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(args)));
+        }
+        out.push(cmd);
+    }
+    out
+}
+
+/// Query the host's command registry for commands currently executable in this ACP session.
+pub(super) async fn available_commands(host: &Host) -> Vec<AvailableCommand> {
+    let Ok(list) = call_service(host, "commands", "list", vec![json!({ "available": true })]).await else {
+        return Vec::new();
+    };
+    commands_to_acp(&list)
+}
+
+pub(super) fn available_commands_update(commands: &[AvailableCommand]) -> J {
+    serde_json::to_value(SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands.to_vec())))
+        .expect("serializable ACP command update")
+}
+
+/// Extract a human-readable reply from `commands.run`'s `{ result? }` return payload, if any.
+pub(super) fn command_result_text(val: &J) -> Option<String> {
+    let pick = |v: &J| match v {
+        J::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        J::Object(map) => {
+            for key in ["message", "text", "summary"] {
+                if let Some(s) = map.get(key).and_then(J::as_str).filter(|s| !s.trim().is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+            None
+        }
+        _ => None,
+    };
+    val.get("result").and_then(pick).or_else(|| pick(val))
+}
+
 #[derive(Clone)]
 pub(super) struct PersistedSession {
     pub(super) cwd: PathBuf,
@@ -1898,5 +1950,34 @@ mod tests {
                 serde_json::from_value(json!({ "sessionId": "s1", "update": u }));
             assert!(parsed.is_ok(), "invalid compaction_update {u}: {parsed:?}");
         }
+    }
+
+    #[test]
+    fn available_commands_projection_produces_valid_updates() {
+        let evaluated = json!({
+            "data": [
+                { "name": "compact", "description": "Compact history", "args": "[focus]" },
+                { "name": "rename", "description": "Rename session" }
+            ]
+        });
+
+        let projected = commands_to_acp(&evaluated);
+        let names: Vec<&str> = projected.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["compact", "rename"]);
+        assert!(matches!(
+            projected[0].input,
+            Some(AvailableCommandInput::Unstructured(ref u)) if u.hint == "[focus]"
+        ));
+        assert!(projected[1].input.is_none());
+
+        let update = available_commands_update(&projected);
+        assert!(
+            serde_json::from_value::<SessionNotification>(json!({ "sessionId": "s1", "update": update })).is_ok(),
+            "available_commands_update must parse as a valid ACP SessionNotification"
+        );
+
+        assert_eq!(command_result_text(&json!({ "result": "done" })).as_deref(), Some("done"));
+        assert_eq!(command_result_text(&json!({ "result": { "message": "ok" } })).as_deref(), Some("ok"));
+        assert_eq!(command_result_text(&json!({})), None);
     }
 }

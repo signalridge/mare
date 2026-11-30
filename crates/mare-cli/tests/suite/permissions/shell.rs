@@ -1427,3 +1427,89 @@ async fn command_tool_resolver_function_and_parse_arguments() {
     })
     .await
 }
+
+/// The dialog renders `Requested access:` from the structured scope. A plain `network` request
+/// is identical there, so `reason_details` must not repeat it; a resolved path that differs from
+/// the raw scope stays visible, and unrelated warnings stay.
+#[tokio::test]
+async fn sandbox_request_reason_details_do_not_repeat_the_independently_rendered_access() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        let (net_details, net_reason, net_access, path_details, path_access, danger_details): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            &format!(
+                r#"{VOTE}
+                assert(P:set("read-only"))
+                local function details(verdict)
+                    local out = {{}}
+                    for _, d in ipairs(verdict and verdict.reason_details or {{}}) do
+                        out[#out + 1] = tostring(d)
+                    end
+                    return table.concat(out, "\n")
+                end
+
+                local net_details, net_reason, net_access = "", "", ""
+                T:execute(BASH("curl https://example.invalid", "network", "fetch the report"), {{
+                    approve = function(_, info, verdict)
+                        net_details = details(verdict)
+                        net_reason = tostring(verdict and verdict.reason or "")
+                        net_access = tostring(info and info.approval_detail and info.approval_detail.scope
+                            and info.approval_detail.scope.requested_access or "")
+                        return {{ decision = "deny", reason = "blocked" }}
+                    end,
+                }})
+
+                local path_details, path_access = "", ""
+                T:execute(BASH("echo ok", "write:" .. mare.cwd .. "/sub/..", "write output"), {{
+                    approve = function(_, info, verdict)
+                        path_details = details(verdict)
+                        path_access = tostring(info and info.approval_detail and info.approval_detail.scope
+                            and info.approval_detail.scope.requested_access or "")
+                        return {{ decision = "deny", reason = "blocked" }}
+                    end,
+                }})
+
+                local danger_details = ""
+                T:execute({{ id = "danger-1", name = "bash", arguments = {{ command = "rm -rf build" }} }}, {{
+                    approve = function(_, _, verdict)
+                        danger_details = details(verdict)
+                        return {{ decision = "deny", reason = "blocked" }}
+                    end,
+                }})
+
+                return net_details, net_reason, net_access, path_details, path_access, danger_details"#
+            ),
+        )
+        .await;
+
+        assert_eq!(net_access, "network", "structured requested access must drive the independent line");
+        assert!(net_reason.contains("requests network"), "legacy reason keeps the request text: {net_reason}");
+        assert!(
+            !net_details.contains("requests network"),
+            "reason_details must not repeat the independently rendered request: {net_details}"
+        );
+
+        assert_eq!(path_access, format!("write:{}/sub/..", env.cwd.display()));
+        let resolved = dunce::canonicalize(env.cwd.join("sub").join("..")).unwrap();
+        assert!(
+            path_details.contains(&format!("requests write:{}", resolved.display())),
+            "a parsed path that differs from the raw scope must stay visible: {path_details}"
+        );
+        assert!(
+            danger_details.contains("dangerous command"),
+            "unrelated dangerous-command warnings must stay: {danger_details}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

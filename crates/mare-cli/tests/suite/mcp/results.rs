@@ -432,3 +432,137 @@ async fn mcp_image_result_is_replaced_with_text_when_model_lacks_image_support()
     })
     .await
 }
+
+/// Final provider request for MCP image tool results sends the sniffed real format for a
+/// mislabelled image, replaces corrupt data with a text placeholder so history is not poisoned,
+/// and preserves a correctly labelled image.
+#[tokio::test]
+async fn mcp_validates_image_mime_types_in_final_provider_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "img-mime-93");
+        let entry = with(fake.entry(json!({ "tools": ["image"] })), json!({ "tier": "direct" }));
+        let cfg = json!({
+            "plugins": {
+                "mcp": { "servers": { "fake": entry } }
+            }
+        });
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([12, 34, 56])))
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpg_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg_bytes);
+
+        let capture_path = env.home.path().join("mcp93-provider-request.json");
+        let plugins_dir = env.home.path().join("config/plugins");
+        let provider_plugin_dir = plugins_dir.join("record-mcp93");
+        std::fs::create_dir_all(&provider_plugin_dir).unwrap();
+        std::fs::write(
+            provider_plugin_dir.join("init.lua"),
+            format!(
+                r#"local png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+local jpg_b64 = {jpg_b64:?}
+local step = 0
+return {{
+    name = "record-mcp93",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        ctx.llm:register_provider({{
+            provider = "recmcp93",
+            no_key = true,
+            models = {{ {{ model_id = "vision", name = "Rec Vision", input = {{ "text", "image" }} }} }},
+            stream = function(req)
+                step = step + 1
+                if step == 1 then
+                    return {{
+                        role = "assistant",
+                        stop_reason = "tool_use",
+                        content = {{
+                            {{ type = "tool_call", id = "c_mislabelled", name = "mcp__fake__image", arguments = {{ data = jpg_b64, mimeType = "image/png" }} }},
+                            {{ type = "tool_call", id = "c_corrupt", name = "mcp__fake__image", arguments = {{ data = "AQID", mimeType = "image/png" }} }},
+                            {{ type = "tool_call", id = "c_valid", name = "mcp__fake__image", arguments = {{ data = png_b64, mimeType = "image/png" }} }},
+                        }},
+                    }}
+                end
+                mare.fs.write({capture_path:?}, mare.json.encode(req.messages))
+                return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "done" }} }} }}
+            end,
+        }})
+    end,
+}}"#,
+            ),
+        )
+        .unwrap();
+
+        let h = env
+            .host()
+            .builtins(&["mcp"])
+            .faux(json!([]))
+            .config(cfg)
+            .no_session()
+            .user_plugins()
+            .build()
+            .await;
+        expose(&h);
+        wait_until(15, "record provider ready", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"
+                    for _, provider in ipairs(C.cordis:get("llm"):providers()) do
+                        if provider.name == "recmcp93" then return true end
+                    end
+                    return false
+                    "#,
+                )
+                .await
+            }
+        })
+        .await;
+        wait_until(15, "image tool ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__image') ~= nil").await }
+        })
+        .await;
+
+        exec(
+            &h,
+            r#"
+            local L = C.cordis:get("llm")
+            assert(L:set_model("recmcp93/vision", { save = false }))
+            local started = A:prompt("inspect three mcp images")
+            local res = A:wait(started.turn_id)
+            assert(res and res.text == "done", mare.json.encode(res))
+            "#,
+        )
+        .await;
+        let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture_path).unwrap()).unwrap();
+
+        let msgs = captured.as_array().expect("captured messages");
+        let tool_results: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "tool_result").collect();
+        assert_eq!(tool_results.len(), 3, "expected 3 tool_result messages in provider request: {captured}");
+
+        let by_id = |id: &str| -> &Value {
+            tool_results.iter().copied().find(|m| m["tool_call_id"] == id).unwrap_or_else(|| panic!("missing {id}"))
+        };
+
+        let mislabelled = by_id("c_mislabelled")["content"].as_array().unwrap();
+        assert_eq!(mislabelled[0]["type"], "image", "{mislabelled:?}");
+        assert_eq!(mislabelled[0]["mime"], "image/jpeg", "JPEG bytes declared as image/png must be sniffed as image/jpeg: {mislabelled:?}");
+
+        let corrupt = by_id("c_corrupt")["content"].as_array().unwrap();
+        assert_eq!(corrupt[0]["type"], "text", "corrupt MCP image must become a text placeholder: {corrupt:?}");
+        assert!(
+            corrupt[0]["text"].as_str().unwrap_or("").contains("[image (image/png) omitted:"),
+            "expected placeholder explaining corrupt image: {corrupt:?}"
+        );
+
+        let valid = by_id("c_valid")["content"].as_array().unwrap();
+        assert_eq!(valid[0]["type"], "image", "{valid:?}");
+        assert_eq!(valid[0]["mime"], "image/png", "{valid:?}");
+
+        h.shutdown().await;
+    })
+    .await
+}

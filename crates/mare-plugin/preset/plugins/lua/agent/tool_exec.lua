@@ -54,10 +54,7 @@ return function(D)
 			if type(b.text) == "string" and (b.truncated == nil or type(b.truncated) == "boolean") then
 				return b
 			end
-			local out = {}
-			for k, v in pairs(b) do
-				out[k] = v
-			end
+			local out = table.copy(b)
 			out.text = b.text == nil and "" or tostring(b.text)
 			if out.truncated ~= nil and type(out.truncated) ~= "boolean" then
 				out.truncated = out.truncated and true or false

@@ -292,10 +292,12 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     let sid = s["result"]["sessionId"].as_str().unwrap().to_string();
 
     let mut saw_permission_req = false;
+    let mut permission_tool_call = None;
     let id = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run" }] }));
     let res = rpc.wait_raw(id, |req| {
         if req["method"] == "session/request_permission" {
             saw_permission_req = true;
+            permission_tool_call = Some(req["params"]["toolCall"].clone());
             let options = req["params"]["options"].as_array().expect("options array");
             let option_ids: Vec<&str> = options.iter().filter_map(|o| o["optionId"].as_str()).collect();
             assert!(
@@ -311,6 +313,21 @@ fn acp_permission_request_omits_allow_always_for_protected_arguments() {
     });
     assert!(saw_permission_req, "expected session/request_permission call");
     assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    let tool_call = permission_tool_call.expect("session/request_permission toolCall");
+    let body: Vec<&str> = tool_call["content"]
+        .as_array()
+        .expect("toolCall content array")
+        .iter()
+        .filter_map(|c| c["content"]["text"].as_str())
+        .collect();
+    assert!(
+        body.iter().any(|line| line.starts_with("Reason:") && line.contains("explicit approval is required")),
+        "ACP approval body must keep the pipeline's protected-arguments note: {tool_call}"
+    );
+    assert!(
+        tool_call["_meta"]["reason"].as_str().is_some_and(|r| r.contains("explicit approval is required")),
+        "the pipeline's protected-arguments note must stay in structured metadata: {tool_call}"
+    );
     assert_eq!(
         std::fs::read_to_string(cwd.join("acp-secret.txt")).unwrap(),
         "ACP_PROTECTED_SECRET_42",
@@ -457,6 +474,73 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
         std::fs::read_to_string(session_dir.join("c.txt")).unwrap(),
         "x",
         "the session grant from the earlier turn still applies"
+    );
+
+    rpc.kill_and_wait();
+}
+
+/// A real `request_permissions` approval emits an empty `reason_details` because the request is
+/// carried by structured fields. ACP must render those fields (permissions, purpose, scope)
+/// instead of dropping the explanation with the absent Reason.
+#[test]
+fn acp_request_permissions_with_empty_reason_details_renders_structured_explanation() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let reports = cwd.join("reports");
+    std::fs::create_dir_all(&reports).unwrap();
+    let script_path = home.path().join("faux.json");
+    std::fs::write(
+        &script_path,
+        json!([
+            { "tool_calls": [{ "name": "request_permissions", "arguments": {
+                "additional_permissions": { "write": [reports] },
+                "scope": "turn",
+                "justification": "write reports"
+            } }] },
+            { "text": "denied" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_path)
+        .stderr(Stdio::piped());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let mut permission = None;
+    let id = rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run" }] }));
+    let res = rpc.wait_raw(id, |req| {
+        if req["method"] == "session/request_permission" {
+            permission = Some(req["params"].clone());
+            return json!({ "outcome": { "outcome": "selected", "optionId": "reject-once" } });
+        }
+        json!(null)
+    });
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    let p = permission.unwrap_or_else(|| panic!("expected session/request_permission: {res}"));
+    let body: Vec<&str> = p["toolCall"]["content"]
+        .as_array()
+        .expect("toolCall content array")
+        .iter()
+        .filter_map(|c| c["content"]["text"].as_str())
+        .collect();
+    let resolved = dunce::canonicalize(&reports).unwrap();
+    let expected_write = format!("Write paths: {}", resolved.display());
+    assert!(
+        body.contains(&expected_write.as_str()),
+        "empty reason_details must still render the full resolved requested path: {p}"
+    );
+    assert!(body.contains(&"Purpose: write reports"), "purpose must render: {p}");
+    assert!(body.contains(&"Scope: this turn"), "scope must render from structured fields: {p}");
+    assert!(
+        body.iter().all(|line| !line.contains("because:") && !line.contains("maximum grant scope:")),
+        "ACP must not fall back to plugin-specific composite reason text: {p}"
     );
 
     rpc.kill_and_wait();

@@ -188,6 +188,8 @@ local DATA_PROVIDER_FIELDS = {
 	key_prefixes = "string_array",
 	replace = "boolean",
 }
+--- The wire-independent provider fields every data entry accepts.
+M.DATA_PROVIDER_FIELDS = DATA_PROVIDER_FIELDS
 
 local function is_array(t)
 	if type(t) ~= "table" then
@@ -459,12 +461,7 @@ function M.is_declared_provider(caller_plugin, pname)
 	if not (mare.plugins and mare.plugins.declaring) then
 		return true
 	end
-	for _, owner in ipairs(mare.plugins.declaring("providers", pname) or {}) do
-		if owner == caller_plugin then
-			return true
-		end
-	end
-	return false
+	return table.find(mare.plugins.declaring("providers", pname) or {}, caller_plugin) ~= nil
 end
 
 local ESTIMATE_HINT_FIELDS = {

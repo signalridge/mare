@@ -18,11 +18,21 @@ return {
 			default = 50 * 1024,
 			desc = "Bytes of output the model sees (middle-truncated beyond this).",
 		},
-		-- collapsed transcript preview; the expanded view (Ctrl+O) always shows everything
+		-- collapsed transcript preview; recent expanded output stays inline
 		preview_lines = {
 			type = "integer",
 			default = 5,
-			desc = "Lines of the collapsed transcript preview; Ctrl+O always shows everything.",
+			desc = "Lines of the collapsed transcript preview; Ctrl+O expands retained output.",
+		},
+		expanded_max_bytes = {
+			type = "integer",
+			default = 64 * 1024,
+			desc = "Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk.",
+		},
+		retained_blocks = {
+			type = "integer",
+			default = 20,
+			desc = "Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks.",
 		},
 	},
 	apply = function(ctx, cfg)
@@ -30,17 +40,7 @@ return {
 		local svc = require("mare_lib").followers(ctx, { "agent", "session" })
 		local U = mare.ui
 
-		local function session_identity()
-			local s = svc.session
-			if not (s and s.info) then
-				return nil, nil
-			end
-			local ok, info = pcall(s.info, s)
-			if not ok or type(info) ~= "table" then
-				return nil, nil
-			end
-			return info.session_id, info.session_epoch
-		end
+		local session_identity = require("mare_lib").session_identity
 
 		-- `!` / `!!` on an empty input enter shell mode only while this plugin says so; the look
 		-- is ours too (the core just draws it)
@@ -60,9 +60,13 @@ return {
 		-- the running `!cmd`s: Esc / Ctrl+C abort them — SIGINT to
 		-- the process group, then SIGTERM, then SIGKILL; a second Ctrl+C forces the kill
 		local running = {}
+		local retained = {}
 		ctx:on("session/changed", function()
 			for tok in pairs(running) do
 				tok:cancel()
+			end
+			for i = #retained, 1, -1 do
+				retained[i] = nil
 			end
 		end)
 		-- when the last command ended: the interrupt that stopped it can reach this handler after
@@ -97,12 +101,12 @@ return {
 				return false
 			end
 			local tok = mare.task.token()
-			local start_sid, start_epoch = session_identity()
+			local start_sid, start_epoch = session_identity(svc.session)
 			running[tok] = true
 			ctx:spawn(function()
 				local run, show = require("shell-mode.execute")(ctx, cfg, running, function()
 					last_end = mare.task.clock()
-				end)
+				end, retained)
 				local agent = svc.agent
 				if U.connected() and not (agent and agent:activity().busy) then
 					U.working("Running " .. mare.text.trunc_width(cmd, 40))
@@ -112,11 +116,16 @@ return {
 				if U.connected() and next(running) == nil and not (agent and agent:activity().busy) then
 					U.working(nil)
 				end
-				local cur_sid, cur_epoch = session_identity()
-				if start_sid ~= cur_sid or start_epoch ~= cur_epoch then
+				local function is_current_session()
+					local cur_sid, cur_epoch = session_identity(svc.session)
+					return start_sid == cur_sid and start_epoch == cur_epoch
+				end
+				if not is_current_session() then
 					return
 				end
-				show(cmd, out, code, private)
+				if not show(cmd, out, code, private, start_sid, is_current_session) or not is_current_session() then
+					return
+				end
 				if private or not agent then
 					return
 				end

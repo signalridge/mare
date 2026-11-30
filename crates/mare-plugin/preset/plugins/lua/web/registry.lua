@@ -270,12 +270,10 @@ return function(ctx, cfg, svc)
 		e.calls[token] = true
 		-- Closing the scope (including RPC $/cancel_request dropping the coroutine) cancels `token`
 		-- so any active reverse `web.call` cancels immediately alongside the service call.
-		local _lease <close> = setmetatable({}, {
-			__close = function()
-				e.calls[token] = nil
-				token:cancel()
-			end,
-		})
+		local _lease <close> = require("mare_lib").guard(function()
+			e.calls[token] = nil
+			token:cancel()
+		end)
 		local ok, result = pcall(function()
 			local winner, value = mare.task.select(function()
 				assert(e.active, "WEB_PROVIDER_REMOVED: " .. e.id)

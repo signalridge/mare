@@ -361,9 +361,26 @@ Result:
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | yes |  |
 
+#### `commands.get_match`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `line` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `args` | `string` | yes |  |
+| `invoked` | `string` | yes |  |
+| `name` | `string` | yes |  |
+| `submits_prompt` | `boolean` |  |  |
+
 #### `commands.list`
 
-No parameters.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
 
 Result:
 
@@ -375,6 +392,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `acp_args` | `string \| false` |  |  |
 | `alias_of` | `string` |  |  |
 | `args` | `string` |  |  |
 | `auto_execute` | `boolean` |  |  |
@@ -383,6 +401,7 @@ Result:
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | yes |  |
 | `replace` | `boolean` |  |  |
+| `submits_prompt` | `boolean` |  |  |
 | `callbacks` | `"complete" \| "run"[]` |  |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |

@@ -422,19 +422,8 @@ fn check_key_conflicts(r: &mut Report, host: &Host) {
         .map(|m| m.bindable_contexts().into_iter().flat_map(|c| m.bindings(c)).collect())
         .unwrap_or_default();
     let mut table = mare_tui::keyconflict::builtin();
-    if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
-        for e in list {
-            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
-            if let Some(key) = s("key") {
-                table.push(mare_tui::keyconflict::Entry {
-                    key,
-                    terminal: s("terminal").unwrap_or_else(|| "any".into()),
-                    by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
-                    fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
-                });
-            }
-        }
-    }
+    let config = host.kernel.config();
+    mare_tui::keyconflict::append_config_entries(&mut table, &config);
     let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
     let found = mare_tui::keyconflict::find(&binds, &table, &terms);
     let detail = if found.is_empty() {

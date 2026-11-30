@@ -98,17 +98,31 @@ return function(D)
 	--- Git Bash can't start;
 	--- otherwise the bash tool's shell
 	function tools.shell(_, _)
-		if mare.os == "windows" and ps_cfg then
-			if cfg.powershell == "replace" then
-				return ps_cfg
+		-- `powershell = false` keeps the original semantics: no PowerShell tool, no PowerShell
+		-- recommendation (the user's choice, not a discovery failure)
+		if mare.os == "windows" and cfg.powershell ~= false then
+			local confined, err
+			if not cfg.shell then
+				confined, err = mare.proc.shell({ model = true, powershell = true })
 			end
-			local sh = not cfg.shell and mare.proc.shell({ model = true })
-			if sh and sh.kind == "powershell" then
-				local c = { msys_blocked = true }
-				for k, v in pairs(ps_cfg) do
-					c[k] = v
+			if confined then
+				if not ps_cfg then
+					-- discovery failed: the powershell tool is not registered, so don't advertise it
+					return nil, ps_err or "no PowerShell found"
 				end
-				return c
+				return {
+					path = confined.path,
+					args = confined.args,
+					transport = confined.transport,
+					kind = confined.kind,
+					msys_blocked = true,
+				}
+			end
+			if err ~= nil then
+				return nil, err
+			end
+			if cfg.powershell == "replace" and ps_cfg then
+				return ps_cfg
 			end
 		end
 		return shell_config()
@@ -124,13 +138,26 @@ return function(D)
 			mare.log("warn", "powershell tool unavailable: " .. tostring(ps_err))
 		end
 	end
-	local function ps_command(cmd)
+	-- the PowerShell to run for this call: the confined selection under the default tier (an
+	-- unpackaged build; nil when the call is not confined), else the configured ps_cfg. It does
+	-- not depend on Bash discovery.
+	local function ps_program()
+		local confined, err = mare.proc.shell({ model = true, powershell = true })
+		if confined then
+			return confined
+		end
+		if err ~= nil then
+			return nil, err
+		end
+		return ps_cfg
+	end
+	local function ps_command(ps, cmd)
 		local args = {}
-		for k, v in ipairs(ps_cfg.args) do
+		for k, v in ipairs(ps.args) do
 			args[k] = v
 		end
 		args[#args + 1] = cmd
-		return ps_cfg.path, args
+		return ps.path, args
 	end
 	if ps_cfg then
 		local function ps_def(has_jobs)
@@ -151,7 +178,8 @@ return function(D)
 					return g
 				end,
 				description = function()
-					local base = "Execute a PowerShell command in the working directory (" .. ps_cfg.path .. "). "
+					local ps = ps_program() or ps_cfg
+					local base = "Execute a PowerShell command in the working directory (" .. ps.path .. "). "
 					if D.svc.jobs ~= nil then
 						return base .. "Same output limits, timeout_ms and run_in_background behaviour as bash."
 					end
@@ -170,11 +198,18 @@ return function(D)
 				end,
 				execute = function(a, t)
 					local a2 = with_workdir(a, t and t.cwd)
-					local J = D.svc.jobs
-					if J then
-						return bash_job(J, a2, t, ps_command)
+					local ps, perr = ps_program()
+					if not ps then
+						return { content = tostring(perr), is_error = true }
 					end
-					return bash_direct(a2, t, ps_command)
+					local J = D.svc.jobs
+					local command_of = function(cmd)
+						return ps_command(ps, cmd)
+					end
+					if J then
+						return bash_job(J, a2, t, command_of)
+					end
+					return bash_direct(a2, t, command_of)
 				end,
 			}
 		end

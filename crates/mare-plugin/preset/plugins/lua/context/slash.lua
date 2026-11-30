@@ -217,6 +217,9 @@ return function(D)
 			return
 		end
 		local payload, blocks = prompt_with_attachments(expanded, input)
+		if mare.mode == "acp" then
+			return agent:prompt(payload, { source = "acp" })
+		end
 		local draft_text = type(input) == "table" and type(input.draft_text) == "string" and input.draft_text or nil
 		local draft_images = draft_images_from(input, blocks)
 		local draft_markers =
@@ -285,17 +288,19 @@ return function(D)
 			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
 				or (body:match("^%s*([^\n]+)") or tp.name)
 			commands:register(tp.name, {
+				submits_prompt = true,
 				description = mare.text.trunc_width(one_line(desc), 60),
 				-- `argument-hint`: shown dim after the name in the `/` menu
 				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
 				run = function(args, input)
-					run_prompt(expand_template(body, args), input)
+					return run_prompt(expand_template(body, args), input)
 				end,
 			})
 			::continue::
 		end
 		for _, sk in ipairs(load_skills()) do
 			commands:register("skill:" .. sk.name, {
+				submits_prompt = true,
 				description = mare.text.trunc_width(one_line(sk.description), 60),
 				args = sk.argument_hint,
 				run = function(args, input)
@@ -309,7 +314,7 @@ return function(D)
 					if args and args ~= "" then
 						text = text .. "\n\n" .. args
 					end
-					run_prompt(text, input)
+					return run_prompt(text, input)
 				end,
 			})
 		end
@@ -319,6 +324,8 @@ return function(D)
 		if base then
 			commands:register("skills", {
 				description = base.description,
+				availability = base.availability,
+				acp_args = false,
 				run = function()
 					local probs = context.skill_problems(context, ctx)
 					if #probs > 0 then

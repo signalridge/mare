@@ -21,6 +21,268 @@ async fn bash_reports_a_nonzero_exit_as_an_error_with_output() {
     .await
 }
 
+/// `tools:shell()` reports the confined selection, not the raw `mare.proc.powershell()` config,
+/// and passes the selection's diagnostic on when nothing can start in the default tier
+/// (issue #299). Mocks make this runnable everywhere; `mare.os` is the Windows gate.
+#[tokio::test]
+async fn shell_reports_the_confined_selection_and_its_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            local args = { "-NoProfile", "-NonInteractive", "-Command" }
+            mare.proc.powershell = function()
+                return { path = [[C:\Store\pwsh.exe]], args = args, kind = "powershell", transport = "argv" }
+            end
+            mare.proc.shell = function(opts)
+                if opts and opts.model then
+                    return { path = [[C:\Program Files\PowerShell\7\pwsh.exe]], args = args, kind = "powershell", transport = "argv" }
+                end
+                return { path = [[C:\Program Files\Git\bin\bash.exe]], args = { "-c" }, kind = "bash", transport = "argv" }
+            end
+            "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({ "plugins": { "tools": { "powershell": true } } }))
+            .args(json!({ "no_session": true }))
+            .build_exposed()
+            .await;
+        let (path, kind, blocked): (String, String, bool) = eval(
+            &h,
+            r#"mare.os = "windows"
+               local sh = assert(T:shell())
+               return sh.path, sh.kind, sh.msys_blocked == true"#,
+        )
+        .await;
+        assert_eq!(
+            (path.as_str(), kind.as_str(), blocked),
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", "powershell", true),
+            "the tool shell must be the confined selection, not mare.proc.powershell()"
+        );
+        // no launchable candidate: the diagnostic reaches the caller instead of a fallback shell
+        let (sh, err): (String, String) = eval(
+            &h,
+            r#"mare.proc.shell = function() return nil, "no PowerShell that can run was found" end
+               local sh, err = T:shell()
+               return tostring(sh), tostring(err)"#,
+        )
+        .await;
+        assert_eq!(sh, "nil");
+        assert!(err.contains("no PowerShell that can run"), "{err}");
+        // the powershell tool refuses to launch the configured alias and reports the diagnostic
+        let (is_error, content): (bool, String) = eval(
+            &h,
+            r#"local r = T:execute({ id = "ps", name = "powershell", arguments = { command = "Write-Output hi" } }, {
+                 approve = function() return { decision = "allow", source = "user" } end,
+               })
+               return r.is_error == true, tostring(r.content)"#,
+        )
+        .await;
+        assert!(is_error, "{content}");
+        assert!(content.contains("no PowerShell that can run"), "{content}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A non-sandboxed PowerShell setup with no Git Bash: `powershell = "replace"` must still run
+/// commands — a Bash discovery error must not block the PowerShell tool (issue #299).
+#[cfg(unix)]
+#[tokio::test]
+async fn powershell_replace_runs_without_bash() {
+    local(async {
+        let env = TestEnv::new().await;
+        let pwsh = env.cwd.join("fake_pwsh.sh");
+        std::fs::write(&pwsh, "#!/bin/sh\nprintf 'ok\\n'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pwsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"
+                local args = {{ "-NoProfile", "-NonInteractive", "-Command" }}
+                mare.proc.powershell = function()
+                    return {{ path = {pwsh:?}, args = args, kind = "powershell", transport = "argv" }}
+                end
+                mare.proc.shell = function(opts)
+                    -- this call is not confined: no PowerShell selection applies, and Bash discovery
+                    -- fails on a host without Git Bash
+                    if opts and opts.powershell then
+                        return nil
+                    end
+                    return nil, "no bash found. Install Git for Windows"
+                end
+                "#,
+                pwsh = pwsh.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({ "plugins": { "tools": { "powershell": "replace" } } }))
+            .args(json!({ "no_session": true }))
+            .build_exposed()
+            .await;
+        let (path, kind): (String, String) = eval(
+            &h,
+            r#"mare.os = "windows"
+               local sh = assert(T:shell())
+               return sh.path, sh.kind"#,
+        )
+        .await;
+        assert_eq!(kind, "powershell", "replace mode must not depend on Bash discovery");
+        assert_eq!(path, pwsh.to_string_lossy());
+        let r = call(&h, "powershell", json!({ "command": "hi" })).await;
+        assert_eq!(r["is_error"], false, "{r}");
+        assert!(text(&r).contains("ok"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `powershell = false` keeps the pre-existing semantics: no PowerShell tool is registered, and
+/// the default shell is not switched to PowerShell under the Windows default tier (issue #299).
+#[tokio::test]
+async fn disabled_powershell_is_not_the_default_shell() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            local args = { "-NoProfile", "-NonInteractive", "-Command" }
+            mare.proc.powershell = function()
+                return { path = [[C:\Store\pwsh.exe]], args = args, kind = "powershell", transport = "argv" }
+            end
+            mare.proc.shell = function(opts)
+                if opts and opts.powershell then
+                    return { path = [[C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe]], args = args, kind = "powershell", transport = "argv" }
+                end
+                return { path = [[C:\Program Files\Git\bin\bash.exe]], args = { "-c" }, kind = "bash", transport = "argv" }
+            end
+            "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({ "plugins": { "tools": { "powershell": false } } }))
+            .args(json!({ "no_session": true }))
+            .build_exposed()
+            .await;
+        let (kind, tool): (String, bool) = eval(
+            &h,
+            r#"mare.os = "windows"
+               local sh = assert(T:shell())
+               return sh.kind, T:get("powershell") ~= nil"#,
+        )
+        .await;
+        assert_eq!(kind, "bash", "a disabled powershell tool must not become the default shell");
+        assert!(!tool, "the powershell tool is disabled");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Even when `mare.proc.powershell()` found nothing (so no powershell tool is registered), the
+/// confined selection's diagnostic reaches `tools:shell()` instead of a bash fallback that cannot
+/// start in the default tier (issue #299).
+#[tokio::test]
+async fn shell_propagates_the_confined_error_without_a_powershell_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            mare.proc.powershell = function() return nil, "no PowerShell found" end
+            mare.proc.shell = function(opts)
+                if opts and opts.model then
+                    return nil, "no PowerShell that can run in the Windows default-tier sandbox was found"
+                end
+                return { path = [[C:\Program Files\Git\bin\bash.exe]], args = { "-c" }, kind = "bash", transport = "argv" }
+            end
+            "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({ "plugins": { "tools": { "powershell": true } } }))
+            .args(json!({ "no_session": true }))
+            .build_exposed()
+            .await;
+        let (sh, err): (String, String) = eval(
+            &h,
+            r#"mare.os = "windows"
+               local sh, err = T:shell()
+               return tostring(sh), tostring(err)"#,
+        )
+        .await;
+        assert_eq!(sh, "nil");
+        assert!(err.contains("no PowerShell that can run in the Windows default-tier sandbox"), "{err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The confined selection's diagnostic is for the PowerShell tool, not a gate on the user's own
+/// shell: `!cmd` and the default persistent bash must still start and run when the machine has a
+/// shell but no launchable confined PowerShell (issue #299).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_and_shell_mode_are_not_blocked_by_the_confined_selection() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+            mare.proc.powershell = function() return nil, "no PowerShell found" end
+            mare.proc.shell = function(opts)
+                if opts and opts.powershell then
+                    return nil, "no PowerShell that can run in the Windows default-tier sandbox was found"
+                end
+                return { path = "/bin/bash", args = { "-c" }, kind = "bash", transport = "argv" }
+            end
+            "#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({ "plugins": { "tools": { "powershell": true } } }))
+            .args(json!({ "no_session": true }))
+            .build_exposed()
+            .await;
+        // the shared user shell-mode path (`!cmd`): no refusal from the confined selection
+        let (prog, args): (String, Vec<String>) = eval(
+            &h,
+            r#"local os = mare.os
+               mare.os = "windows"
+               local prog, args = T:shell_command("echo hi")
+               mare.os = os
+               return prog, args"#,
+        )
+        .await;
+        assert_eq!(prog, "/bin/bash");
+        assert_eq!(args, ["-c", "echo hi"]);
+        // the default persistent bash starts and runs the command
+        let r = call(&h, "bash", json!({ "command": "echo hi" })).await;
+        assert_eq!(r["is_error"], false, "{r}");
+        assert!(text(&r).contains("hi"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn command_tools_are_not_readonly_by_default() {
     local(async {

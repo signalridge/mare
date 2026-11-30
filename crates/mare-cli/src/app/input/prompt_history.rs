@@ -145,6 +145,7 @@ impl App {
             self.history.record(&text);
         }
         self.history.reset();
+        self.bump_draft_generation();
         self.ed().clear_undoable();
         self.sync_editor_state();
     }
@@ -164,7 +165,7 @@ impl App {
             self.leave_select_mode();
         }
         self.reset_select_row_failures();
-        self.modal = Some(Modal::Select {
+        self.set_modal(Some(Modal::Select {
             title: "Search history (type to filter)".into(),
             title_right: vec![],
             split: Default::default(),
@@ -196,7 +197,7 @@ impl App {
             filter_cache: SelectFilterCache::default(),
             approval: false,
             drawn: false,
-        });
+        }));
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_local(async move {
             if let Ok(Ok(r)) = rx.await

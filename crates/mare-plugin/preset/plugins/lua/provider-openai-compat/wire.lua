@@ -14,15 +14,7 @@ local function IMAGE_LIMIT(msg, code)
 		or m:find("number of images", 1, true) ~= nil
 end
 
-local function OVERFLOW(msg)
-	local m = string.lower(tostring(msg or ""))
-	return m:find("prompt is too long", 1, true) ~= nil
-		or m:find("context_length_exceeded", 1, true) ~= nil
-		or m:find("maximum context length", 1, true) ~= nil
-		or m:find("context window", 1, true) ~= nil
-		or m:find("exceeds the maximum number of tokens", 1, true) ~= nil
-		or m:find("input token count", 1, true) ~= nil
-end
+local OVERFLOW = require("mare_lib.context_overflow")
 
 local COMPAT_CODES = {
 	insufficient_quota = "quota",
@@ -129,16 +121,9 @@ local function clamp_prompt_cache_key(key)
 end
 
 local WIRE = "openai-chat"
+local native_of = require("mare_lib.native_of")
 
 ---@return table<string, any>|nil
-local function native_of(obj)
-	return type(obj) == "table"
-			and type(obj.native) == "table"
-			and type(obj.native[WIRE]) == "table"
-			and obj.native[WIRE]
-		or nil
-end
-
 local M = {
 	IMAGE_LIMIT = IMAGE_LIMIT,
 	OVERFLOW = OVERFLOW,
@@ -257,12 +242,7 @@ local function append_detail(details, raw)
 	end
 end
 
-local MIN_CONTEXT_WINDOW = 2048
-
-local function valid_window(n)
-	n = tonumber(n)
-	return (n and n >= MIN_CONTEXT_WINDOW) and n or nil
-end
+local model_window = require("mare_lib")
 
 --- One entry of GET /models, keeping what the endpoint says about the model: the
 --- context window, output limit, input modalities, reasoning, effort levels, dynamic tool
@@ -274,13 +254,12 @@ function M.listed_model(m)
 	local arch = type(m.architecture) == "table" and m.architecture or {}
 	local top = type(m.top_provider) == "table" and m.top_provider or {}
 	local lim = type(m.limit) == "table" and m.limit or nil
-	local lim_ctx = lim and valid_window(lim.context) or nil
-	local lim_in = lim and valid_window(lim.input) or nil
-	local lim_win = (lim_in and (not lim_ctx or lim_in <= lim_ctx)) and lim_in or lim_ctx
+	local lim_win = model_window.window_of_limit(lim)
 	local out = {
 		id = m.id,
 		name = (type(m.name) == "string" and m.name) or (type(m.display_name) == "string" and m.display_name) or nil,
-		context_window = valid_window(m.context_length or m.context_window or top.context_length) or lim_win,
+		context_window = model_window.valid_window(m.context_length or m.context_window or top.context_length)
+			or lim_win,
 		max_output = tonumber(
 			m.max_output_tokens or m.max_completion_tokens or top.max_completion_tokens or (lim and lim.output)
 		),
@@ -459,7 +438,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 			flush_tool_additions()
 			flush_tool_images()
 			local same = m.provider_id == endpoint
-			local m_nat = same and native_of(m) or nil
+			local m_nat = same and native_of(m, WIRE) or nil
 			local thought_signature = m_nat and m_nat.thought_signature or nil
 			local texts, calls, reasoning, reasoning_block = {}, {}, {}, nil
 			for _, b in ipairs(m.content) do
@@ -488,7 +467,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 						},
 					}
 					-- a call's thought signature goes back where it came (Gemini needs it)
-					local bn = same and native_of(b) or nil
+					local bn = same and native_of(b, WIRE) or nil
 					local sig = bn and bn.thought_signature
 					if type(sig) == "string" and sig ~= "" then
 						if bn.signature_field == "thought_signature" then
@@ -511,7 +490,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 			-- a single-space placeholder when missing/cross-provider so relays don't strip it)
 			if (#reasoning > 0 or reasoning_block ~= nil) and same then
 				local rc = table.concat(reasoning)
-				local rn = reasoning_block and native_of(reasoning_block) or nil
+				local rn = reasoning_block and native_of(reasoning_block, WIRE) or nil
 				local field = (rn and rn.reasoning_field) or "reasoning_content"
 				if rc ~= "" and field ~= "reasoning_details" then
 					msg[field == "reasoning" and "reasoning" or "reasoning_content"] = rc

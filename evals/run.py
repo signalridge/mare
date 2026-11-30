@@ -67,10 +67,14 @@ LIST_HASHES = {
 }
 BINARIES = {"mare-linux-amd64": (62, "x86_64"), "mare-linux-arm64": (183, "aarch64")}
 
+def clean_git_env():
+    """Environment without inherited Git repo overrides that would point at the wrong checkout."""
+    return {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+
 def source_identity():
     """Identify clean runner and build sources; unverifiable archives must not be reused."""
     source = Path(os.environ.get("MARE_EVAL_SRC") or ROOT).resolve()
-    env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    env = clean_git_env()
     revisions = []
     for tree in (ROOT, source):
         try:
@@ -151,6 +155,43 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
+def _docker_git_args(source: Path) -> tuple[list[str], list[str]]:
+    """Return `(extra_docker_args, safe_directories)` so Git works inside `/src` even for linked worktrees.
+
+    Linked worktrees (`git worktree add`) store a `.git` file pointing at the host repo's
+    `.git/worktrees/<name>`, which sits outside `/src` inside Docker. Mounting the common git dir
+    (and git dir if separate) read-only at its host path and passing `GIT_DIR` / `GIT_WORK_TREE`
+    lets `crates/mare-cli/build.rs` resolve commit + date for any historical checkout.
+    """
+    safe_dirs = ["/src"]
+    if not (source / ".git").is_file():
+        return [], safe_dirs
+    env = clean_git_env()
+    out = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    if len(out) != 2:
+        raise ValueError(f"cannot resolve linked worktree git dirs for {source}")
+    git_dir = Path(out[0]).resolve()
+    common_dir = Path(out[1]).resolve()
+    mounts: list[Path] = [common_dir]
+    if git_dir != common_dir and not git_dir.is_relative_to(common_dir):
+        mounts.append(git_dir)
+    extra: list[str] = []
+    for path in mounts:
+        extra.extend(["-v", f"{path}:{path}:ro"])
+    extra.extend(["-e", f"GIT_DIR={git_dir}", "-e", "GIT_WORK_TREE=/src"])
+    for path in (git_dir, common_dir):
+        s = str(path)
+        if s not in safe_dirs:
+            safe_dirs.append(s)
+    return extra, safe_dirs
+
+
 def build(src_dir=None, out_dir=None):
     """Static musl binaries for both architectures (Terminal-Bench images are amd64; our own
     tasks build natively). Docker volumes keep the build caches. Parallelism follows
@@ -158,12 +199,17 @@ def build(src_dir=None, out_dir=None):
     source = Path(src_dir or os.environ.get("MARE_EVAL_SRC") or ROOT).resolve()
     target_bin_dir = Path(out_dir or BIN_DIR).resolve()
     target_bin_dir.mkdir(parents=True, exist_ok=True)
+    git_args, safe_dirs = _docker_git_args(source)
+    safe_env: list[str] = ["-e", f"GIT_CONFIG_COUNT={len(safe_dirs)}"]
+    for idx, safe_dir in enumerate(safe_dirs):
+        safe_env.extend(["-e", f"GIT_CONFIG_KEY_{idx}=safe.directory", "-e", f"GIT_CONFIG_VALUE_{idx}={safe_dir}"])
     common = [
         "docker",
         "run",
         "--rm",
         "-v",
         f"{source}:/src:ro",
+        *git_args,
         "-v",
         "mare-musl-target:/target",
         "-v",
@@ -176,12 +222,7 @@ def build(src_dir=None, out_dir=None):
         "CARGO_TARGET_DIR=/target",
         "-e",
         "CARGO_INCREMENTAL=0",
-        "-e",
-        "GIT_CONFIG_COUNT=1",
-        "-e",
-        "GIT_CONFIG_KEY_0=safe.directory",
-        "-e",
-        "GIT_CONFIG_VALUE_0=/src",
+        *safe_env,
         "-e",
         f"CARGO_BUILD_JOBS={os.environ.get('CARGO_BUILD_JOBS', '4')}",
         "-w",

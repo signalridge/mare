@@ -260,7 +260,6 @@ return {
 			end,
 		})
 		-- Remove dead-PID bash spill files in the background without eagerly loading `tools.bash_output`.
-		D.spill_cleaned = true
 		ctx:spawn(function()
 			local own_start = mare.proc.start_time and mare.proc.start_time()
 			local dir = mare.paths.state .. "/spill"

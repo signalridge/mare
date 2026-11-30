@@ -452,7 +452,7 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
     def test_default_baseline_ref_and_identity_resolution(self):
         repo = self.root / "mini-repo"
         repo.mkdir()
-        git_env = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+        git_env = run.clean_git_env()
         git_env.update(
             {
                 "GIT_AUTHOR_NAME": "Test",
@@ -490,6 +490,109 @@ class AbRunnerAndRescoreTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"MARE_EVAL_BASELINE_REF": "HEAD~1"}):
             self.assertEqual(ab.default_baseline_ref(repo), "HEAD~1")
+
+    def test_ensure_baseline_binaries_linked_worktree_exposes_git_metadata_to_docker(self):
+        repo = self.root / "baseline-repo"
+        repo.mkdir()
+        clean_env = run.clean_git_env()
+
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(repo), *args],
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+        git("init", "-q")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test")
+        (repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n', encoding="utf-8")
+        git("add", "Cargo.toml")
+        git("commit", "-q", "-m", "v1.0.0")
+        base_sha = git("rev-parse", "HEAD")
+        git("tag", "v1.0.0")
+
+        (repo / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.1"\n', encoding="utf-8")
+        git("add", "Cargo.toml")
+        git("commit", "-q", "-m", "v1.0.1")
+
+        cache_root = self.root / "baseline-cache"
+        expected_common_dir = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+
+        def fake_docker_sh(cmd: list[str], **_kw):
+            mounts: list[tuple[str, str]] = []
+            docker_env: dict[str, str] = {}
+            it = iter(cmd)
+            for token in it:
+                if token == "-v":
+                    spec = next(it)
+                    host_path, container_path, *_ = spec.split(":")
+                    mounts.append((host_path, container_path))
+                elif token == "-e":
+                    kv = next(it)
+                    k, v = kv.split("=", 1)
+                    docker_env[k] = v
+
+            src_host = Path(dict((c, h) for h, c in mounts)["/src"])
+            out_host = Path(dict((c, h) for h, c in mounts)["/out"])
+
+            def path_is_mounted(target: Path) -> bool:
+                for host_p, cont_p in mounts:
+                    if host_p.startswith("/") and cont_p == host_p:
+                        if target == Path(host_p) or target.is_relative_to(Path(host_p)):
+                            return True
+                return False
+
+            # Simulate crates/mare-cli/build.rs running `git` inside the Docker container at `/src`.
+            dot_git = (src_host / ".git").read_text(encoding="utf-8").strip()
+            self.assertTrue(dot_git.startswith("gitdir:"), dot_git)
+            linked_git_dir = Path(dot_git.split(":", 1)[1].strip()).resolve()
+            if path_is_mounted(linked_git_dir) and path_is_mounted(expected_common_dir):
+                container_git_env = {"PATH": os.environ.get("PATH", ""), **docker_env}
+                # Replace container `/src` work-tree with the host src_host for local verification.
+                if container_git_env.get("GIT_WORK_TREE") == "/src":
+                    container_git_env["GIT_WORK_TREE"] = str(src_host)
+                resolved_commit = subprocess.run(
+                    ["git", "-C", str(src_host), "rev-parse", "--short=12", "HEAD"],
+                    env=container_git_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                resolved_date = subprocess.run(
+                    ["git", "-C", str(src_host), "log", "-1", "--format=%cs"],
+                    env=container_git_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+            else:
+                # Without the common git dir mounted, build.rs falls back to "unknown".
+                resolved_commit = "unknown"
+                resolved_date = "unknown"
+
+            # Verify safe.directory covers both /src and the mounted git dirs.
+            safe_count = int(docker_env.get("GIT_CONFIG_COUNT", "0"))
+            safe_values = {
+                docker_env.get(f"GIT_CONFIG_VALUE_{i}")
+                for i in range(safe_count)
+                if docker_env.get(f"GIT_CONFIG_KEY_{i}") == "safe.directory"
+            }
+            if path_is_mounted(expected_common_dir):
+                self.assertIn("/src", safe_values)
+                self.assertIn(str(expected_common_dir), safe_values)
+                self.assertIn(str(linked_git_dir), safe_values)
+
+            for name, (machine, arch) in run.BINARIES.items():
+                write_fake_binary(out_host, name, machine, arch, resolved_commit, "1.0.0", date=resolved_date)
+
+        with mock.patch.object(ab.eval_run, "sh", side_effect=fake_docker_sh):
+            bin_dir, manifest = ab.ensure_baseline_binaries("v1.0.0", repo=repo, cache_root=cache_root)
+        self.assertEqual(bin_dir, cache_root / base_sha[:12])
+        self.assertEqual(manifest["commit"], base_sha)
+        self.assertEqual(manifest["version"], "1.0.0")
 
     def test_cli_default_entrypoint_resolves_distinct_baseline_and_writes_report(self):
         out = self.root / "default-ab-out"

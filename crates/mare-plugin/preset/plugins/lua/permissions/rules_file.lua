@@ -13,28 +13,8 @@
 -- Format: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown rule fields
 -- are kept verbatim.
 local lib = require("mare_lib")
+local same = lib.same_state
 local VERSION = 1
-
---- structural equality of two decoded JSON values (a rule already in the file isn't added twice)
-local function same(a, b)
-	if type(a) ~= type(b) then
-		return false
-	end
-	if type(a) ~= "table" then
-		return a == b
-	end
-	for k, v in pairs(a) do
-		if not same(v, b[k]) then
-			return false
-		end
-	end
-	for k in pairs(b) do
-		if a[k] == nil then
-			return false
-		end
-	end
-	return true
-end
 
 return function(path, bump_policy_revision)
 	local S = { rules = {}, stamp = nil, error = nil }

@@ -55,6 +55,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber)
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("profile", {
+				acp_args = false,
 				description = "Startup timeline and plugin load times",
 				run = function()
 					local rows = mare.profile.report()

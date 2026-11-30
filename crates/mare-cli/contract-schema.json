@@ -1379,11 +1379,57 @@
       ]
     }
   },
-  "commands.list": {
-    "description": "Registered non-alias slash commands, sorted by name (data only, no callbacks).",
+  "commands.get_match": {
+    "description": "Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil.",
     "params": {
-      "type": "object",
-      "additionalProperties": false
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "type": "string"
+        },
+        "invoked": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "submits_prompt": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "invoked",
+        "args"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "commands.list": {
+    "description": "Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "result": {
       "additionalProperties": false,
@@ -1455,10 +1501,23 @@
     }
   },
   "commands.register": {
-    "description": "Register a slash command or alias (`alias_of`) owned by the caller; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
+    "description": "Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
     "params": {
       "additionalProperties": false,
       "properties": {
+        "acp_args": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                false
+              ],
+              "type": "boolean"
+            }
+          ]
+        },
         "alias_of": {
           "type": "string"
         },
@@ -1507,6 +1566,9 @@
           "type": "string"
         },
         "replace": {
+          "type": "boolean"
+        },
+        "submits_prompt": {
           "type": "boolean"
         },
         "callbacks": {

@@ -3,6 +3,13 @@
 -- XML & Qwen3 JSON). Loaded lazily only when a request targets an eligible model/dialect.
 
 local M = {}
+local mare_lib = require("mare_lib")
+local trim, trim_start, trim_end = mare_lib.trim, mare_lib.trim_start, mare_lib.trim_end
+local load_dsml = mare_lib.lazy(function()
+	return require("mare_lib.dsml_strip")
+end)
+local host_match = require("mare_lib.host_match")
+local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local FULLWIDTH_BAR = "\239\189\156" -- U+FF5C '｜'
 local FULLWIDTH_UNDERSCORE = "\226\150\129" -- U+2581 '▁'
@@ -20,44 +27,6 @@ local DSML_PARAM_OPEN_ASCII = "<|DSML|parameter"
 local DSML_PARAM_CLOSE_FW = "</" .. FULLWIDTH_BAR .. "DSML" .. FULLWIDTH_BAR .. "parameter>"
 local DSML_PARAM_CLOSE_ASCII = "</|DSML|parameter>"
 
-local DS_CALLS_BEGIN = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "calls"
-	.. FULLWIDTH_UNDERSCORE
-	.. "begin"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALLS_END = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "calls"
-	.. FULLWIDTH_UNDERSCORE
-	.. "end"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALL_BEGIN = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "call"
-	.. FULLWIDTH_UNDERSCORE
-	.. "begin"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_CALL_END = "<"
-	.. FULLWIDTH_BAR
-	.. "tool"
-	.. FULLWIDTH_UNDERSCORE
-	.. "call"
-	.. FULLWIDTH_UNDERSCORE
-	.. "end"
-	.. FULLWIDTH_BAR
-	.. ">"
-local DS_SEP = "<" .. FULLWIDTH_BAR .. "tool" .. FULLWIDTH_UNDERSCORE .. "sep" .. FULLWIDTH_BAR .. ">"
-
 local KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
 local KIMI_SECTION_END = "<|tool_calls_section_end|>"
 local KIMI_CALL_BEGIN = "<|tool_call_begin|>"
@@ -70,20 +39,6 @@ local QWEN3_OPEN = "<tool_call>"
 local QWEN3_CLOSE = "</tool_call>"
 
 local VALID_PATTERNS = { dsml = true, kimi = true, qwen = true }
-
-local function host_of(url)
-	if type(url) ~= "string" then
-		return ""
-	end
-	return (url:match("^https?://([^/:?#]+)") or ""):lower()
-end
-
-local function host_matches(host, domain)
-	if host == "" then
-		return false
-	end
-	return host == domain or (#host > #domain and host:sub(-(#domain + 1)) == "." .. domain)
-end
 
 local function id_matches(s, prefix)
 	if type(s) ~= "string" or s == "" then
@@ -205,18 +160,6 @@ end
 
 local function starts_with(s, prefix)
 	return #s >= #prefix and s:sub(1, #prefix) == prefix
-end
-
-local function trim(s)
-	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
-end
-
-local function trim_start(s)
-	return (s:gsub("^%s+", ""))
-end
-
-local function trim_end(s)
-	return (s:gsub("%s+$", ""))
 end
 
 local function partial_suffix_overlap(text, target)
@@ -379,77 +322,14 @@ end
 -- DeepSeek V3 template token recognition (canonical & re-spelled with >= 1 ｜)
 -------------------------------------------------------------------------------
 
-local DS_TEMPLATE_BY_KEY = {
-	tool_calls_begin = DS_CALLS_BEGIN,
-	tool_calls_end = DS_CALLS_END,
-	tool_call_begin = DS_CALL_BEGIN,
-	tool_call_end = DS_CALL_END,
-	tool_sep = DS_SEP,
-}
-
-local DS_TEMPLATE_KEYS = {
-	"tool_calls_begin",
-	"tool_calls_end",
-	"tool_call_begin",
-	"tool_call_end",
-	"tool_sep",
-}
-
-local function match_ds_template_at(text, pos)
-	if text:byte(pos) ~= 60 then -- '<'
-		return nil
-	end
-	local i = pos + 1
-	local has_bar = false
-	if text:sub(i, i + #FULLWIDTH_BAR - 1) == FULLWIDTH_BAR then
-		has_bar = true
-		i = i + #FULLWIDTH_BAR
-	end
-	local key_parts = {}
-	local n = #text
-	local saw_alpha = false
-	while i <= n do
-		local b = text:byte(i)
-		if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
-			key_parts[#key_parts + 1] = string.char(b)
-			saw_alpha = true
-			i = i + 1
-		elseif b == 95 then -- '_'
-			key_parts[#key_parts + 1] = "_"
-			i = i + 1
-		elseif text:sub(i, i + #FULLWIDTH_UNDERSCORE - 1) == FULLWIDTH_UNDERSCORE then
-			key_parts[#key_parts + 1] = "_"
-			i = i + #FULLWIDTH_UNDERSCORE
-		else
-			break
-		end
-	end
-	if not saw_alpha then
-		return nil
-	end
-	if text:sub(i, i + #FULLWIDTH_BAR - 1) == FULLWIDTH_BAR then
-		has_bar = true
-		i = i + #FULLWIDTH_BAR
-	end
-	if not has_bar or text:byte(i) ~= 62 then -- '>'
-		return nil
-	end
-	local key = table.concat(key_parts)
-	local canon = DS_TEMPLATE_BY_KEY[key]
-	if not canon then
-		return nil
-	end
-	return { token = canon, raw = text:sub(pos, i), index = pos, end_idx = i }
-end
-
-local function find_ds_template(text, allowed, from)
+local function find_ds_template(text, allowed, from, dsml)
 	local pos = from or 1
 	while true do
 		local lt = text:find("<", pos, true)
 		if not lt then
 			return nil
 		end
-		local m = match_ds_template_at(text, lt)
+		local m = dsml.match_ds_template_at(text, lt)
 		if m and allowed[m.token] then
 			return m
 		end
@@ -457,7 +337,7 @@ local function find_ds_template(text, allowed, from)
 	end
 end
 
-local function ds_template_partial_len(text)
+local function ds_template_partial_len(text, dsml)
 	local lt
 	for i = #text, math.max(1, #text - 48), -1 do
 		if text:byte(i) == 60 then
@@ -494,16 +374,16 @@ local function ds_template_partial_len(text)
 			return #tail
 		elseif tail:sub(i, i + #FULLWIDTH_BAR - 1) == FULLWIDTH_BAR then
 			local key = table.concat(key_parts)
-			return (i + #FULLWIDTH_BAR - 1 == #tail and DS_TEMPLATE_BY_KEY[key] ~= nil) and #tail or 0
+			return (i + #FULLWIDTH_BAR - 1 == #tail and dsml.template_by_key[key] ~= nil) and #tail or 0
 		elseif FULLWIDTH_BAR:sub(1, #tail - i + 1) == tail:sub(i) then
 			local key = table.concat(key_parts)
-			return DS_TEMPLATE_BY_KEY[key] ~= nil and #tail or 0
+			return dsml.template_by_key[key] ~= nil and #tail or 0
 		else
 			return 0
 		end
 	end
 	local key = table.concat(key_parts)
-	for _, known in ipairs(DS_TEMPLATE_KEYS) do
+	for _, known in ipairs(dsml.template_keys) do
 		if starts_with(known, key) then
 			return #tail
 		end
@@ -515,42 +395,6 @@ end
 -- DeepSeek DSML + V3 template streaming scanner
 -------------------------------------------------------------------------------
 
-local DS_OUTSIDE_LITERALS = {
-	DS_CALLS_BEGIN,
-	DS_CALLS_END,
-	DS_CALL_BEGIN,
-	DSML_OPEN_FW,
-	DSML_OPEN_ASCII,
-	DSML_CLOSE_FW,
-	DSML_CLOSE_ASCII,
-	DSML_INVOKE_CLOSE_FW,
-	DSML_INVOKE_CLOSE_ASCII,
-	DSML_PARAM_CLOSE_FW,
-	DSML_PARAM_CLOSE_ASCII,
-}
-
-local DS_OUTSIDE_TEMPLATES = {
-	[DS_CALLS_BEGIN] = true,
-	[DS_CALLS_END] = true,
-	[DS_CALL_BEGIN] = true,
-}
-
-local DS_ORPHAN_CLOSERS = {
-	[DSML_CLOSE_FW] = true,
-	[DSML_CLOSE_ASCII] = true,
-	[DSML_INVOKE_CLOSE_FW] = true,
-	[DSML_INVOKE_CLOSE_ASCII] = true,
-	[DSML_PARAM_CLOSE_FW] = true,
-	[DSML_PARAM_CLOSE_ASCII] = true,
-	[DS_CALLS_END] = true,
-}
-
-local DS_SECTION_TOKENS = { DSML_CLOSE_FW, DSML_CLOSE_ASCII, DSML_INVOKE_OPEN_FW, DSML_INVOKE_OPEN_ASCII }
-local DS_INVOKE_TOKENS = { DSML_INVOKE_CLOSE_FW, DSML_INVOKE_CLOSE_ASCII, DSML_PARAM_OPEN_FW, DSML_PARAM_OPEN_ASCII }
-local DS_PARAM_CLOSERS = { DSML_PARAM_CLOSE_FW, DSML_PARAM_CLOSE_ASCII }
-local DS_SEP_ALLOWED = { [DS_SEP] = true }
-local DS_ARG_TERMS = { [DS_CALL_END] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
-
 local function make_tool_event(name, args)
 	return {
 		type = "tool_call",
@@ -561,6 +405,42 @@ local function make_tool_event(name, args)
 end
 
 local function new_dsml_scanner()
+	local dsml = load_dsml()
+	local template_by_key = dsml.template_by_key
+	local DS_CALLS_BEGIN = template_by_key.tool_calls_begin
+	local DS_CALLS_END = template_by_key.tool_calls_end
+	local DS_CALL_BEGIN = template_by_key.tool_call_begin
+	local DS_CALL_END = template_by_key.tool_call_end
+	local DS_SEP = template_by_key.tool_sep
+	local DS_OUTSIDE_LITERALS = {
+		DS_CALLS_BEGIN,
+		DS_CALLS_END,
+		DS_CALL_BEGIN,
+		DSML_OPEN_FW,
+		DSML_OPEN_ASCII,
+		DSML_CLOSE_FW,
+		DSML_CLOSE_ASCII,
+		DSML_INVOKE_CLOSE_FW,
+		DSML_INVOKE_CLOSE_ASCII,
+		DSML_PARAM_CLOSE_FW,
+		DSML_PARAM_CLOSE_ASCII,
+	}
+	local DS_OUTSIDE_TEMPLATES = { [DS_CALLS_BEGIN] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
+	local DS_ORPHAN_CLOSERS = {
+		[DSML_CLOSE_FW] = true,
+		[DSML_CLOSE_ASCII] = true,
+		[DSML_INVOKE_CLOSE_FW] = true,
+		[DSML_INVOKE_CLOSE_ASCII] = true,
+		[DSML_PARAM_CLOSE_FW] = true,
+		[DSML_PARAM_CLOSE_ASCII] = true,
+		[DS_CALLS_END] = true,
+	}
+	local DS_SECTION_TOKENS = { DSML_CLOSE_FW, DSML_CLOSE_ASCII, DSML_INVOKE_OPEN_FW, DSML_INVOKE_OPEN_ASCII }
+	local DS_INVOKE_TOKENS =
+		{ DSML_INVOKE_CLOSE_FW, DSML_INVOKE_CLOSE_ASCII, DSML_PARAM_OPEN_FW, DSML_PARAM_OPEN_ASCII }
+	local DS_PARAM_CLOSERS = { DSML_PARAM_CLOSE_FW, DSML_PARAM_CLOSE_ASCII }
+	local DS_SEP_ALLOWED = { [DS_SEP] = true }
+	local DS_ARG_TERMS = { [DS_CALL_END] = true, [DS_CALLS_END] = true, [DS_CALL_BEGIN] = true }
 	local S = {
 		buf = "",
 		state = "outside",
@@ -607,7 +487,7 @@ local function new_dsml_scanner()
 		local search_from = 1
 		while true do
 			local lit_i, lit_tok = find_earliest_literal(S.buf, DS_OUTSIDE_LITERALS, search_from)
-			local tmpl = find_ds_template(S.buf, DS_OUTSIDE_TEMPLATES, search_from)
+			local tmpl = find_ds_template(S.buf, DS_OUTSIDE_TEMPLATES, search_from, dsml)
 			local match
 			if tmpl and (not lit_i or tmpl.index < lit_i) then
 				match = tmpl
@@ -652,8 +532,10 @@ local function new_dsml_scanner()
 			if not m then
 				local hold = 0
 				if not final then
-					hold =
-						math.max(partial_suffix_overlap_any(S.buf, DS_OUTSIDE_LITERALS), ds_template_partial_len(S.buf))
+					hold = math.max(
+						partial_suffix_overlap_any(S.buf, DS_OUTSIDE_LITERALS),
+						ds_template_partial_len(S.buf, dsml)
+					)
 				end
 				local emit_end = #S.buf - hold
 				if emit_end > 0 then
@@ -802,7 +684,7 @@ local function new_dsml_scanner()
 	local function consume_v3_section(final, events)
 		while S.buf ~= "" do
 			local rest = trim_start(S.buf)
-			local lead = rest ~= "" and match_ds_template_at(rest, 1) or nil
+			local lead = rest ~= "" and dsml.match_ds_template_at(rest, 1) or nil
 			if lead and lead.token == DS_CALLS_END then
 				S.buf = rest:sub(lead.end_idx + 1)
 				S.in_section = false
@@ -814,7 +696,7 @@ local function new_dsml_scanner()
 				return true
 			elseif lead then
 				S.buf = rest:sub(lead.end_idx + 1)
-			elseif rest == "" or ds_template_partial_len(rest) == #rest then
+			elseif rest == "" or ds_template_partial_len(rest, dsml) == #rest then
 				if not final then
 					return false
 				end
@@ -833,7 +715,7 @@ local function new_dsml_scanner()
 	end
 
 	local function consume_v3_header(final)
-		local sep = find_ds_template(S.buf, DS_SEP_ALLOWED)
+		local sep = find_ds_template(S.buf, DS_SEP_ALLOWED, nil, dsml)
 		if not sep then
 			if final then
 				S.buf = ""
@@ -868,7 +750,7 @@ local function new_dsml_scanner()
 	end
 
 	local function consume_v3_args(final, events)
-		local term = find_ds_template(S.buf, DS_ARG_TERMS)
+		local term = find_ds_template(S.buf, DS_ARG_TERMS, nil, dsml)
 		if not term then
 			if final then
 				S.buf = ""
@@ -964,7 +846,7 @@ local function new_dsml_scanner()
 			S.buf = S.wait:release(S.buf) .. chunk
 		end
 		local events = consume(false)
-		if (S.state == "v3_args" or S.state == "v3_legacy_args") and ds_template_partial_len(S.buf) == 0 then
+		if (S.state == "v3_args" or S.state == "v3_legacy_args") and ds_template_partial_len(S.buf, dsml) == 0 then
 			S.wait:arm(FULLWIDTH_BAR, S.buf)
 		end
 		return events
@@ -1302,186 +1184,16 @@ end
 -- Structured argument tail cutting & replay text/reasoning stripping
 -------------------------------------------------------------------------------
 
-local function skip_spaces(s, i)
-	while i <= #s do
-		local b = s:byte(i)
-		if b == 32 or b == 9 or b == 10 or b == 13 then
-			i = i + 1
-		else
-			break
-		end
-	end
-	return i
-end
-
-local function consume_pipes(s, i)
-	local count = 0
-	while count < 2 and i <= #s do
-		if s:sub(i, i + #FULLWIDTH_BAR - 1) == FULLWIDTH_BAR then
-			i = i + #FULLWIDTH_BAR
-			count = count + 1
-		elseif s:byte(i) == 124 then -- '|'
-			i = i + 1
-			count = count + 1
-		else
-			break
-		end
-	end
-	return count > 0 and i or nil
-end
-
---- Match the start of a DSML tag at `pos` (`<\s*/?\s*[｜|]{1,2}\s*DSML\s*[｜|]`).
---- Returns (is_closing, after_second_pipe_pos) or nil.
-local function match_dsml_tag_prefix(s, pos)
-	if s:byte(pos) ~= 60 then
-		return nil
-	end
-	local i = skip_spaces(s, pos + 1)
-	local closing = false
-	if i <= #s and s:byte(i) == 47 then -- '/'
-		closing = true
-		i = skip_spaces(s, i + 1)
-	end
-	i = consume_pipes(s, i)
-	if not i then
-		return nil
-	end
-	i = skip_spaces(s, i)
-	if s:sub(i, i + 3) ~= "DSML" then
-		return nil
-	end
-	i = skip_spaces(s, i + 4)
-	i = consume_pipes(s, i)
-	if not i then
-		return nil
-	end
-	return closing, i
-end
-
 --- Cut leaked DSML tail from a string argument when the tail contains no quotes.
 function M.strip_dsml_arg_tail(value)
-	if type(value) ~= "string" or not value:find("DSML", 1, true) then
-		return nil
-	end
-	local pos = 1
-	while true do
-		local lt = value:find("<", pos, true)
-		if not lt then
-			return nil
-		end
-		local closing = match_dsml_tag_prefix(value, lt)
-		if closing ~= nil then
-			local tail = value:sub(lt)
-			if tail:find("[\"'`]") then
-				return nil
-			end
-			return value:sub(1, lt - 1)
-		end
-		pos = lt + 1
-	end
-end
-
-local function clean_arg_value(val)
-	if type(val) == "string" then
-		return M.strip_dsml_arg_tail(val) or val
-	end
-	if type(val) ~= "table" then
-		return val
-	end
-	local out
-	for k, v in pairs(val) do
-		local cleaned = clean_arg_value(v)
-		if cleaned ~= v then
-			if not out then
-				out = table.copy(val)
-			end
-			out[k] = cleaned
-		end
-	end
-	return out or val
+	return load_dsml().strip_dsml_arg_tail(value)
 end
 
 function M.clean_arguments(pattern, args)
 	if pattern ~= "dsml" or type(args) ~= "table" then
 		return args
 	end
-	return clean_arg_value(args)
-end
-
-local DSML_TAG_NAMES = { tool_calls = true, invoke = true, parameter = true, calls = true }
-local DS_ALL_TEMPLATES = {
-	[DS_CALLS_BEGIN] = true,
-	[DS_CALLS_END] = true,
-	[DS_CALL_BEGIN] = true,
-	[DS_CALL_END] = true,
-	[DS_SEP] = true,
-}
-
-local function find_dsml_and_template_tags(seg)
-	local tags = {}
-	local pos = 1
-	while true do
-		local lt = seg:find("<", pos, true)
-		if not lt then
-			break
-		end
-		local closing, after_pipe = match_dsml_tag_prefix(seg, lt)
-		if closing ~= nil then
-			local j = skip_spaces(seg, after_pipe)
-			local name, after_name = seg:match("^([A-Za-z_]+)()", j)
-			if name and DSML_TAG_NAMES[name] then
-				local end_idx = seg:find(">", after_name, true)
-				if not end_idx then
-					local next_lt = seg:find("<", after_name, true)
-					end_idx = next_lt and (next_lt - 1) or #seg
-				end
-				tags[#tags + 1] = { index = lt, end_idx = end_idx, closing = closing }
-				pos = end_idx + 1
-			else
-				pos = lt + 1
-			end
-		else
-			local tmpl = match_ds_template_at(seg, lt)
-			if tmpl and DS_ALL_TEMPLATES[tmpl.token] then
-				local is_close = tmpl.token == DS_CALL_END or tmpl.token == DS_CALLS_END
-				tags[#tags + 1] = { index = lt, end_idx = tmpl.end_idx, closing = is_close }
-				pos = tmpl.end_idx + 1
-			else
-				pos = lt + 1
-			end
-		end
-	end
-	return tags
-end
-
-local function strip_unquoted_dsml(seg)
-	local tags = find_dsml_and_template_tags(seg)
-	if #tags == 0 then
-		return seg
-	end
-	local first, last = tags[1], tags[#tags]
-	local start_idx = first.index
-	local prefix = seg:sub(1, start_idx - 1)
-	local lead, name_start, name_tok = prefix:match("^(.*\n)()([ \t]*[A-Za-z_][%w%._%-]*)[ \t]*\r?\n[ \t]*$")
-	if lead and trim(name_tok):sub(-1) ~= "." then
-		start_idx = name_start
-	else
-		local only_tok = prefix:match("^[ \t]*([A-Za-z_][%w%._%-]*)[ \t]*\r?\n[ \t]*$")
-		if only_tok and only_tok:sub(-1) ~= "." then
-			start_idx = 1
-		end
-	end
-	local end_idx = last.end_idx
-	if not last.closing then
-		local blank = seg:find("\r?\n[ \t]*\r?\n", end_idx + 1)
-		end_idx = blank and (blank - 1) or #seg
-	end
-	local before = trim_end(seg:sub(1, start_idx - 1))
-	local after = trim_start(seg:sub(end_idx + 1))
-	if before ~= "" and after ~= "" then
-		return before .. "\n\n" .. after
-	end
-	return before .. after
+	return load_dsml().clean_arguments(pattern, args)
 end
 
 local function strip_unquoted_block(seg, open_tok, close_tok)
@@ -1501,9 +1213,7 @@ local function strip_unquoted_block(seg, open_tok, close_tok)
 end
 
 local function strip_unquoted_for(pattern, seg)
-	if pattern == "dsml" then
-		return strip_unquoted_dsml(seg)
-	elseif pattern == "kimi" then
+	if pattern == "kimi" then
 		local out = strip_unquoted_block(seg, KIMI_SECTION_BEGIN, KIMI_SECTION_END)
 		return strip_unquoted_block(out, KIMI_CALL_BEGIN, KIMI_CALL_END)
 	elseif pattern == "qwen" then
@@ -1520,9 +1230,7 @@ function M.strip_leaked_text(pattern, text)
 		return text
 	end
 	if pattern == "dsml" then
-		if not text:find("DSML", 1, true) and not text:find(FULLWIDTH_BAR, 1, true) then
-			return text
-		end
+		return load_dsml().strip_leaked_text(pattern, text)
 	elseif pattern == "kimi" then
 		if not text:find("<|tool_call", 1, true) then
 			return text
@@ -1534,101 +1242,9 @@ function M.strip_leaked_text(pattern, text)
 	else
 		return text
 	end
-	local out = {}
-	local cursor = 1
-	local n = #text
-	while cursor <= n do
-		local f_bt = text:find("```", cursor, true)
-		local f_ti = text:find("~~~", cursor, true)
-		local f_in = text:find("`", cursor, true)
-		local q_start, q_end
-		if f_bt and (not f_ti or f_bt <= f_ti) and (not f_in or f_bt <= f_in) then
-			q_start = f_bt
-			local close = text:find("```", f_bt + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_ti and (not f_in or f_ti <= f_in) then
-			q_start = f_ti
-			local close = text:find("~~~", f_ti + 3, true)
-			q_end = close and (close + 2) or n
-		elseif f_in then
-			local nl = text:find("\n", f_in + 1, true)
-			local close = text:find("`", f_in + 1, true)
-			if close and (not nl or close < nl) then
-				q_start, q_end = f_in, close
-			else
-				out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor, f_in))
-				cursor = f_in + 1
-				goto continue_loop
-			end
-		end
-		if not q_start then
-			out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor))
-			break
-		end
-		if q_start > cursor then
-			out[#out + 1] = strip_unquoted_for(pattern, text:sub(cursor, q_start - 1))
-		end
-		out[#out + 1] = text:sub(q_start, q_end)
-		cursor = q_end + 1
-		::continue_loop::
-	end
-	return table.concat(out)
-end
-
-local function clean_text_parts(pattern, parts)
-	if type(parts) ~= "table" then
-		return parts
-	end
-	local out = {}
-	for _, p in ipairs(parts) do
-		if type(p) == "table" and type(p.text) == "string" then
-			local cleaned = M.strip_leaked_text(pattern, p.text)
-			if cleaned:match("%S") then
-				local copy = table.copy(p)
-				copy.text = cleaned
-				out[#out + 1] = copy
-			end
-		else
-			out[#out + 1] = p
-		end
-	end
-	return out
-end
-
---- Clean an OpenAI Responses output item (`reasoning`, `message`, `function_call`) for replay.
-function M.clean_responses_item(pattern, item)
-	if pattern ~= "dsml" or type(item) ~= "table" then
-		return item
-	end
-	if item.type == "reasoning" then
-		local copy = table.copy(item)
-		if type(copy.summary) == "table" then
-			copy.summary = clean_text_parts(pattern, copy.summary)
-		end
-		if type(copy.content) == "table" then
-			copy.content = clean_text_parts(pattern, copy.content)
-		end
-		return copy
-	elseif item.type == "message" and type(item.content) == "table" then
-		local copy = table.copy(item)
-		copy.content = clean_text_parts(pattern, copy.content)
-		return copy
-	elseif
-		item.type == "function_call"
-		and type(item.arguments) == "string"
-		and item.arguments:find("DSML", 1, true)
-	then
-		local ok, parsed = pcall(mare.json.decode, item.arguments)
-		if ok and type(parsed) == "table" then
-			local cleaned = M.clean_arguments(pattern, parsed)
-			if cleaned ~= parsed then
-				local copy = table.copy(item)
-				copy.arguments = mare.json.encode(cleaned)
-				return copy
-			end
-		end
-	end
-	return item
+	return mare_lib.strip_markdown_code_spans(text, function(segment)
+		return strip_unquoted_for(pattern, segment)
+	end)
 end
 
 return M

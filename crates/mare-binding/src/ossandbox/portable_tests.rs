@@ -1,7 +1,7 @@
 use super::*;
 use std::path::Path;
 
-use crate::realpath::lexical;
+use mare_shared::paths::lexical;
 
 /// Git Bash under the Windows sandbox dies in its runtime's init: the tool result is a coded
 /// `SANDBOX_MSYS_UNSUPPORTED` instead of a raw crash; nothing else is.

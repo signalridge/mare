@@ -4,6 +4,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local S = D.S
+	local wrap_summary_text = require("mare_lib").compaction_summary_wrap
 	local msg_tokens, estimate = D.msg_tokens, D.estimate
 	local P = D.prompts
 	local SYSTEM, SUMMARIZE, UPDATE, TURN_PREFIX = P.SYSTEM, P.SUMMARIZE, P.UPDATE, P.TURN_PREFIX
@@ -13,9 +14,6 @@ return function(D)
 	local cut_point, turn_start, track_files = D.cut.cut_point, D.cut.turn_start, D.cut.track_files
 	local persist_projection, offload_plan, stage_impl = D.persist_projection, D.offload_plan, D.stage_impl
 	local commit, strip_summary, recovery_footer = D.commit.commit, D.commit.strip_summary, D.commit.recovery_footer
-	local SUMMARY_PREFIX =
-		"The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
-	local SUMMARY_SUFFIX = "\n</summary>"
 	local TRUNCATED = "\n[... truncated to fit the compacted context ...]"
 
 	--- a verbatim-retention budget (keep_recent_tokens, recent_user_tokens) capped at
@@ -232,7 +230,7 @@ return function(D)
 		end
 		-- Even an empty summary has this envelope. If it and the fixed request overhead
 		-- already exceed the target, no retained-history choice can possibly converge.
-		local empty_envelope = SUMMARY_PREFIX .. SUMMARY_SUFFIX
+		local empty_envelope = wrap_summary_text("")
 		local minimum = D.overhead() + msg_tokens({ content = { { type = "text", text = empty_envelope } } })
 		-- mid-turn: the agent is
 		-- inside a turn, between its tool results and the next request. The model is trained to
@@ -263,9 +261,9 @@ return function(D)
 			cut = #msgs + 1
 		end
 		if not cut or cut <= 1 then
-			-- Manual /compact preserves the previous no-op when the first retention budget
-			-- contains the whole conversation. Automatic pressure recovery may still shrink it.
-			if st.reason == "manual" and attempt == 1 then
+			-- Manual /compact stays a no-op below target; over-target history may retry the
+			-- existing smaller retention tiers.
+			if st.reason == "manual" and attempt == 1 and not st.over then
 				return nil, "nothing to compact"
 			end
 			if attempt < 3 then
@@ -289,7 +287,7 @@ return function(D)
 			and cut <= start
 			and (not prev or estimate(msgs) + D.overhead() <= D.threshold() * 0.9)
 		then
-			if st.reason == "manual" and attempt == 1 then
+			if st.reason == "manual" and attempt == 1 and not st.over then
 				return nil, "nothing to compact"
 			end
 			if not prev and attempt < 3 then
@@ -672,7 +670,7 @@ return function(D)
 		local tokens_before = estimate(msgs)
 		local kept_tokens = estimate(kept)
 		local function wrap_summary(read_part, mod_part)
-			return SUMMARY_PREFIX .. full .. read_part .. mod_part .. tail_sections .. SUMMARY_SUFFIX
+			return wrap_summary_text(full .. read_part .. mod_part .. tail_sections)
 		end
 		local base_summary_tokens = msg_tokens({ content = { { type = "text", text = wrap_summary("", "") } } })
 		local target_cap = math.floor(D.threshold() * 0.9) - D.overhead() - kept_tokens
@@ -769,7 +767,7 @@ return function(D)
 			end
 		)
 		full = full .. read_rendered .. mod_rendered .. tail_sections
-		local wrapped = SUMMARY_PREFIX .. full .. SUMMARY_SUFFIX
+		local wrapped = wrap_summary_text(full)
 		-- The last tier may discard the tail, but never the latest user message: retain
 		-- as much of it as fits after the fixed overhead and the actual summary.
 		local user_budget = math.floor(retain(cfg.recent_user_tokens) * scale)

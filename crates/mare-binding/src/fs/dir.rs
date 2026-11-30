@@ -209,7 +209,7 @@ fn lexical_dangling_target(path: &Path, raw_target: std::path::PathBuf) -> std::
     } else {
         raw_target
     };
-    let lexical = crate::realpath::lexical(&joined);
+    let lexical = mare_shared::paths::lexical(&joined);
     if let (Some(parent), Some(name)) = (lexical.parent(), lexical.file_name())
         && let Ok(resolved_parent) = crate::realpath::resolve(parent)
     {

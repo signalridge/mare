@@ -69,6 +69,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
     let width = width.max(4);
     match node {
         Node::Empty => vec![],
+        Node::Shared(child) => render_node(child, width, theme, frame),
         Node::Line(l) => vec![truncate_line(&l.resolve(theme), width)],
         Node::Paragraph { line, indent, hard_wrap } => {
             let wrap = || {
@@ -218,26 +219,40 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             let rw = width.saturating_sub(lw + 1).max(4);
             frame::split(render_node(left, lw, theme, frame), render_node(right, rw, theme, frame), 1)
         }
-        Node::Clip { max, tail, child } => {
+        Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content (an animated spinner inside can't be cached)
             let clip = || {
                 let lines = render_node(child, width, theme, frame);
-                if lines.len() <= *max {
+                let clipped = lines.len().saturating_sub(*max);
+                if clipped == 0 && *omitted == 0 {
                     return lines;
                 }
-                let hidden = lines.len() - max;
-                let hint = Line::styled(
-                    format!("… {hidden} more line{} (ctrl+o to expand)", if hidden == 1 { "" } else { "s" }),
-                    theme.fg("dim"),
-                );
+                // These counts have different units: clipped screen rows are still available
+                // on expansion, whereas omitted original output lines are no longer inline.
+                let mut hints = Vec::with_capacity(2);
+                if clipped > 0 {
+                    hints.push(Line::styled(
+                        format!("… {clipped} more line{} (ctrl+o to expand)", if clipped == 1 { "" } else { "s" }),
+                        theme.fg("dim"),
+                    ));
+                }
+                if *omitted > 0 {
+                    hints.push(Line::styled(
+                        format!(
+                            "… {omitted} output line{} omitted (ctrl+o for details)",
+                            if *omitted == 1 { "" } else { "s" }
+                        ),
+                        theme.fg("dim"),
+                    ));
+                }
                 if *tail {
-                    let mut out = vec![hint];
-                    out.extend(lines[hidden..].iter().cloned());
-                    out
+                    hints.extend(lines.into_iter().skip(clipped));
+                    hints
                 } else {
-                    let mut out: Vec<Line> = lines[..*max].to_vec();
-                    out.push(hint);
+                    let mut out = lines;
+                    out.truncate(*max);
+                    out.extend(hints);
                     out
                 }
             };
@@ -375,6 +390,7 @@ pub mod cache {
         std::mem::discriminant(n).hash(h);
         match n {
             Node::Empty => {}
+            Node::Shared(child) => hash_node(child, h)?,
             Node::Line(l) => l.hash(h),
             Node::Paragraph { line, indent, hard_wrap } => (line, indent, hard_wrap).hash(h),
             Node::Lines(items) => {
@@ -400,8 +416,8 @@ pub mod cache {
                     hash_node(i, h)?;
                 }
             }
-            Node::Clip { max, tail, child } => {
-                (max, tail).hash(h);
+            Node::Clip { max, tail, omitted, child } => {
+                (max, tail, omitted).hash(h);
                 hash_node(child, h)?;
             }
             Node::Block { title, footer, border_style, border, child } => {
@@ -460,7 +476,7 @@ pub mod cache {
             assert_ne!(a, key("same text", 40));
             let spin = Node::Spinner(Line::raw("working"));
             assert!(node_key(&spin, 40).is_none());
-            assert!(node_key(&Node::Clip { max: 2, tail: false, child: Box::new(spin) }, 40).is_none());
+            assert!(node_key(&Node::Clip { max: 2, tail: false, omitted: 0, child: Box::new(spin) }, 40).is_none());
         }
     }
 }
@@ -519,10 +535,17 @@ mod tests {
         };
         let rows =
             |n: usize| Box::new(Node::Lines((0..n).map(|i| Node::Line(Line::raw(format!("row {i}")))).collect()));
-        let one = text(&render_node(&Node::Clip { max: 2, tail: false, child: rows(3) }, 40, &theme, 0));
+        let one = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 0, child: rows(3) }, 40, &theme, 0));
         assert_eq!(one.last().unwrap(), "… 1 more line (ctrl+o to expand)");
-        let two = text(&render_node(&Node::Clip { max: 2, tail: true, child: rows(4) }, 40, &theme, 0));
+        let two = text(&render_node(&Node::Clip { max: 2, tail: true, omitted: 0, child: rows(4) }, 40, &theme, 0));
         assert_eq!(two[0], "… 2 more lines (ctrl+o to expand)");
+        let bounded =
+            text(&render_node(&Node::Clip { max: 5, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
+        assert_eq!(bounded.len(), 6);
+        assert_eq!(bounded.last().unwrap(), "… 95 output lines omitted (ctrl+o for details)");
+        let both = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
+        assert_eq!(both[2], "… 3 more lines (ctrl+o to expand)");
+        assert_eq!(both[3], "… 95 output lines omitted (ctrl+o for details)");
     }
 
     #[test]

@@ -28,7 +28,10 @@
 --- %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked.
 --- `model = true`: the default for model commands under the current sandbox — PowerShell inside
 --- the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set.
----@param opts? {shell_path?: string, model?: boolean}
+--- `model = true, powershell = true`: the PowerShell that can start under this call's sandbox
+--- (an unpackaged build), `nil` when this call does not need a Windows default-tier PowerShell
+--- replacement, or an actionable error when the default tier has no launchable PowerShell.
+---@param opts? {shell_path?: string, model?: boolean, powershell?: boolean}
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.shell(opts) end
 --- PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy

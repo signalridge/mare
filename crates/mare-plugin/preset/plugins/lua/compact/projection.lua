@@ -83,21 +83,29 @@ return function(deps)
 	--- threshold anyway (a summary would break the cache entirely).
 	function stage_impl.prune(st)
 		local msgs = deps.messages()
-		local acc, protect_from = 0, #msgs + 1
-		for i = #msgs, 1, -1 do
-			acc = acc + msg_tokens(msgs[i])
-			if acc > cfg.prune_protect_tokens then
-				break
+		local limit = deps.threshold and deps.threshold() or nil
+		local target_budget = limit and math.max(0, limit - deps.overhead()) or nil
+		local base_protect = cfg.prune_protect_tokens
+		local base_min_saving = cfg.prune_min_saving_tokens
+		local function find_protect_from(protect)
+			local acc, protect_from = 0, #msgs + 1
+			for i = #msgs, 1, -1 do
+				acc = acc + msg_tokens(msgs[i])
+				if acc > protect then
+					break
+				end
+				protect_from = i
 			end
-			protect_from = i
+			return protect_from
 		end
+		local protect_from = find_protect_from(base_protect)
 		local cached = 0
 		if S.svc.usage and usage_current() then
 			cached = (S.svc.usage:totals() or {}).last_cache_read or 0
 		end
-		local function plan(skip_cached)
+		local function plan(skip_cached, tier_protect_from)
 			local map, n, saved, offset = {}, 0, 0, 0
-			for i = 1, protect_from - 1 do
+			for i = 1, (tier_protect_from or protect_from) - 1 do
 				local m = msgs[i]
 				offset = offset + msg_tokens(m)
 				-- `m.pruned` only says the content was projected (prune or offload): a result whose
@@ -140,13 +148,28 @@ return function(deps)
 			end
 			return map, n, saved
 		end
-		local map, n, saved = plan(cached > 0)
-		local broke_cache = false
-		if saved < cfg.prune_min_saving_tokens and cached > 0 and st.over then
-			map, n, saved = plan(false)
-			broke_cache = true
+		local function plan_tier(tier_protect_from, min_saving)
+			local map, n, saved = plan(cached > 0, tier_protect_from)
+			local broke_cache = false
+			if saved < min_saving and cached > 0 and st.over then
+				map, n, saved = plan(false, tier_protect_from)
+				broke_cache = true
+			end
+			return map, n, saved, broke_cache
 		end
-		if n == 0 or (saved < cfg.prune_min_saving_tokens and not st.force_prune) then
+		local min_saving = base_min_saving
+		local map, n, saved, broke_cache = plan_tier(protect_from, min_saving)
+		local needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
+		if needs_fallback and st.over and target_budget and target_budget > 0 then
+			min_saving = math.min(base_min_saving, math.max(1, math.floor(target_budget * 0.25)))
+			local fallback_protect = math.min(base_protect, math.max(1, math.floor(target_budget * 0.5)))
+			map, n, saved, broke_cache = plan_tier(protect_from, min_saving)
+			needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
+			if needs_fallback and fallback_protect < base_protect then
+				map, n, saved, broke_cache = plan_tier(find_protect_from(fallback_protect), min_saving)
+			end
+		end
+		if n == 0 or (saved < min_saving and not st.force_prune) then
 			return false, n == 0 and "no old tool output to prune" or "pruning would save too little"
 		end
 		local new, before, after = persist_projection(map, n, "prune", msgs)

@@ -6,9 +6,10 @@
 -- and opencode (https://github.com/anomalyco/opencode, MIT License):
 --   packages/core/src/models-dev/v1.ts.
 local M = {}
-
-local MIN_CONTEXT_WINDOW = 2048
-M.MIN_CONTEXT_WINDOW = MIN_CONTEXT_WINDOW
+local window = require("mare_lib")
+M.MIN_CONTEXT_WINDOW = window.MIN_CONTEXT_WINDOW
+M.valid_window = window.valid_window
+M.window_of_limit = window.window_of_limit
 
 local RETRY_FIRST_MS = 2 * 60 * 1000
 local RETRY_MAX_MS = 60 * 60 * 1000
@@ -21,23 +22,6 @@ function M.next_retry_ms(prev_ms)
 		return RETRY_FIRST_MS
 	end
 	return math.min(prev * 2, RETRY_MAX_MS)
-end
-
-function M.valid_window(n)
-	n = tonumber(n)
-	return (n and n >= MIN_CONTEXT_WINDOW) and n or nil
-end
-
-function M.window_of_limit(lim)
-	if type(lim) ~= "table" then
-		return nil
-	end
-	local lim_ctx = M.valid_window(lim.context)
-	local lim_in = M.valid_window(lim.input)
-	if lim_in and (not lim_ctx or lim_in <= lim_ctx) then
-		return lim_in
-	end
-	return lim_ctx
 end
 
 function M.bare_id(id)

@@ -112,6 +112,19 @@ local function apply_config_overlay(base, overlay)
 	return out
 end
 
+--- The `provider_fields` a registered wire declares, straight from its registry entry.
+local function wire_provider_fields(wire_obj)
+	local fields = type(wire_obj) == "table" and type(wire_obj.spec) == "table" and wire_obj.spec.provider_fields or nil
+	return type(fields) == "table" and fields or nil
+end
+
+--- Whether a wire accepts `field`: its own `provider_fields` or the wire-independent common
+--- provider fields declared once in `llm.validate`.
+local function wire_accepts_provider_field(wire_obj, field)
+	local fields = wire_provider_fields(wire_obj)
+	return validate.DATA_PROVIDER_FIELDS[field] ~= nil or (fields ~= nil and fields[field] ~= nil)
+end
+
 local function new_directory(D)
 	local ctx, providers = D.ctx, D.providers
 	local stacks = {} -- provider name -> ordered array of entry records (top = active)
@@ -163,16 +176,77 @@ local function new_directory(D)
 		return true
 	end
 
+	--- The raw entry overlaid with the live config (the config entry itself for `origin = "config"`).
+	--- Always a copy: `raw` is never modified.
+	local function build_effective(pname, raw, origin)
+		local overlay = origin ~= "config" and config_entry_for(pname) or nil
+		local effective = origin == "config" and table.copy(raw) or apply_config_overlay(raw, overlay)
+		effective.provider = pname
+		return effective, overlay
+	end
+
+	--- Remove the inherited fields only the base entry's own wire declares and the target wire
+	--- does not accept when a config `wire`/`wire_api` moves the entry. Common provider fields
+	--- count as accepted, and fields the base wire never declared or the overlay sets keep their
+	--- plugin/config attribution. `previous` is this entry's last computed drop set: it keeps the
+	--- entry stable while its base wire is unregistered, and the registry is authoritative again
+	--- whenever the base wire is present. Returns the drop set, or nil when nothing is dropped.
+	local function filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj, previous)
+		if wire_obj == nil or type(overlay) ~= "table" or (overlay.wire == nil and overlay.wire_api == nil) then
+			return nil
+		end
+		local base_wire = validate.resolve_wire(pname, raw)
+		if base_wire == wire_name then
+			return nil
+		end
+		local base_obj = type(base_wire) == "string" and D.routes.get_wire(base_wire) or nil
+		local base_fields
+		if base_obj ~= nil then
+			base_fields = wire_provider_fields(base_obj) or {}
+		else
+			base_fields = previous
+		end
+		if base_fields == nil then
+			return nil
+		end
+		local dropped = {}
+		for field in pairs(base_fields) do
+			if not wire_accepts_provider_field(wire_obj, field) and raw[field] ~= nil and overlay[field] == nil then
+				effective[field] = nil
+				dropped[field] = true
+			end
+		end
+		return next(dropped) ~= nil and dropped or nil
+	end
+
+	--- The live effective data entry for record `top` (a filtered copy; `top.raw` is untouched).
+	local function effective_data_entry(pname, top)
+		local raw = top.raw or {}
+		local effective, overlay = build_effective(pname, raw, top.origin)
+		local wire_name = validate.resolve_wire(pname, effective)
+		local wire_obj = type(wire_name) == "string" and D.routes.get_wire(wire_name) or nil
+		filter_wire_move(pname, raw, effective, overlay, wire_name, wire_obj, top.wire_move_dropped)
+		return effective
+	end
+
+	--- Whether registering `wire_name` changes the effective entry of a record a config overlay
+	--- moved off that base wire: its field diff depends on the base wire's declarations.
+	local function moved_field_diff_changed(pname, top, wire_name)
+		local overlay = config_entry_for(pname)
+		if type(overlay) ~= "table" or (overlay.wire == nil and overlay.wire_api == nil) then
+			return false
+		end
+		local base_wire = validate.resolve_wire(pname, top.raw)
+		if base_wire ~= wire_name then
+			return false
+		end
+		local candidate = effective_data_entry(pname, top)
+		return top.effective == nil or not require("mare_lib").equal_values(candidate, top.effective)
+	end
+
 	local function materialize_data(pname, rec)
 		clear_rec_problems(rec)
-		local overlay = rec.origin ~= "config" and config_entry_for(pname) or nil
-		local effective
-		if rec.origin == "config" then
-			effective = table.copy(rec.raw)
-		else
-			effective = apply_config_overlay(rec.raw, overlay)
-		end
-		effective.provider = pname
+		local effective, overlay = build_effective(pname, rec.raw, rec.origin)
 		rec.effective = effective
 
 		local wire_name, route_hint, wire_err = validate.resolve_wire(pname, effective)
@@ -200,6 +274,9 @@ local function new_directory(D)
 			rec.error = ("wire %s does not accept configured endpoints"):format(wire_name)
 			return false
 		end
+
+		rec.wire_move_dropped =
+			filter_wire_move(pname, rec.raw, effective, overlay, wire_name, wire_obj, rec.wire_move_dropped)
 
 		local ok_data, data_err, unknown, bad_field = validate.data_entry(pname, effective, wire_obj.spec)
 		if not ok_data then
@@ -442,18 +519,19 @@ local function new_directory(D)
 	end
 
 	--- Re-evaluate pending (or previously materialized on an older wire instance) data entries
-	--- targeting `wire_name` when that wire registers or re-registers.
+	--- targeting `wire_name` when that wire registers or re-registers, and data entries a config
+	--- overlay moved off `wire_name` whose field diff depends on that base wire's declarations.
 	function dir.on_wire_added(wire_name, wire_obj)
 		local names = {}
 		for pname, st in pairs(stacks) do
 			local top = st[#st]
-			if
-				top
-				and top.kind == "data"
-				and top.wire == wire_name
-				and (not top.materialized or top.materialized.wire ~= wire_obj)
-			then
-				names[#names + 1] = pname
+			if top and top.kind == "data" then
+				local targets_here = top.wire == wire_name
+					and (not top.materialized or top.materialized.wire ~= wire_obj)
+				local moved_here = top.wire ~= wire_name and moved_field_diff_changed(pname, top, wire_name)
+				if targets_here or moved_here then
+					names[#names + 1] = pname
+				end
 			end
 		end
 		table.sort(names)
@@ -461,8 +539,7 @@ local function new_directory(D)
 		for _, pname in ipairs(names) do
 			local st = stacks[pname]
 			local top = st and st[#st]
-			if top and top.materialized then
-				teardown_entry(pname, top)
+			if top and teardown_entry(pname, top) then
 				any_changed = true
 			end
 			if sync_top(pname) then
@@ -474,7 +551,9 @@ local function new_directory(D)
 		end
 	end
 
-	--- Dispose materialized data entries backed by `wire_name` when that wire unregisters.
+	--- Dispose materialized data entries backed by `wire_name` when that wire unregisters. An
+	--- overlay-moved entry stays on its target wire: its last `wire_move_dropped` set keeps factory
+	--- input, effective config and diagnostics stable until the base wire registers again.
 	function dir.on_wire_removed(wire_name, wire_obj)
 		local names = {}
 		for pname, st in pairs(stacks) do
@@ -626,8 +705,9 @@ local function new_directory(D)
 	end
 
 	--- Effective configuration table for `name`: for directory-managed data entries, the
-	--- declared base entry overlaid with live `mare.config.providers[name]` (or live config
-	--- directly for config-origin entries); otherwise `mare.config.providers[name]`.
+	--- declared base entry overlaid with live `mare.config.providers[name]` and filtered exactly
+	--- like factory materialization (the config wire move's field diff); live config directly
+	--- for config-origin entries, otherwise `mare.config.providers[name]`.
 	function dir.effective_config(name)
 		if type(name) ~= "string" or name == "" then
 			return {}
@@ -639,11 +719,7 @@ local function new_directory(D)
 			if top.origin == "config" then
 				return live_cfg or top.raw or {}
 			end
-			local base = top.raw or {}
-			if type(live_cfg) == "table" then
-				return apply_config_overlay(base, live_cfg)
-			end
-			return base
+			return effective_data_entry(name, top)
 		end
 		return live_cfg or {}
 	end

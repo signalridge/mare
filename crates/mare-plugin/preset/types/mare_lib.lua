@@ -7,6 +7,9 @@
 ---@class mare_lib
 local M = {}
 
+---@type mare_lib.host_match
+M.host_match = {}
+
 --- Strip at most one leading UTF-8 BOM (`EF BB BF`) from file text before parsing JSON.
 ---@generic T
 ---@param text T
@@ -25,6 +28,60 @@ function M.output_limit(requested, model_limit) end
 ---@param n number
 ---@return string
 function M.format_token_count(n) end
+
+---@param result any
+---@return string
+function M.tool_result_text(result) end
+
+---@param session any
+---@return string|nil session_id, string|nil session_epoch
+function M.session_identity(session) end
+
+---@type integer
+M.MIN_CONTEXT_WINDOW = 2048
+
+---@param n any
+---@return number|nil
+function M.valid_window(n) end
+
+---@param limit any
+---@return number|nil
+function M.window_of_limit(limit) end
+
+---@param llm any
+---@param name string
+---@param entry table
+---@return table
+function M.provider_auth(llm, name, entry) end
+
+---@param text string
+---@return string
+function M.trim(text) end
+
+---@param text string
+---@return string
+function M.trim_start(text) end
+
+---@param text string
+---@return string
+function M.trim_end(text) end
+
+---@param text string
+---@param strip_unquoted fun(segment: string): string
+---@return string
+function M.strip_markdown_code_spans(text, strip_unquoted) end
+
+---@param text string
+---@return string
+function M.compaction_summary_wrap(text) end
+
+---@param preserved table[]|nil
+---@param summary string
+---@param details any
+---@param method any
+---@param remote any
+---@return table[]
+function M.compaction_summary_messages(preserved, summary, details, method, remote) end
 
 ---@param left table[]
 ---@param right table[]
@@ -188,6 +245,11 @@ function M.parse_reply_left(msg) end
 ---@return T
 function M.copy_deep(t) end
 
+---@generic T
+---@param value T
+---@return T
+function M.copy_plain(value) end
+
 --- Yield to the scheduler every `stride` iterations when running in a yieldable coroutine.
 ---@param i integer
 ---@param stride? integer
@@ -213,6 +275,12 @@ function M.lazy(loader) end
 ---@return fun(): T ensure
 ---@return T proxy
 function M.lazy_group(target, methods, loader, opts) end
+
+--- Compare persisted state values recursively without changing table identity semantics.
+---@param a any
+---@param b any
+---@return boolean
+function M.same_state(a, b) end
 
 --- Compare JSON-shaped values without recursively expanding an entire history.
 ---@param left any

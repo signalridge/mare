@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use crate::app::input::paste::DeferredPaste;
 use crate::app::*;
 
 /// Graceful wait after sending SIGTERM to an external editor during shutdown before escalating to SIGKILL.
@@ -27,7 +28,24 @@ pub(in crate::app) struct ExternalEditorSession {
     file: TempFileGuard,
     saved_tokens: Vec<(u64, String, String)>,
     pub(in crate::app) pending_editor_cmds: Vec<UiCmd>,
+    /// clipboard and terminal pastes that finished while the editor owned the draft
+    pub(in crate::app) pending_pastes: Vec<DeferredPaste>,
     pub(in crate::app) child: tokio::process::Child,
+}
+
+#[cfg(all(test, unix))]
+impl ExternalEditorSession {
+    /// A session backed by an already-finished child and a file that holds the returned text.
+    pub(in crate::app) fn for_test(path: PathBuf, child: tokio::process::Child) -> Self {
+        Self {
+            exe: "test-editor".into(),
+            file: TempFileGuard(path),
+            saved_tokens: Vec::new(),
+            pending_editor_cmds: Vec::new(),
+            pending_pastes: Vec::new(),
+            child,
+        }
+    }
 }
 
 impl App {
@@ -91,6 +109,7 @@ impl App {
                     file: guard,
                     saved_tokens,
                     pending_editor_cmds: Vec::new(),
+                    pending_pastes: Vec::new(),
                     child,
                 });
             }
@@ -109,7 +128,7 @@ impl App {
         status: std::io::Result<ExitStatus>,
     ) {
         self.editor.set_external_editor_active(false);
-        let ExternalEditorSession { exe, file, saved_tokens, pending_editor_cmds, child: _ } = session;
+        let ExternalEditorSession { exe, file, saved_tokens, pending_editor_cmds, pending_pastes, child: _ } = session;
         take_back_terminal();
         self.reacquire_terminal(app_now());
         match status {
@@ -117,6 +136,9 @@ impl App {
                 if let Ok(text) = std::fs::read_to_string(&file.0) {
                     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
                     let trimmed = normalized.trim_end_matches('\n');
+                    // The returned text replaces the draft: clipboard reads started against the
+                    // pre-handoff draft must not land in it afterwards.
+                    self.bump_draft_generation();
                     self.ed().set_text(trimmed);
                     // Match each saved placeholder anywhere in the edited text (claiming each
                     // occurrence at most once) and reuse its original element ID so pre-edit
@@ -163,6 +185,11 @@ impl App {
         drop(file);
         for cmd in pending_editor_cmds {
             self.handle_editor_cmd(cmd);
+        }
+        // Deferred clipboard reads see the final draft: a successful replacement advanced the
+        // draft generation, so results for the old draft are dropped here.
+        for deferred in pending_pastes {
+            self.deliver_pending_paste(deferred.target, deferred.pending);
         }
     }
 

@@ -40,19 +40,11 @@ return function(ctx, cfg, defaults)
 	-- owners are calling plugins by identity (mare_lib.caller_id: an old ctx's id or a cordis
 	-- fiber's uid), since a mare.Service method's caller is a traced ctx, not one stable table
 	local preview_owner, preview_owners = nil, {}
-	local caller_id = require("mare_lib").caller_id
+	local mare_lib = require("mare_lib")
+	local caller_id = mare_lib.caller_id
 	local appearance, background, preview = "dark", nil, nil
 	local service = {}
-	local function copy(v)
-		if type(v) ~= "table" then
-			return v
-		end
-		local t = {}
-		for k, x in pairs(v) do
-			t[k] = copy(x)
-		end
-		return t
-	end
+	local copy = mare_lib.copy_plain
 	local function merge(a, b)
 		local t = copy(a or {})
 		for k, v in pairs(b or {}) do

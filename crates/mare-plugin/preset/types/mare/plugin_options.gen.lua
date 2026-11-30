@@ -68,8 +68,8 @@
 ---@field model_thresholds? table<string, any> Per-model trigger overrides by model ref.
 ---@field offload_keep_images? integer The most recent images stay inline.
 ---@field prune_head_chars? integer Characters kept from the head of a pruned result.
----@field prune_min_saving_tokens? integer Prune stage: least saving that makes it worth running.
----@field prune_protect_tokens? integer Prune stage: most recent tokens left untouched.
+---@field prune_min_saving_tokens? integer Preferred minimum saving; over-threshold fallback may reduce it to at most one quarter of the target budget. Overflow may bypass this floor when the configured tail permits pruning.
+---@field prune_protect_tokens? integer Preferred recent-token tail; over-threshold fallback may reduce it to at most half of the target budget if needed to make progress.
 ---@field prune_tail_chars? integer Characters kept from the tail of a pruned result.
 ---@field prune_tool_result_chars? integer Tool results longer than this are pruned.
 ---@field recent_user_tokens? integer Older user messages kept verbatim.
@@ -309,7 +309,9 @@
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field context_max_bytes? integer Bytes of output the model sees (middle-truncated beyond this).
 ---@field context_max_lines? integer Lines of output the model sees (middle-truncated beyond this).
----@field preview_lines? integer Lines of the collapsed transcript preview; Ctrl+O always shows everything.
+---@field expanded_max_bytes? integer Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk.
+---@field preview_lines? integer Lines of the collapsed transcript preview; Ctrl+O expands retained output.
+---@field retained_blocks? integer Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks.
 ---@field timeout_ms? integer Timeout of a `!cmd` command.
 
 --- Options for built-in plugin `spill` (`mare.plugin("spill", { ... })`).

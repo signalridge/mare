@@ -1783,3 +1783,19 @@ async fn notify_toast_never_wraps_or_overflows_past_its_border() {
         .await;
     }
 }
+
+/// C1 regression: the vt100 driver behind the TUI and exploratory captures must render
+/// Mare's insert-lines + scroll-region transcript commit (the byte sequence asserted by
+/// `mare_tui::term`'s commit tests) without dropping the live prompt or status rows.
+#[test]
+fn vt100_driver_keeps_prompt_and_status_after_an_insert_lines_scroll_region_commit() {
+    let rows = NonZeroU16::new(8).unwrap();
+    let cols = NonZeroU16::new(20).unwrap();
+    let mut parser = vt100::Parser::new(rows, cols, 2000);
+    parser.process(b"one\r\ntwo\r\nanswer\r\nPROMPT\r\nSTATUS");
+    parser.process(b"\x1b[4;1H\x1b[2L\x1b[1;5r\x1b[5;1H\r\n");
+    let contents = parser.screen().contents();
+    let rows: Vec<&str> = contents.lines().collect();
+    assert_eq!(&rows[..5], ["two", "answer", "", "", ""], "inserted commit rows:\n{contents}");
+    assert_eq!(&rows[5..7], ["PROMPT", "STATUS"], "live prompt and status stay below the region:\n{contents}");
+}

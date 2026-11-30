@@ -15,7 +15,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -32,6 +31,7 @@ use agent_client_protocol::{Agent, ByteStreams, Client, JsonRpcResponse};
 use anyhow::Result;
 use serde_json::{Map, Value as J, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 
 use mare_host::{
@@ -43,8 +43,9 @@ use mare_shared::ui::Mode;
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
 use helpers::{
-    config_options, extract_prompt, find_session, image_refusal, list_sessions, resolve_cwd, same_directory,
-    set_config_option, translate_mcp_servers,
+    available_commands, available_commands_update, command_result_text, config_options, extract_prompt, find_session,
+    image_refusal, list_sessions, resolve_available_command, resolve_cwd, same_directory, set_config_option,
+    translate_mcp_servers,
 };
 use mare_shared::wire_projection::WireProjector;
 use turns::{
@@ -52,6 +53,87 @@ use turns::{
     map_turn_result, wait_for_queued_input, wait_for_started_turn,
 };
 use wire::{send_reply, send_update};
+
+fn slash_command_input(content: &[J], images: &[J]) -> J {
+    let mut input = Map::new();
+    if !content.is_empty() {
+        input.insert("content".into(), J::Array(content.to_vec()));
+    }
+    if !images.is_empty() {
+        input.insert("images".into(), J::Array(images.to_vec()));
+    }
+    J::Object(input)
+}
+
+async fn execute_slash_command(
+    host: &Host,
+    target: (&ConnectionTo<Client>, &str),
+    text: String,
+    input: J,
+    cancel: &CancellationToken,
+    forwarders: &SessionForwarders,
+    submits_prompt: bool,
+) -> std::result::Result<String, AcpErr> {
+    let (conn, session) = target;
+    if cancel.is_cancelled() {
+        return Ok("cancelled".into());
+    }
+    let mut watch = host.kernel.open_cursor(Arc::new(|name| {
+        matches!(name, "item/completed" | "queue/changed" | "turn/completed").then_some(true)
+    }));
+    let run = call_service(host, "commands", "run", vec![json!(text), input]);
+    let result = if !submits_prompt {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            result = run => Some(result),
+        }
+    } else {
+        // As with ordinary prompts, reconcile cancellation after submission has returned its identity.
+        Some(run.await)
+    };
+    let stop = match result {
+        None => Ok("cancelled".into()),
+        Some(Err(err)) => Err(map_command_run_error(err)),
+        Some(Ok(val)) => {
+            let submitted = &val["result"];
+            if submits_prompt && submitted["status"] == "queued" {
+                let result = if let Some(input_id) = submitted["input_id"].as_str() {
+                    wait_for_queued_input(host, &mut watch, input_id, cancel).await
+                } else {
+                    Err(anyhow::anyhow!("queued command returned no input_id"))
+                };
+                map_turn_result(&result)
+            } else if submits_prompt && submitted["status"] == "started" && submitted["turn_id"].is_string() {
+                let result = wait_for_started_turn(host, submitted["turn_id"].as_str().unwrap(), cancel).await;
+                map_turn_result(&result)
+            } else if submits_prompt {
+                Err(AcpErr::Internal("prompt command returned no submission identity".into()))
+            } else if cancel.is_cancelled() {
+                Ok("cancelled".into())
+            } else {
+                if let Some(reply_text) = command_result_text(&val) {
+                    let projector = mare_shared::wire_projection::hook(host.lua());
+                    let _ = send_update(
+                        conn,
+                        session,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": reply_text },
+                        }),
+                        projector.as_slice(),
+                    );
+                }
+                Ok("end_turn".into())
+            }
+        }
+    };
+    drop(watch);
+    match forwarders.flush(session, PROMPT_DRAIN_TIMEOUT).await {
+        Ok(()) => stop,
+        Err(e) => Err(AcpErr::Internal(e)),
+    }
+}
 
 enum AcpErr {
     InvalidParams(String),
@@ -133,11 +215,20 @@ impl AcpErr {
 struct RestoredSession {
     config_options: Vec<SessionConfigOption>,
     updates: Vec<J>,
+    commands_update: J,
     projector: Option<WireProjector>,
     replay_done: Option<oneshot::Sender<()>>,
 }
 
-type NewSessionReply = Result<(String, Vec<SessionConfigOption>, Option<WireProjector>), AcpErr>;
+struct CreatedSession {
+    id: String,
+    config_options: Vec<SessionConfigOption>,
+    commands_update: J,
+    projector: Option<WireProjector>,
+    ready: oneshot::Sender<()>,
+}
+
+type NewSessionReply = Result<CreatedSession, AcpErr>;
 type ConfigReply = Result<(Vec<SessionConfigOption>, Option<WireProjector>), AcpErr>;
 
 enum Req {
@@ -180,6 +271,7 @@ enum Req {
         /// the session's turn token when the protocol thread accepted the prompt
         turn_cancel: CancellationToken,
         prompt_gen: u64,
+        conn: ConnectionTo<Client>,
         reply: oneshot::Sender<Result<String, AcpErr>>,
     },
 }
@@ -264,7 +356,7 @@ where
     tokio::spawn(async move {
         let _ = match rrx.await {
             Ok(Ok(restored)) => {
-                let RestoredSession { config_options, updates, projector, replay_done } = restored;
+                let RestoredSession { config_options, updates, commands_update, projector, replay_done } = restored;
                 let mut replay_err = None;
                 for u in updates {
                     if let Err(e) = send_update(&conn, &session_id, u, projector.as_slice()) {
@@ -272,46 +364,26 @@ where
                         break;
                     }
                 }
+                let sent = match replay_err {
+                    Some(e) => send_reply(responder, Err(AcpErr::Internal(e)), projector.as_slice()),
+                    None => {
+                        let res = send_reply(responder, Ok(make_response(config_options)), projector.as_slice());
+                        if res.is_ok() {
+                            let _ = send_update(&conn, &session_id, commands_update, projector.as_slice());
+                        }
+                        res
+                    }
+                };
                 if let Some(tx) = replay_done {
                     let _ = tx.send(());
                 }
-                match replay_err {
-                    Some(e) => send_reply(responder, Err(AcpErr::Internal(e)), projector.as_slice()),
-                    None => send_reply(responder, Ok(make_response(config_options)), projector.as_slice()),
-                }
+                sent
             }
             Ok(Err(e)) => send_reply(responder, Err(e), &[]),
             Err(_) => channel_closed(responder),
         };
     });
     Ok(())
-}
-
-struct TokioCompat<T>(T);
-
-impl<T: tokio::io::AsyncRead + Unpin> futures_util::io::AsyncRead for TokioCompat<T> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<std::io::Result<usize>> {
-        let mut rb = tokio::io::ReadBuf::new(buf);
-        match tokio::io::AsyncRead::poll_read(Pin::new(&mut self.0), cx, &mut rb) {
-            Poll::Ready(Ok(())) => Poll::Ready(Ok(rb.filled().len())),
-            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-impl<T: tokio::io::AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioCompat<T> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-        tokio::io::AsyncWrite::poll_write(Pin::new(&mut self.0), cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        tokio::io::AsyncWrite::poll_flush(Pin::new(&mut self.0), cx)
-    }
-
-    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        tokio::io::AsyncWrite::poll_shutdown(Pin::new(&mut self.0), cx)
-    }
 }
 
 /// Protocol side (separate thread, Send world).
@@ -364,6 +436,7 @@ async fn serve(
         .on_receive_request(
             async move |req: NewSessionRequest, responder, conn| {
                 let (rtx, rrx) = oneshot::channel();
+                let conn_reply = conn.clone();
                 let Some(responder) = try_enqueue_req(
                     &tx_new,
                     Req::NewSession {
@@ -378,9 +451,25 @@ async fn serve(
                     return Ok(());
                 };
                 // the connection dispatches one handler at a time: answer from a task, so a
-                // busy session actor never holds up later messages (other requests, cancels)
-                spawn_reply(rrx, responder, |(id, opts, projector)| {
-                    (NewSessionResponse::new(id).config_options(opts), projector.into_iter().collect())
+                // busy session actor never holds up later messages (other requests, cancels).
+                // Publish `available_commands_update` immediately after `NewSessionResponse` so
+                // the client already knows `sessionId` and receives the command list before live
+                // forwarder updates begin.
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok(created)) => {
+                            let CreatedSession { id, config_options, commands_update, projector, ready } = created;
+                            let resp = NewSessionResponse::new(id.clone()).config_options(config_options);
+                            let sent = send_reply(responder, Ok(resp), projector.as_slice());
+                            if sent.is_ok() {
+                                let _ = send_update(&conn_reply, &id, commands_update, projector.as_slice());
+                            }
+                            let _ = ready.send(());
+                            sent
+                        }
+                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
+                        Err(_) => channel_closed(responder),
+                    };
                 });
                 Ok(())
             },
@@ -479,7 +568,7 @@ async fn serve(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: PromptRequest, responder, _conn| {
+            async move |req: PromptRequest, responder, conn| {
                 let extracted = match extract_prompt(&req.prompt) {
                     Ok(v) => v,
                     Err(msg) => return responder.respond_with_error(AcpErr::InvalidParams(msg).into_rpc()),
@@ -499,6 +588,7 @@ async fn serve(
                         content: extracted.content,
                         turn_cancel,
                         prompt_gen,
+                        conn,
                         reply: rtx,
                     },
                     responder,
@@ -540,8 +630,8 @@ async fn serve(
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_to(ByteStreams::new(
-            TokioCompat(tokio::fs::File::from_std(proto_stdout)),
-            TokioCompat(tokio::io::stdin()),
+            tokio::fs::File::from_std(proto_stdout).compat_write(),
+            tokio::io::stdin().compat(),
         ))
         .await
 }
@@ -683,6 +773,18 @@ async fn apply_additional_directories(host: &Host, dirs: &[PathBuf]) -> Result<(
     Ok(())
 }
 
+fn map_command_run_error(err: anyhow::Error) -> AcpErr {
+    if let Some(mare_kernel::ServiceCallError::Coded(ev)) = err.downcast_ref::<mare_kernel::ServiceCallError>()
+        && matches!(
+            ev.code.as_str(),
+            "invalid_arguments" | "commands.local_only" | "commands.command_unavailable" | "commands.unknown_command"
+        )
+    {
+        return AcpErr::InvalidParams(ev.message.clone());
+    }
+    AcpErr::Internal(err.to_string())
+}
+
 async fn open_session_forwarder(
     host: &Arc<Host>,
     session_id: &str,
@@ -691,12 +793,15 @@ async fn open_session_forwarder(
     forwarders: &SessionForwarders,
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
-) -> Vec<SessionConfigOption> {
+) -> (Vec<SessionConfigOption>, J) {
     let cfg_opts = config_options(host).await;
     let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
+    let cmds = available_commands(host).await;
+    let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
+    let cmds_update = available_commands_update(&cmds);
     let cursor = host.kernel.open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
     let projector = mare_shared::wire_projection::hook(host.lua());
-    let config_sync = ConfigSync::install(host, cfg_json, compaction_updates);
+    let config_sync = ConfigSync::install(host, cfg_json, cmds_json, compaction_updates);
     forwarders.open(
         session_id,
         ForwarderTarget {
@@ -708,7 +813,7 @@ async fn open_session_forwarder(
             config: config_sync,
         },
     );
-    cfg_opts
+    (cfg_opts, cmds_update)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -720,17 +825,17 @@ async fn finish_acp_session(
     forwarders: &SessionForwarders,
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
-) -> std::result::Result<Vec<SessionConfigOption>, AcpErr> {
+) -> std::result::Result<(Vec<SessionConfigOption>, J), AcpErr> {
     if let Err(e) = approvals::install(&rt.host, &rt.session_id, conn, rt.cancel.clone()) {
         let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
         let _ = manager.close_session(&rt.session_id).await;
         return Err(err);
     }
-    let cfg_opts =
+    let (cfg_opts, cmds_update) =
         open_session_forwarder(&rt.host, &rt.session_id, conn, &rt.cancel, forwarders, start_after, compaction_updates)
             .await;
     cancels.open(&rt.session_id);
-    Ok(cfg_opts)
+    Ok((cfg_opts, cmds_update))
 }
 
 struct AcpSessionExt {
@@ -1001,12 +1106,24 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             }
                         };
                         let compaction_updates = client_compaction.load(Ordering::Relaxed);
-                        let res =
-                            finish_acp_session(&manager, &rt, &conn, &cancels, &forwarders, None, compaction_updates)
-                                .await
-                                .map(|cfg_opts| {
-                                    (rt.session_id.clone(), cfg_opts, mare_shared::wire_projection::hook(rt.host.lua()))
-                                });
+                        let (ready_tx, start_after) = oneshot::channel();
+                        let res = finish_acp_session(
+                            &manager,
+                            &rt,
+                            &conn,
+                            &cancels,
+                            &forwarders,
+                            Some(start_after),
+                            compaction_updates,
+                        )
+                        .await
+                        .map(|(cfg_opts, cmds_update)| CreatedSession {
+                            id: rt.session_id.clone(),
+                            config_options: cfg_opts,
+                            commands_update: cmds_update,
+                            projector: mare_shared::wire_projection::hook(rt.host.lua()),
+                            ready: ready_tx,
+                        });
                         if reply.is_closed() || reply.send(res).is_err() {
                             let ext_sid = aliases.borrow_mut().remove_by_internal(&rt.session_id);
                             forwarders.close(&ext_sid);
@@ -1147,11 +1264,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         } else {
                             Vec::new()
                         };
-                        let (replay_done, start_after) = if replay {
+                        let (replay_done, start_after) = {
                             let (tx, rx) = oneshot::channel();
                             (Some(tx), Some(rx))
-                        } else {
-                            (None, None)
                         };
                         let res = finish_acp_session(
                             &manager,
@@ -1163,9 +1278,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             compaction_updates,
                         )
                         .await
-                        .map(|cfg_opts| RestoredSession {
+                        .map(|(cfg_opts, cmds_update)| RestoredSession {
                             config_options: cfg_opts,
                             updates,
+                            commands_update: cmds_update,
                             projector: mare_shared::wire_projection::hook(rt.host.lua()),
                             replay_done,
                         });
@@ -1258,7 +1374,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     }
                 }
             }
-            Req::Prompt { session, text, images, content, turn_cancel, prompt_gen, reply } => {
+            Req::Prompt { session, text, images, content, turn_cancel, prompt_gen, conn, reply } => {
                 let internal_sid = aliases.borrow().resolve_internal(&session);
                 let entry = match manager.session(&internal_sid) {
                     Ok(entry) => entry,
@@ -1273,6 +1389,49 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     continue;
                 }
                 if in_flight_prompts.borrow().contains_key(&session) {
+                    // While a turn is running, advertised mid-turn slash commands (e.g.
+                    // `availability = "running"` or `"always"`, including aliases) still execute
+                    // via `commands.run` and participate in the session's `turn_cancel` lifecycle,
+                    // whereas chat prompts and idle-only commands fail with InvalidParams.
+                    if text.starts_with('/') {
+                        let host = entry.host.clone();
+                        let forwarders_for_cmd = forwarders.clone();
+                        let session_for_cmd = session.clone();
+                        tokio::task::spawn_local(async move {
+                            if turn_cancel.is_cancelled() {
+                                let _ = reply.send(Ok("cancelled".into()));
+                                return;
+                            }
+                            let matched = tokio::select! {
+                                biased;
+                                _ = turn_cancel.cancelled() => {
+                                    let _ = reply.send(Ok("cancelled".into()));
+                                    return;
+                                }
+                                m = resolve_available_command(&host, &text) => m,
+                            };
+                            if let Some(submits_prompt) = matched {
+                                let stop = execute_slash_command(
+                                    &host,
+                                    (&conn, &session_for_cmd),
+                                    text,
+                                    slash_command_input(&content, &images),
+                                    &turn_cancel,
+                                    &forwarders_for_cmd,
+                                    submits_prompt,
+                                )
+                                .await;
+                                let _ = reply.send(stop.map_err(|e| e.with_projector(&host)));
+                            } else {
+                                let err = AcpErr::InvalidParams(format!(
+                                    "a prompt is already in flight for session `{session_for_cmd}`"
+                                ))
+                                .with_projector(&host);
+                                let _ = reply.send(Err(err));
+                            }
+                        });
+                        continue;
+                    }
                     let err = AcpErr::InvalidParams(format!("a prompt is already in flight for session `{session}`"))
                         .with_projector(&entry.host);
                     let _ = reply.send(Err(err));
@@ -1331,6 +1490,34 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     }
                     if turn_cancel.is_cancelled() {
                         let _ = reply.send(Ok("cancelled".into()));
+                        return;
+                    }
+                    // Route executable slash commands (including aliases) through the shared
+                    // `commands.get_match` + `commands.run` service rather than plain chat prompts.
+                    let matched = if text.starts_with('/') {
+                        tokio::select! {
+                            biased;
+                            _ = turn_cancel.cancelled() => {
+                                let _ = reply.send(Ok("cancelled".into()));
+                                return;
+                            }
+                            m = resolve_available_command(&host, &text) => m,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(submits_prompt) = matched {
+                        let stop = execute_slash_command(
+                            &host,
+                            (&conn, &session_for_prompt),
+                            text,
+                            slash_command_input(&content, &images),
+                            &turn_cancel,
+                            &forwarders_for_prompt,
+                            submits_prompt,
+                        )
+                        .await;
+                        let _ = reply.send(stop.map_err(|e| e.with_projector(&host)));
                         return;
                     }
                     // Open a lightweight lifecycle cursor before calling host.prompt so that if

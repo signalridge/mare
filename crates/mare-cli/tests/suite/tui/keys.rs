@@ -564,6 +564,67 @@ async fn queue_edit_is_cancelled_when_editor_is_replaced_by_history_or_set_edito
     .await
 }
 
+/// Enter during a slow paste must not be routed as `input/queue-remove` for the queue edit
+/// being replaced; the message stays until the user confirms after the paste lands.
+#[tokio::test]
+async fn queue_edit_enter_is_blocked_while_a_paste_is_in_flight() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::new(json!([{ "text": slow, "delay_ms": 20 }]), 80, 24).await;
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+
+        for message in ["first", "second"] {
+            t.vt.type_str(message);
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.until("the message queued", |s| s.contains(&format!("↳ {message}"))).await;
+        }
+
+        // Open the first queued message for editing and clear its text for the replacement.
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("the message selected", |s| s.contains("▸ first")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the message in the input", |t| t.vt.editor_text() == "first").await;
+        t.ctrl('u');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "");
+
+        // Replace it with a slow clipboard image. Enter before it lands must not remove the
+        // queued message through the queue-edit route.
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+        t.vt.set_clipboard_reader(move |_| {
+            release_rx.lock().unwrap().recv().ok();
+            Ok(Some(mare_cli::testkit::ClipboardFixture::Image { data: "AAAA".into() }))
+        });
+        t.vt.paste("");
+        // sleep-ok: past the 150 ms stray-Enter guard so the real key path is exercised
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        // sleep-ok: let the asynchronously emitted queue event apply before inspecting the screen
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        t.step().await;
+        assert!(
+            t.screen().contains("first") && t.screen().contains("(editing)") && t.screen().contains("second"),
+            "Enter during the pending paste removed or replaced a queued message:\n{}",
+            t.screen()
+        );
+
+        release_tx.send(()).unwrap();
+        t.until_vt("the image paste landed", |t| t.vt.editor_text().contains("[Image #1]")).await;
+
+        // Confirm again: the queue edit saves the full replacement and keeps the turn running.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the edit saved", |s| !s.contains("(editing)") && s.contains("[Image #1]")).await;
+        assert!(!t.screen().contains("↳ first"), "the edit must replace the old queued text");
+        assert!(t.vt.busy(), "saving a queue edit must not interrupt the turn");
+        assert!(t.vt.editor_text().is_empty());
+    })
+    .await
+}
+
 #[tokio::test]
 async fn queue_edit_is_cancelled_on_steer_and_slash_commands() {
     local(async {

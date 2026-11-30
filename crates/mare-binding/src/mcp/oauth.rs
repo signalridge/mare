@@ -6,13 +6,16 @@
 //! address.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataSource, AuthorizationRequest,
-    AuthorizationSession, CredentialRefreshGuard, CredentialStore, StoredCredentials,
+    AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthHttpClient, OAuthHttpClientError,
+    OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest, StoredCredentials,
 };
 use sha2::Digest;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
@@ -26,6 +29,9 @@ pub(crate) struct OAuthOpts {
     pub client_name: Option<String>,
     pub callback_port: Option<u16>,
     pub auth_server_metadata_url: Option<String>,
+    /// The server's `tls.ca_bundle`, so discovery and token requests trust the same roots as
+    /// the transport.
+    pub ca_bundle: Option<String>,
 }
 
 impl OAuthOpts {
@@ -44,6 +50,7 @@ impl OAuthOpts {
             client_name: s("client_name"),
             callback_port: v.get("callback_port").and_then(|x| x.as_u64()).and_then(|p| u16::try_from(p).ok()),
             auth_server_metadata_url: s("auth_server_metadata_url"),
+            ca_bundle: v.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|x| x.as_str()).map(str::to_string),
         }
     }
 }
@@ -208,16 +215,315 @@ fn is_loopback(url: &str) -> bool {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(crate::http::is_loopback_host)).unwrap_or(false)
 }
 
+fn process_env(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.trim().is_empty())
+}
+
+const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_OAUTH_REDIRECTS: usize = 10;
+const MAX_OAUTH_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
+
+/// A refused OAuth HTTP operation. The wording matches what rmcp's address policy reports, so
+/// callers and logs see the same rejection with or without a custom CA client.
+#[derive(Debug)]
+enum OAuthHttpPolicyError {
+    DisallowedAddress(url::Url),
+    TooManyRedirects(usize),
+    ResponseBodyTooLarge(usize),
+}
+
+impl std::fmt::Display for OAuthHttpPolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DisallowedAddress(url) => {
+                write!(f, "OAuth request to `{url}` rejected: address not allowed for this resource")
+            }
+            Self::TooManyRedirects(n) => write!(f, "OAuth request exceeded {n} redirects"),
+            Self::ResponseBodyTooLarge(n) => write!(f, "OAuth HTTP response body exceeds {n} bytes"),
+        }
+    }
+}
+
+impl std::error::Error for OAuthHttpPolicyError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddressClass {
+    Public,
+    Loopback,
+    Private,
+    Blocked,
+}
+
+impl AddressClass {
+    /// rmcp's metadata address policy (rmcp `transport/auth/metadata_resolver.rs`): loopback and
+    /// private addresses are separately allowed by the resource URL, link-local and reserved
+    /// addresses never are.
+    fn of(ip: IpAddr) -> Self {
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v4 => v4,
+        };
+        match ip {
+            IpAddr::V4(v4) if v4.is_loopback() => Self::Loopback,
+            IpAddr::V4(v4) if v4.is_private() || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1])) => {
+                Self::Private
+            }
+            IpAddr::V6(v6) if v6.is_loopback() => Self::Loopback,
+            IpAddr::V6(v6) if v6.is_unique_local() => Self::Private,
+            other if crate::netauth::is_non_public(other) => Self::Blocked,
+            _ => Self::Public,
+        }
+    }
+}
+
+fn literal_ip(url: &url::Url) -> Option<IpAddr> {
+    match url.host()? {
+        url::Host::Ipv4(v4) => Some(IpAddr::V4(v4)),
+        url::Host::Ipv6(v6) => Some(IpAddr::V6(v6)),
+        url::Host::Domain(_) => None,
+    }
+}
+
+/// rmcp's `MetadataAddressResolver` policy, kept here because a custom OAuth HTTP client
+/// replaces rmcp's own client (which otherwise carries it).
+#[derive(Clone)]
+struct OAuthAddressPolicy {
+    base_ip: Option<IpAddr>,
+    base_classes: Vec<AddressClass>,
+    unfiltered_hosts: Vec<String>,
+}
+
+impl OAuthAddressPolicy {
+    fn for_resource(base: &url::Url, allow_private: bool, env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let mut base_classes = match base.host() {
+            Some(url::Host::Ipv4(v4)) => vec![AddressClass::of(IpAddr::V4(v4))],
+            Some(url::Host::Ipv6(v6)) => vec![AddressClass::of(IpAddr::V6(v6))],
+            Some(url::Host::Domain(domain)) if crate::http::is_loopback_host(domain) => {
+                vec![AddressClass::Loopback]
+            }
+            _ => vec![],
+        };
+        if allow_private && !base_classes.contains(&AddressClass::Private) {
+            base_classes.push(AddressClass::Private);
+        }
+        // A proxied request resolves only the proxy's name; its address is not the resource's.
+        let unfiltered_hosts = crate::proxyenv::PROXY_VARS
+            .iter()
+            .filter_map(|var| env(var))
+            .filter_map(|proxy| {
+                let proxy = if proxy.contains("://") { proxy } else { format!("http://{proxy}") };
+                url::Url::parse(&proxy).ok()?.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+            })
+            .collect();
+        Self { base_ip: literal_ip(base), base_classes, unfiltered_hosts }
+    }
+
+    fn allows(&self, class: AddressClass) -> bool {
+        match class {
+            AddressClass::Public => true,
+            AddressClass::Loopback | AddressClass::Private => self.base_classes.contains(&class),
+            AddressClass::Blocked => false,
+        }
+    }
+
+    fn allows_url(&self, url: &url::Url) -> bool {
+        match literal_ip(url) {
+            Some(ip) => self.base_ip == Some(ip) || self.allows(AddressClass::of(ip)),
+            None => true,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OAuthDns {
+    inner: crate::http::OfflineDnsResolver,
+    policy: OAuthAddressPolicy,
+}
+
+impl reqwest::dns::Resolve for OAuthDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let this = self.clone();
+        Box::pin(async move {
+            let host = name.as_str().trim_end_matches('.').to_ascii_lowercase();
+            let addrs: Vec<std::net::SocketAddr> = this.inner.resolve(name).await?.collect();
+            if this.policy.unfiltered_hosts.contains(&host) {
+                return Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs);
+            }
+            let allowed: Vec<_> =
+                addrs.into_iter().filter(|addr| this.policy.allows(AddressClass::of(addr.ip()))).collect();
+            if allowed.is_empty() {
+                tracing::warn!("rejecting every resolved address of `{host}` for OAuth requests");
+                return Err(format!("no address of `{host}` is allowed for OAuth requests from this resource").into());
+            }
+            Ok(Box::new(allowed.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn ca_bundle_roots(ca: &str) -> Result<Vec<reqwest::Certificate>, String> {
+    let pem = std::fs::read(ca).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
+    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
+    if certs.is_empty() {
+        return Err(format!("tls.ca_bundle {ca}: no certificates found"));
+    }
+    Ok(certs)
+}
+
+/// Add one server's `tls.ca_bundle` to a client builder (same roots and diagnostics as the
+/// Streamable HTTP transport).
+pub(super) fn add_ca_bundle(mut b: reqwest::ClientBuilder, ca: &str) -> Result<reqwest::ClientBuilder, String> {
+    for cert in ca_bundle_roots(ca)? {
+        b = b.add_root_certificate(cert);
+    }
+    Ok(b)
+}
+
+/// The OAuth HTTP client: mare's client settings (proxy variables, `MARE_CA_CERTIFICATE`,
+/// `SSL_CERT_FILE` / `SSL_CERT_DIR`, the offline test guard) plus the server's `tls.ca_bundle`,
+/// while rmcp's metadata address and redirect policies stay in force.
+struct OAuthHttpClients {
+    follow: reqwest::Client,
+    stop: reqwest::Client,
+    policy: OAuthAddressPolicy,
+}
+
+impl OAuthHttpClients {
+    fn build(
+        base: &url::Url,
+        allow_private: bool,
+        ca_bundle: Option<&str>,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
+        let hop_policy = policy.clone();
+        let follow = oauth_client(
+            base,
+            allow_private,
+            ca_bundle,
+            env,
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if !hop_policy.allows_url(attempt.url()) {
+                    let error = OAuthHttpPolicyError::DisallowedAddress(attempt.url().clone());
+                    tracing::warn!("{error}");
+                    return attempt.error(error);
+                }
+                if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
+                    return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
+                }
+                attempt.follow()
+            }),
+        )?;
+        let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
+        Ok(Self { follow, stop, policy })
+    }
+
+    /// The no-redirect client, installed through `AuthorizationManager::with_client` on the
+    /// private-allowing manager (see [`auth_manager_with_env`]).
+    fn stop_client(&self) -> reqwest::Client {
+        self.stop.clone()
+    }
+}
+
+/// A mare OAuth client: proxy variables, `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`
+/// and the server's `tls.ca_bundle`, the metadata address DNS policy and `redirect`.
+fn oauth_client(
+    base: &url::Url,
+    allow_private: bool,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
+    let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
+    let roots = ca_bundle.map(ca_bundle_roots).transpose()?.unwrap_or_default();
+    let mut b = crate::http::base_builder_with(env)?
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .dns_resolver(Arc::new(OAuthDns { inner: crate::http::OfflineDnsResolver, policy }))
+        .redirect(redirect);
+    for root in &roots {
+        b = b.add_root_certificate(root.clone());
+    }
+    crate::http::build_client(b)
+}
+
+/// `AuthorizationManager::with_client` installs one client for every OAuth operation, but rmcp
+/// asks for `Follow` only when registering a client (token exchange and refresh use `Stop`).
+/// Follow only when the first request of the chain was the registration endpoint, with the same
+/// hop limit and address check as the adapter.
+fn registration_redirect_policy(
+    policy: OAuthAddressPolicy,
+    registration: Option<url::Url>,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let is_registration =
+            registration.as_ref().is_some_and(|registration| attempt.previous().first() == Some(registration));
+        if !is_registration {
+            return attempt.stop();
+        }
+        if !policy.allows_url(attempt.url()) {
+            let error = OAuthHttpPolicyError::DisallowedAddress(attempt.url().clone());
+            tracing::warn!("{error}");
+            return attempt.error(error);
+        }
+        if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
+            return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
+        }
+        attempt.follow()
+    })
+}
+
+impl OAuthHttpClient for OAuthHttpClients {
+    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
+        Box::pin(async move {
+            let OAuthHttpRequest { request, redirect_policy, .. } = request;
+            let url = url::Url::parse(&request.uri().to_string()).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            if !self.policy.allows_url(&url) {
+                let error = OAuthHttpPolicyError::DisallowedAddress(url);
+                tracing::warn!("{error}");
+                return Err(Box::new(error) as OAuthHttpClientError);
+            }
+            let client = match redirect_policy {
+                OAuthHttpRedirectPolicy::Follow => &self.follow,
+                _ => &self.stop,
+            };
+            let request = reqwest::Request::try_from(request).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            let response = client.execute(request).await.map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            let mut builder = http::Response::builder().status(response.status()).version(response.version());
+            for (name, value) in response.headers() {
+                builder = builder.header(name, value);
+            }
+            let mut body = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                if chunk.len() > MAX_OAUTH_RESPONSE_BODY_BYTES - body.len() {
+                    return Err(Box::new(OAuthHttpPolicyError::ResponseBodyTooLarge(MAX_OAUTH_RESPONSE_BODY_BYTES))
+                        as OAuthHttpClientError);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            builder.body(body).map_err(|e| Box::new(e) as OAuthHttpClientError)
+        })
+    }
+}
+
 /// The metadata document at a configured `auth_server_metadata_url` (used instead of discovery;
 /// HTTPS unless loopback).
-async fn fetch_metadata(url: &str, enforce_offline: bool) -> Result<AuthorizationMetadata, String> {
+async fn fetch_metadata(
+    url: &str,
+    ca_bundle: Option<&str>,
+    enforce_offline: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<AuthorizationMetadata, String> {
     check_endpoint("auth_server_metadata_url", url)?;
     if enforce_offline {
         crate::http::check_offline_url(url)?;
-        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        crate::http::check_offline_proxy_for_url_with(url, None, &env)?;
+        crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
-    let http = crate::http::build_client(crate::http::base_builder()?)?;
+    let mut b = crate::http::base_builder_with(env)?;
+    if let Some(ca) = ca_bundle {
+        b = add_ca_bundle(b, ca)?;
+    }
+    let http = crate::http::build_client(b)?;
     let resp = http
         .get(url)
         .send()
@@ -407,11 +713,19 @@ fn reject_rmcp_cross_origin_pointers(header: &str, base: &url::Url) -> Result<()
 /// origin never vouched for. Returns a normalized Bearer challenge carrying only the validated
 /// same-origin `resource_metadata` and/or `scope` parameters so downstream parsing cannot be
 /// confused by lookalike parameters such as `x_resource_metadata=...`.
-async fn probe_challenge(server_url: &str) -> Result<Option<String>, String> {
+async fn probe_challenge(
+    server_url: &str,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
-    let http = crate::http::build_client(
-        crate::http::base_builder()?.redirect(reqwest::redirect::Policy::none()).timeout(DISCOVERY_PROBE_TIMEOUT),
-    )?;
+    let mut b = crate::http::base_builder_with(env)?
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(DISCOVERY_PROBE_TIMEOUT);
+    if let Some(ca) = ca_bundle {
+        b = add_ca_bundle(b, ca)?;
+    }
+    let http = crate::http::build_client(b)?;
     let resp = http
         .get(base.clone())
         .header("MCP-Protocol-Version", "2024-11-05")
@@ -456,11 +770,17 @@ async fn probe_challenge(server_url: &str) -> Result<Option<String>, String> {
 /// `auth_server_metadata_url`, otherwise discovery (RFC 9728 protected resource metadata, then
 /// RFC 8414 / OIDC at the server's origin). Endpoints rmcp synthesizes when the server publishes
 /// nothing are refused: current MCP revisions require metadata discovery.
-pub(crate) async fn discover(m: &mut AuthorizationManager, server_url: &str, opts: &OAuthOpts) -> Result<(), String> {
+pub(crate) async fn discover(
+    m: &mut AuthorizationManager,
+    server_url: &str,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
+) -> Result<(), String> {
     let meta = if let Some(meta_url) = &opts.auth_server_metadata_url {
-        fetch_metadata(meta_url, crate::http::offline_guard_active()).await?
+        fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
-        let challenge = probe_challenge(server_url).await?;
+        let challenge = probe_challenge(server_url, opts.ca_bundle.as_deref(), env).await?;
         let res = m
             .resolve_metadata_from_challenge(challenge.as_deref())
             .await
@@ -473,7 +793,62 @@ pub(crate) async fn discover(m: &mut AuthorizationManager, server_url: &str, opt
         res.metadata
     };
     check_metadata(&meta)?;
+    check_metadata_addresses(server_url, &meta, env, register)?;
+    if is_loopback(server_url) {
+        // The private-allowing manager's `with_client` client carries no per-request redirect
+        // policy. Restore rmcp's split here: registration follows its redirects (address and hop
+        // checked); token exchange and refresh stop. Set before the session starts so dynamic
+        // registration in `begin` follows.
+        let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+        let policy = OAuthAddressPolicy::for_resource(&base, true, env);
+        let registration = meta.registration_endpoint.as_deref().and_then(|endpoint| url::Url::parse(endpoint).ok());
+        let client = oauth_client(
+            &base,
+            true,
+            opts.ca_bundle.as_deref(),
+            env,
+            registration_redirect_policy(policy, registration),
+        )?;
+        m.with_client(client).map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+    }
     m.set_metadata(meta);
+    Ok(())
+}
+
+/// The OAuth client endpoints the client itself will call must also pass the metadata address
+/// policy. `AuthorizationManager::new_allowing_private_addresses` (used for a loopback resource)
+/// installs rmcp's address filter through `with_client`, which has no filter, so a private IP
+/// authorization server could otherwise name a link-local token or registration endpoint. The
+/// authorization endpoint is opened by the user's browser, not by mare.
+fn check_metadata_addresses(
+    server_url: &str,
+    meta: &AuthorizationMetadata,
+    env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
+) -> Result<(), String> {
+    // The adapter checks every non-loopback request itself. Only the private-allowing manager
+    // (loopback resources) needs its client-called endpoints checked up front.
+    if !is_loopback(server_url) {
+        return Ok(());
+    }
+    let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    let policy = OAuthAddressPolicy::for_resource(&base, true, env);
+    let mut endpoints = vec![("token_endpoint", Some(meta.token_endpoint.as_str()))];
+    // Dynamic registration is the only time the registration endpoint is requested; a
+    // pre-registered client must not be refused because of an endpoint this flow never uses.
+    if register {
+        endpoints.push(("registration_endpoint", meta.registration_endpoint.as_deref()));
+    }
+    for (field, endpoint) in endpoints {
+        let Some(endpoint) = endpoint else { continue };
+        let url = url::Url::parse(endpoint).map_err(|e| format!("{field} is not a URL: {e}"))?;
+        if !policy.allows_url(&url) {
+            return Err(format!(
+                "{field} address is not allowed for this resource: {}",
+                mare_shared::redact::redact_str(endpoint)
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -484,10 +859,21 @@ pub(crate) enum AuthManagerMode {
     ProductionPathNoOfflineGuard,
 }
 
+#[cfg(test)]
 pub(crate) async fn auth_manager_with_mode(
     url: &str,
     key: &str,
     mode: AuthManagerMode,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env(url, key, mode, None, &process_env).await
+}
+
+async fn auth_manager_with_env(
+    url: &str,
+    key: &str,
+    mode: AuthManagerMode,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AuthorizationManager, String> {
     let enforce_offline = match mode {
         AuthManagerMode::Default => crate::http::offline_guard_active(),
@@ -496,27 +882,43 @@ pub(crate) async fn auth_manager_with_mode(
     };
     if enforce_offline {
         crate::http::check_offline_url(url)?;
-        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        crate::http::check_offline_proxy_for_url_with(url, None, &env)?;
+        crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
-    // a local development server is on a private address by definition; otherwise rmcp's default
-    // refuses metadata/token endpoints that resolve to private ranges
-    let mut m = if is_loopback(url) {
-        AuthorizationManager::new_allowing_private_addresses(url).await
+    let base = url::Url::parse(url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    // a local development server is on a private address by definition, so its endpoints may be
+    // private; otherwise only public endpoints are allowed
+    let allow_private = is_loopback(url);
+    // mare's own client carries the CA roots (MARE_CA_CERTIFICATE / SSL_CERT_FILE / SSL_CERT_DIR
+    // and the server's tls.ca_bundle).
+    let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env)?;
+    let mut m = if allow_private {
+        // rmcp's `allow_private_metadata_addresses` (and with it the declared candidate order,
+        // including a private IP authorization server) is only set by
+        // `new_allowing_private_addresses`, whose own client cannot carry mare's CA roots.
+        // Install mare's client there instead: all requests keep the CA, the proxy and DNS
+        // policy and no redirects. `with_client` drops rmcp's per-request address filter, which
+        // `check_metadata_addresses` restores for every client-called endpoint before use.
+        let mut m = AuthorizationManager::new_allowing_private_addresses(url).await.map_err(|e| e.to_string())?;
+        m.with_client(http.stop_client()).map_err(|e| e.to_string())?;
+        m
     } else {
-        AuthorizationManager::new(url).await
-    }
-    .map_err(|e| e.to_string())?;
-    // Only swap in mare's offline-guarded reqwest client when the test offline guard is active;
-    // in production, preserve rmcp's built-in MetadataAddressResolver and OAuthHttpRedirectPolicy::Stop.
-    if enforce_offline {
-        let http = crate::http::build_client(crate::http::base_builder()?)?;
-        m.with_client(http).map_err(|e| e.to_string())?;
-    }
+        AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
+    };
     m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
     Ok(m)
 }
 
+/// The OAuth manager for one server, with its `tls.ca_bundle` applied to discovery, registration
+/// and token requests as well as the transport.
+pub(crate) async fn auth_manager_with_ca(
+    url: &str,
+    key: &str,
+    ca_bundle: Option<&str>,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env(url, key, AuthManagerMode::Default, ca_bundle, &process_env).await
+}
+
+#[cfg(test)]
 pub(crate) async fn auth_manager(url: &str, key: &str) -> Result<AuthorizationManager, String> {
     auth_manager_with_mode(url, key, AuthManagerMode::Default).await
 }
@@ -624,8 +1026,8 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
     }
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let cred_path = oauth_file(&key, &server_url);
-    let mut manager = auth_manager(&server_url, &key).await?;
-    discover(&mut manager, &server_url, &opts).await?;
+    let mut manager = auth_manager_with_ca(&server_url, &key, opts.ca_bundle.as_deref()).await?;
+    discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
     let mut req = AuthorizationRequest::new(redirect.clone())
         .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
         .with_initial_scope_selection();

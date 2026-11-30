@@ -1,6 +1,7 @@
 -- agent.inputs: user / notification messages, the steer and follow-up queues; part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, A = D.ctx, D.A
+	local typed_err = require("agent.typed_err")
 
 	local function text_msg(role, text)
 		return {
@@ -48,13 +49,6 @@ return function(D)
 				end
 			end
 		end
-	end
-	local function typed_err(code, message, phase)
-		return setmetatable({ code = code, message = tostring(message), phase = phase }, {
-			__tostring = function(t)
-				return t.message
-			end,
-		})
 	end
 	local function lock(cancel)
 		if cancel then
@@ -183,17 +177,6 @@ return function(D)
 			end
 		end
 		return out
-	end
-	local function project_lane(items, kind)
-		items = items or {}
-		if D.queue_view_items then
-			local deliveries = {}
-			for i = 1, #items do
-				deliveries[i] = kind
-			end
-			return mare.json.array(D.queue_view_items(items, deliveries))
-		end
-		return array_copy(items)
 	end
 	local function enqueue_pub(queue_snapshot, messages, ids, action)
 		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages, ids = ids, action = action }

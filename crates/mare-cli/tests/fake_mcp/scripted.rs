@@ -40,10 +40,16 @@ fn names(v: &Value) -> Vec<String> {
 fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
     let mut result = json!({ "name": n, "description": format!("tool {n}"),
                              "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } } });
+    if let Some(schema) = cfg.get("input_schema") {
+        result["inputSchema"] = schema.clone();
+    }
     if (truthy(cfg.get("invalid_initial")) && n == "broken")
         || (truthy(cfg.get("invalid_after_change")) && n == "echo" && changed)
     {
-        result["inputSchema"]["properties"]["text"]["format"] = json!("email");
+        result["inputSchema"]["properties"]["text"]["$ref"] = json!("https://example.invalid/schema.json");
+    }
+    if truthy(cfg.get("invalid_external_ref")) && n == "unsupported" {
+        result["inputSchema"]["properties"]["text"]["$ref"] = json!("https://example.invalid/unsupported.json");
     }
     if truthy(cfg.get("invalid_large")) && n == "huge" {
         result["inputSchema"]["properties"]["text"]["const"] = json!(u64::MAX);
@@ -250,8 +256,14 @@ pub fn run(cfg_text: &str) {
                                 { "type": "resource_link", "uri": "mem://a", "name": "a" },
                                 { "type": "audio", "data": "AAAA", "mimeType": "audio/wav" }],
                     "structuredContent": { "n": 1 } })),
-                "image" => Some(json!({
-                    "content": [{ "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }] })),
+                "image" => {
+                    let args = p.get("arguments");
+                    let data = args.and_then(|a| a.get("data")).and_then(Value::as_str).unwrap_or(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
+                    );
+                    let mime = args.and_then(|a| a.get("mimeType")).and_then(Value::as_str).unwrap_or("image/png");
+                    Some(json!({ "content": [{ "type": "image", "data": data, "mimeType": mime }] }))
+                }
                 _ => Some(
                     json!({ "content": [{ "type": "text", "text": format!("echo: {}", text_arg(&m, Some(""))) }] }),
                 ),

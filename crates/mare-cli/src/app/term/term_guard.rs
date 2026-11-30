@@ -154,11 +154,42 @@ impl Drop for TermGuard {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
+
+    fn spawn_pty_output_reader(master: &File) -> std::thread::JoinHandle<Vec<u8>> {
+        let mut master_reader = master.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut terminal = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match master_reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => terminal.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    // A PTY master can return EIO, rather than EOF, after its final slave closes.
+                    Err(_) => break,
+                }
+            }
+            terminal
+        })
+    }
+
+    fn spawn_pty_drain(master: &File) -> std::thread::JoinHandle<()> {
+        let mut master_reader = master.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = master_reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        })
+    }
 
     // Run the real terminal mode calls in a separate process with its own pseudoterminal.
     fn in_pty(test: &str, expect_stop: bool) -> Option<Vec<u8>> {
@@ -203,21 +234,7 @@ mod tests {
         drop(slave);
         // Drain the PTY master concurrently: on macOS Darwin, tcsetattr(TCSAFLUSH) inside
         // TermGuard::enter() waits for t_outq (including libtest's initial stdout) to drain.
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut terminal = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                match master_reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => terminal.extend_from_slice(&buf[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    // A PTY master can return EIO, rather than EOF, after its final slave closes.
-                    Err(_) => break,
-                }
-            }
-            terminal
-        });
+        let reader = spawn_pty_output_reader(&master);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let pid = child.id() as libc::pid_t;
         let watchdog = std::thread::spawn(move || {
@@ -386,20 +403,7 @@ mod tests {
             .spawn()
             .unwrap();
         drop(slave);
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut terminal = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                match master_reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => terminal.extend_from_slice(&buf[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            terminal
-        });
+        let reader = spawn_pty_output_reader(&master);
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(143), "expected forced exit 143: {:?}", output.status);
         let after = attrs_for(master.as_raw_fd());
@@ -457,20 +461,7 @@ mod tests {
             .spawn()
             .unwrap();
         drop(slave);
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut terminal = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                match master_reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => terminal.extend_from_slice(&buf[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            terminal
-        });
+        let reader = spawn_pty_output_reader(&master);
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(143));
         let after = attrs_for(master.as_raw_fd());
@@ -588,15 +579,7 @@ mod tests {
         let child = command.spawn().unwrap();
         drop(command);
         drop(slave);
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = master_reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
+        let reader = spawn_pty_drain(&master);
         let output = child.wait_with_output().unwrap();
         drop(master);
         let _ = reader.join();
@@ -760,15 +743,7 @@ mod tests {
         drop(command);
         drop(slave);
         let child_pid = child.id() as libc::pid_t;
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = master_reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
+        let reader = spawn_pty_drain(&master);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let watchdog = std::thread::spawn(move || {
             if matches!(done_rx.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Timeout))
@@ -827,15 +802,7 @@ mod tests {
         let mut child = command.spawn().unwrap();
         drop(command);
         drop(slave);
-        let mut master_reader = master.try_clone().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = master_reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
+        let reader = spawn_pty_drain(&master);
         let status = child.wait().unwrap();
         drop(master);
         let _ = reader.join();

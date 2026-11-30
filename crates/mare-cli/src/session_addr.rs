@@ -34,10 +34,6 @@ impl SelectorError {
         Self { detail: message.clone(), redacted: message }
     }
 
-    fn not_found(message: String) -> Self {
-        Self { detail: message.clone(), redacted: message }
-    }
-
     fn scoped(detail: String, redacted: String) -> Self {
         Self { detail, redacted }
     }
@@ -104,7 +100,7 @@ where
     }
 
     match hits.len() {
-        0 => Err(SelectorError::not_found(format!("no session matches `{s}`")).into()),
+        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
             check_archived(&hit.id, hit.id == s, hit.archived, include_archived)?;

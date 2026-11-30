@@ -111,6 +111,7 @@ return function(D)
 		end,
 	})
 	reg("resume", {
+		acp_args = false,
 		description = "Resume a session (/resume all · /resume search <text>)",
 		-- refused while a turn runs (commands availability; the check inside stays for
 		-- callers of run() and for pickers that return after a turn started)
@@ -146,6 +147,7 @@ return function(D)
 	-- user message on the current path and send it again; the old answer stays on its
 	-- branch (/tree). No reference has the command; it is the existing tree fork.
 	reg("retry", {
+		acp_args = false,
 		description = "Regenerate the last answer (the old one stays on its branch: /tree)",
 		availability = { "idle", "session" },
 		run = function(_, input)
@@ -208,6 +210,7 @@ return function(D)
 	alias("title", "name")
 	alias("rename", "name")
 	reg("name", {
+		acp_args = "<title>",
 		description = "Name this session (/name <title>)",
 		run = function(args)
 			if args == "" then
@@ -285,6 +288,7 @@ return function(D)
 	end
 
 	reg("tree", {
+		acp_args = false,
 		description = "Navigate the session tree (branch from any earlier point)",
 		-- the view opens any time; its actions refuse while a turn runs (the session's own check)
 		availability = "session",
@@ -328,6 +332,7 @@ return function(D)
 	end
 
 	reg("fork", {
+		acp_args = false,
 		description = "Fork into a new session from your latest message (/fork pick: choose one)",
 		args = "[pick]",
 		availability = { "idle", "session" },
@@ -476,9 +481,22 @@ return function(D)
 		end,
 	})
 	reg("delete", {
+		acp_args = false,
 		description = "Delete this session, or delete a session file by path",
 		args = "[path]",
 		run = function(args)
+			local function rollback_delete(path, err)
+				local msg = tostring(type(err) == "table" and err.message or err)
+				local rok, rerr = pcall(D.lifecycle.load_file, path, nil, { skip_policy = true })
+				if not rok then
+					ui.notify(
+						"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
+						"warning"
+					)
+				else
+					ui.notify("Session not fully deleted: " .. msg, "warning")
+				end
+			end
 			ctx:spawn(function()
 				local requested = (args or ""):match("^%s*(.-)%s*$")
 				if requested ~= "" then
@@ -563,16 +581,7 @@ return function(D)
 						end
 					else
 						D.store.cancel_delete()
-						local msg = tostring(type(err) == "table" and err.message or err)
-						local rok, rerr = pcall(D.lifecycle.load_file, p, nil, { skip_policy = true })
-						if not rok then
-							ui.notify(
-								"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
-								"warning"
-							)
-						else
-							ui.notify("Session not fully deleted: " .. msg, "warning")
-						end
+						rollback_delete(p, err)
 					end
 					return
 				end
@@ -591,23 +600,15 @@ return function(D)
 				if ok then
 					ui.notify("Deleted session")
 				else
-					local msg = tostring(type(err) == "table" and err.message or err)
 					-- Rollback bypasses `session/before-switch` policy (`skip_policy` is internal to
 					-- the built-in session provider and intentionally not exposed on `session.load`).
-					local rok, rerr = pcall(D.lifecycle.load_file, p, nil, { skip_policy = true })
-					if not rok then
-						ui.notify(
-							"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
-							"warning"
-						)
-					else
-						ui.notify("Session not fully deleted: " .. msg, "warning")
-					end
+					rollback_delete(p, err)
 				end
 			end)
 		end,
 	})
 	reg("continue", {
+		acp_args = false,
 		description = "Continue an interrupted turn (after a crash or kill)",
 		availability = { "idle", "session" },
 		run = function()
@@ -623,6 +624,7 @@ return function(D)
 	})
 
 	reg("session", {
+		acp_args = false,
 		description = "Show session info (/session id copies the id)",
 		run = function(args)
 			if args == "id" then

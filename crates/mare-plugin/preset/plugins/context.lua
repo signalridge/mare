@@ -430,6 +430,7 @@ return {
 		-- /context: registered while the optional `commands` service is up (a child fiber on the
 		-- cordis tree); the report itself loads on the first run
 		local context_def = {
+			acp_args = false,
 			description = "Show what the context is made of (/context all: per item)",
 			args = "[all]",
 			auto_execute = true,

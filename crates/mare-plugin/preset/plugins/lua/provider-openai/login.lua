@@ -280,7 +280,6 @@ return function(D)
 			methods = D.LOGIN_METHODS,
 			run = login,
 		},
-		login = login,
 		revoke = revoke,
 	}
 end

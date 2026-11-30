@@ -83,7 +83,7 @@ impl StartupInput {
                 ui.width.store(lw as u16, Relaxed);
                 ui.height.store(self.height, Relaxed);
                 if let (Some(pw), Some(ph)) = (size.pixel_width, size.pixel_height) {
-                    let (cw, ch) = (pw as u32 / self.width as u32, ph as u32 / self.height as u32);
+                    let (cw, ch) = mare_tui::image::cell_size_from_terminal_pixels(pw, ph, self.width, self.height);
                     if cw > 0 && ch > 0 {
                         mare_tui::image::set_cell_px(cw, ch);
                     }

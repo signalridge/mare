@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::SANDBOX_INVALID_ROOT;
-use crate::realpath::lexical;
+use mare_shared::paths::lexical;
 
 /// An explicit extra writable directory: must exist, be a directory, be absolute and be its own
 /// physical path (no symlink anywhere in it). Checked again at every spawn.

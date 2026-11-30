@@ -50,6 +50,481 @@ async fn failed_cancelled_or_concurrent_compactions_replace_nothing() {
     .await
 }
 
+/// Manual /compact stays a no-op below target and falls back to existing retention tiers above it.
+#[tokio::test]
+async fn manual_compaction_with_low_threshold_below_retention_compacts_when_over_target() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 3000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "threshold_tokens": limit,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([
+                { "text": "## Summary\nCompact summary of earlier turns." },
+                { "text": "## Turn context\nLatest turn prefix." }
+            ]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+
+        let (under_status, under_requests): (String, i64) = eval(
+            &h,
+            r#"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = string.rep("short ", 40) } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("reply ", 40) } } },
+            })
+            local result = K:run()
+            return tostring(result.status), #SENT
+            "#,
+        )
+        .await;
+        assert_eq!(under_status, "nothing_to_compact");
+        assert_eq!(under_requests, 0, "short under-threshold history must not call the model");
+
+        let (over_status, over_requests, after_tokens): (String, i64, i64) = eval(
+            &h,
+            r#"
+            local messages = {}
+            for i = 1, 4 do
+                messages[#messages + 1] = { role = "user", content = { { type = "text", text = ("U%d "):format(i) .. string.rep("detail ", 280) } } }
+                messages[#messages + 1] = { role = "assistant", content = { { type = "text", text = ("A%d "):format(i) .. string.rep("answer ", 280) } } }
+            end
+            A:set_messages(messages)
+            local result = K:run()
+            return tostring(result.status), #SENT, K:measure()
+            "#,
+        )
+        .await;
+        assert_eq!(over_status, "compacted", "over-threshold manual compact must not return nothing_to_compact");
+        assert!(over_requests >= 1, "expected at least one summary request, got {over_requests}");
+        assert!(after_tokens <= limit * 9 / 10, "compacted tokens ({after_tokens}) must fit below 90% of {limit}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Automatic compaction with a low threshold can prune old tool output below the default protect and saving floors.
+#[tokio::test]
+async fn auto_compaction_with_low_threshold_prunes_despite_default_prune_protect() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 12_000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "stages": ["prune", "local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let (pruned, after_tokens): (bool, i64) = eval(
+            &h,
+            r#"
+            local big_tool = "HEAD " .. string.rep("tool output payload line\n", 1800) .. " TAIL"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "read large output" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "big.txt" } } } },
+                { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = big_tool } } },
+                { role = "assistant", content = { { type = "text", text = "read it" } } },
+                { role = "user", content = { { type = "text", text = string.rep("follow up question ", 350) } } },
+            })
+            PREPARE_REQUEST()
+            local messages = A:list_messages().data
+            local did_prune = messages[3].content[1].text:find("tool result middle pruned", 1, true) ~= nil
+            return did_prune, K:measure()
+            "#,
+        )
+        .await;
+        assert!(pruned, "low-threshold automatic compaction must prune old tool output");
+        assert!(after_tokens <= limit, "post-prune tokens ({after_tokens}) must be <= threshold ({limit})");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Overflow compaction with default retention recovers a small history that exceeds the configured target.
+#[tokio::test]
+async fn overflow_compaction_with_default_retention_recovers_to_target() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 12_000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "threshold_tokens": limit,
+                    "stages": ["prune", "local"]
+                }
+            }
+        });
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "## Summary\nOverflow compacted cleanly." }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+
+        let (ok, recovered, after_tokens): (bool, bool, i64) = eval(
+            &h,
+            r#"
+            local big_tool = "HEAD " .. string.rep("overflow payload line\n", 1800) .. " TAIL"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "read large output" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "big.txt" } } } },
+                { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = big_tool } } },
+                { role = "assistant", content = { { type = "text", text = "done reading" } } },
+                { role = "user", content = { { type = "text", text = string.rep("next question ", 350) } } },
+            })
+            local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+            local res = reply.res
+            local encoded = mare.json.encode(A:list_messages().data)
+            local recovered = encoded:find("tool result middle pruned", 1, true) ~= nil
+                or encoded:find("Overflow compacted cleanly", 1, true) ~= nil
+            return reply.succeeded == true and type(res) == "table" and res.status == "compacted",
+                recovered,
+                K:measure()
+            "#,
+        )
+        .await;
+        assert!(ok, "overflow compaction must recover");
+        assert!(recovered, "overflow compaction must preserve a pruned result or write the summary");
+        assert!(after_tokens <= limit * 9 / 10, "post-overflow tokens ({after_tokens}) must fit target");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A working configured protect tail wins over lower fallback tiers.
+#[tokio::test]
+async fn over_threshold_prune_respects_configured_protect_tail_before_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 12_000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "prune_protect_tokens": 8000,
+                    "prune_min_saving_tokens": 1500,
+                    "prune_tool_result_chars": 400,
+                    "prune_head_chars": 80,
+                    "prune_tail_chars": 40,
+                    "stages": ["prune"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, PREPARE_REQUEST).await;
+
+        let (old_pruned, protected_pruned, tail_tokens): (bool, bool, i64) = eval(
+            &h,
+            r#"
+            local old_big = "OLD_HEAD " .. string.rep("older output chunk payload\n", 1100) .. " OLD_TAIL"
+            local recent_big = "PROT_HEAD " .. string.rep("protected recent output chunk\n", 450) .. " PROT_TAIL"
+            local tail_filler = string.rep("recent conversation turn text ", 440)
+            local m5 = { role = "tool_result", tool_call_id = "c2", tool_name = "read", content = { { type = "text", text = recent_big } } }
+            local m6 = { role = "assistant", content = { { type = "text", text = tail_filler } } }
+            local m7 = { role = "user", content = { { type = "text", text = "continue" } } }
+            local tail_t = mare.text.tokens(m5) + mare.text.tokens(m6) + mare.text.tokens(m7)
+            assert(tail_t > 6000 and tail_t <= 8000, "expected tail_t in (6000, 8000], got " .. tostring(tail_t))
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "step 1" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "old.txt" } } } },
+                { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = old_big } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c2", name = "read", arguments = { path = "recent.txt" } } } },
+                m5,
+                m6,
+                m7,
+            })
+            PREPARE_REQUEST()
+            local messages = A:list_messages().data
+            local old_pruned = messages[3].content[1].text:find("tool result middle pruned", 1, true) ~= nil
+            local protected_pruned = messages[5].content[1].text:find("tool result middle pruned", 1, true) ~= nil
+            return old_pruned, protected_pruned, tail_t
+            "#,
+        )
+        .await;
+        assert!(old_pruned, "older tool output outside configured protect tail must be pruned (tail_tokens={tail_tokens})");
+        assert!(!protected_pruned, "tool output inside the configured 8000-token tail must remain protected");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Each low-threshold prune tier first tries uncached messages before breaking the prompt cache.
+#[tokio::test]
+async fn low_threshold_prune_preserves_cached_output_when_new_output_suffices() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 12_000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": limit,
+                    "prune_tool_result_chars": 400,
+                    "prune_head_chars": 80,
+                    "prune_tail_chars": 40,
+                    "stages": ["prune"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        global(&h, "LIMIT", limit);
+        exec(&h, PREPARE_REQUEST).await;
+
+        let (before, old_unchanged, new_pruned, after_tokens): (i64, bool, bool, i64) = eval(
+            &h,
+            r#"
+            local old_big = "CACHED-OLD-HEAD " .. string.rep("cached old output chunk\n", 450) .. " CACHED-OLD-TAIL"
+            local new_big = "UNCACHED-NEW-HEAD " .. string.rep("new uncached output chunk\n", 3600) .. " UNCACHED-NEW-TAIL"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "read old output" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "old-call", name = "read", arguments = { path = "old.txt" } } } },
+                { role = "tool_result", tool_call_id = "old-call", tool_name = "read", content = { { type = "text", text = old_big } } },
+                { role = "assistant", content = { { type = "text", text = "old output read" } } },
+                { role = "user", content = { { type = "text", text = "read new output" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "new-call", name = "read", arguments = { path = "new.txt" } } } },
+                { role = "tool_result", tool_call_id = "new-call", tool_name = "read", content = { { type = "text", text = new_big } } },
+                { role = "assistant", content = { { type = "text", text = "new output read" } } },
+                { role = "user", content = { { type = "text", text = "continue" } } },
+            })
+            C.cordis:get("bus"):emit("item/completed", {
+                item = {
+                    message = {
+                        role = "assistant",
+                        provider_id = "faux",
+                        model_id = "echo",
+                        usage = { input = 100, output = 20, cache_read = 5000 },
+                    },
+                },
+            })
+            local cache_read = (U:totals() or {}).last_cache_read or 0
+            assert(cache_read == 5000, "expected cached-prefix usage, got " .. tostring(cache_read))
+            local before = K:measure()
+            local initial = A:list_messages().data
+            local old_end, new_end = 0, 0
+            for i, message in ipairs(initial) do
+                if i <= 3 then old_end = old_end + mare.text.tokens(message) end
+                if i <= 7 then new_end = new_end + mare.text.tokens(message) end
+            end
+            assert(old_end < cache_read and new_end > cache_read, "expected old output cached and new output to cross cache boundary")
+            PREPARE_REQUEST()
+            local messages = A:list_messages().data
+            return before, messages[3].content[1].text == old_big,
+                messages[7].content[1].text:find("tool result middle pruned", 1, true) ~= nil, K:measure()
+            "#,
+        )
+        .await;
+        assert!(before > limit, "history must start above the configured threshold");
+        assert!(old_unchanged, "an uncached candidate at the fallback tier must be tried before pruning cached history");
+        assert!(new_pruned, "the newer uncached tool output should be enough to prune");
+        assert!(after_tokens <= limit, "automatic compaction must reach the configured target ({after_tokens} > {limit})");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn lower_saving_floor_retries_cached_output_at_configured_protection() {
+    cached_prune_at_configured_protection(false).await;
+}
+
+#[tokio::test]
+async fn overflow_prune_retries_cached_output_when_uncached_saving_is_small() {
+    cached_prune_at_configured_protection(true).await;
+}
+
+async fn cached_prune_at_configured_protection(overflow: bool) {
+    local(async {
+        let env = TestEnv::new().await;
+        let limit = overhead(&env).await + 12_000;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": !overflow, "threshold_tokens": limit, "prune_protect_tokens": 5000,
+            "prune_tool_result_chars": 400, "prune_head_chars": 80, "prune_tail_chars": 40,
+            "stages": ["prune"]
+        } } });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "U", h.service_table("usage").unwrap());
+        global(&h, "OVERFLOW", overflow);
+        exec(&h, PREPARE_REQUEST).await;
+        let (before, old_pruned, new_pruned, after): (i64, bool, bool, i64) = eval(&h, r#"
+            local mt = require("mare_lib").message_tokens
+            local old = string.rep("cached old output chunk\n", 800)
+            local new = string.rep("new uncached output chunk\n", 200)
+            local messages = {
+                { role = "user", content = { { type = "text", text = "read old" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "old", name = "read", arguments = { path = "old.txt" } } } },
+                { role = "tool_result", tool_call_id = "old", tool_name = "read", content = { { type = "text", text = old } } },
+                { role = "assistant", content = { { type = "tool_call", id = "new", name = "read", arguments = { path = "new.txt" } } } },
+                { role = "tool_result", tool_call_id = "new", tool_name = "read", content = { { type = "text", text = new } } },
+                { role = "assistant", content = { { type = "text", text = string.rep("recent conversation turn text ", 1400) } } },
+                { role = "user", content = { { type = "text", text = "continue" } } },
+            }
+            A:set_messages(messages)
+            local cached = mt(messages[1]) + mt(messages[2]) + mt(messages[3])
+            assert(mt(messages[6]) + mt(messages[7]) > 5000)
+            assert(mare.text.tokens(new) < 3000 and mare.text.tokens(old) > 3000)
+            C.cordis:get("bus"):emit("item/completed", { item = { message = {
+                role = "assistant", provider_id = "faux", model_id = "echo",
+                usage = { input = 100, output = 20, cache_read = cached },
+            } } })
+            assert(U:totals().last_cache_read == cached)
+            local before = K:measure()
+            if OVERFLOW then
+                C.cordis:get("bus"):waterfall("compact/overflow", {})
+            else
+                PREPARE_REQUEST()
+            end
+            local result = A:list_messages().data
+            return before, result[3].content[1].text:find("tool result middle pruned", 1, true) ~= nil,
+                result[5].content[1].text:find("tool result middle pruned", 1, true) ~= nil, K:measure()
+        "#).await;
+        assert!(before > limit, "fixture must exceed threshold: {before} <= {limit}");
+        assert!(old_pruned, "cached output must be pruned at the configured protection tier");
+        assert!(new_pruned, "uncached output must also be pruned");
+        assert!(after <= limit, "pruning must reach target: {after} > {limit}");
+        h.shutdown().await;
+    }).await
+}
+
+/// Overflow pruning should stop at the configured protected tail when force_prune already permits enough saving.
+#[tokio::test]
+async fn overflow_prune_keeps_configured_protected_output_when_existing_prune_recovers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = overhead(&env).await;
+        let limit = base + 12_000;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "threshold_tokens": limit,
+                    "prune_protect_tokens": 8000,
+                    "prune_tool_result_chars": 400,
+                    "prune_head_chars": 80,
+                    "prune_tail_chars": 40,
+                    "stages": ["prune"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "LIMIT", limit);
+
+        let (
+            threshold,
+            target_budget,
+            fallback_floor,
+            fallback_protect,
+            before,
+            ok,
+            old_pruned,
+            protected_pruned,
+            after_tokens,
+            tail_tokens,
+            old_saved,
+        ): (i64, i64, i64, i64, i64, bool, bool, bool, i64, i64, i64) = eval(
+            &h,
+            r#"
+            A:set_messages({})
+            local target = LIMIT
+            local overhead = K:measure()
+            local target_budget = target - overhead
+            local fallback_floor = math.min(20000, math.max(1, math.floor(target_budget * 0.25)))
+            local fallback_protect = math.min(8000, math.max(1, math.floor(target_budget * 0.5)))
+            local old_big = "OLD_HEAD " .. string.rep("older output chunk payload\n", 300) .. " OLD_TAIL"
+            local recent_big = "PROT_HEAD " .. string.rep("protected recent output chunk\n", 450) .. " PROT_TAIL"
+            local tail_filler = string.rep("recent conversation turn text ", 440)
+            local m5 = { role = "tool_result", tool_call_id = "c2", tool_name = "read", content = { { type = "text", text = recent_big } } }
+            local m6 = { role = "assistant", content = { { type = "text", text = tail_filler } } }
+            local m7 = { role = "user", content = { { type = "text", text = "continue" } } }
+            local tail_t = mare.text.tokens(m5) + mare.text.tokens(m6) + mare.text.tokens(m7)
+            assert(tail_t > 6000 and tail_t <= 8000, "expected tail_t in (6000, 8000], got " .. tostring(tail_t))
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "step 1 " .. string.rep("prior conversation context ", 700) } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "old.txt" } } } },
+                { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = old_big } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c2", name = "read", arguments = { path = "recent.txt" } } } },
+                m5,
+                m6,
+                m7,
+            })
+            local before = K:measure()
+            local reply = C.cordis:get("bus"):waterfall("compact/overflow", {})
+            local res = reply.res
+            local messages = A:list_messages().data
+            local old_saved = mare.text.tokens(old_big) - mare.text.tokens(messages[3].content[1].text)
+            return target, target_budget, fallback_floor, fallback_protect, before,
+                reply.succeeded == true and type(res) == "table" and res.status == "compacted",
+                messages[3].content[1].text:find("tool result middle pruned", 1, true) ~= nil,
+                messages[5].content[1].text:find("tool result middle pruned", 1, true) ~= nil,
+                K:measure(), tail_t, old_saved
+            "#,
+        )
+        .await;
+        assert!(before > threshold, "overflow test history must start above threshold ({before} <= {threshold}; config={limit})");
+        assert!(ok, "overflow compaction must recover");
+        assert!(old_pruned, "older tool output outside configured protection must be pruned");
+        assert!(
+            fallback_protect < tail_tokens,
+            "fallback protection ({fallback_protect}) must be smaller than the configured protected tail ({tail_tokens}; budget={target_budget})"
+        );
+        assert!(
+            (1..fallback_floor).contains(&old_saved),
+            "configured overflow pruning should make progress below the fallback floor (saved={old_saved}, floor={fallback_floor}, budget={target_budget})"
+        );
+        assert!(!protected_pruned, "overflow should retain protected recent output when force_prune already allows progress");
+        assert!(
+            after_tokens <= limit,
+            "the configured prune must reduce usage to the target (before={before}, after={after_tokens}, limit={limit}, old_saved={old_saved}, tail={tail_tokens})"
+        );
+        assert!(tail_tokens > 6000 && tail_tokens <= 8000, "test history must distinguish configured and fallback tails");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Failed candidates never enter the session log, and resuming sees the original messages.
 #[tokio::test]
 async fn oversized_candidates_are_not_persisted() {

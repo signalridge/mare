@@ -50,11 +50,15 @@
 ---@field params? table elicitation payload (when `type == "elicit"`)
 ---@field cancel? mare.Token cancelled if the server cancels the elicitation or the client closes
 
+---@class mare.McpTls
+---@field ca_bundle? string PEM bundle trusted by the transport and OAuth requests
+
 ---@class mare.McpOAuthOpts
 ---@field client_id? string
 ---@field scopes? string[]
 ---@field authorization_url? string
 ---@field token_url? string
+---@field tls? mare.McpTls set by the MCP plugin for `oauth_begin`, so login discovery and token requests trust the server's roots; configure servers with the top-level `tls`
 
 ---@class mare.McpSpec
 ---@field command? string
@@ -67,6 +71,7 @@
 ---@field url? string
 ---@field headers? table<string, string>
 ---@field oauth? boolean|mare.McpOAuthOpts
+---@field tls? mare.McpTls
 ---@field name? string
 ---@field timeout_ms? integer
 ---@field call_timeout_ms? integer

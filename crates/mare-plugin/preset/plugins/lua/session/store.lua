@@ -445,10 +445,7 @@ return function(D)
 					error("image attachment could not be durably written", 0)
 				end
 				if wrote then
-					local c = {}
-					for k, v in pairs(b) do
-						c[k] = v
-					end
+					local c = table.copy(b)
 					c.data, c.attachment = nil, name
 					content[i], moved = c, true
 				end
@@ -457,15 +454,9 @@ return function(D)
 		if not moved then
 			return entry
 		end
-		local msg = {}
-		for k, v in pairs(m) do
-			msg[k] = v
-		end
+		local msg = table.copy(m)
 		msg.content = content
-		local e = {}
-		for k, v in pairs(entry) do
-			e[k] = v
-		end
+		local e = table.copy(entry)
 		e.message = msg
 		return e
 	end

@@ -73,13 +73,11 @@ return function(D)
 				refreshes[key] = flight
 				local spawned, owner = pcall(mare.task.spawn, function()
 					local guard
-					local release <close> = setmetatable({}, {
-						__close = function()
-							if guard then
-								guard:release()
-							end
-						end,
-					})
+					local release <close> = lib.guard(function()
+						if guard then
+							guard:release()
+						end
+					end)
 					local function has_waiter()
 						for waiter in pairs(flight.waiters) do
 							if not waiter.cancel or not waiter.cancel:is_cancelled() then
@@ -148,17 +146,15 @@ return function(D)
 
 			local waiter = { cancel = opts.cancel }
 			flight.waiters[waiter] = true
-			local withdraw <close> = setmetatable({}, {
-				__close = function()
-					flight.waiters[waiter] = nil
-					if not next(flight.waiters) and not flight.dispatched then
-						if refreshes[key] == flight then
-							refreshes[key] = nil
-						end
-						flight.admission:cancel()
+			local withdraw <close> = lib.guard(function()
+				flight.waiters[waiter] = nil
+				if not next(flight.waiters) and not flight.dispatched then
+					if refreshes[key] == flight then
+						refreshes[key] = nil
 					end
-				end,
-			})
+					flight.admission:cancel()
+				end
+			end)
 			if opts.cancel then
 				local selected = mare.task.select(function()
 					flight.done:wait()

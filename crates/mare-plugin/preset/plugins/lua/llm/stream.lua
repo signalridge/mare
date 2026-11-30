@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local providers, lib, llm = D.providers, D.lib, D.llm
+	local notify_reset = require("mare_lib.crash_guard_reset")
 	local IDLE_MULT = D.IDLE_MULT
 	local params = D.params
 	local classify = D.errors.classify
@@ -31,11 +32,9 @@ return function(D)
 		copy.cancel = req.cancel and req.cancel:child() or mare.task.token()
 		local entry = { owner = copy._usage_owner, token = copy.cancel }
 		side_calls[entry] = true
-		local side_guard <close> = setmetatable({}, {
-			__close = function()
-				side_calls[entry] = nil
-			end,
-		})
+		local side_guard <close> = lib.guard(function()
+			side_calls[entry] = nil
+		end)
 		local result = table.pack(pcall(run, copy))
 		if not result[1] then
 			error(result[2], 0)
@@ -70,19 +69,6 @@ return function(D)
 
 	local function err_text(err)
 		return D.errors.summarize_error(err)
-	end
-
-	local function notify_reset(reset_path)
-		if not reset_path then
-			return
-		end
-		local note = ("crash guard state was corrupt and reset (backup: %s); crash counts were cleared"):format(
-			tostring(reset_path)
-		)
-		mare.log("warn", note)
-		if mare.ui and mare.ui.notify then
-			mare.ui.notify(note, "warning")
-		end
 	end
 
 	-- crash-guard marks this process holds (fingerprint -> requests in flight). A clean close

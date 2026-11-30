@@ -85,7 +85,7 @@ return {
 		local svc = require("mare_lib").followers(ctx, { "llm", "context" })
 		local service, has_selected = require("web.registry")(ctx, cfg, svc)
 		local web = require("mare_lib").service(ctx, "web", service)
-		require("web.tools")(ctx, cfg, svc, web, has_selected)
+		require("web.tools")(ctx, cfg, web, has_selected)
 		local function valid_mode(mode)
 			return mode == "disabled" or mode == "cached" or mode == "indexed" or mode == "live"
 		end
@@ -137,6 +137,8 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("web", {
+				args = "[mode|search|fetch <value>]",
+				auto_execute = true,
 				description = "List or switch search and fetch backends (/web [mode|search|fetch <val>])",
 				run = function(args)
 					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")
