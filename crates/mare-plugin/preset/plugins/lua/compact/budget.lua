@@ -132,4 +132,15 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	}
 end
 
+function M.summary(cfg, model, model_budget)
+	if not model or not model_budget then
+		return nil
+	end
+	local out_cap = math.min(cfg.summary_max_tokens or model_budget.headroom, model.max_output or model_budget.headroom)
+	return {
+		out_cap = out_cap,
+		input_budget = model_budget.window - out_cap,
+	}
+end
+
 return M

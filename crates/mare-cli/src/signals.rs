@@ -31,6 +31,34 @@ pub fn set_shutdown_stage(stage: ShutdownStage) {
     SHUTDOWN_STAGE.store(stage as u8, Ordering::SeqCst);
 }
 
+#[cfg(test)]
+pub(crate) struct ShutdownStateGuard;
+
+#[cfg(test)]
+impl ShutdownStateGuard {
+    pub(crate) fn new() -> Self {
+        reset_shutdown_state();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ShutdownStateGuard {
+    fn drop(&mut self) {
+        reset_shutdown_state();
+    }
+}
+
+#[cfg(test)]
+fn reset_shutdown_state() {
+    DRAINING.store(false, Ordering::SeqCst);
+    EXIT_CODE.store(0, Ordering::SeqCst);
+    NATIVE_SIGNALS.store(0, Ordering::SeqCst);
+    FORCE_REQUESTED.store(false, Ordering::SeqCst);
+    SIGNAL_EPOCH.store(0, Ordering::SeqCst);
+    SHUTDOWN_STAGE.store(ShutdownStage::Running as u8, Ordering::SeqCst);
+}
+
 fn skipped_steps_from(stage: u8) -> &'static [&'static str] {
     match stage {
         0 => &["stop_accepting", "cancel_root_and_cooperative_grace", "process_trees", "runtime_drain"],

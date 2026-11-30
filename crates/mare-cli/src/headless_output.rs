@@ -189,6 +189,31 @@ pub(crate) mod tests {
         pub(crate) lines: Arc<Mutex<Vec<u8>>>,
         pub(crate) entered: Option<oneshot::Sender<()>>,
         pub(crate) release: Option<mpsc::Receiver<()>>,
+        pub(crate) fail_with: Option<(io::ErrorKind, &'static str)>,
+    }
+
+    impl GatedWriter {
+        pub(crate) fn new(
+            lines: Arc<Mutex<Vec<u8>>>,
+            entered: Option<oneshot::Sender<()>>,
+            release: Option<mpsc::Receiver<()>>,
+        ) -> Self {
+            Self { lines, entered, release, fail_with: None }
+        }
+
+        pub(crate) fn failing(
+            entered: oneshot::Sender<()>,
+            release: mpsc::Receiver<()>,
+            kind: io::ErrorKind,
+            msg: &'static str,
+        ) -> Self {
+            Self {
+                lines: Arc::new(Mutex::new(Vec::new())),
+                entered: Some(entered),
+                release: Some(release),
+                fail_with: Some((kind, msg)),
+            }
+        }
     }
 
     impl Write for GatedWriter {
@@ -198,6 +223,9 @@ pub(crate) mod tests {
             }
             if let Some(rx) = self.release.take() {
                 let _ = rx.recv();
+            }
+            if let Some((kind, msg)) = self.fail_with {
+                return Err(io::Error::new(kind, msg));
             }
             self.lines.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
@@ -219,9 +247,7 @@ pub(crate) mod tests {
         let _lease: mlua::Value = lua.load("return mare.projection.register(SECRET)").eval().unwrap();
         let projector = mare_shared::wire_projection::hook(&lua).unwrap();
         let bytes = Arc::new(Mutex::new(Vec::new()));
-        let output =
-            Output::from_writer(GatedWriter { lines: bytes.clone(), entered: None, release: None }, Some(projector))
-                .unwrap();
+        let output = Output::from_writer(GatedWriter::new(bytes.clone(), None, None), Some(projector)).unwrap();
 
         output.line(Line::Json(serde_json::json!({ "type": "settled", "data": { "error": secret } }))).await.unwrap();
         output.line(Line::Text(format!("failure: {secret}"))).await.unwrap();
@@ -241,11 +267,8 @@ pub(crate) mod tests {
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let output = Output::from_writer(
-            GatedWriter { lines: buf.clone(), entered: Some(entered_tx), release: Some(release_rx) },
-            None,
-        )
-        .unwrap();
+        let output =
+            Output::from_writer(GatedWriter::new(buf.clone(), Some(entered_tx), Some(release_rx)), None).unwrap();
 
         // First write enters the writer thread and blocks at the deterministic gate.
         let first = tokio::spawn({
@@ -290,30 +313,13 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn cancelling_in_flight_write_preserves_writer_thread_error() {
-        struct FailingGatedWriter {
-            entered: Option<oneshot::Sender<()>>,
-            release: Option<mpsc::Receiver<()>>,
-        }
-        impl Write for FailingGatedWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                if let Some(tx) = self.entered.take() {
-                    let _ = tx.send(());
-                }
-                if let Some(rx) = self.release.take() {
-                    let _ = rx.recv();
-                }
-                Err(io::Error::new(io::ErrorKind::StorageFull, "No space left on device"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::sync_channel(1);
-        let output =
-            Output::from_writer(FailingGatedWriter { entered: Some(entered_tx), release: Some(release_rx) }, None)
-                .unwrap();
+        let output = Output::from_writer(
+            GatedWriter::failing(entered_tx, release_rx, io::ErrorKind::StorageFull, "No space left on device"),
+            None,
+        )
+        .unwrap();
 
         let (cancelled_tx, cancelled_rx) = oneshot::channel();
         let mut fut = Box::pin(output.line(Line::Event("event-1".into())));

@@ -5,6 +5,7 @@ return function(D)
 	local ctx, cfg, S = D.ctx, D.cfg, D.S
 	local tokens, msg_tokens, estimate, budgets = D.tokens, D.msg_tokens, D.estimate, D.budgets
 	local repair_tool_order = require("mare_lib.repair_tool_order")
+	local budget = require("compact.budget")
 	local SYSTEM = D.prompts.SYSTEM
 
 	local function text_of(m)
@@ -581,8 +582,8 @@ return function(D)
 		for i, u in ipairs(units_in) do
 			units[i] = u
 		end
-		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
-		local input_budget = b.window - out_cap
+		local summary_b = budget.summary(cfg, model, b)
+		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
 		local system, tools = request_context(model)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
@@ -736,8 +737,8 @@ return function(D)
 		if not b then
 			return false
 		end
-		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
-		local input_budget = b.window - out_cap
+		local summary_b = budget.summary(cfg, model, b)
+		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
 		local system, tools = request_context(model)
 		local msgs = table.copy(prefix)
 		for _, m in ipairs(flatten(units_in)) do

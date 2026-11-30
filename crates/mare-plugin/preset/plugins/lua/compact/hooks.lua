@@ -2,6 +2,8 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
+local budget_calc = require("compact.budget")
+
 local function make_model_admission(ctx, S, metrics, run_compact)
 	-- Admission precedes changes to the model, pinned parameters and saved defaults.
 	return function(ev)
@@ -121,8 +123,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			end
 		end
 		local sb = sm and metrics.budgets(sm)
-		local out_cap = sb and math.min(cfg.summary_max_tokens or sb.headroom, (sm and sm.max_output) or sb.headroom)
-		local input_budget = sb and out_cap and (sb.window - out_cap) or nil
+		local summary_b = budget_calc.summary(cfg, sm, sb)
 		local msg_budget = budget and budget.message or nil
 		local keep_recent = msg_budget and math.min(cfg.keep_recent_tokens, math.floor(msg_budget * cfg.retain_ratio))
 			or cfg.keep_recent_tokens
@@ -133,9 +134,8 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				history = history,
 				model = req.model and req.model.ref or nil,
 				summary_model = sm and sm.ref or nil,
-				out_cap = out_cap,
-				input_budget = input_budget,
-				threshold = budget and budget.limit or nil,
+				out_cap = summary_b and summary_b.out_cap or nil,
+				input_budget = summary_b and summary_b.input_budget or nil,
 				keep_recent = keep_recent,
 				recent_user = recent_user,
 				system = req.system,

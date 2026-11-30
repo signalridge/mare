@@ -808,6 +808,68 @@ async fn repro_262_budget_or_model_change_clears_length_cap_and_keeps_transient_
             h.shutdown().await;
         }
 
+        // 1b. With default auto-compaction threshold and default retention (no `threshold_tokens`)
+        //     and fixed `summary_max_tokens = 256`, changing model `max_output` (2048 -> 1024)
+        //     shifts the default trigger threshold (100762 -> 101581) and primary headroom, while
+        //     leaving the actual summary request (model, out_cap=256, input_budget=127744,
+        //     keep_recent=20000, recent_user=20000) unchanged, so it must NOT retry.
+        {
+            let cfg = json!({
+                "models": {
+                    "faux/echo": { "context_window": 128000, "max_output": 2048 }
+                },
+                "plugins": {
+                    "compact": {
+                        "summary_max_tokens": 256,
+                        "stages": ["local"]
+                    }
+                }
+            });
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "L", h.service_table("llm").unwrap());
+            exec(&h, PREPARE_REQUEST).await;
+
+            let (t1, t2, calls_first, calls_after, max_tokens_seen): (i64, i64, i64, i64, Vec<i64>) = eval(
+                &h,
+                r###"local now = 1000000
+                   local orig_clock = mare.task.clock
+                   mare.task.clock = function() return now end
+                   local calls, max_tokens_seen = 0, {}
+                   L.complete = function(self, req)
+                       calls = calls + 1
+                       max_tokens_seen[#max_tokens_seen + 1] = req.max_tokens
+                       return { role = "assistant", stop_reason = "length", content = { { type = "text", text = "## Goal\npartial" } } }
+                   end
+                   A:set_messages({
+                       { role = "user", content = { { type = "text", text = string.rep("history ", 55000) } } },
+                       { role = "assistant", content = { { type = "text", text = string.rep("answer ", 55000) } } },
+                       { role = "user", content = { { type = "text", text = "tail" } } },
+                   })
+                   local t1 = K:threshold()
+                   PREPARE_REQUEST()
+                   local calls_first = calls
+                   local cur = L:current()
+                   cur.max_output = 1024
+                   local t2 = K:threshold()
+                   now = now + 700000
+                   PREPARE_REQUEST()
+                   local calls_after = calls
+                   mare.task.clock = orig_clock
+                   return t1, t2, calls_first, calls_after, max_tokens_seen"###,
+            )
+            .await;
+            assert_ne!(t1, t2, "default threshold must shift when max_output changes (t1={t1}, t2={t2})");
+            assert_eq!(calls_first, 1);
+            assert_eq!(
+                calls_after, 1,
+                "changing default threshold/primary headroom while actual summary request is unchanged must NOT retry"
+            );
+            assert_eq!(max_tokens_seen, vec![256]);
+            h.shutdown().await;
+        }
+
         // 2. When `summary_max_tokens` is unset and model `max_output` IS the effective cap
         //    (256 -> 2048), raising `max_output` changes the request's `max_tokens` and allows a
         //    fresh attempt, while transient errors still obey the 30s backoff independently.

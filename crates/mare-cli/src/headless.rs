@@ -285,47 +285,63 @@ async fn run_with_output(
     output_schema: Option<serde_json::Value>,
     output: &crate::headless_output::Output,
 ) -> Result<i32> {
+    let deadline = timeout.map(tokio::time::sleep);
+    run_with_deadline(host, prompt, json, stream_deltas, deadline, output_schema, output).await
+}
+
+async fn run_with_deadline<F>(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    deadline: Option<F>,
+    output_schema: Option<serde_json::Value>,
+    output: &crate::headless_output::Output,
+) -> Result<i32>
+where
+    F: std::future::Future<Output = ()>,
+{
     let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, output);
-    if let Some(timeout) = timeout {
-        match tokio::time::timeout(timeout, run).await {
-            Ok(result) => result,
-            Err(_) => {
-                crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
-                output.stderr(
-                    "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked",
-                );
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
-                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
-                host.shutdown().await;
-                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
-                if json && !output.has_error() {
-                    let err = event_error("timed_out", "timeout; event delivery interrupted", None);
-                    write_line(
-                        output,
-                        "turn.failed",
-                        serde_json::to_value(headless::TurnFailed { error: err.clone() })?,
-                    )
-                    .await;
-                    write_line(
-                        output,
-                        "settled",
-                        serde_json::to_value(headless::Settled {
-                            error: Some(err),
-                            exit_code: 4,
-                            reason: "timeout".into(),
-                            ..Default::default()
-                        })?,
-                    )
-                    .await;
-                }
-                if let Some(code) = settle_stdout_error(output) {
-                    return Ok(code);
-                }
-                Ok(4)
+    let Some(deadline) = deadline else {
+        return run.await;
+    };
+    tokio::select! {
+        biased;
+        result = run => result,
+        _ = deadline => {
+            crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
+            output.stderr(
+                "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked",
+            );
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
+            crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+            host.shutdown().await;
+            crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
+            if json && !output.has_error() {
+                let err = event_error("timed_out", "timeout; event delivery interrupted", None);
+                write_line(
+                    output,
+                    "turn.failed",
+                    serde_json::to_value(headless::TurnFailed { error: err.clone() })?,
+                )
+                .await;
+                write_line(
+                    output,
+                    "settled",
+                    serde_json::to_value(headless::Settled {
+                        error: Some(err),
+                        exit_code: 4,
+                        reason: "timeout".into(),
+                        ..Default::default()
+                    })?,
+                )
+                .await;
             }
+            if let Some(code) = settle_stdout_error(output) {
+                return Ok(code);
+            }
+            Ok(4)
         }
-    } else {
-        run.await
     }
 }
 
@@ -1027,7 +1043,7 @@ mod tests {
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let output = crate::headless_output::Output::from_writer(
-            GatedWriter { lines: lines.clone(), entered: Some(entered_tx), release: Some(release_rx) },
+            GatedWriter::new(lines.clone(), Some(entered_tx), Some(release_rx)),
             None,
         )
         .unwrap();
@@ -1127,26 +1143,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn timeout_cancelling_in_flight_write_reports_stdout_io_error_and_exits_1() {
-        struct GatedFailingWriter {
-            entered: Option<oneshot::Sender<()>>,
-            release: Option<mpsc::Receiver<()>>,
-        }
-        impl std::io::Write for GatedFailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                if let Some(tx) = self.entered.take() {
-                    let _ = tx.send(());
-                }
-                if let Some(rx) = self.release.take() {
-                    let _ = rx.recv();
-                }
-                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device"))
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let _lock = crate::HOST_TEST_LOCK.lock().await;
+        let _shutdown_guard = crate::signals::ShutdownStateGuard::new();
         tokio::task::LocalSet::new()
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
@@ -1171,9 +1169,15 @@ mod tests {
 
                 let (entered_tx, entered_rx) = oneshot::channel();
                 let (release_tx, release_rx) = mpsc::sync_channel(1);
+                let (timeout_tx, timeout_rx) = oneshot::channel();
                 let stderr_buf = Arc::new(Mutex::new(Vec::new()));
                 let output = crate::headless_output::Output::from_writer_with_stderr(
-                    GatedFailingWriter { entered: Some(entered_tx), release: Some(release_rx) },
+                    GatedWriter::failing(
+                        entered_tx,
+                        release_rx,
+                        std::io::ErrorKind::StorageFull,
+                        "No space left on device",
+                    ),
                     None,
                     stderr_buf.clone(),
                 )
@@ -1193,18 +1197,26 @@ mod tests {
                 let on = mare.get::<mlua::Function>("on").unwrap();
                 on.call::<mlua::Value>(("app/shutdown", release_cb)).unwrap();
 
-                let run = Box::pin(super::run_with_output(
+                let mut run = Box::pin(super::run_with_deadline(
                     host,
                     "hello".into(),
                     true,
                     false,
-                    Some(std::time::Duration::from_millis(50)),
+                    Some(async move {
+                        let _ = timeout_rx.await;
+                    }),
                     None,
                     &output,
                 ));
-                let (entered_res, code) = tokio::join!(entered_rx, run);
-                assert!(entered_res.is_ok(), "writer must enter gated write before timeout fires");
-                let code = code.unwrap();
+                tokio::select! {
+                    biased;
+                    res = &mut run => panic!("headless run finished before initial session write entered gate: {res:?}"),
+                    entered = entered_rx => entered.expect("writer gate sender dropped before entering write"),
+                }
+                // Deterministic barrier: the writer thread is now blocked inside writing the
+                // initial `session` record, so firing `--timeout` cancels that in-flight write.
+                timeout_tx.send(()).unwrap();
+                let code = run.await.unwrap();
                 let stderr = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
                 assert_eq!(code, 1, "stdout I/O error across --timeout must exit 1, not 4; stderr={stderr:?}");
                 assert!(
