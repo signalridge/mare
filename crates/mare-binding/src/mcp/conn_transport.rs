@@ -680,8 +680,14 @@ pub(super) async fn connect_http_with_guard(
             if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url)).load_present().await? {
                 return Err(not_logged_in());
             }
-            super::oauth::discover(&mut m, &url, &opts, &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-                .await?;
+            super::oauth::discover(
+                &mut m,
+                &url,
+                &opts,
+                &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()),
+                false,
+            )
+            .await?;
             if !m.initialize_from_store().await.map_err(|e| e.to_string())? {
                 return Err(not_logged_in());
             }

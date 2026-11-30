@@ -395,30 +395,25 @@ impl OAuthHttpClients {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
-        let roots = ca_bundle.map(ca_bundle_roots).transpose()?.unwrap_or_default();
-        let build = |redirect: reqwest::redirect::Policy| -> Result<reqwest::Client, String> {
-            let mut b = crate::http::base_builder_with(env)?
-                .timeout(OAUTH_HTTP_TIMEOUT)
-                .dns_resolver(Arc::new(OAuthDns { inner: crate::http::OfflineDnsResolver, policy: policy.clone() }))
-                .redirect(redirect);
-            for root in &roots {
-                b = b.add_root_certificate(root.clone());
-            }
-            crate::http::build_client(b)
-        };
         let hop_policy = policy.clone();
-        let follow = build(reqwest::redirect::Policy::custom(move |attempt| {
-            if !hop_policy.allows_url(attempt.url()) {
-                let error = OAuthHttpPolicyError::DisallowedAddress(attempt.url().clone());
-                tracing::warn!("{error}");
-                return attempt.error(error);
-            }
-            if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
-                return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
-            }
-            attempt.follow()
-        }))?;
-        let stop = build(reqwest::redirect::Policy::none())?;
+        let follow = oauth_client(
+            base,
+            allow_private,
+            ca_bundle,
+            env,
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if !hop_policy.allows_url(attempt.url()) {
+                    let error = OAuthHttpPolicyError::DisallowedAddress(attempt.url().clone());
+                    tracing::warn!("{error}");
+                    return attempt.error(error);
+                }
+                if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
+                    return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
+                }
+                attempt.follow()
+            }),
+        )?;
+        let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
         Ok(Self { follow, stop, policy })
     }
 
@@ -427,6 +422,53 @@ impl OAuthHttpClients {
     fn stop_client(&self) -> reqwest::Client {
         self.stop.clone()
     }
+}
+
+/// A mare OAuth client: proxy variables, `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`
+/// and the server's `tls.ca_bundle`, the metadata address DNS policy and `redirect`.
+fn oauth_client(
+    base: &url::Url,
+    allow_private: bool,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
+    let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
+    let roots = ca_bundle.map(ca_bundle_roots).transpose()?.unwrap_or_default();
+    let mut b = crate::http::base_builder_with(env)?
+        .timeout(OAUTH_HTTP_TIMEOUT)
+        .dns_resolver(Arc::new(OAuthDns { inner: crate::http::OfflineDnsResolver, policy }))
+        .redirect(redirect);
+    for root in &roots {
+        b = b.add_root_certificate(root.clone());
+    }
+    crate::http::build_client(b)
+}
+
+/// `AuthorizationManager::with_client` installs one client for every OAuth operation, but rmcp
+/// asks for `Follow` only when registering a client (token exchange and refresh use `Stop`).
+/// Follow only when the first request of the chain was the registration endpoint, with the same
+/// hop limit and address check as the adapter.
+fn registration_redirect_policy(
+    policy: OAuthAddressPolicy,
+    registration: Option<url::Url>,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let is_registration =
+            registration.as_ref().is_some_and(|registration| attempt.previous().first() == Some(registration));
+        if !is_registration {
+            return attempt.stop();
+        }
+        if !policy.allows_url(attempt.url()) {
+            let error = OAuthHttpPolicyError::DisallowedAddress(attempt.url().clone());
+            tracing::warn!("{error}");
+            return attempt.error(error);
+        }
+        if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
+            return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
+        }
+        attempt.follow()
+    })
 }
 
 impl OAuthHttpClient for OAuthHttpClients {
@@ -733,6 +775,7 @@ pub(crate) async fn discover(
     server_url: &str,
     opts: &OAuthOpts,
     env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
 ) -> Result<(), String> {
     let meta = if let Some(meta_url) = &opts.auth_server_metadata_url {
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
@@ -750,7 +793,24 @@ pub(crate) async fn discover(
         res.metadata
     };
     check_metadata(&meta)?;
-    check_metadata_addresses(server_url, &meta, env)?;
+    check_metadata_addresses(server_url, &meta, env, register)?;
+    if is_loopback(server_url) {
+        // The private-allowing manager's `with_client` client carries no per-request redirect
+        // policy. Restore rmcp's split here: registration follows its redirects (address and hop
+        // checked); token exchange and refresh stop. Set before the session starts so dynamic
+        // registration in `begin` follows.
+        let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+        let policy = OAuthAddressPolicy::for_resource(&base, true, env);
+        let registration = meta.registration_endpoint.as_deref().and_then(|endpoint| url::Url::parse(endpoint).ok());
+        let client = oauth_client(
+            &base,
+            true,
+            opts.ca_bundle.as_deref(),
+            env,
+            registration_redirect_policy(policy, registration),
+        )?;
+        m.with_client(client).map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+    }
     m.set_metadata(meta);
     Ok(())
 }
@@ -764,12 +824,21 @@ fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,
     env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
 ) -> Result<(), String> {
+    // The adapter checks every non-loopback request itself. Only the private-allowing manager
+    // (loopback resources) needs its client-called endpoints checked up front.
+    if !is_loopback(server_url) {
+        return Ok(());
+    }
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
-    let policy = OAuthAddressPolicy::for_resource(&base, is_loopback(server_url), env);
+    let policy = OAuthAddressPolicy::for_resource(&base, true, env);
     let mut endpoints = vec![("token_endpoint", Some(meta.token_endpoint.as_str()))];
-    endpoints.push(("registration_endpoint", meta.registration_endpoint.as_deref()));
-    endpoints.push(("revocation_endpoint", meta.additional_fields.get("revocation_endpoint").and_then(|v| v.as_str())));
+    // Dynamic registration is the only time the registration endpoint is requested; a
+    // pre-registered client must not be refused because of an endpoint this flow never uses.
+    if register {
+        endpoints.push(("registration_endpoint", meta.registration_endpoint.as_deref()));
+    }
     for (field, endpoint) in endpoints {
         let Some(endpoint) = endpoint else { continue };
         let url = url::Url::parse(endpoint).map_err(|e| format!("{field} is not a URL: {e}"))?;
@@ -958,7 +1027,7 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let cred_path = oauth_file(&key, &server_url);
     let mut manager = auth_manager_with_ca(&server_url, &key, opts.ca_bundle.as_deref()).await?;
-    discover(&mut manager, &server_url, &opts, &process_env).await?;
+    discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
     let mut req = AuthorizationRequest::new(redirect.clone())
         .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
         .with_initial_scope_selection();

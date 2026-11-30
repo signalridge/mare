@@ -1487,11 +1487,28 @@ async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u
 /// same-origin `resource_metadata` pointer, and `/prm` names this server as the authorization
 /// server.
 async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
+    https_oauth_fixture_with(None, None).await
+}
+
+/// Like [`https_oauth_fixture`], with optional metadata endpoint overrides; `/register` redirects
+/// (307) to `/register-real`, which returns a dynamic client registration.
+async fn https_oauth_fixture_with(
+    token_endpoint: Option<String>,
+    registration_endpoint: Option<String>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let token_endpoint = Arc::new(token_endpoint);
+    let registration_endpoint = Arc::new(registration_endpoint);
     tls_server(
         OAUTH_TEST_SERVER_CERT_PEM,
         OAUTH_TEST_SERVER_KEY_PEM,
-        Arc::new(|port, req| {
+        Arc::new(move |port, req| {
             let origin = format!("https://127.0.0.1:{port}");
+            let token = token_endpoint.clone().as_deref().map(str::to_string).unwrap_or_else(|| format!("{origin}/token"));
+            let registration = registration_endpoint
+                .clone()
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{origin}/register"));
             match (req.method, req.path) {
                 ("GET", "/mcp") => (
                     "401 Unauthorized".to_string(),
@@ -1507,8 +1524,18 @@ async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
                     "200 OK".to_string(),
                     String::new(),
                     format!(
-                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","registration_endpoint":"{origin}/register","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{token}","registration_endpoint":"{registration}","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
                     ),
+                ),
+                ("POST", "/register") => (
+                    "307 Temporary Redirect".to_string(),
+                    format!("Location: {origin}/register-real\r\n"),
+                    String::new(),
+                ),
+                ("POST", "/register-real") => (
+                    "201 Created".to_string(),
+                    String::new(),
+                    r#"{"client_id":"dynamic-client","redirect_uris":["http://127.0.0.1/callback"],"token_endpoint_auth_method":"none"}"#.to_string(),
                 ),
                 ("POST", "/token") => (
                     "200 OK".to_string(),
@@ -1938,7 +1965,7 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
     mgr.set_credential_store(store);
     let opts = OAuthOpts { ca_bundle: Some(ca.clone()), ..Default::default() };
-    discover(&mut mgr, &server_url, &opts, &process_env)
+    discover(&mut mgr, &server_url, &opts, &process_env, false)
         .await
         .expect("a loopback resource must discover a private IP authorization server");
     assert!(mgr.initialize_from_store().await.unwrap());
@@ -1985,7 +2012,7 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let (store, token_resp) = seed_store(&dir, "private-as-order.json");
     store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
     mgr.set_credential_store(store);
-    discover(&mut mgr, &server_url, &opts, &process_env)
+    discover(&mut mgr, &server_url, &opts, &process_env, false)
         .await
         .expect("the first declared authorization server must be discovered");
     assert!(mgr.initialize_from_store().await.unwrap());
@@ -2047,7 +2074,7 @@ async fn oauth_login_exchange_reconnect_and_refresh_use_the_configured_ca_bundle
     // and refreshes it — all over HTTPS signed by the configured CA.
     let mut mgr = auth_manager_with_ca(&server_url, "ca-flow", Some(&ca)).await.unwrap();
     mgr.set_credential_store(FileCredentialStore(cred_path));
-    discover(&mut mgr, &server_url, &opts, &process_env).await.unwrap();
+    discover(&mut mgr, &server_url, &opts, &process_env, false).await.unwrap();
     assert!(mgr.initialize_from_store().await.unwrap());
     let refreshed = mgr.refresh_token().await.expect("refresh must trust tls.ca_bundle");
     server.abort();
@@ -2079,7 +2106,7 @@ async fn oauth_discovery_uses_mare_ca_certificate() {
     .await
     .unwrap();
     let opts = OAuthOpts { client_id: Some("env-ca-client".into()), ..Default::default() };
-    discover(&mut mgr, &server_url, &opts, &env).await.expect("OAuth discovery must trust MARE_CA_CERTIFICATE");
+    discover(&mut mgr, &server_url, &opts, &env, false).await.expect("OAuth discovery must trust MARE_CA_CERTIFICATE");
     server.abort();
 }
 
@@ -2145,9 +2172,9 @@ async fn oauth_connect_uses_the_spec_ca_bundle_for_discovery_refresh_and_transpo
 /// Client-called OAuth endpoints must pass the metadata address policy even when the manager's
 /// client cannot run rmcp's per-request filter (`with_client` on the private-allowing manager).
 #[test]
-fn oauth_metadata_addresses_reject_link_local_client_endpoints() {
+fn oauth_metadata_addresses_follow_the_used_endpoints_only() {
     let env = |_: &str| None;
-    for token_endpoint in ["http://169.254.169.254/token", "http://[::ffff:169.254.169.254]/token"] {
+    for token_endpoint in ["https://169.254.169.254/token", "https://[::ffff:169.254.169.254]/token"] {
         let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
             "issuer": "http://127.0.0.1:9/mcp",
             "authorization_endpoint": "http://127.0.0.1:9/authorize",
@@ -2156,16 +2183,70 @@ fn oauth_metadata_addresses_reject_link_local_client_endpoints() {
             "code_challenge_methods_supported": ["S256"]
         }))
         .unwrap();
-        let err = check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &env).unwrap_err();
+        let err = check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &env, false).unwrap_err();
         assert!(err.contains("token_endpoint") && err.contains("not allowed"), "{token_endpoint}: {err}");
     }
-    let private: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
-        "issuer": "https://10.9.8.7:9",
-        "authorization_endpoint": "https://10.9.8.7:9/authorize",
-        "token_endpoint": "https://10.9.8.7:9/token",
+
+    // A link-local registration endpoint is only refused when dynamic registration will run.
+    let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": "http://127.0.0.1:9/mcp",
+        "authorization_endpoint": "http://127.0.0.1:9/authorize",
+        "token_endpoint": "http://127.0.0.1:9/token",
+        "registration_endpoint": "https://169.254.169.254/register",
+        "revocation_endpoint": "https://169.254.169.254/revoke",
         "response_types_supported": ["code"],
         "code_challenge_methods_supported": ["S256"]
     }))
     .unwrap();
-    assert!(check_metadata_addresses("http://127.0.0.1:9/mcp", &private, &env).is_ok());
+    assert!(
+        check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &env, false).is_ok(),
+        "a pre-registered client must not be refused for an unused registration endpoint"
+    );
+    assert!(check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &env, true).is_err());
+
+    // Non-loopback resources keep the adapter's per-request check; nothing is refused up front.
+    assert!(check_metadata_addresses("https://mcp.example.test/mcp", &meta, &env, true).is_ok());
+}
+
+/// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks
+/// for `Follow` only here), while token exchange and refresh stay `Stop`.
+#[tokio::test]
+async fn oauth_login_dynamic_registration_follows_redirects_for_a_loopback_resource() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let opts = OAuthOpts { ca_bundle: Some(ca), ..Default::default() };
+    let login = begin(format!("https://127.0.0.1:{port}/mcp"), "dyn-reg".into(), opts).await;
+    server.abort();
+    let login = login.expect("dynamic client registration must follow its 307 redirect");
+    assert!(login.url.starts_with(&format!("https://127.0.0.1:{port}/authorize")), "{}", login.url);
+}
+
+/// A pre-registered client must not be refused because an authorization server advertises an
+/// unused registration endpoint on a blocked address.
+#[tokio::test]
+async fn oauth_login_preregistered_ignores_an_unused_link_local_registration_endpoint() {
+    let (port, server) = https_oauth_fixture_with(None, Some("https://169.254.169.254/register".into())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let opts = OAuthOpts { client_id: Some("pre-client".into()), ca_bundle: Some(ca), ..Default::default() };
+    let login = begin(format!("https://127.0.0.1:{port}/mcp"), "prereg".into(), opts).await;
+    server.abort();
+    let login = login.expect("an unused registration endpoint must not refuse the metadata");
+    assert!(login.url.starts_with(&format!("https://127.0.0.1:{port}/authorize")), "{}", login.url);
+}
+
+/// The loopback manager's client carries no per-request address filter, so a link-local token
+/// endpoint is refused when the metadata is applied, before any token request.
+#[tokio::test]
+async fn oauth_discover_refuses_link_local_token_endpoint_for_a_loopback_resource() {
+    let (port, server) = https_oauth_fixture_with(Some("https://169.254.169.254/token".into()), None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let server_url = format!("https://127.0.0.1:{port}/mcp");
+    let mut mgr = auth_manager_with_ca(&server_url, "ll-token", Some(&ca)).await.unwrap();
+    let opts = OAuthOpts { ca_bundle: Some(ca), ..Default::default() };
+    let err = discover(&mut mgr, &server_url, &opts, &process_env, false).await.unwrap_err();
+    server.abort();
+    assert!(err.contains("token_endpoint") && err.contains("not allowed"), "{err}");
 }
