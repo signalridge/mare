@@ -83,6 +83,7 @@ fn init_app(
     ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
     if let Some(px) = initial_cell_px {
+        app.tty_cell_px = Some(px);
         app.probe_state.cell_px = Some(px);
     }
     if let Some(input) = boot_input {

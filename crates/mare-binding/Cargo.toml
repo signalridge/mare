@@ -118,6 +118,11 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSString", "NSURL"] }
+
 [dev-dependencies]
 mare-shared = { workspace = true, features = ["test-support"] }
 mare-store = { workspace = true, features = ["test-support"] }

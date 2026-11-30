@@ -108,6 +108,22 @@ pub fn cell_size_from_terminal_pixels(pixel_width: u16, pixel_height: u16, cols:
     (pixel_width as u32 / cols as u32, pixel_height as u32 / rows as u32)
 }
 
+/// Resolve the cell size in pixels from TTY device-pixel metrics and `CSI 16t` probe replies.
+///
+/// On iTerm2 Retina, `CSI 16t` reports logical points while the TTY `TIOCGWINSZ` pixel size
+/// carries backing device pixels, so valid TTY device-pixel metrics are preferred for iTerm2.
+/// Other terminals prefer `CSI 16t` and fall back to TTY metrics when `CSI 16t` is absent.
+pub fn resolve_cell_px(
+    is_iterm2: bool,
+    tty_cell_px: Option<(u32, u32)>,
+    probe_cell_px: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let valid = |px: Option<(u32, u32)>| px.filter(|&(w, h)| w > 0 && h > 0);
+    let tty = valid(tty_cell_px);
+    let probe = valid(probe_cell_px);
+    if is_iterm2 { tty.or(probe) } else { probe.or(tty) }
+}
+
 /// What the environment says. `Some(None)`: known to
 /// have no usable protocol (multiplexers, terminals without one); `None`: unknown — the probe
 /// decides.

@@ -163,7 +163,10 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
             }
             b't' if params.starts_with("6;") => {
                 let mut it = params[2..].split(';').filter_map(|v| v.parse::<u32>().ok());
-                if let (Some(h), Some(w)) = (it.next(), it.next()) {
+                if let (Some(h), Some(w)) = (it.next(), it.next())
+                    && w > 0
+                    && h > 0
+                {
                     p.cell_px = Some((w, h));
                 }
             }

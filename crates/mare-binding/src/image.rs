@@ -208,8 +208,277 @@ pub fn load_path(p: &Path, max_dim: u32) -> anyhow::Result<Encoded> {
 
 /// Read an image from the system clipboard (None when the clipboard holds no image).
 pub fn from_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
-    let mut cb = arboard::Clipboard::new()?;
-    clipboard_image(cb.get_image(), max_dim)
+    #[cfg(target_os = "macos")]
+    {
+        // Scope stderr suppression tightly to AppKit / arboard pasteboard reads before any
+        // bounded image decoding or encoding runs.
+        let raw = {
+            let _quiet = crate::clipboard::SuppressStderr::new();
+            let mut cb = arboard::Clipboard::new()?;
+            collect_mac_pasteboard_raw(
+                &mut cb,
+                macos_pasteboard_files,
+                macos_pasteboard_image_bytes,
+                arboard::Clipboard::get_image,
+            )
+        };
+        return resolve_mac_pasteboard_raw(raw, max_dim);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cb = arboard::Clipboard::new()?;
+        clipboard_image(cb.get_image(), max_dim)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_file_pasteboard_type(uti: &str) -> bool {
+    let lower = uti.to_ascii_lowercase();
+    lower == "public.file-url" || lower == "nsfilenamespboardtype" || lower.starts_with("com.apple.finder.")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_file_url_path(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(url) = url::Url::parse(trimmed)
+        && url.scheme() == "file"
+    {
+        return url.to_file_path().ok();
+    }
+    let path = Path::new(trimmed);
+    path.is_absolute().then(|| path.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn load_first_clipboard_image_file(paths: &[std::path::PathBuf], max_dim: u32) -> anyhow::Result<Option<Encoded>> {
+    for path in paths {
+        if !is_image_path(path) {
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
+        }
+        return Ok(Some(load_path(path, max_dim)?));
+    }
+    Ok(None)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_mac_pasteboard_bytes(
+    png_bytes: Option<&[u8]>,
+    jpeg_bytes: Option<&[u8]>,
+    max_dim: u32,
+) -> anyhow::Result<Option<Encoded>> {
+    if let Some(bytes) = png_bytes.filter(|b| !b.is_empty()) {
+        return Ok(Some(load_bytes(bytes, max_dim)?));
+    }
+    if let Some(bytes) = jpeg_bytes.filter(|b| !b.is_empty()) {
+        return Ok(Some(load_bytes(bytes, max_dim)?));
+    }
+    Ok(None)
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct MacPasteboardRaw<'a> {
+    has_file_types: bool,
+    file_paths: Vec<std::path::PathBuf>,
+    png_bytes: Option<Vec<u8>>,
+    jpeg_bytes: Option<Vec<u8>>,
+    arboard_res: Result<arboard::ImageData<'a>, arboard::Error>,
+}
+
+/// Read raw pasteboard sources in precedence order, skipping lower-priority readers
+/// once file entries or native PNG/JPEG bytes are present.
+#[cfg(any(target_os = "macos", test))]
+fn collect_mac_pasteboard_raw<'a, S>(
+    state: &mut S,
+    read_files: impl FnOnce(&mut S) -> (bool, Vec<std::path::PathBuf>),
+    read_native: impl FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>),
+    read_arboard: impl FnOnce(&mut S) -> Result<arboard::ImageData<'a>, arboard::Error>,
+) -> MacPasteboardRaw<'a> {
+    let (has_file_types, file_paths) = read_files(state);
+    if has_file_types || !file_paths.is_empty() {
+        return MacPasteboardRaw {
+            has_file_types,
+            file_paths,
+            png_bytes: None,
+            jpeg_bytes: None,
+            arboard_res: Err(arboard::Error::ContentNotAvailable),
+        };
+    }
+    let (png_bytes, jpeg_bytes) = read_native();
+    let has_native =
+        png_bytes.as_deref().is_some_and(|b| !b.is_empty()) || jpeg_bytes.as_deref().is_some_and(|b| !b.is_empty());
+    let arboard_res = if has_native { Err(arboard::Error::ContentNotAvailable) } else { read_arboard(state) };
+    MacPasteboardRaw { has_file_types, file_paths, png_bytes, jpeg_bytes, arboard_res }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_mac_pasteboard_raw(raw: MacPasteboardRaw<'_>, max_dim: u32) -> anyhow::Result<Option<Encoded>> {
+    // 1. Copied files take precedence over Finder's icon/preview TIFF, and a file-like pasteboard
+    // with no supported image file must not fall back to a Finder file-icon preview.
+    if let Some(loaded) = load_first_clipboard_image_file(&raw.file_paths, max_dim)? {
+        return Ok(Some(loaded));
+    }
+    if raw.has_file_types || !raw.file_paths.is_empty() {
+        return Ok(None);
+    }
+
+    // 2. Prefer native PNG/JPEG pasteboard representations via Mare's bounded loader before
+    // falling back to arboard's TIFF-only reader.
+    if let Some(img) = decode_mac_pasteboard_bytes(raw.png_bytes.as_deref(), raw.jpeg_bytes.as_deref(), max_dim)? {
+        return Ok(Some(img));
+    }
+
+    // 3. Fall back to arboard (TIFF / NSImage) when native PNG/JPEG is absent.
+    clipboard_image(raw.arboard_res, max_dim)
+}
+
+#[cfg(test)]
+fn read_mac_pasteboard_image<'a>(
+    read_files: impl FnOnce() -> (bool, Vec<std::path::PathBuf>),
+    read_native: impl FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>),
+    read_arboard: impl FnOnce() -> Result<arboard::ImageData<'a>, arboard::Error>,
+    max_dim: u32,
+) -> anyhow::Result<Option<Encoded>> {
+    let mut state = ();
+    resolve_mac_pasteboard_raw(
+        collect_mac_pasteboard_raw(&mut state, |_| read_files(), read_native, |_| read_arboard()),
+        max_dim,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn general_pasteboard() -> Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>> {
+    use objc2::{ClassType, msg_send};
+    use objc2_app_kit::NSPasteboard;
+    // SAFETY: `generalPasteboard` returns an `NSPasteboard` (or nil in restricted daemons).
+    unsafe { msg_send![NSPasteboard::class(), generalPasteboard] }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pasteboard_files_on(
+    pb: &objc2_app_kit::NSPasteboard,
+    mut arboard_paths: Vec<std::path::PathBuf>,
+) -> (bool, Vec<std::path::PathBuf>) {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSArray, NSString, ns_string};
+
+    autoreleasepool(|_| {
+        let mut file_like =
+            pb.types().is_some_and(|types| types.iter().any(|t| is_macos_file_pasteboard_type(&t.to_string())));
+        if !file_like && let Some(items) = pb.pasteboardItems() {
+            file_like =
+                items.iter().any(|item| item.types().iter().any(|t| is_macos_file_pasteboard_type(&t.to_string())));
+        }
+
+        // `arboard::Get::file_list()` already queries `NSURL` (`NSPasteboardURLReadingFileURLsOnlyKey`);
+        // only fall back to legacy `NSFilenamesPboardType` and `public.file-url` strings when empty.
+        if arboard_paths.is_empty()
+            && let Some(plist) = pb.propertyListForType(ns_string!("NSFilenamesPboardType"))
+        {
+            match plist.downcast::<NSArray>() {
+                Ok(arr) => {
+                    for elem in arr.iter() {
+                        if let Ok(s) = elem.downcast::<NSString>()
+                            && let Some(p) = parse_file_url_path(&s.to_string())
+                        {
+                            arboard_paths.push(p);
+                        }
+                    }
+                }
+                Err(plist) => {
+                    if let Ok(s) = plist.downcast::<NSString>()
+                        && let Some(p) = parse_file_url_path(&s.to_string())
+                    {
+                        arboard_paths.push(p);
+                    }
+                }
+            }
+        }
+
+        if arboard_paths.is_empty()
+            && let Some(items) = pb.pasteboardItems()
+        {
+            let file_url_type = ns_string!("public.file-url");
+            for item in items.iter() {
+                if let Some(raw) = item.stringForType(file_url_type) {
+                    for line in raw.to_string().lines() {
+                        if let Some(p) = parse_file_url_path(line) {
+                            arboard_paths.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        (file_like || !arboard_paths.is_empty(), arboard_paths)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pasteboard_files(cb: &mut arboard::Clipboard) -> (bool, Vec<std::path::PathBuf>) {
+    let arboard_paths = cb.get().file_list().unwrap_or_default();
+    let Some(pb) = general_pasteboard() else {
+        return (!arboard_paths.is_empty(), arboard_paths);
+    };
+    macos_pasteboard_files_on(&pb, arboard_paths)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pasteboard_image_bytes_on(pb: &objc2_app_kit::NSPasteboard) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::ns_string;
+
+    autoreleasepool(|_| {
+        let png_uti = ns_string!("public.png");
+        let jpeg_uti = ns_string!("public.jpeg");
+        let mut png = None;
+        let mut jpeg = None;
+
+        if let Some(items) = pb.pasteboardItems() {
+            for item in items.iter() {
+                if png.is_none()
+                    && let Some(data) = item.dataForType(png_uti)
+                {
+                    png = Some(data.to_vec());
+                }
+                if jpeg.is_none()
+                    && let Some(data) = item.dataForType(jpeg_uti)
+                {
+                    jpeg = Some(data.to_vec());
+                }
+                if png.is_some() {
+                    break;
+                }
+            }
+        }
+        if png.is_none()
+            && let Some(data) = pb.dataForType(png_uti)
+        {
+            png = Some(data.to_vec());
+        }
+        if jpeg.is_none()
+            && let Some(data) = pb.dataForType(jpeg_uti)
+        {
+            jpeg = Some(data.to_vec());
+        }
+        (png, jpeg)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pasteboard_image_bytes() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let Some(pb) = general_pasteboard() else {
+        return (None, None);
+    };
+    macos_pasteboard_image_bytes_on(&pb)
 }
 
 fn clipboard_image(
@@ -617,5 +886,364 @@ mod tests {
             decoded.to_rgba8().pixels().any(|p| p.0[3] < u8::MAX),
             "decoded output must retain semi-transparent pixels"
         );
+    }
+
+    #[test]
+    fn parse_file_url_path_decodes_file_urls_and_rejects_non_file_urls() {
+        assert!(is_macos_file_pasteboard_type("public.file-url"));
+        assert!(is_macos_file_pasteboard_type("NSFilenamesPboardType"));
+        assert!(is_macos_file_pasteboard_type("com.apple.finder.noderef"));
+        assert!(!is_macos_file_pasteboard_type("public.png"));
+        assert!(!is_macos_file_pasteboard_type("public.url"));
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                parse_file_url_path("file:///tmp/My%20Photo.png"),
+                Some(std::path::PathBuf::from("/tmp/My Photo.png"))
+            );
+            assert_eq!(parse_file_url_path("/tmp/direct.png"), Some(std::path::PathBuf::from("/tmp/direct.png")));
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                parse_file_url_path("file:///C:/tmp/My%20Photo.png"),
+                Some(std::path::PathBuf::from(r"C:\tmp\My Photo.png"))
+            );
+            assert_eq!(parse_file_url_path(r"C:\tmp\direct.png"), Some(std::path::PathBuf::from(r"C:\tmp\direct.png")));
+        }
+        assert_eq!(parse_file_url_path("https://example.com/a.png"), None);
+        assert_eq!(parse_file_url_path("   "), None);
+    }
+
+    #[test]
+    fn mac_pasteboard_fallback_prefers_copied_image_file_over_finder_preview_and_reuses_bounded_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.png");
+        let photo_bytes = STANDARD.decode(encode_rgba_png_b64(10, 6, false)).unwrap();
+        std::fs::write(&photo, &photo_bytes).unwrap();
+
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"not an image").unwrap();
+
+        let preview =
+            || Ok(arboard::ImageData { width: 1, height: 1, bytes: std::borrow::Cow::Owned(vec![255, 0, 0, 255]) });
+
+        // Copied image file takes precedence over Finder icon/preview TIFF (native and arboard readers are skipped).
+        let encoded = read_mac_pasteboard_image(
+            || (true, vec![photo.clone()]),
+            || panic!("native image bytes should not be read when file URL succeeds"),
+            || panic!("arboard TIFF reader should not run when file URL is present"),
+            2000,
+        )
+        .unwrap()
+        .expect("copied image file must load");
+        assert_eq!((encoded.width, encoded.height, encoded.mime), (10, 6, "image/png"));
+
+        // Multiple copied paths skip non-image files and load the supported image file.
+        let mixed =
+            read_mac_pasteboard_image(|| (true, vec![notes.clone(), photo.clone()]), || (None, None), preview, 2000)
+                .unwrap()
+                .expect("supported image after non-image file must load");
+        assert_eq!((mixed.width, mixed.height), (10, 6));
+
+        // Copied non-image file must NOT attach Finder's icon preview TIFF.
+        let non_image = read_mac_pasteboard_image(|| (true, vec![notes]), || (None, None), preview, 2000).unwrap();
+        assert!(non_image.is_none(), "non-image file copy must not fall back to Finder icon preview");
+
+        // File-like pasteboard with unreadable/missing file must NOT attach Finder preview.
+        let missing =
+            read_mac_pasteboard_image(|| (true, vec![dir.path().join("missing.png")]), || (None, None), preview, 2000)
+                .unwrap();
+        assert!(missing.is_none(), "file-like pasteboard with missing file must not consume preview");
+
+        // Bounded loader enforces pixel budget on copied image files.
+        let over_budget = dir.path().join("huge.png");
+        std::fs::write(&over_budget, STANDARD.decode(encode_rgba_png_b64(4500, 4500, false)).unwrap()).unwrap();
+        assert!(
+            read_mac_pasteboard_image(|| (true, vec![over_budget]), || (None, None), preview, 2000).is_err(),
+            "oversized copied image file must be rejected by bounded loader"
+        );
+
+        // Symlink rejection from `load_path` / `open_no_follow` is preserved.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.png");
+            std::os::unix::fs::symlink(&photo, &link).unwrap();
+            assert!(
+                read_mac_pasteboard_image(|| (true, vec![link]), || (None, None), preview, 2000).is_err(),
+                "symlink image file URL must be rejected by load_path"
+            );
+        }
+    }
+
+    #[test]
+    fn mac_pasteboard_fallback_prefers_native_png_and_jpeg_then_falls_back_to_arboard_tiff() {
+        let png_bytes = STANDARD.decode(encode_rgba_png_b64(7, 5, false)).unwrap();
+
+        // Native PNG is preferred directly through production read-order collection (without calling arboard TIFF reader).
+        let from_png = read_mac_pasteboard_image(
+            || (false, Vec::new()),
+            || (Some(png_bytes.clone()), None),
+            || panic!("arboard TIFF reader should not run when native public.png is present"),
+            2000,
+        )
+        .unwrap()
+        .expect("native PNG must succeed");
+        assert_eq!((from_png.width, from_png.height, from_png.mime), (7, 5, "image/png"));
+
+        // Native JPEG is preferred before arboard TIFF when PNG is absent.
+        let mut jpeg_bytes = Vec::new();
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(9, 4, image::Rgb([10, 20, 30])))
+            .write_to(&mut Cursor::new(&mut jpeg_bytes), ImageFormat::Jpeg)
+            .unwrap();
+        let from_jpeg = read_mac_pasteboard_image(
+            || (false, Vec::new()),
+            || (None, Some(jpeg_bytes)),
+            || panic!("arboard TIFF reader should not run when native public.jpeg is present"),
+            2000,
+        )
+        .unwrap()
+        .expect("native JPEG must succeed");
+        assert_eq!((from_jpeg.width, from_jpeg.height, from_jpeg.mime), (9, 4, "image/jpeg"));
+
+        // When native PNG/JPEG are absent, falls back to arboard TIFF reader.
+        let from_tiff = read_mac_pasteboard_image(
+            || (false, Vec::new()),
+            || (None, None),
+            || Ok(arboard::ImageData { width: 3, height: 2, bytes: std::borrow::Cow::Owned(vec![42; 3 * 2 * 4]) }),
+            2000,
+        )
+        .unwrap()
+        .expect("arboard TIFF fallback must succeed");
+        assert_eq!((from_tiff.width, from_tiff.height, from_tiff.mime), (3, 2, "image/png"));
+
+        // Over-pixel-budget native PNG payload is rejected by bounded loader.
+        let huge_png = STANDARD.decode(encode_rgba_png_b64(4500, 4500, false)).unwrap();
+        assert!(
+            read_mac_pasteboard_image(
+                || (false, Vec::new()),
+                || (Some(huge_png), None),
+                || panic!("arboard TIFF reader should not run when oversized native PNG is present"),
+                2000,
+            )
+            .is_err(),
+            "oversized native PNG payload must be rejected"
+        );
+
+        // Real arboard errors propagate when native PNG/JPEG are absent.
+        assert!(
+            read_mac_pasteboard_image(
+                || (false, Vec::new()),
+                || (None, None),
+                || Err(arboard::Error::ClipboardOccupied),
+                2000,
+            )
+            .is_err()
+        );
+
+        // Sequential `&mut S` access for `read_files` then `read_arboard` avoids double-`&mut` borrows.
+        struct DummyClipboard(bool);
+        fn dummy_files(cb: &mut DummyClipboard) -> (bool, Vec<std::path::PathBuf>) {
+            cb.0 = true;
+            (false, Vec::new())
+        }
+        fn dummy_get_image(cb: &mut DummyClipboard) -> Result<arboard::ImageData<'static>, arboard::Error> {
+            assert!(cb.0);
+            Ok(arboard::ImageData { width: 2, height: 2, bytes: std::borrow::Cow::Owned(vec![77; 2 * 2 * 4]) })
+        }
+        let mut dummy = DummyClipboard(false);
+        let raw = collect_mac_pasteboard_raw(&mut dummy, dummy_files, || (None, None), dummy_get_image);
+        let from_stateful = resolve_mac_pasteboard_raw(raw, 2000).unwrap().unwrap();
+        assert_eq!((from_stateful.width, from_stateful.height, from_stateful.mime), (2, 2, "image/png"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_pasteboard_unique_reads_png_only_and_file_urls() {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
+        use objc2_foundation::{NSArray, NSData, NSString, NSURL, ns_string};
+
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+
+            // 1. PNG-only NSPasteboardItem (no TIFF).
+            let png_bytes = STANDARD.decode(encode_rgba_png_b64(5, 3, false)).unwrap();
+            let item = NSPasteboardItem::new();
+            assert!(item.setData_forType(&NSData::with_bytes(&png_bytes), ns_string!("public.png")));
+            pb.clearContents();
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)])));
+            let encoded = read_mac_pasteboard_image(
+                || macos_pasteboard_files_on(&pb, Vec::new()),
+                || macos_pasteboard_image_bytes_on(&pb),
+                || Err(arboard::Error::ContentNotAvailable),
+                2000,
+            )
+            .unwrap()
+            .expect("PNG-only NSPasteboardItem must decode");
+            assert_eq!((encoded.width, encoded.height, encoded.mime), (5, 3, "image/png"));
+
+            // 2. Copied image file via NSURL (`public.file-url` string representation).
+            let dir = tempfile::tempdir().unwrap();
+            let pic = dir.path().join("finder pic.png");
+            std::fs::write(&pic, STANDARD.decode(encode_rgba_png_b64(12, 8, false)).unwrap()).unwrap();
+            let url = NSURL::fileURLWithPath(&NSString::from_str(pic.to_str().unwrap()));
+            pb.clearContents();
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)])));
+            let loaded = read_mac_pasteboard_image(
+                || macos_pasteboard_files_on(&pb, Vec::new()),
+                || macos_pasteboard_image_bytes_on(&pb),
+                || Err(arboard::Error::ContentNotAvailable),
+                2000,
+            )
+            .unwrap()
+            .expect("copied image file URL must load");
+            assert_eq!((loaded.width, loaded.height), (12, 8));
+
+            // 3. NSFilenamesPboardType property list fallback.
+            pb.clearContents();
+            let plist = NSArray::from_retained_slice(&[NSString::from_str(pic.to_str().unwrap())]);
+            // SAFETY: `plist` is an NSArray<NSString>, the exact property list type for `NSFilenamesPboardType`.
+            assert!(unsafe { pb.setPropertyList_forType(&plist, ns_string!("NSFilenamesPboardType")) });
+            let (has_files, paths) = macos_pasteboard_files_on(&pb, Vec::new());
+            assert!(has_files);
+            let loaded_plist = load_first_clipboard_image_file(&paths, 2000).unwrap().unwrap();
+            assert_eq!((loaded_plist.width, loaded_plist.height), (12, 8));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    static GENERAL_PB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "macos")]
+    struct GeneralPasteboardClearGuard;
+
+    #[cfg(target_os = "macos")]
+    impl Drop for GeneralPasteboardClearGuard {
+        fn drop(&mut self) {
+            objc2::rc::autoreleasepool(|_| {
+                objc2_app_kit::NSPasteboard::generalPasteboard().clearContents();
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_general_pasteboard_from_clipboard_loads_image_file_url_and_rejects_symlink() {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::NSPasteboard;
+        use objc2_foundation::{NSArray, NSString, NSURL};
+
+        let _guard = GENERAL_PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _clear = GeneralPasteboardClearGuard;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("copied.png");
+        std::fs::write(&pic, STANDARD.decode(encode_rgba_png_b64(6, 4, false)).unwrap()).unwrap();
+        let link = dir.path().join("symlink.png");
+        std::os::unix::fs::symlink(&pic, &link).unwrap();
+
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+
+            pb.clearContents();
+            let url = NSURL::fileURLWithPath(&NSString::from_str(pic.to_str().unwrap()));
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)])));
+            let img = from_clipboard(2000).unwrap().expect("copied PNG file URL must produce image");
+            assert_eq!((img.width, img.height, img.mime), (6, 4, "image/png"));
+
+            pb.clearContents();
+            let link_url = NSURL::fileURLWithPath(&NSString::from_str(link.to_str().unwrap()));
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(link_url)])));
+            assert!(from_clipboard(2000).is_err(), "symlink file URL must be rejected");
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_general_pasteboard_from_clipboard_suppresses_non_image_file_tiff_preview() {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
+        use objc2_foundation::{NSArray, NSData, NSString, NSURL, ns_string};
+
+        let _guard = GENERAL_PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _clear = GeneralPasteboardClearGuard;
+
+        let dir = tempfile::tempdir().unwrap();
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&txt, b"plain text").unwrap();
+
+        let mut tiff_bytes = Vec::new();
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])))
+            .write_to(&mut Cursor::new(&mut tiff_bytes), ImageFormat::Tiff)
+            .unwrap();
+
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            let preview_item = NSPasteboardItem::new();
+            let txt_url = NSURL::fileURLWithPath(&NSString::from_str(txt.to_str().unwrap()));
+            assert!(preview_item.setString_forType(&txt_url.absoluteString().unwrap(), ns_string!("public.file-url")));
+            assert!(preview_item.setData_forType(&NSData::with_bytes(&tiff_bytes), ns_string!("public.tiff")));
+            pb.clearContents();
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(preview_item)])));
+            assert!(from_clipboard(2000).unwrap().is_none(), "non-image file URL must not fall back to TIFF preview");
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_general_pasteboard_from_clipboard_loads_png_only_item() {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
+        use objc2_foundation::{NSArray, NSData, ns_string};
+
+        let _guard = GENERAL_PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _clear = GeneralPasteboardClearGuard;
+
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let png_item = NSPasteboardItem::new();
+            let mut png_bytes = Vec::new();
+            DynamicImage::ImageLuma8(image::GrayImage::from_pixel(4, 3, image::Luma([128])))
+                .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                .unwrap();
+            assert!(png_item.setData_forType(&NSData::with_bytes(&png_bytes), ns_string!("public.png")));
+            assert!(pb.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(png_item)])));
+            let png_only = from_clipboard(2000).unwrap().expect("PNG-only item must produce image");
+            assert_eq!((png_only.width, png_only.height, png_only.mime), (4, 3, "image/png"));
+            assert_eq!(
+                png_only.data,
+                STANDARD.encode(&png_bytes),
+                "native public.png must be preserved directly without arboard TIFF/RGBA re-encoding"
+            );
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_general_pasteboard_from_clipboard_falls_back_to_tiff() {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::NSPasteboard;
+
+        let _guard = GENERAL_PB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _clear = GeneralPasteboardClearGuard;
+
+        autoreleasepool(|_| {
+            NSPasteboard::generalPasteboard().clearContents();
+            let mut cb = arboard::Clipboard::new().unwrap();
+            cb.set_image(arboard::ImageData {
+                width: 3,
+                height: 2,
+                bytes: std::borrow::Cow::Owned(vec![200; 3 * 2 * 4]),
+            })
+            .unwrap();
+            let tiff_ctrl = from_clipboard(2000).unwrap().expect("TIFF clipboard image must decode");
+            assert_eq!((tiff_ctrl.width, tiff_ctrl.height, tiff_ctrl.mime), (3, 2, "image/png"));
+        });
     }
 }

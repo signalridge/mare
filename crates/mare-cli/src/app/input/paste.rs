@@ -1445,4 +1445,82 @@ mod clipboard_tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn empty_paste_and_paste_clipboard_respect_choose_clipboard_paste_for_image_and_non_image() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let pic = tmp.path().join("finder.png");
+                let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 255]));
+                img.save(&pic).unwrap();
+
+                let image_available = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = image_available.clone();
+                let pic_path = pic.clone();
+                app.set_clipboard_reader(move |read_text| {
+                    choose_clipboard_paste(
+                        || {
+                            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                Ok(Some(mare_binding::image::load_path(&pic_path, 2000)?))
+                            } else {
+                                Ok(None)
+                            }
+                        },
+                        || if read_text { Ok(Some("fallback.txt".into())) } else { Ok(None) },
+                    )
+                    .map_err(|e| e.to_string())
+                });
+
+                // 1. Empty bracketed paste (`read_text = false`) when clipboard has no supported image: no text fallback.
+                app.handle_paste_at("", Instant::now());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "");
+                assert!(app.attachments.is_empty());
+
+                // 2. Explicit clipboard paste (`read_text = true`) when clipboard has no supported image: falls back to text.
+                assert!(app.paste_clipboard());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "fallback.txt");
+                assert!(app.attachments.is_empty());
+
+                // 3. When bounded image load succeeds, both empty paste and paste_clipboard attach `[Image #N]`.
+                app.ed().clear();
+                image_available.store(true, std::sync::atomic::Ordering::Relaxed);
+                app.handle_paste_at("", Instant::now());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/png");
+
+                assert!(app.paste_clipboard());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("second clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "[Image #1][Image #2]");
+                assert_eq!(app.attachments.len(), 2);
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

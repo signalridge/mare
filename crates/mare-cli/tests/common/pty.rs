@@ -44,6 +44,8 @@ pub struct MareCmd {
     reports: usize,
     shell_script: Option<(String, Vec<String>)>,
     responder: Option<Responder>,
+    #[cfg(unix)]
+    pixel_size: Option<(u16, u16)>,
 }
 
 impl MareCmd {
@@ -107,6 +109,8 @@ impl MareCmd {
             reports: 0,
             shell_script: None,
             responder: None,
+            #[cfg(unix)]
+            pixel_size: None,
         }
     }
 
@@ -223,6 +227,13 @@ impl MareCmd {
         self
     }
 
+    /// Set initial `TIOCSWINSZ` pixel dimensions (`ws_xpixel`, `ws_ypixel`) on the PTY before exec.
+    #[cfg(unix)]
+    pub fn pty_pixels(mut self, pixel_width: u16, pixel_height: u16) -> Self {
+        self.pixel_size = Some((pixel_width, pixel_height));
+        self
+    }
+
     pub fn pty(mut self, cols: u16, rows: u16) -> PtySession {
         if self.write_init {
             let cfg = self.home_path.join("config");
@@ -262,6 +273,25 @@ impl MareCmd {
             }
         };
         let cwd = self.work.path().to_string_lossy().into_owned();
+        #[cfg(unix)]
+        let (term, mut reader, writer) = match self.pixel_size {
+            Some((pixel_width, pixel_height)) => Terminal::spawn_restricted(
+                TerminalCommand { prog: &prog, args: &args, cwd: &cwd, env: self.env, cols, rows },
+                Box::new(move || {
+                    let ws =
+                        libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: pixel_width, ws_ypixel: pixel_height };
+                    // SAFETY: fd 0 is the slave PTY descriptor already set as stdin before `restrict`.
+                    if unsafe { libc::ioctl(0, libc::TIOCSWINSZ as _, &ws) } == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                }),
+            )
+            .unwrap(),
+            None => Terminal::spawn(TerminalCommand { prog: &prog, args: &args, cwd: &cwd, env: self.env, cols, rows })
+                .unwrap(),
+        };
+        #[cfg(not(unix))]
         let (term, mut reader, writer) =
             Terminal::spawn(TerminalCommand { prog: &prog, args: &args, cwd: &cwd, env: self.env, cols, rows })
                 .unwrap();

@@ -654,3 +654,55 @@ fn sixel_encoding_preserves_dimensions_transparency_and_true_color_quantization(
         }
     }
 }
+
+#[test]
+fn resolve_cell_px_prefers_tty_device_pixels_for_iterm2_across_scales() {
+    // 1x, 2x Retina, 3x HiDPI, fractional scale: iTerm2 prefers valid TTY device pixels over CSI 16t points.
+    assert_eq!(resolve_cell_px(true, Some((10, 25)), Some((10, 25))), Some((10, 25)));
+    assert_eq!(resolve_cell_px(true, Some((20, 50)), Some((10, 25))), Some((20, 50)));
+    assert_eq!(resolve_cell_px(true, Some((30, 75)), Some((10, 25))), Some((30, 75)));
+    assert_eq!(resolve_cell_px(true, Some((15, 37)), Some((10, 25))), Some((15, 37)));
+
+    // Missing or zero TTY pixel dimensions fall back to valid CSI 16t metrics.
+    assert_eq!(resolve_cell_px(true, None, Some((10, 25))), Some((10, 25)));
+    assert_eq!(resolve_cell_px(true, Some((0, 25)), Some((10, 25))), Some((10, 25)));
+    assert_eq!(resolve_cell_px(true, Some((20, 0)), Some((10, 25))), Some((10, 25)));
+    assert_eq!(resolve_cell_px(true, None, Some((0, 0))), None);
+
+    // Non-iTerm2 terminals prefer valid CSI 16t metrics and fall back to TTY metrics.
+    assert_eq!(resolve_cell_px(false, Some((20, 50)), Some((10, 25))), Some((10, 25)));
+    assert_eq!(resolve_cell_px(false, Some((20, 50)), None), Some((20, 50)));
+    assert_eq!(resolve_cell_px(false, Some((20, 50)), Some((0, 25))), Some((20, 50)));
+}
+
+#[test]
+fn iterm2_retina_uses_device_pixels_for_raster_budget_and_natural_cells() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 2000x1000 image in 80x20 cells at 20x50 device px/cell -> 80x16 cells, 1600x800 PNG raster.
+    let big = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([20, 100, 200, 255]));
+    let big_png = png_bytes(&DynamicImage::ImageRgba8(big)).unwrap();
+    set_protocol(Protocol::Iterm2);
+    set_cell_px(20, 50);
+    assert_eq!(fit(2000, 1000, 80, 20), (80, 16));
+    let lines = render_when_ready(&Source::Bytes(big_png.into()), 20, 80);
+    assert_eq!(lines.len(), 16);
+    let raw = lines[15].raw.as_deref().unwrap();
+    assert!(raw.contains("width=80;height=16;"), "expected cell placement width=80;height=16: {raw:?}");
+    let (_, b64_bel) = raw.split_once(':').unwrap();
+    let b64 = b64_bel.split('\x07').next().unwrap();
+    let decoded = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1600, 800));
+
+    // Small 40x50 image at 20x50 device px/cell takes natural 2x1 cells (not 4x2 from 10x25 points).
+    assert_eq!(fit(40, 50, 80, 20), (2, 1));
+    let small = image::RgbaImage::from_pixel(40, 50, image::Rgba([20, 100, 200, 255]));
+    let small_png = png_bytes(&DynamicImage::ImageRgba8(small)).unwrap();
+    let small_lines = render_when_ready(&Source::Bytes(small_png.into()), 20, 80);
+    assert_eq!(small_lines.len(), 1);
+    let small_raw = small_lines[0].raw.as_deref().unwrap();
+    assert!(small_raw.contains("width=2;height=1;"), "expected natural 2x1 cells: {small_raw:?}");
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}

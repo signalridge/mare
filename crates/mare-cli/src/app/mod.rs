@@ -248,6 +248,10 @@ struct App {
     /// cumulative terminal capability replies (startup probe + late in-band replies;
     /// `probe_state.theme_dark` tracks authoritative DEC 2031 polarity when a mux owns it)
     probe_state: mare_tui::term_input::Probe,
+    /// latest valid TTY pixel-derived cell size (`TIOCGWINSZ` / `WindowResized`)
+    tty_cell_px: Option<(u32, u32)>,
+    /// latest valid `CSI 16t` cell pixel size reply
+    probed_cell_px: Option<(u32, u32)>,
     /// whether the terminal has answered our probe fence (DA1) at least once
     probe_complete: bool,
     /// whether we already triggered a one-shot in-band re-probe after a startup timeout
@@ -429,6 +433,8 @@ impl App {
         if cw == 0 || ch == 0 {
             return false;
         }
+        self.tty_cell_px = Some((cw, ch));
+        self.probed_cell_px = None;
         self.probe_state.cell_px = Some((cw, ch));
         if let Some(obj) = self.ui.caps.write().unwrap().as_object_mut() {
             obj.insert("cell_px".into(), serde_json::json!([cw, ch]));

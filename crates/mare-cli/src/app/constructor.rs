@@ -103,6 +103,8 @@ impl App {
             select: SelectMode::new(),
             layout,
             probe_state: Default::default(),
+            tty_cell_px: None,
+            probed_cell_px: None,
             probe_complete: false,
             late_reprobed: false,
             theme_osc11_due: None,

@@ -622,37 +622,64 @@ fn osc52_tty(text: &str) -> Result<(), String> {
 }
 
 /// macOS: `NSPasteboard` logs to stderr on first use, which would corrupt the screen.
-#[cfg(target_os = "macos")]
-struct SuppressStderr(Option<libc::c_int>);
+///
+/// Serialized with a process-wide refcount and single saved fd so concurrent `spawn_blocking`
+/// clipboard calls cannot capture `/dev/null` as their saved fd and permanently lose stderr.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+struct StderrSuppressState {
+    depth: usize,
+    saved_fd: Option<libc::c_int>,
+}
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(unix, test)))]
+static STDERR_SUPPRESS: std::sync::Mutex<StderrSuppressState> =
+    std::sync::Mutex::new(StderrSuppressState { depth: 0, saved_fd: None });
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
+pub(crate) struct SuppressStderr {
+    active: bool,
+}
+
+#[cfg(any(target_os = "macos", all(unix, test)))]
 impl SuppressStderr {
-    fn new() -> Self {
-        // SAFETY: plain fd juggling on fd 2, restored in Drop
-        unsafe {
-            let saved = libc::dup(2);
-            if saved < 0 {
-                return Self(None);
-            }
-            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
-            if null < 0 || libc::dup2(null, 2) < 0 {
-                if null >= 0 {
-                    libc::close(null);
+    pub(crate) fn new() -> Self {
+        let mut state = STDERR_SUPPRESS.lock().unwrap_or_else(|e| e.into_inner());
+        if state.depth == 0 {
+            // SAFETY: plain fd juggling on fd 2 while holding `STDERR_SUPPRESS`.
+            unsafe {
+                let saved = libc::dup(2);
+                if saved < 0 {
+                    return Self { active: false };
                 }
-                libc::close(saved);
-                return Self(None);
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                if null < 0 || libc::dup2(null, 2) < 0 {
+                    if null >= 0 {
+                        libc::close(null);
+                    }
+                    libc::close(saved);
+                    return Self { active: false };
+                }
+                libc::close(null);
+                state.saved_fd = Some(saved);
             }
-            libc::close(null);
-            Self(Some(saved))
         }
+        state.depth += 1;
+        Self { active: true }
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 impl Drop for SuppressStderr {
     fn drop(&mut self) {
-        if let Some(saved) = self.0 {
-            // SAFETY: restore the fd saved in `new`
+        if !self.active {
+            return;
+        }
+        let mut state = STDERR_SUPPRESS.lock().unwrap_or_else(|e| e.into_inner());
+        state.depth -= 1;
+        if state.depth == 0
+            && let Some(saved) = state.saved_fd.take()
+        {
+            // SAFETY: restore the original fd saved when `depth` transitioned 0 -> 1.
             unsafe {
                 libc::dup2(saved, 2);
                 libc::close(saved);
@@ -2011,5 +2038,100 @@ mod tests {
         }
         assert!(chunks >= 2);
         assert_eq!(reassembled, osc52_sequence(&long, false).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_suppress_stderr_restores_original_stderr_fd() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "clipboard::tests::overlapping_suppress_stderr_restores_original_stderr_fd_child",
+                "--nocapture",
+            ])
+            .env("MARE_TEST_FD2_CHILD", "1")
+            .output()
+            .expect("spawn fd2 child test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "fd2 child test did not run/pass ({}): stdout={stdout:?}, stderr={:?}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_suppress_stderr_restores_original_stderr_fd_child() {
+        use std::io::Read as _;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::sync::{Arc, Barrier};
+
+        // Run fd 2 redirection only in the isolated subprocess spawned by the parent test.
+        if std::env::var_os("MARE_TEST_FD2_CHILD").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+
+        let mut pipe_fds = [-1; 2];
+        // SAFETY: pipe creates two valid file descriptors.
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        // SAFETY: both fds are newly created and uniquely owned here.
+        let (mut read_end, write_end) =
+            unsafe { (std::fs::File::from_raw_fd(pipe_fds[0]), OwnedFd::from_raw_fd(pipe_fds[1])) };
+        // SAFETY: save original fd 2 and point fd 2 to our pipe write end.
+        let orig_fd2 = unsafe {
+            let saved = libc::dup(2);
+            assert!(saved >= 0);
+            assert!(libc::dup2(write_end.as_raw_fd(), 2) >= 0);
+            saved
+        };
+        drop(write_end);
+        struct RestoreFd2(libc::c_int);
+        impl Drop for RestoreFd2 {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::dup2(self.0, 2);
+                    libc::close(self.0);
+                }
+            }
+        }
+        let _restore = RestoreFd2(orig_fd2);
+
+        // Interleave two SuppressStderr guards in LIFO-violating drop order (A drops before B).
+        let guard_a = SuppressStderr::new();
+        let guard_b = SuppressStderr::new();
+        drop(guard_a);
+        // While B is still alive, fd 2 must still be suppressed to /dev/null.
+        // SAFETY: writing to fd 2.
+        unsafe { libc::write(2, b"suppressed".as_ptr().cast(), 10) };
+        drop(guard_b);
+
+        // Concurrent storm across threads must also leave fd 2 restored to our pipe.
+        let barrier = Arc::new(Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    for _ in 0..50 {
+                        let _g = SuppressStderr::new();
+                        std::thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // Write sentinel to fd 2 and close our dup on fd 2 (by restoring orig_fd2) so read_to_end completes.
+        // SAFETY: writing sentinel to fd 2.
+        assert_eq!(unsafe { libc::write(2, b"restored".as_ptr().cast(), 8) }, 8);
+        drop(_restore);
+        let mut captured = String::new();
+        read_end.read_to_string(&mut captured).unwrap();
+        assert_eq!(captured, "restored", "overlapping SuppressStderr corrupted fd 2: {captured:?}");
     }
 }

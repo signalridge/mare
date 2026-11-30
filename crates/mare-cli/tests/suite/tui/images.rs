@@ -1093,3 +1093,139 @@ async fn undo_and_fork_preserve_atomic_image_marker_identity_over_lookalike_pros
     })
     .await
 }
+
+#[cfg(unix)]
+fn run_iterm2_pty_render_case(
+    pixel_width: u16,
+    pixel_height: u16,
+    probe_reply: &[u8],
+    expect_cell_placement: &str,
+    expect_png_dims: (u32, u32),
+    expect_cell_px: [u64; 2],
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use base64::Engine as _;
+
+    let cmd = MareCmd::new();
+    let pic = cmd.work_path().join("retina.png");
+    let img = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([40, 120, 220, 255]));
+    img.save(&pic).unwrap();
+    let md = format!("before\n\n![retina]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
+    let caps_path = cmd.home_path().join("caps.json");
+
+    let answered = Arc::new(AtomicBool::new(false));
+    let reply = probe_reply.to_vec();
+    let mut p = cmd
+        .arg("--no-session")
+        .faux(json!([{ "text": md }]))
+        .env("TERM_PROGRAM", "iTerm.app")
+        .env("CAPS_RESULT", &caps_path)
+        .env_remove("TMUX")
+        .init_tail(
+            "mare.on(\"ui/caps-changed\", function(c)\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+             end)\n",
+        )
+        .respond(move |buf| {
+            if !answered.load(Ordering::Relaxed) && buf.windows(4).any(|w| w == b"\x1b[6n") {
+                answered.store(true, Ordering::Relaxed);
+                Some(reply.clone())
+            } else {
+                None
+            }
+        })
+        .pty_pixels(pixel_width, pixel_height)
+        .pty(100, 30);
+
+    p.wait_raw("probed caps and input box", |bytes| {
+        String::from_utf8_lossy(bytes).contains("╰")
+            && std::fs::read_to_string(&caps_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|v| v["probed"] == true)
+    });
+    let last_caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps_path).unwrap()).unwrap();
+
+    p.send(b"go\r");
+    let osc_prefix = b"\x1b]1337;File=";
+    p.wait_raw("OSC 1337 sequence", |bytes| {
+        bytes
+            .windows(osc_prefix.len())
+            .position(|w| w == osc_prefix)
+            .is_some_and(|start| bytes[start..].contains(&b'\x07'))
+    });
+    let raw = String::from_utf8_lossy(&p.bytes()).into_owned();
+    let start = raw.find("\x1b]1337;File=").unwrap();
+    let end = raw[start..].find('\x07').unwrap();
+    let osc_seq = &raw[start..start + end + 1];
+
+    p.send(b"\x03\x03");
+    assert!(p.wait_exit(10), "timed out waiting for PTY child to exit");
+
+    let (_, payload_with_bel) = osc_seq.split_once(':').expect("OSC 1337 must carry base64 payload");
+    let b64 = payload_with_bel.trim_end_matches('\x07');
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).expect("valid base64 PNG in OSC 1337");
+    assert!(png.len() >= 24 && &png[0..8] == b"\x89PNG\r\n\x1a\n", "expected PNG header in OSC 1337 payload");
+    let png_w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let png_h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+
+    assert_eq!(last_caps["images"], "iterm2", "expected iterm2 protocol: {last_caps}");
+    assert_eq!(last_caps["xtversion"], "iTerm2 3.5.0", "expected xtversion: {last_caps}");
+    assert_eq!(
+        last_caps["cell_px"],
+        json!(expect_cell_px),
+        "expected cell_px={expect_cell_px:?}: last_caps={last_caps}, encoded_png={png_w}x{png_h}"
+    );
+    assert!(
+        osc_seq.contains(expect_cell_placement),
+        "OSC 1337 placement must stay in character cells ({expect_cell_placement}): {osc_seq}"
+    );
+    assert_eq!((png_w, png_h), expect_png_dims, "unexpected OSC 1337 PNG raster dimensions: last_caps={last_caps}");
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_retina_preserves_tty_device_pixel_cell_size() {
+    // 100x30 cells, 2000x1500 device pixels (20x50 px/cell), CSI 16t reports 10x25 points.
+    run_iterm2_pty_render_case(
+        2000,
+        1500,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=80;height=16;",
+        (1600, 800),
+        [20, 50],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_hidpi_3x_preserves_tty_device_pixel_cell_size() {
+    // 100x30 cells, 3000x2250 device pixels (30x75 px/cell), CSI 16t reports 10x25 points.
+    // Natural footprint of 2000x1000 at 30x75 px/cell is 67x14 cells at full 2000x1000 raster.
+    run_iterm2_pty_render_case(
+        3000,
+        2250,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=67;height=14;",
+        (2000, 1000),
+        [30, 75],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_missing_tty_pixels_falls_back_to_csi_16t() {
+    // 100x30 cells, 0x0 TTY pixels (missing), CSI 16t reports 10x25 -> falls back to 10x25.
+    run_iterm2_pty_render_case(
+        0,
+        0,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=80;height=16;",
+        (800, 400),
+        [10, 25],
+    );
+}

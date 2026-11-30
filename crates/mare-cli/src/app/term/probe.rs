@@ -205,8 +205,16 @@ pub(in crate::app) fn apply_probe_update(
     if !delta.da1.is_empty() {
         app.probe_state.da1 = delta.da1;
     }
-    if delta.cell_px.is_some() {
-        app.probe_state.cell_px = delta.cell_px;
+    if let Some((w, h)) = delta.cell_px
+        && w > 0
+        && h > 0
+    {
+        app.probed_cell_px = Some((w, h));
+    }
+    let cfg = host.kernel.config();
+    let is_iterm2 = super::caps::is_iterm2_terminal(&cfg, &|k| std::env::var(k).ok(), &app.probe_state);
+    if let Some(resolved) = mare_tui::image::resolve_cell_px(is_iterm2, app.tty_cell_px, app.probed_cell_px) {
+        app.probe_state.cell_px = Some(resolved);
     }
     let scheme_owner = mare_tui::term_input::multiplexer_owns_color_scheme(&|k| std::env::var(k).ok());
     if let Some(dark) = delta.theme_dark {

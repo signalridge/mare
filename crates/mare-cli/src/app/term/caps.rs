@@ -275,6 +275,17 @@ pub(in crate::app) fn image_protocol(
     }
 }
 
+/// Whether the active terminal is iTerm2 (by environment, XTVERSION probe, or explicit config).
+pub(in crate::app) fn is_iterm2_terminal(
+    config: &serde_json::Value,
+    var: &dyn Fn(&str) -> Option<String>,
+    probe: &mare_tui::term_input::Probe,
+) -> bool {
+    use mare_tui::image::{Protocol, detect};
+    detect(var, probe.xtversion.as_deref(), &probe.da1) == Protocol::Iterm2
+        || image_protocol(config, var, Some(probe)) == Protocol::Iterm2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
