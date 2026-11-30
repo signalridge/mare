@@ -3083,9 +3083,13 @@ async fn readiness_prepare_preserves_model_when_already_hydrated_and_replaces_wh
 
                 recv_or_timeout(write_entered_rx, "write_entered")
 
-                -- Capture static seed while refresh_models holds the per-provider lock (pending_catalog is still true).
-                local seed_m = assert(LLM:resolve("refprov/seed-p"))
-                assert(seed_m.context_window == 16000)
+                -- Inspect the cold seed without awaiting hydration while refresh_models holds the
+                -- catalog lock. Explicit resolve would wait for the write release we send below.
+                local seed_m
+                for _, m in ipairs(LLM:models()) do
+                  if m.ref == "refprov/seed-p" then seed_m = m end
+                end
+                assert(seed_m and seed_m.context_window == 16000)
 
                 local prep_done_tx, prep_done_rx = mare.task.channel()
                 local args2 = {{ model = seed_m }}
