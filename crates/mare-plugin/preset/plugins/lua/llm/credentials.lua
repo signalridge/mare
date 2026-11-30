@@ -87,10 +87,7 @@ return function(D)
 						return false
 					end
 					local ok, result = pcall(function()
-						guard = mare.lock.file(
-							mare.paths.auth .. ".lock",
-							{ cancel = flight.admission, timeout_ms = 30000 }
-						)
+						guard = D.auth_store.lock_auth({ cancel = flight.admission, timeout_ms = 30000 })
 						if not has_waiter() then
 							error("OAuth preparation cancelled before dispatch", 0)
 						end

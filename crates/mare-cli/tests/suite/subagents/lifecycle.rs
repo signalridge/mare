@@ -1401,3 +1401,88 @@ async fn background_subagent_completion_notice_signals_output_truncation() {
     })
     .await;
 }
+
+/// Issue #407: synchronous `subagent(wait = true)` and `subagent_wait` must surface output-limit
+/// truncation in the tool result `content` seen by the parent model, not only in `details`.
+#[tokio::test]
+async fn sync_subagent_and_wait_tool_content_signals_output_truncation() {
+    local(async {
+        let run_sync_case = |child_reply: serde_json::Value, inline_wait: bool| async move {
+            let env = TestEnv::new().await;
+            let parent_script = if inline_wait {
+                json!([
+                    {"tool_calls": [{"name": "subagent", "arguments": {"prompt": "sync work", "wait": true}}]},
+                    {"text": "parent done"}
+                ])
+            } else {
+                json!([
+                    {"tool_calls": [{"name": "subagent", "arguments": {"prompt": "async work", "name": "worker"}}]},
+                    {"tool_calls": [{"name": "subagent_wait", "arguments": {"id": "worker"}}]},
+                    {"text": "parent done"}
+                ])
+            };
+            let h = env
+                .host()
+                .builtins(SUBAGENT_BUILTINS)
+                .faux(parent_script)
+                .config(json!({"agents": {"max_depth": 1}}))
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "CHILD_SCRIPT", json!([child_reply]).to_string());
+            exec(
+                &h,
+                r#"
+                local orig_start = mare.subagent.start
+                mare.subagent.start = function(opts)
+                    opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                    return orig_start(opts)
+                end
+                "#,
+            )
+            .await;
+            let turn = within("parent prompt", h.prompt("run child", json!({}))).await.unwrap();
+            assert_eq!(turn["text"], "parent done", "{turn}");
+            let tool_name = if inline_wait { "subagent" } else { "subagent_wait" };
+            let content: String = eval(
+                &h,
+                &format!(
+                    r#"
+                    local msgs = A:messages()
+                    for i = #msgs, 1, -1 do
+                        local m = msgs[i]
+                        if m.role == "tool_result" and m.tool_name == {tool_name:?} then
+                            local parts = {{}}
+                            for _, c in ipairs(m.content or {{}}) do
+                                if c.type == "text" and c.text then parts[#parts + 1] = c.text end
+                            end
+                            return table.concat(parts, "\n")
+                        end
+                    end
+                    return ""
+                    "#
+                ),
+            )
+            .await;
+            within("host shutdown", h.shutdown()).await;
+            content
+        };
+
+        for inline_wait in [true, false] {
+            let trunc_content = run_sync_case(json!({ "text": "cut-off answer", "stop": "length" }), inline_wait).await;
+            assert!(
+                trunc_content.contains("output truncated") && trunc_content.contains("max output tokens reached"),
+                "inline_wait={inline_wait}: truncated subagent tool content must signal truncation to parent model: {trunc_content:?}"
+            );
+            assert!(trunc_content.contains("cut-off answer"), "{trunc_content:?}");
+
+            let clean_content = run_sync_case(json!({ "text": "complete answer", "stop": "stop" }), inline_wait).await;
+            assert!(
+                !clean_content.contains("output truncated"),
+                "inline_wait={inline_wait}: clean subagent tool content must not claim truncation: {clean_content:?}"
+            );
+            assert_eq!(clean_content, "complete answer");
+        }
+    })
+    .await;
+}

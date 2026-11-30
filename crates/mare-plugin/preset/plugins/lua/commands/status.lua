@@ -151,5 +151,9 @@ return function(ctx)
 			})
 		end
 	end
-	ui.overlay("Status", ui.Lines(lines))
+	local node = ui.Lines(lines)
+	if ui.connected and ui.connected() then
+		ui.overlay("Status", node)
+	end
+	return ui.render_text(node, 100)
 end

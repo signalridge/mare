@@ -386,6 +386,9 @@ return {
 			same = function(...)
 				return ensure_auth_store().same(...)
 			end,
+			lock_auth = function(...)
+				return ensure_auth_store().lock_auth(...)
+			end,
 		}
 		D.api_keys = require("llm.api_keys")(D)
 		local ensure_credentials = lib.lazy_group(llm, {

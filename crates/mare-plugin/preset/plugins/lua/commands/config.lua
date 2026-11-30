@@ -158,8 +158,11 @@ return function(ctx, args)
 		ui.Span("layers: default < state.json < user init.lua < project < env MARE_* < cli"):hl("MareHint"),
 	})
 	if filter or not (ui.connected and ui.connected()) then
-		ui.overlay("Configuration", ui.Lines(lines))
-		return
+		local node = ui.Lines(lines)
+		if ui.connected and ui.connected() then
+			ui.overlay("Configuration", node)
+		end
+		return ui.render_text(node, 120)
 	end
 	-- multi-pane overlay: Options │ Plugin opts │ Warnings, preview on the
 	-- right; Enter edits a string / number / boolean option for this session

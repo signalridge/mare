@@ -1020,7 +1020,11 @@ pub(super) fn map_turn_result(res: &anyhow::Result<J>) -> Result<String, AcpErr>
         {
             Ok("refusal".into())
         }
-        Ok(v) if v["truncated"].as_bool().unwrap_or_else(|| last_message_stop_reason(v) == Some("length")) => {
+        Ok(v)
+            if v["truncated"].as_bool().unwrap_or_else(|| {
+                v["stop_reason"].as_str().or_else(|| last_message_stop_reason(v)) == Some("length")
+            }) =>
+        {
             Ok("max_tokens".into())
         }
         _ => Ok("end_turn".into()),
@@ -1364,6 +1368,19 @@ mod tests {
         assert_eq!(map_turn_result(&Ok(json!({ "truncated": true }))).ok().as_deref(), Some("max_tokens"));
         assert_eq!(
             map_turn_result(&Ok(json!({ "truncated": false, "stop_reason": "length" }))).ok().as_deref(),
+            Some("end_turn")
+        );
+        assert_eq!(
+            map_turn_result(&Ok(json!({ "truncated": false, "messages": [{ "stop_reason": "length" }] })))
+                .ok()
+                .as_deref(),
+            Some("end_turn")
+        );
+        assert_eq!(map_turn_result(&Ok(json!({ "stop_reason": "length" }))).ok().as_deref(), Some("max_tokens"));
+        assert_eq!(
+            map_turn_result(&Ok(json!({ "stop_reason": "stop", "messages": [{ "stop_reason": "length" }] })))
+                .ok()
+                .as_deref(),
             Some("end_turn")
         );
         assert_eq!(

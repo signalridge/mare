@@ -5,6 +5,8 @@ return function(D)
 	local service, redraw_status = D.service.service, D.service.redraw_status
 	ctx:inject({ "commands" }, function(sub)
 		sub.commands:register("notifications", {
+			availability = "tui",
+			acp_args = false,
 			description = "Show recent notifications",
 			auto_execute = true,
 			run = function()

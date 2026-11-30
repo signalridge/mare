@@ -467,3 +467,134 @@ async fn lock_waiter_released_during_agent_tree_drain_never_dispatches_oauth_ref
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn credential_lock_shared_across_symlink_alias_and_first_creation() {
+    use std::os::unix::fs::symlink;
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let release = Arc::new(tokio::sync::Notify::new());
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(
+                    200,
+                    r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}"#,
+                )
+                .hold(release.clone()),
+            ],
+        );
+
+        // Part 1: existing auth.json aliased via file symlink (refresh vs login/auth_set & logout).
+        let home1 = env.home.path().join("home1");
+        let home2 = env.home.path().join("home2");
+        std::fs::create_dir_all(home1.join("config")).unwrap();
+        std::fs::create_dir_all(home2.join("config")).unwrap();
+
+        env.set_var("MARE_HOME", &home1);
+        let h1 = codex_host(&mut env, &server).await;
+        exec(&h1, WRITE_LOGIN).await;
+        exec(&h1, "LOGIN('expired','initial-refresh',0,'fixture-account')").await;
+
+        let real_auth = std::path::PathBuf::from(eval::<String>(&h1, "return mare.paths.auth").await);
+        let alias_auth = home2.join("config/auth.json");
+        let _ = std::fs::remove_file(&alias_auth);
+        symlink(&real_auth, &alias_auth).unwrap();
+
+        env.set_var("MARE_HOME", &home2);
+        let h2 = codex_host(&mut env, &server).await;
+        let h2_auth = std::path::PathBuf::from(eval::<String>(&h2, "return mare.paths.auth").await);
+        assert_ne!(real_auth, h2_auth, "hosts must have distinct logical auth paths");
+
+        // Host 1 starts an OAuth refresh and holds the credential lock at the mock token endpoint.
+        exec(
+            &h1,
+            r#"
+            PREPARE = mare.task.spawn(function()
+                OK1, WHY1 = LLM:prepare(LLM:resolve("openai/gpt-6.1-terra"))
+            end)
+            "#,
+        )
+        .await;
+        wait_until(5, "Host 1 dispatched OAuth refresh", || async { server.count("/auth/oauth/token") == 1 }).await;
+
+        // While Host 1 holds the lock, Host 2 writing through the symlink alias must block until cancelled.
+        let (h2_wrote, h2_err): (bool, String) = eval(
+            &h2,
+            r#"
+            local cancel = mare.task.token()
+            mare.task.spawn(function() mare.task.sleep(250); cancel:cancel() end)
+            local ok, err = pcall(LLM.auth_set, LLM, "anthropic", { type = "api_key", key = "sk-alias" }, { cancel = cancel })
+            return ok, tostring(err)
+            "#,
+        )
+        .await;
+        assert!(
+            !h2_wrote,
+            "Host 2 wrote through symlink alias to the same physical auth.json concurrently while Host 1 held the credential lock (err={h2_err})"
+        );
+
+        // Start a concurrent logout on Host 2 while Host 1 still holds the lock; it must wait until release.
+        exec(
+            &h2,
+            r#"
+            LOGOUT_DONE = false
+            LOGOUT_TASK = mare.task.spawn(function()
+                LLM:logout("openai")
+                LOGOUT_DONE = true
+            end)
+            mare.task.sleep(150)
+            "#,
+        )
+        .await;
+        assert!(
+            !eval::<bool>(&h2, "return LOGOUT_DONE").await,
+            "Host 2 logout through symlink alias must wait while Host 1 holds the credential lock"
+        );
+
+        release.notify_one();
+        exec(&h1, "PREPARE:wait(); assert(OK1 == true, tostring(WHY1))").await;
+        exec(&h2, "LOGOUT_TASK:wait(); assert(LOGOUT_DONE == true)").await;
+        h1.shutdown().await;
+        h2.shutdown().await;
+
+        // Part 2: first creation through a symlinked parent directory (auth.json does not exist yet).
+        let real_home = env.home.path().join("first-real");
+        let alias_home = env.home.path().join("first-alias");
+        std::fs::create_dir_all(&real_home).unwrap();
+        symlink(&real_home, &alias_home).unwrap();
+
+        env.set_var("MARE_HOME", &real_home);
+        let ha = env.host().no_session().build().await;
+        env.set_var("MARE_HOME", &alias_home);
+        let hb = env.host().no_session().build().await;
+        global(&ha, "LLM", ha.service_table("llm").unwrap());
+        global(&hb, "LLM", hb.service_table("llm").unwrap());
+        let real_auth_new = std::path::PathBuf::from(eval::<String>(&ha, "return mare.paths.auth").await);
+        assert!(!real_auth_new.exists(), "auth.json must not exist before first creation");
+
+        exec(&ha, "GUARD = mare.lock.file(mare.fs.realpath(mare.paths.auth) .. '.lock', { timeout_ms = 5000 })").await;
+        let (hb_wrote, hb_err): (bool, String) = eval(
+            &hb,
+            r#"
+            local cancel = mare.task.token()
+            mare.task.spawn(function() mare.task.sleep(250); cancel:cancel() end)
+            local ok, err = pcall(LLM.auth_set, LLM, "anthropic", { type = "api_key", key = "sk-first" }, { cancel = cancel })
+            return ok, tostring(err)
+            "#,
+        )
+        .await;
+        exec(&ha, "GUARD:release()").await;
+        assert!(
+            !hb_wrote,
+            "Host B wrote during first creation through symlinked config dir while Host A held the resolved lock (err={hb_err})"
+        );
+        exec(&hb, r#"LLM:auth_set("anthropic", { type = "api_key", key = "sk-first" })"#).await;
+        assert!(real_auth_new.exists(), "first creation must write through to physical auth.json");
+        ha.shutdown().await;
+        hb.shutdown().await;
+    })
+    .await
+}

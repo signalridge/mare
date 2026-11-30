@@ -260,7 +260,7 @@ return function(D)
 	--- variables and init.lua keys can't be removed here: they're returned so callers say so.
 	function llm.logout(_, caller, name)
 		local p = providers[name]
-		local guard = mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000 })
+		local guard = D.auth_store.lock_auth({ timeout_ms = 30000 })
 		local ok, res = pcall(function()
 			local t, rerr = read_auth()
 			if not t then

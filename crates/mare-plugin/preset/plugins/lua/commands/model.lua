@@ -10,16 +10,15 @@ return function(ctx, args)
 		local target = llm.alias_target and llm:alias_target(args)
 		local ok, res = pcall(llm.set_model, llm, args)
 		if ok and res then
-			if target and target ~= args then
-				ui.notify(("Model: %s (alias %s)"):format(res.ref, args))
-			else
-				ui.notify("Model: " .. res.ref)
-			end
-			return
+			local msg = (target and target ~= args) and ("Model: %s (alias %s)"):format(res.ref, args)
+				or ("Model: " .. res.ref)
+			ui.notify(msg)
+			return msg
 		end
 		local err = type(res) == "table" and res.message or tostring(res)
 		if
-			err:find("ambiguous model", 1, true)
+			not (ui.connected and ui.connected())
+			or err:find("ambiguous model", 1, true)
 			or args:find("/", 1, true)
 			or not err:find("unknown model", 1, true)
 		then
@@ -27,6 +26,42 @@ return function(ctx, args)
 			return false, err
 		end
 		filter = args
+	end
+	if not (ui.connected and ui.connected()) then
+		local cur = llm:current()
+		local list = llm:models()
+		local usable = {}
+		for _, m in ipairs(list) do
+			if usable[m.provider] == nil then
+				local p = llm:provider(m.provider)
+				usable[m.provider] = not p or p.no_key == true or not p.is_configured or p.is_configured() == true
+			end
+		end
+		table.sort(list, function(a, b)
+			local ua, ub = usable[a.provider], usable[b.provider]
+			if ua ~= ub then
+				return ua
+			end
+			if a.provider ~= b.provider then
+				return a.provider < b.provider
+			end
+			return a.id < b.id
+		end)
+		local out = { "Current model: " .. (cur and cur.ref or "none") }
+		local shown = {}
+		for _, m in ipairs(list) do
+			if usable[m.provider] then
+				local mark = (cur and m.ref == cur.ref) and "* " or "  "
+				shown[#shown + 1] = mark .. m.ref
+			end
+		end
+		if #shown > 0 then
+			out[#out + 1] = "Available models:"
+			for _, line in ipairs(shown) do
+				out[#out + 1] = line
+			end
+		end
+		return table.concat(out, "\n")
 	end
 	-- opening /model refreshes stale lists of the providers with credentials, in the
 	-- background; the picker shows what is known now and updates in place on refresh

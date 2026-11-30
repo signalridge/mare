@@ -971,3 +971,116 @@ return S.sanitize(src, d)
     })
     .await;
 }
+
+/// Issue #404: removing array `enum` constraints inside `oneOf` branches must not leave valid
+/// tool arguments matching multiple `oneOf` branches and failing validation.
+#[tokio::test]
+async fn kimi_schema_sanitize_oneof_array_enums_stay_valid() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let schema_json = json!({
+            "type": "object",
+            "properties": {
+                "direct": {
+                    "oneOf": [
+                        { "type": "array", "items": { "type": "string" }, "enum": [["a"]] },
+                        { "type": "array", "items": { "type": "string" }, "enum": [["b"]] }
+                    ]
+                },
+                "nested": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": { "tags": { "type": "array", "items": { "type": "string" }, "enum": [["a"]] } },
+                            "required": ["tags"]
+                        },
+                        {
+                            "type": "object",
+                            "properties": { "tags": { "type": "array", "items": { "type": "string" }, "enum": [["b"]] } },
+                            "required": ["tags"]
+                        }
+                    ]
+                },
+                "untouched": {
+                    "oneOf": [
+                        { "type": "string", "enum": ["x"] },
+                        { "type": "integer", "enum": [1] }
+                    ]
+                }
+            }
+        });
+
+        let orig = mare_shared::schema::Schema::compile(schema_json.clone()).expect("original schema compiles");
+        assert!(orig.validate(&json!({ "direct": ["a"], "nested": { "tags": ["a"] }, "untouched": "x" })).is_ok());
+        assert!(orig.validate(&json!({ "direct": ["b"], "nested": { "tags": ["b"] }, "untouched": 1 })).is_ok());
+
+        let out = lua_call(
+            &h,
+            r#"
+local S = require("mare_lib.schema_sanitize")
+local src = ...
+return S.sanitize(src, "kimi-for-coding", "https://api.kimi.com/coding/v1", "kimi-k2.5")
+"#,
+            json!([schema_json]),
+        )
+        .await;
+
+        let sanitized = mare_shared::schema::Schema::compile_external(out.clone()).expect("sanitized schema compiles");
+        assert!(
+            sanitized.validate(&json!({ "direct": ["a"] })).is_ok(),
+            "valid value [\"a\"] must still satisfy sanitized schema: {out}"
+        );
+        assert!(
+            sanitized.validate(&json!({ "direct": ["b"] })).is_ok(),
+            "valid value [\"b\"] must still satisfy sanitized schema: {out}"
+        );
+        assert!(
+            sanitized.validate(&json!({ "nested": { "tags": ["a"] } })).is_ok(),
+            "valid nested object with [\"a\"] must still satisfy sanitized schema: {out}"
+        );
+        // Untouched scalar oneOf must remain `oneOf`.
+        assert!(
+            out["properties"]["untouched"].get("oneOf").is_some(),
+            "untouched oneOf should stay oneOf: {}",
+            out["properties"]["untouched"]
+        );
+
+        // Also check `$ref` into `$defs` inside `oneOf` (valid external JSON Schema on wire).
+        let ref_schema = json!({
+            "type": "object",
+            "properties": {
+                "via_ref": {
+                    "oneOf": [
+                        { "$ref": "#/$defs/arr_a" },
+                        { "$ref": "#/$defs/arr_b" }
+                    ]
+                }
+            },
+            "$defs": {
+                "arr_a": { "type": "array", "items": { "type": "string" }, "enum": [["a"]] },
+                "arr_b": { "type": "array", "items": { "type": "string" }, "enum": [["b"]] }
+            }
+        });
+        let ref_out = lua_call(
+            &h,
+            r#"
+local S = require("mare_lib.schema_sanitize")
+local src = ...
+return S.sanitize(src, "kimi-for-coding", "https://api.kimi.com/coding/v1", "kimi-k2.5")
+"#,
+            json!([ref_schema]),
+        )
+        .await;
+        let ref_sanitized = mare_shared::schema::Schema::compile_external(ref_out.clone()).expect("sanitized $ref schema compiles");
+        assert!(ref_sanitized.validate(&json!({ "via_ref": ["a"] })).is_ok(), "{ref_out}");
+        assert!(ref_sanitized.validate(&json!({ "via_ref": ["b"] })).is_ok(), "{ref_out}");
+        assert!(
+            ref_out["properties"]["via_ref"].get("oneOf").is_none()
+                && ref_out["properties"]["via_ref"].get("anyOf").is_some(),
+            "$ref oneOf referencing stripped array enums must relax to anyOf: {ref_out}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

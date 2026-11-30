@@ -484,16 +484,16 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     assert!(!new_names.contains(&"running-only"), "running-only command must be excluded: {new_names:?}");
     assert!(!new_names.contains(&"lua"), "local_only /lua must be excluded: {new_names:?}");
     for tui_cmd in [
-        "help",
-        "status",
         "debug",
-        "config",
         "doctor",
         "hotkeys",
         "terminal-setup",
         "show-reasoning",
         "commands",
         "skills",
+        "statusline",
+        "notifications",
+        "copy",
         "theme",
         "login",
         "context",
@@ -507,7 +507,12 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     ] {
         assert!(!new_names.contains(&tui_cmd), "TUI-only /{tui_cmd} must be excluded from ACP: {new_names:?}");
     }
-    for (name, hint) in [("model", "provider/id"), ("effort", "level"), ("memory", "add [--user] <text>")] {
+    for text_cmd in ["help", "status", "config", "model", "effort", "memory"] {
+        assert!(new_names.contains(&text_cmd), "text-returning /{text_cmd} must be advertised in ACP: {new_names:?}");
+    }
+    for (name, hint) in
+        [("config", "[filter]"), ("model", "[provider/id]"), ("effort", "[level]"), ("memory", "[add [--user] <text>]")]
+    {
         let definition = new_cmds.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("missing /{name}"));
         assert_eq!(definition["input"]["hint"], hint);
     }
@@ -561,7 +566,16 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         cmd_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
     assert_eq!(cmd_text, "pong:hello world", "command output must stream as agent_message_chunk: {cmd_updates:?}");
 
-    for (line, expected) in [("/web mode disabled", "web_search mode: disabled"), ("/web", "mode: disabled")] {
+    for (line, expected) in [
+        ("/help", "/help"),
+        ("/config", "option"),
+        ("/status", "version"),
+        ("/memory", "AGENTS.md"),
+        ("/model", "Current model:"),
+        ("/effort", "Effort:"),
+        ("/web mode disabled", "web_search mode: disabled"),
+        ("/web", "mode: disabled"),
+    ] {
         let id = rpc.request(
             "session/prompt",
             json!({

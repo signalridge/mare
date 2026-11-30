@@ -397,72 +397,139 @@ end
 
 local sanitize_node
 
-local function sanitize_schema_map(map, d)
+local function sanitize_schema_map(map, d, weakened_refs, ref_prefix)
 	if type(map) ~= "table" then
-		return map
+		return map, false
 	end
-	local out = {}
+	local out, any_removed = {}, false
 	for k, v in pairs(map) do
-		out[k] = type(v) == "table" and sanitize_node(v, d) or v
+		if type(v) == "table" then
+			local sanitized, removed = sanitize_node(v, d, weakened_refs)
+			out[k] = sanitized
+			if removed then
+				any_removed = true
+				if ref_prefix and weakened_refs and type(k) == "string" then
+					weakened_refs[ref_prefix .. k] = true
+				end
+			end
+		else
+			out[k] = v
+		end
 	end
-	return out
+	return out, any_removed
 end
 
-local function sanitize_schema_list(list, d)
+local function sanitize_schema_list(list, d, weakened_refs)
 	if type(list) ~= "table" then
-		return list
+		return list, false
 	end
-	local out = {}
+	local out, any_removed = {}, false
 	for i, v in ipairs(list) do
-		out[i] = type(v) == "table" and sanitize_node(v, d) or v
+		if type(v) == "table" then
+			local sanitized, removed = sanitize_node(v, d, weakened_refs)
+			out[i] = sanitized
+			if removed then
+				any_removed = true
+			end
+		else
+			out[i] = v
+		end
 	end
-	return out
+	return out, any_removed
 end
 
-sanitize_node = function(node, d)
+local function relax_oneof_to_anyof(s)
+	if s.oneOf == nil then
+		return
+	end
+	if s.anyOf == nil then
+		s.anyOf = s.oneOf
+	else
+		local all = type(s.allOf) == "table" and table.copy(s.allOf) or {}
+		all[#all + 1] = { anyOf = s.oneOf }
+		s.allOf = all
+	end
+	s.oneOf = nil
+end
+
+sanitize_node = function(node, d, weakened_refs)
 	if type(node) ~= "table" then
-		return node
+		return node, false
 	end
 	local s = table.copy(node)
+	local enum_removed = false
+	weakened_refs = weakened_refs or {}
 
 	-- 1. Recurse into schema-valued children only (never into default/const/enum/examples).
-	if type(s.properties) == "table" then
-		s.properties = sanitize_schema_map(s.properties, d)
-	end
-	if type(s.patternProperties) == "table" then
-		s.patternProperties = sanitize_schema_map(s.patternProperties, d)
-	end
+	-- Sanitize `$defs`/`definitions` first so `$ref` branches see any weakened definitions.
 	if type(s["$defs"]) == "table" then
-		s["$defs"] = sanitize_schema_map(s["$defs"], d)
+		s["$defs"] = sanitize_schema_map(s["$defs"], d, weakened_refs, "#/$defs/")
 	end
 	if type(s.definitions) == "table" then
-		s.definitions = sanitize_schema_map(s.definitions, d)
+		s.definitions = sanitize_schema_map(s.definitions, d, weakened_refs, "#/definitions/")
+	end
+	if type(s["$ref"]) == "string" and weakened_refs[s["$ref"]] then
+		enum_removed = true
+	end
+	if type(s.properties) == "table" then
+		local props, removed = sanitize_schema_map(s.properties, d, weakened_refs)
+		s.properties = props
+		enum_removed = enum_removed or removed
+	end
+	if type(s.patternProperties) == "table" then
+		local props, removed = sanitize_schema_map(s.patternProperties, d, weakened_refs)
+		s.patternProperties = props
+		enum_removed = enum_removed or removed
 	end
 	if type(s.items) == "table" then
-		s.items = is_array_table(s.items) and sanitize_schema_list(s.items, d) or sanitize_node(s.items, d)
+		local items, removed
+		if is_array_table(s.items) then
+			items, removed = sanitize_schema_list(s.items, d, weakened_refs)
+		else
+			items, removed = sanitize_node(s.items, d, weakened_refs)
+		end
+		s.items = items
+		enum_removed = enum_removed or removed
 	end
 	if type(s.prefixItems) == "table" then
-		s.prefixItems = sanitize_schema_list(s.prefixItems, d)
+		local items, removed = sanitize_schema_list(s.prefixItems, d, weakened_refs)
+		s.prefixItems = items
+		enum_removed = enum_removed or removed
 	end
 	if type(s.additionalProperties) == "table" then
-		s.additionalProperties = sanitize_node(s.additionalProperties, d)
+		local ap, removed = sanitize_node(s.additionalProperties, d, weakened_refs)
+		s.additionalProperties = ap
+		enum_removed = enum_removed or removed
 	end
 	if type(s.allOf) == "table" then
-		s.allOf = sanitize_schema_list(s.allOf, d)
+		local branches, removed = sanitize_schema_list(s.allOf, d, weakened_refs)
+		s.allOf = branches
+		enum_removed = enum_removed or removed
 	end
 	if type(s.anyOf) == "table" then
-		s.anyOf = sanitize_schema_list(s.anyOf, d)
+		local branches, removed = sanitize_schema_list(s.anyOf, d, weakened_refs)
+		s.anyOf = branches
+		enum_removed = enum_removed or removed
 	end
+	local oneof_removed = false
 	if type(s.oneOf) == "table" then
-		s.oneOf = sanitize_schema_list(s.oneOf, d)
+		local branches, removed = sanitize_schema_list(s.oneOf, d, weakened_refs)
+		s.oneOf = branches
+		oneof_removed = removed
+		enum_removed = enum_removed or removed
 	end
 	for _, key in ipairs({ "not", "if", "then", "else", "propertyNames", "contains" }) do
 		if type(s[key]) == "table" then
-			s[key] = sanitize_node(s[key], d)
+			local child, removed = sanitize_node(s[key], d, weakened_refs)
+			s[key] = child
+			enum_removed = enum_removed or removed
 		end
 	end
 
 	-- 2. Apply dialect-specific schema normalizations on this node.
+	if oneof_removed then
+		relax_oneof_to_anyof(s)
+	end
 	if d.openrouter_xgrammar and s.oneOf ~= nil and s.anyOf == nil then
 		s.anyOf = s.oneOf
 		s.oneOf = nil
@@ -497,6 +564,7 @@ sanitize_node = function(node, d)
 				encoded[#encoded + 1] = mare.json.encode(v)
 			end
 			s.enum = nil
+			enum_removed = true
 			if #encoded > 0 then
 				append_constraint_notes(s, { "Allowed values: " .. table.concat(encoded, ", ") })
 			end
@@ -566,7 +634,7 @@ sanitize_node = function(node, d)
 		end
 	end
 
-	return s
+	return s, enum_removed
 end
 
 local function is_flattenable_object_branch(b)

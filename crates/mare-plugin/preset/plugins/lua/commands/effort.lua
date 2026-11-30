@@ -80,24 +80,26 @@ function M.set(ctx, level, opts)
 		used = ctx:get("llm"):clamp_effort(m, level) or level
 	end
 	ctx:get("llm"):set_effort(used, { save = not opts.session })
-	if not opts.quiet then
-		local where = m and (" · " .. (m.name or m.id)) or ""
-		local scope = opts.session and " (this session)" or ""
-		if used ~= level then
-			ui.notify(
-				("%s doesn't support effort %s — using %s (supported: %s)"):format(
-					m.ref,
-					level,
-					used,
-					table.concat(levels or {}, ", ")
-				),
-				"warning"
-			)
-		else
-			ui.notify(("Effort: %s%s%s"):format(used, where, scope))
+	local where = m and (" · " .. (m.name or m.id)) or ""
+	local scope = opts.session and " (this session)" or ""
+	local msg
+	if used ~= level then
+		msg = ("%s doesn't support effort %s — using %s (supported: %s)"):format(
+			m.ref,
+			level,
+			used,
+			table.concat(levels or {}, ", ")
+		)
+		if not opts.quiet then
+			ui.notify(msg, "warning")
+		end
+	else
+		msg = ("Effort: %s%s%s"):format(used, where, scope)
+		if not opts.quiet then
+			ui.notify(msg)
 		end
 	end
-	return used
+	return used, nil, msg
 end
 
 --- step(ctx, dir): one supported level down (-1) or up (+1)

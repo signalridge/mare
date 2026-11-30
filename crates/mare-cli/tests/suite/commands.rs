@@ -1769,3 +1769,89 @@ async fn commands_list_available_evaluates_live_busy_state() {
     })
     .await
 }
+
+/// Issue #488: in non-TUI clients (RPC / ACP), overlay/picker slash commands must either return
+/// usable text content or be marked TUI-only (`availability = "tui"`) so clients do not offer them.
+#[tokio::test]
+async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("AGENTS.md"), "# Rules\n- prefer tests\n").unwrap();
+        let mut b = env
+            .host()
+            .builtins(&["ui", "copy", "statusline", "usage", "compact"])
+            .faux(json!([]))
+            .no_session();
+        b.opts.mode = mare_shared::ui::Mode::Rpc;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let (help, config, status, memory, memory_add, model, effort, avail_names): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Vec<String>,
+        ) = eval(
+            &h,
+            r#"
+            local function run_text(line)
+                local out = CM:run(line)
+                return type(out) == "table" and type(out.result) == "string" and out.result or ""
+            end
+            local avail = {}
+            for _, d in ipairs(CM:list({ available = true }).data) do
+                avail[#avail + 1] = d.name
+            end
+            return run_text("/help"),
+                run_text("/config"),
+                run_text("/status"),
+                run_text("/memory"),
+                run_text("/memory add keep it simple"),
+                run_text("/model"),
+                run_text("/effort"),
+                avail
+            "#,
+        )
+        .await;
+
+        assert!(help.contains("/help") && help.contains("/model"), "/help must return command list text: {help:?}");
+        assert!(config.contains("option") && config.contains("source"), "/config must return options text: {config:?}");
+        assert!(status.contains("version") && status.contains("faux/echo"), "/status must return status text: {status:?}");
+        assert!(memory.contains("AGENTS.md"), "/memory without args must list instruction files: {memory:?}");
+        assert!(memory_add.contains("AGENTS.md"), "/memory add must return confirmation text: {memory_add:?}");
+        assert!(model.contains("faux/echo"), "/model without args must return current/available models: {model:?}");
+        assert!(
+            effort.contains("low") && effort.contains("medium") && effort.contains("high"),
+            "/effort without args must return current effort and available levels: {effort:?}"
+        );
+
+        for tui_only in ["hotkeys", "terminal-setup", "show-reasoning", "commands", "skills", "statusline", "copy"] {
+            assert!(
+                !avail_names.iter().any(|n| n == tui_only),
+                "TUI-only /{tui_only} must not be listed as available in headless RPC mode: {avail_names:?}"
+            );
+            let code: String = eval(
+                &h,
+                &format!(
+                    r#"local ok, err = pcall(CM.run, CM, "/{tui_only}") return not ok and type(err) == "table" and tostring(err.code) or "ok""#
+                ),
+            )
+            .await;
+            assert_eq!(
+                code, "commands.command_unavailable",
+                "TUI-only /{tui_only} must fail with command_unavailable outside TUI"
+            );
+        }
+        assert!(
+            !avail_names.iter().any(|n| n == "notifications"),
+            "TUI-only /notifications must not be listed as available in headless RPC mode: {avail_names:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
