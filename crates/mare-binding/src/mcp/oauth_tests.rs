@@ -1842,8 +1842,10 @@ async fn https_mcp_fixture(state: Arc<McpFixtureState>) -> (u16, tokio::task::Jo
                 ("GET", "/.well-known/oauth-authorization-server") => (
                     "200 OK".to_string(),
                     String::new(),
+                    // The registration endpoint is advertised but never used: the stored, pre-registered
+                    // client must still reconnect, refresh and initialize.
                     format!(
-                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","registration_endpoint":"https://169.254.169.254/register","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
                     ),
                 ),
                 ("POST", "/token") => {
@@ -2123,8 +2125,10 @@ async fn oauth_empty_ca_bundle_is_an_error() {
 
 /// The configured `tls.ca_bundle` reaches the real connect path: `connect_http` on a spec built
 /// from configuration, with an expired stored token, must discover, refresh and initialize over
-/// the CA-signed server. Removing the spec's CA from the OAuth options or the transport client
-/// fails this test.
+/// the CA-signed server. The metadata advertises an unused link-local registration endpoint; a
+/// pre-registered stored client must not be refused for it (passing `register = true` on the
+/// reconnect path fails this test). Removing the spec's CA from the OAuth options or the
+/// transport client also fails it.
 #[tokio::test]
 async fn oauth_connect_uses_the_spec_ca_bundle_for_discovery_refresh_and_transport() {
     use std::sync::atomic::Ordering;
