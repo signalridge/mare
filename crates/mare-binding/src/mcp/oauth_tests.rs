@@ -353,16 +353,13 @@ async fn link_local_oauth_endpoints_are_refused_before_any_connection() {
 
     let (store_ll, tok_ll) = seed_store(&dir, "linklocal.json");
     store_ll.save(StoredCredentials::new("test-client".into(), Some(tok_ll), vec![], None)).await.unwrap();
-    let mut ll_mgr = auth_manager_with_mode(
-        &format!("http://127.0.0.1:{local_port}/mcp"),
-        "srv-ll",
-        AuthManagerMode::ProductionPathNoOfflineGuard,
-    )
-    .await
-    .unwrap();
+    let mut ll_mgr =
+        auth_manager_with_mode("https://example.com/mcp", "srv-ll", AuthManagerMode::ProductionPathNoOfflineGuard)
+            .await
+            .unwrap();
     let ll_meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
-        "issuer": format!("http://127.0.0.1:{local_port}/mcp"),
-        "authorization_endpoint": format!("http://127.0.0.1:{local_port}/authorize"),
+        "issuer": "https://example.com/mcp",
+        "authorization_endpoint": "https://example.com/authorize",
         "token_endpoint": "http://169.254.169.254/token",
         "registration_endpoint": "http://169.254.169.254/register",
         "response_types_supported": ["code"]
@@ -421,7 +418,7 @@ async fn link_local_oauth_endpoints_are_refused_before_any_connection() {
         .await
         .unwrap();
     let mut ll_unfilt_mgr = auth_manager_with_mode(
-        &format!("http://127.0.0.1:{local_port}/mcp"),
+        "https://example.com/mcp",
         "srv-ll-unfilt",
         AuthManagerMode::ProductionPathNoOfflineGuard,
     )
@@ -453,8 +450,8 @@ async fn link_local_oauth_endpoints_are_refused_before_any_connection() {
     // IPv4-mapped IPv6 link-local ([::ffff:169.254.169.254]) must also be rejected by ll_mgr's
     // MetadataAddressResolver without hitting local_srv.
     let v6_ll_meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
-        "issuer": format!("http://127.0.0.1:{local_port}/mcp"),
-        "authorization_endpoint": format!("http://127.0.0.1:{local_port}/authorize"),
+        "issuer": "https://example.com/mcp",
+        "authorization_endpoint": "https://example.com/authorize",
         "token_endpoint": "http://[::ffff:169.254.169.254]/token",
         "registration_endpoint": "http://[::ffff:169.254.169.254]/register",
         "response_types_supported": ["code"]
@@ -1355,10 +1352,7 @@ async fn oauth_discovery_normalizes_challenge_and_ignores_lookalike_resource_met
     evil_srv.abort();
     assert_eq!(evil_hits.load(Ordering::SeqCst), 0, "other-origin decoy must never be fetched");
     assert_eq!(decoy_hits.load(Ordering::SeqCst), 0, "lookalike x_resource_metadata must be stripped before rmcp");
-    // A loopback resource runs discovery twice (once to record the protected resource's
-    // `resource`/scopes on the session manager, once on the private-allowing manager that keeps
-    // rmcp's candidate order); neither pass may fetch the lookalike decoy.
-    assert_eq!(prm_hits.load(Ordering::SeqCst), 2, "validated same-origin PRM URL must be fetched once per pass");
+    assert_eq!(prm_hits.load(Ordering::SeqCst), 1, "validated same-origin PRM URL must be fetched");
     assert!(login2.url.starts_with(&format!("http://127.0.0.1:{port2}/authorize")), "{}", login2.url);
     assert!(login2.url.contains("scope=mcp%3Aread"), "scope must be preserved: {}", login2.url);
 
@@ -1708,11 +1702,14 @@ async fn https_as_fixture(
     cert_pem: &'static str,
     key_pem: &'static str,
     token_resources: Arc<std::sync::Mutex<Vec<String>>>,
+    requests: Arc<std::sync::atomic::AtomicUsize>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     tls_server(
         cert_pem,
         key_pem,
         Arc::new(move |port, req| {
+            use std::sync::atomic::Ordering;
+            requests.fetch_add(1, Ordering::SeqCst);
             let origin = format!("https://{host}:{port}");
             match (req.method, req.path) {
                 ("GET", "/.well-known/oauth-authorization-server") => (
@@ -1752,9 +1749,19 @@ async fn connect_proxy() -> (u16, tokio::task::JoinHandle<()>) {
         loop {
             let Ok((mut client, _)) = listener.accept().await else { break };
             tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let n = client.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = client.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
                 let Some(first) = head.lines().next() else { return };
                 let Some(target) = first.strip_prefix("CONNECT ") else {
                     let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n").await;
@@ -1906,11 +1913,13 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     let dir = tempfile::tempdir().unwrap();
     let ca = write_test_ca(&dir);
     let token_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let as_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (as_port, as_srv) = https_as_fixture(
         "10.9.8.7",
         OAUTH_TEST_PRIVATE_AS_CERT_PEM,
         OAUTH_TEST_PRIVATE_AS_KEY_PEM,
         token_resources.clone(),
+        as_requests.clone(),
     )
     .await;
     let (base_port, base_srv) = https_loopback_fixture_naming(vec![format!("https://10.9.8.7:{as_port}")]).await;
@@ -1936,6 +1945,10 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     mgr.refresh_token().await.expect("refresh must reach the private IP token endpoint");
     let resources = token_resources.lock().unwrap().clone();
     assert_eq!(resources, vec![server_url.clone()], "the protected resource's `resource` must survive discovery");
+    assert!(
+        as_requests.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the private IP authorization server must be discovered"
+    );
     base_srv.abort();
     as_srv.abort();
 
@@ -1944,16 +1957,24 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
     // after every candidate failed would skip the private one and use the public one.
     let private_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
     let public_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let private_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let public_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (private_port, private_srv) = https_as_fixture(
         "10.9.8.7",
         OAUTH_TEST_PRIVATE_AS_CERT_PEM,
         OAUTH_TEST_PRIVATE_AS_KEY_PEM,
         private_resources.clone(),
+        private_requests.clone(),
     )
     .await;
-    let (public_port, public_srv) =
-        https_as_fixture("127.0.0.1", OAUTH_TEST_SERVER_CERT_PEM, OAUTH_TEST_SERVER_KEY_PEM, public_resources.clone())
-            .await;
+    let (public_port, public_srv) = https_as_fixture(
+        "127.0.0.1",
+        OAUTH_TEST_SERVER_CERT_PEM,
+        OAUTH_TEST_SERVER_KEY_PEM,
+        public_resources.clone(),
+        public_requests.clone(),
+    )
+    .await;
     let (base_port, base_srv) = https_loopback_fixture_naming(vec![
         format!("https://10.9.8.7:{private_port}"),
         format!("https://127.0.0.1:{public_port}"),
@@ -1975,6 +1996,12 @@ async fn loopback_resource_discovers_private_ip_authorization_server_child() {
         "the first declared (private) authorization server must be used"
     );
     assert!(public_resources.lock().unwrap().is_empty(), "the later public authorization server must not be used");
+    assert!(private_requests.load(std::sync::atomic::Ordering::SeqCst) > 0, "the first server must be discovered");
+    assert_eq!(
+        public_requests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the later public authorization server must receive no discovery request"
+    );
 
     base_srv.abort();
     private_srv.abort();
@@ -2113,4 +2140,32 @@ async fn oauth_connect_uses_the_spec_ca_bundle_for_discovery_refresh_and_transpo
     assert!(state.token_hits.load(Ordering::SeqCst) >= 1, "the expired token must refresh over the configured CA");
     assert!(state.init_hits.load(Ordering::SeqCst) >= 1, "the MCP initialize must reach the server");
     drop(service);
+}
+
+/// Client-called OAuth endpoints must pass the metadata address policy even when the manager's
+/// client cannot run rmcp's per-request filter (`with_client` on the private-allowing manager).
+#[test]
+fn oauth_metadata_addresses_reject_link_local_client_endpoints() {
+    let env = |_: &str| None;
+    for token_endpoint in ["http://169.254.169.254/token", "http://[::ffff:169.254.169.254]/token"] {
+        let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": "http://127.0.0.1:9/mcp",
+            "authorization_endpoint": "http://127.0.0.1:9/authorize",
+            "token_endpoint": token_endpoint,
+            "response_types_supported": ["code"],
+            "code_challenge_methods_supported": ["S256"]
+        }))
+        .unwrap();
+        let err = check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &env).unwrap_err();
+        assert!(err.contains("token_endpoint") && err.contains("not allowed"), "{token_endpoint}: {err}");
+    }
+    let private: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": "https://10.9.8.7:9",
+        "authorization_endpoint": "https://10.9.8.7:9/authorize",
+        "token_endpoint": "https://10.9.8.7:9/token",
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"]
+    }))
+    .unwrap();
+    assert!(check_metadata_addresses("http://127.0.0.1:9/mcp", &private, &env).is_ok());
 }

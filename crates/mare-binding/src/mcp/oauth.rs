@@ -13,10 +13,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataResolution,
-    AuthorizationMetadataSource, AuthorizationRequest, AuthorizationSession, CredentialRefreshGuard, CredentialStore,
-    OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest,
-    StoredCredentials,
+    AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataSource, AuthorizationRequest,
+    AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthHttpClient, OAuthHttpClientError,
+    OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest, StoredCredentials,
 };
 use sha2::Digest;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
@@ -423,8 +422,8 @@ impl OAuthHttpClients {
         Ok(Self { follow, stop, policy })
     }
 
-    /// The no-redirect client, for rmcp discovery on a manager that must keep its own
-    /// private-address flag (see [`discover_allowing_private_addresses`]).
+    /// The no-redirect client, installed through `AuthorizationManager::with_client` on the
+    /// private-allowing manager (see [`auth_manager_with_env`]).
     fn stop_client(&self) -> reqwest::Client {
         self.stop.clone()
     }
@@ -739,19 +738,10 @@ pub(crate) async fn discover(
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
         let challenge = probe_challenge(server_url, opts.ca_bundle.as_deref(), env).await?;
-        let res = if is_loopback(server_url) {
-            // Keep rmcp's declared candidate order (a private/loopback authorization server is
-            // chosen before a later public one) even though the session manager cannot carry
-            // rmcp's private-address flag. The session manager still runs its own discovery
-            // first: rmcp records the protected resource's `resource` and scopes before it
-            // reaches the address check, and those stay on `m`.
-            let _ = m.resolve_metadata_from_challenge(challenge.as_deref()).await;
-            discover_allowing_private_addresses(server_url, challenge.as_deref(), opts, env).await?
-        } else {
-            m.resolve_metadata_from_challenge(challenge.as_deref())
-                .await
-                .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?
-        };
+        let res = m
+            .resolve_metadata_from_challenge(challenge.as_deref())
+            .await
+            .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
         if res.source == AuthorizationMetadataSource::LegacyEndpointFallback {
             return Err("the MCP server publishes no OAuth metadata (no protected resource or authorization \
                  server metadata); set oauth.auth_server_metadata_url"
@@ -760,29 +750,37 @@ pub(crate) async fn discover(
         res.metadata
     };
     check_metadata(&meta)?;
+    check_metadata_addresses(server_url, &meta, env)?;
     m.set_metadata(meta);
     Ok(())
 }
 
-/// `AuthorizationManager::new_with_oauth_http_client` cannot set rmcp's
-/// `allow_private_metadata_addresses` (it has no public setter), so a loopback resource would
-/// otherwise skip a private IP authorization server — the local-development case
-/// `AuthorizationManager::new_allowing_private_addresses` covered — or pick a later public one
-/// out of declaration order. Discover on rmcp's private-allowing manager with the same CA client;
-/// the session manager keeps the stricter client for every later request.
-async fn discover_allowing_private_addresses(
+/// The OAuth client endpoints the client itself will call must also pass the metadata address
+/// policy. `AuthorizationManager::new_allowing_private_addresses` (used for a loopback resource)
+/// installs rmcp's address filter through `with_client`, which has no filter, so a private IP
+/// authorization server could otherwise name a link-local token or registration endpoint. The
+/// authorization endpoint is opened by the user's browser, not by mare.
+fn check_metadata_addresses(
     server_url: &str,
-    challenge: Option<&str>,
-    opts: &OAuthOpts,
+    meta: &AuthorizationMetadata,
     env: &dyn Fn(&str) -> Option<String>,
-) -> Result<AuthorizationMetadataResolution, String> {
+) -> Result<(), String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
-    let http = OAuthHttpClients::build(&base, true, opts.ca_bundle.as_deref(), env)?;
-    let mut m = AuthorizationManager::new_allowing_private_addresses(server_url)
-        .await
-        .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
-    m.with_client(http.stop_client()).map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
-    m.resolve_metadata_from_challenge(challenge).await.map_err(|e| mare_shared::redact::redact_str(&e.to_string()))
+    let policy = OAuthAddressPolicy::for_resource(&base, is_loopback(server_url), env);
+    let mut endpoints = vec![("token_endpoint", Some(meta.token_endpoint.as_str()))];
+    endpoints.push(("registration_endpoint", meta.registration_endpoint.as_deref()));
+    endpoints.push(("revocation_endpoint", meta.additional_fields.get("revocation_endpoint").and_then(|v| v.as_str())));
+    for (field, endpoint) in endpoints {
+        let Some(endpoint) = endpoint else { continue };
+        let url = url::Url::parse(endpoint).map_err(|e| format!("{field} is not a URL: {e}"))?;
+        if !policy.allows_url(&url) {
+            return Err(format!(
+                "{field} address is not allowed for this resource: {}",
+                mare_shared::redact::redact_str(endpoint)
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -822,11 +820,21 @@ async fn auth_manager_with_env(
     // private; otherwise only public endpoints are allowed
     let allow_private = is_loopback(url);
     // mare's own client carries the CA roots (MARE_CA_CERTIFICATE / SSL_CERT_FILE / SSL_CERT_DIR
-    // and the server's tls.ca_bundle); the adapter keeps rmcp's metadata address and redirect
-    // policies, which AuthorizationManager::with_client would drop.
+    // and the server's tls.ca_bundle).
     let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env)?;
-    let mut m =
-        AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?;
+    let mut m = if allow_private {
+        // rmcp's `allow_private_metadata_addresses` (and with it the declared candidate order,
+        // including a private IP authorization server) is only set by
+        // `new_allowing_private_addresses`, whose own client cannot carry mare's CA roots.
+        // Install mare's client there instead: all requests keep the CA, the proxy and DNS
+        // policy and no redirects. `with_client` drops rmcp's per-request address filter, which
+        // `check_metadata_addresses` restores for every client-called endpoint before use.
+        let mut m = AuthorizationManager::new_allowing_private_addresses(url).await.map_err(|e| e.to_string())?;
+        m.with_client(http.stop_client()).map_err(|e| e.to_string())?;
+        m
+    } else {
+        AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
+    };
     m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
     Ok(m)
 }
