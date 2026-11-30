@@ -703,31 +703,25 @@ fn create_dirs_nofollow(dir: &Path) -> std::io::Result<()> {
 /// without following links (O_EXCL | O_NOFOLLOW, 0600:633-655), fsynced,
 /// given the original (or recorded) mode, renamed over the target, then the directory fsynced.
 fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     create_dirs_nofollow(parent)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
-    let mut rnd = [0u8; 8];
-    rand::fill(&mut rnd[..]);
-    let tmp = parent.join(format!(
-        ".{}.mare-rewind.{}",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("f"),
-        hex::encode(rnd)
-    ));
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    {
-        let mut f = o.open(&tmp)?;
-        let w = f.write_all(bytes).and_then(|_| f.sync_all());
-        if let Err(e) = w {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("f");
+    let prefix = format!(".{name}.mare-rewind.");
+    let staged = mare_shared::paths::stage_sibling_file(parent, &prefix, ".tmp", |tmp| {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
-    }
+        o.open(tmp)
+    })?;
+    let (mut f, mut tmp) = staged.into_parts();
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
     match mode {
         Some(m) => {
             let _ = std::fs::set_permissions(&tmp, m);
@@ -743,10 +737,8 @@ fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) ->
         }
     }
     // the no-follow open above is the /rewind safety; the rename shares the Windows retry
-    if let Err(e) = mare_shared::paths::rename_retry(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    mare_shared::paths::rename_retry(&tmp, path)?;
+    tmp.disable_cleanup(true);
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(parent) {
         let _ = d.sync_all();

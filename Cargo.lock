@@ -2278,6 +2278,7 @@ dependencies = [
  "sha2 0.11.2",
  "shlex",
  "similar 3.2.1",
+ "sse-stream 0.3.0",
  "subtle",
  "syntect",
  "tempfile",
@@ -2462,6 +2463,7 @@ dependencies = [
  "hex",
  "libc",
  "mare-shared",
+ "process-wrap",
  "semver",
  "serde",
  "serde_json",
@@ -2470,7 +2472,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "walkdir",
- "windows-sys 0.61.2",
+ "windows",
 ]
 
 [[package]]
@@ -2493,6 +2495,7 @@ dependencies = [
  "dunce",
  "file-rotate",
  "flate2",
+ "globset",
  "jsonschema",
  "libc",
  "lru",
@@ -3684,7 +3687,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
- "sse-stream",
+ "sse-stream 0.2.6",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -4222,6 +4225,21 @@ dependencies = [
  "http-body",
  "http-body-util",
  "pin-project-lite",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d385160fc0fba84f7b9cc8ef3263e410d0e3ca7ab4927f1356df33145ace69a4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "memchr",
+ "pin-project-lite",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

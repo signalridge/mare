@@ -260,32 +260,21 @@ impl UserData for HttpRequest {
     }
 }
 
-fn format_sse_event(t: &Table) -> mlua::Result<String> {
-    let mut out = String::new();
+fn format_sse_event(t: &Table) -> mlua::Result<Bytes> {
+    let mut sse = sse_stream::Sse::default();
     if let Some(id) = t.get::<Option<String>>("id")? {
-        out.push_str("id: ");
-        out.push_str(&id.replace(['\r', '\n'], ""));
-        out.push('\n');
+        sse = sse.id(id.replace(['\r', '\n', '\0'], ""));
     }
     if let Some(ev) = t.get::<Option<String>>("event")? {
-        out.push_str("event: ");
-        out.push_str(&ev.replace(['\r', '\n'], ""));
-        out.push('\n');
+        sse = sse.event(ev.replace(['\r', '\n'], ""));
     }
     if let Some(retry) = t.get::<Option<u64>>("retry")? {
-        use std::fmt::Write;
-        let _ = writeln!(out, "retry: {retry}");
+        sse = sse.retry(retry);
     }
     if let Some(data) = t.get::<Option<String>>("data")? {
-        for line in data.split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            out.push_str("data: ");
-            out.push_str(line);
-            out.push('\n');
-        }
+        sse = sse.data(data);
     }
-    out.push('\n');
-    Ok(out)
+    sse.encode().map_err(rt_err)
 }
 
 async fn send_stream_err(
@@ -360,9 +349,9 @@ pub(super) fn build_lua_response(
                                     }
                                 }
                                 Ok(Value::Table(ev)) => match format_sse_event(&ev) {
-                                    Ok(s) => tokio::select! {
+                                    Ok(b) => tokio::select! {
                                         _ = req_cancel.cancelled() => break,
-                                        res = tx.send(Ok(Frame::data(Bytes::from(s)))) => if res.is_err() { break; }
+                                        res = tx.send(Ok(Frame::data(b))) => if res.is_err() { break; }
                                     },
                                     Err(e) => {
                                         send_stream_err(&tx, &req_cancel, e.to_string()).await;

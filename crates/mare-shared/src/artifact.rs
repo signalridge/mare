@@ -272,52 +272,23 @@ impl Artifact {
 }
 
 /// Match a slash-separated path against an artifact glob pattern (`*` matches within a single
-/// path component; `**` matches across any number of components).
+/// path component; `**` matches across any number of components, and a trailing `/**` also matches
+/// the directory itself).
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    let p_segs: Vec<&str> = pattern.split('/').collect();
-    let s_segs: Vec<&str> = path.split('/').collect();
-    match_segments(&p_segs, &s_segs)
+    try_glob_match(pattern, path).unwrap_or(false)
 }
 
-fn match_segments(p_segs: &[&str], s_segs: &[&str]) -> bool {
-    match (p_segs.first(), s_segs.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => {
-            if match_segments(&p_segs[1..], s_segs) {
-                return true;
-            }
-            !s_segs.is_empty() && match_segments(p_segs, &s_segs[1..])
-        }
-        (Some(pat), Some(seg)) => segment_match(pat, seg) && match_segments(&p_segs[1..], &s_segs[1..]),
-        (Some(_), None) | (None, Some(_)) => false,
+/// Compile and evaluate an artifact glob pattern with `globset`, returning any pattern error.
+pub fn try_glob_match(pattern: &str, path: &str) -> Result<bool, globset::Error> {
+    let matcher = globset::GlobBuilder::new(pattern).literal_separator(true).build()?.compile_matcher();
+    if matcher.is_match(path) {
+        return Ok(true);
     }
-}
-
-fn segment_match(pat: &str, seg: &str) -> bool {
-    let p = pat.as_bytes();
-    let s = seg.as_bytes();
-    let (mut pi, mut si) = (0usize, 0usize);
-    let (mut star_pi, mut star_si) = (None, 0usize);
-    while si < s.len() {
-        if pi < p.len() && p[pi] == b'*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_si = si;
-        } else if pi < p.len() && p[pi] == s[si] {
-            pi += 1;
-            si += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_si += 1;
-            si = star_si;
-        } else {
-            return false;
-        }
+    if let Some(dir_pattern) = pattern.strip_suffix("/**") {
+        let dir_matcher = globset::GlobBuilder::new(dir_pattern).literal_separator(true).build()?.compile_matcher();
+        return Ok(dir_matcher.is_match(path));
     }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
+    Ok(false)
 }
 
 /// Persistence artifacts owned directly by `mare-shared`.
@@ -343,17 +314,40 @@ mod tests {
 
     #[test]
     fn glob_match_handles_single_and_recursive_wildcards() {
-        assert!(glob_match("sessions/*/*.jsonl", "sessions/--work--/2026_abc.jsonl"));
-        assert!(!glob_match("sessions/*/*.jsonl", "sessions/--work--/nested/2026_abc.jsonl"));
-        assert!(glob_match("sessions/*/agents/*/*.jsonl", "sessions/--work--/agents/r1/000-worker.jsonl"));
-        assert!(glob_match(
-            "sessions/*/agents/*/*.jsonl.lock.commit",
-            "sessions/--work--/agents/r1/000-worker.jsonl.lock.commit"
-        ));
-        assert!(glob_match("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/index.jsonl"));
-        assert!(glob_match("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/blobs/deadbeef"));
-        assert!(glob_match("mcp-oauth/*-*.json", "mcp-oauth/srv-0123456789abcdef.json"));
-        assert!(!glob_match("mcp-oauth/*-*.json", "mcp-oauth/srv.json"));
+        let cases = [
+            // * within a single component, literal `/` separator
+            ("sessions/*/*.jsonl", "sessions/--work--/2026_abc.jsonl", true),
+            ("sessions/*/*.jsonl", "sessions/--work--/nested/2026_abc.jsonl", false),
+            ("sessions/*/agents/*/*.jsonl", "sessions/--work--/agents/r1/000-worker.jsonl", true),
+            (
+                "sessions/*/agents/*/*.jsonl.lock.commit",
+                "sessions/--work--/agents/r1/000-worker.jsonl.lock.commit",
+                true,
+            ),
+            ("mcp-oauth/*-*.json", "mcp-oauth/srv-0123456789abcdef.json", true),
+            ("mcp-oauth/*-*.json", "mcp-oauth/srv.json", false),
+            ("luac/*.luac", "luac/a/b.luac", false),
+            // trailing /** matches directory itself and nested descendants
+            ("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots", true),
+            ("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/index.jsonl", true),
+            ("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots/blobs/deadbeef", true),
+            ("sessions/*/*.jsonl.snapshots/**", "sessions/a/b.jsonl.snapshots-other", false),
+            // mid-pattern ** matches zero or more segments
+            ("a/**/z", "a/z", true),
+            ("a/**/z", "a/b/c/z", true),
+            ("a/**/z", "a/b/c/w", false),
+        ];
+        for (pattern, path, want) in cases {
+            assert_eq!(glob_match(pattern, path), want, "pattern={pattern:?} path={path:?}");
+        }
+    }
+
+    #[test]
+    fn try_glob_match_rejects_invalid_patterns() {
+        for invalid in ["[unclosed", "{unclosed", "[z-a]", "}", "[unclosed/**"] {
+            assert!(try_glob_match(invalid, "foo").is_err(), "expected error for {invalid:?}");
+            assert!(!glob_match(invalid, "foo"), "glob_match should return false for {invalid:?}");
+        }
     }
 
     #[test]

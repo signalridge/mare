@@ -21,8 +21,10 @@ async fn streaming_sse_response() {
                                     if i == 1 then
                                         return { id = "1", event = "tick", data = "alpha" }
                                     elseif i == 2 then
-                                        return { event = "multi", data = "line1\nline2" }
+                                        return { event = "multi", data = "line1\r\nline2", retry = 1500 }
                                     elseif i == 3 then
+                                        return { id = "2\r\n", event = "clean\n", data = "x" }
+                                    elseif i == 4 then
                                         return "data: raw\n\n"
                                     end
                                     return nil
@@ -44,7 +46,7 @@ async fn streaming_sse_response() {
             let body = resp.text().await.unwrap();
             assert_eq!(
                 body,
-                "id: 1\nevent: tick\ndata: alpha\n\nevent: multi\ndata: line1\ndata: line2\n\ndata: raw\n\n"
+                "event: tick\ndata: alpha\nid: 1\n\nevent: multi\ndata: line1\ndata: line2\nretry: 1500\n\nevent: clean\ndata: x\nid: 2\n\ndata: raw\n\n"
             );
 
             srv.call_async_method::<()>("close", ()).await.unwrap();

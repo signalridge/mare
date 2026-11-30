@@ -194,6 +194,9 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 rustc-hash = "2.1"
 # Exact pin (=0.63.2, matching Cargo.lock) for multiple_of workaround; see crates/mare-shared/src/schema/multiple_of.rs
 jsonschema = { version = "=0.63.2", default-features = false, features = ["arbitrary-precision"] }
+sse-stream = { version = "0.3.0", default-features = false, features = ["memchr"] }
+process-wrap = { version = "10.0", default-features = false }
+windows = { version = "0.62", default-features = false }
 
 [workspace.lints.clippy]
 await_holding_invalid_type = "deny"

@@ -376,6 +376,20 @@ pub fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
     dir.join(format!(".{name}.{:016x}.tmp", h.finish()))
 }
 
+/// Stage a temporary sibling next to a target file via `tempfile::Builder::make_in`, retaining the
+/// caller's exclusive file-creation callback and `TempPath` drop cleanup.
+pub fn stage_sibling_file<F, R>(
+    dir: &std::path::Path,
+    prefix: &str,
+    suffix: &str,
+    create: F,
+) -> std::io::Result<tempfile::NamedTempFile<R>>
+where
+    F: FnMut(&std::path::Path) -> std::io::Result<R>,
+{
+    tempfile::Builder::new().prefix(prefix).suffix(suffix).rand_bytes(16).make_in(dir, create)
+}
+
 /// File permissions for atomic writes.
 /// No implicit platform default: callers must declare whether the file is private or shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,9 +447,10 @@ fn write_atomic_impl(
     before_publish: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    let mut attempt = 0;
-    let (tmp, mut f) = loop {
-        let tmp = temp_sibling(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let prefix = format!(".{name}.");
+    let staged = stage_sibling_file(dir, &prefix, ".tmp", |tmp| {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -445,36 +460,36 @@ fn write_atomic_impl(
         }
         // Windows has no mode bits: Private means a private DACL, set when the file is created
         #[cfg(windows)]
-        let opened = if matches!(mode, WriteMode::Private) { crate::private::create_new(&tmp) } else { o.open(&tmp) };
-        #[cfg(not(windows))]
-        let opened = o.open(&tmp);
-        match opened {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
-            Err(e) => return Err(e),
+        if matches!(mode, WriteMode::Private) {
+            crate::private::create_new(tmp)
+        } else {
+            o.open(tmp)
         }
-    };
+        #[cfg(not(windows))]
+        o.open(tmp)
+    })?;
+    let (mut f, mut tmp) = staged.into_parts();
     #[cfg(not(unix))]
     let _ = mode;
-    let res = (|| {
-        // the umask can only have narrowed the creation mode; make it exact
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
-        }
-        f.write_all(bytes)?;
-        if durable {
-            f.sync_all()?;
-        }
-        drop(f);
-        before_publish()?;
-        if durable { replace_durable(&tmp, path) } else { rename_retry(&tmp, path) }
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    // the umask can only have narrowed the creation mode; make it exact
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
     }
-    res
+    f.write_all(bytes)?;
+    if durable {
+        f.sync_all()?;
+    }
+    drop(f);
+    before_publish()?;
+    if durable {
+        replace_durable(&tmp, path)?;
+    } else {
+        rename_retry(&tmp, path)?;
+    }
+    tmp.disable_cleanup(true);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -736,5 +751,41 @@ mod tests {
         assert_eq!(strip_windows_verbatim_str(r"\\?\C:\ws\.git"), r"C:\ws\.git");
         assert_eq!(strip_windows_verbatim_str(r"\\?\UNC\srv\share\.git"), r"\\srv\share\.git");
         assert_eq!(strip_windows_verbatim_str(r"\\?\unc\srv\share\.git"), r"\\srv\share\.git");
+    }
+
+    #[test]
+    fn stage_sibling_file_retries_already_exists_and_cleans_up_on_drop() {
+        let d = tempfile::tempdir().unwrap();
+        let mut attempts = 0usize;
+        let staged = stage_sibling_file(d.path(), ".target.", ".tmp", |tmp| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        let path = staged.path().to_path_buf();
+        assert!(path.exists());
+        assert!(temps(d.path()).len() == 1);
+        drop(staged);
+        assert!(!path.exists());
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn write_atomic_checked_failure_preserves_target_and_cleans_temp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("state.json");
+        write_atomic(&p, b"old", WriteMode::Private).unwrap();
+        let err = write_atomic_checked(&p, b"new", WriteMode::Private, || {
+            assert_eq!(temps(d.path()).len(), 1);
+            Err(std::io::Error::other("stale"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "stale");
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert!(temps(d.path()).is_empty());
     }
 }
