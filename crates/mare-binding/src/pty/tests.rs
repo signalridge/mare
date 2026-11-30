@@ -261,3 +261,34 @@ async fn proc_start_interactive_tty_and_stdin_jobs_are_policy_fenced_and_reject_
     .await
     .unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn finished_confined_tty_job_retains_sandbox_report_after_pty_release() {
+    let lua = setup();
+    let backend = crate::ossandbox::backend();
+    if matches!(backend, crate::ossandbox::Backend::None) {
+        return;
+    }
+    let level: String = lua
+        .load(
+            r#"
+        local j = mare.proc.start({
+            cmd = 'sh',
+            args = { '-c', 'echo sandboxed-tty' },
+            tty = true,
+            sandbox = { level = 'read-only', network = false, accept_partial = { 'fs_protect', 'fs_read', 'fs_write', 'net_block', 'unix_socket' } },
+        })
+        local st = j:wait({ timeout_ms = 5000 })
+        assert(st.state == 'exited', 'expected exited, got: ' .. tostring(st.state))
+        local r = j:read({ max_bytes = 1024 })
+        assert(r.text:find('sandboxed-tty', 1, true), 'missing output: ' .. tostring(r.text))
+        local sb = assert(j:sandbox(), 'sandbox report must remain available after PTY release')
+        return sb.level
+    "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert_eq!(level, "read-only");
+}

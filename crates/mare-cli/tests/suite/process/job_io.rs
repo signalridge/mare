@@ -594,3 +594,72 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
     })
     .await
 }
+
+/// Repeated foreground `bash` calls with `tty = true` keep their completed job records retained
+/// while releasing PTY master handles and writer threads on exit.
+#[cfg(unix)]
+#[tokio::test]
+async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
+    #[cfg(target_os = "linux")]
+    fn count_writers_and_ptmx() -> (usize, usize) {
+        let writers = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "mare-pty-writer"))
+            .count();
+        let ptmx = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter(|e| std::fs::read_link(e.path()).is_ok_and(|t| t == std::path::Path::new("/dev/ptmx")))
+            .count();
+        (writers, ptmx)
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+
+        #[cfg(target_os = "linux")]
+        let (base_writers, base_ptmx) = count_writers_and_ptmx();
+
+        for i in 0..5 {
+            let r = call_tool(&h, "bash", json!({ "command": format!("echo fg-tty-{i}"), "tty": true })).await;
+            assert!(r["is_error"] != true, "{r}");
+            assert!(content(&r).contains(&format!("fg-tty-{i}")), "{r}");
+        }
+
+        // Completed foreground TTY jobs are still retained in the jobs registry with readable status.
+        let retained_count: usize = eval(
+            &h,
+            r#"local list = J:list({}).data
+               local completed = 0
+               for _, item in ipairs(list) do
+                   if item.status == "completed" then completed = completed + 1 end
+               end
+               return completed"#,
+        )
+        .await;
+        assert_eq!(retained_count, 5, "expected all 5 completed foreground TTY jobs retained");
+
+        #[cfg(target_os = "linux")]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let (writers, ptmx) = count_writers_and_ptmx();
+                if writers <= base_writers && ptmx <= base_ptmx {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "retained foreground TTY jobs leaked resources: mare-pty-writer {base_writers}->{writers}, /dev/ptmx {base_ptmx}->{ptmx}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}

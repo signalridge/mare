@@ -41,11 +41,12 @@ enum Inner {
     /// a terminal mare created and started itself ([`Terminal`]: contained from the first
     /// instruction — session + PDEATHSIG on Unix, a job on Windows)
     Native {
-        term: Mutex<Terminal>,
         /// input for the writer thread: a program that isn't reading fills the terminal's
-        /// input queue, and a blocking write must never stall the (single-threaded) runtime
-        ///
+        /// input queue, and a blocking write must never stall the (single-threaded) runtime.
+        /// Declared before `term` so dropping closes input before `Terminal` drops
+        /// (on Windows ConPTY expects the input pipe closed before `ClosePseudoConsole`).
         writer: std::sync::mpsc::SyncSender<Vec<u8>>,
+        term: Mutex<Terminal>,
     },
     /// sandbox runner owning the ConPTY: frames to its stdin, terminal output from its stdout
     Bridged { input: mpsc::Sender<Vec<u8>>, child: Box<Mutex<tokio::process::Child>>, pid: Option<u32> },
@@ -57,13 +58,19 @@ pub struct Pty {
     /// policy + network proxy: live as long as the terminal
     _sandbox: Option<Prepared>,
     /// the terminal's whole tree ends with this object, the host or mare: closing
-    /// the terminal only hangs up its foreground group
-    _tree: super::trees::Tree,
+    /// the terminal only hangs up its foreground group (`None` when owned by `job::start_pty`)
+    _tree: Option<super::trees::Tree>,
     lease: lease::Lease,
     filter: Mutex<mare_shared::ansi::StreamFilter>,
     view: Mutex<view::View>,
     view_enabled: bool,
     closed: Arc<AtomicBool>,
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
 }
 
 /// Validate pseudo-terminal dimensions before spawning or resizing.
@@ -219,11 +226,6 @@ impl Pty {
         }
     }
 
-    /// Prepared sandbox handle for this terminal, if confined.
-    pub(crate) fn sandbox_prepared(&self) -> Option<&Prepared> {
-        self._sandbox.as_ref()
-    }
-
     /// Spawn a PTY process directly from an explicit sandbox [`super::ossandbox::Policy`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_confined(
@@ -256,7 +258,8 @@ impl Pty {
         Self::spawn_from_spec(&s, sandbox, owner, lease::Lease::unmanaged())
     }
 
-    /// Spawn a PTY process for `mare.proc.start({ tty = true, ... })`.
+    /// Spawn a PTY process for `mare.proc.start({ tty = true, ... })`, returning the process tree
+    /// separately so `Job` can release PTY I/O handles on exit while retaining sandbox/status state.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_for_job(
         prog: &str,
@@ -267,10 +270,9 @@ impl Pty {
         clear_env: bool,
         cols: u16,
         rows: u16,
-        sandbox: Option<Prepared>,
+        sandbox: Option<&Prepared>,
         owner: Option<super::trees::Owner>,
-        lease: lease::Lease,
-    ) -> mlua::Result<Self> {
+    ) -> mlua::Result<(Self, super::trees::Tree)> {
         validate_size(cols, rows)?;
         let s = Spec {
             cmd: prog.to_string(),
@@ -285,27 +287,31 @@ impl Pty {
             scrollback_lines: 2000,
             emulate: false,
         };
-        Self::spawn_from_spec(&s, sandbox, owner, lease)
-    }
-
-    pub(crate) fn register_lease(&self, lua: &Lua) {
-        self.lease.register(lua);
-    }
-
-    pub(crate) fn check_lease(&self, lua: &Lua) -> mlua::Result<()> {
-        self.lease.check(lua)
+        Self::spawn_parts(&s, sandbox, owner, lease::Lease::unmanaged())
     }
 
     fn spawn_from_spec(
         s: &Spec,
         sandbox: Option<Prepared>,
         owner: Option<super::trees::Owner>,
-        mut lease: lease::Lease,
+        lease: lease::Lease,
     ) -> mlua::Result<Self> {
+        let (mut pty, tree) = Self::spawn_parts(s, sandbox.as_ref(), owner, lease)?;
+        pty._sandbox = sandbox;
+        pty._tree = Some(tree);
+        Ok(pty)
+    }
+
+    fn spawn_parts(
+        s: &Spec,
+        sandbox: Option<&Prepared>,
+        owner: Option<super::trees::Owner>,
+        mut lease: lease::Lease,
+    ) -> mlua::Result<(Self, super::trees::Tree)> {
         let mut view = view::View::new(s.rows, s.cols)?;
         view.limits(s.buffer_bytes, s.scrollback_lines);
         let (tx, rx, closed) = output::channel();
-        let (inner, _tree) = match &sandbox {
+        let (inner, tree) = match sandbox {
             None => {
                 let inner = spawn_native(s, &s.cmd, &s.args, &[], None, tx, None)?;
                 let pid = match &inner {
@@ -341,17 +347,20 @@ impl Pty {
             Inner::Bridged { pid, .. } => *pid,
         };
         lease.publish(pid);
-        Ok(Self {
-            inner,
-            rx: AsyncMutex::new(rx),
-            _sandbox: sandbox,
-            _tree,
-            lease,
-            filter: Mutex::new(mare_shared::ansi::StreamFilter::new(false)),
-            view: Mutex::new(view),
-            view_enabled: s.emulate,
-            closed,
-        })
+        Ok((
+            Self {
+                inner,
+                rx: AsyncMutex::new(rx),
+                _sandbox: None,
+                _tree: None,
+                lease,
+                filter: Mutex::new(mare_shared::ansi::StreamFilter::new(false)),
+                view: Mutex::new(view),
+                view_enabled: s.emulate,
+                closed,
+            },
+            tree,
+        ))
     }
 }
 
