@@ -41,6 +41,12 @@ local function file_node(cfg, f, only)
 			ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
 		})
 	end
+	if f.unavailable then
+		return ui.Lines({
+			head,
+			ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
+		})
+	end
 	if collapsed(cfg, f, only) then
 		return ui.Lines({
 			head,

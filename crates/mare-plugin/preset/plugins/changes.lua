@@ -223,9 +223,6 @@ return {
 			return project_turns(mare.snapshot.turns() or {})
 		end
 
-		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
-		--- backup at the turn's start, `new` = its backup at the next turn that touched it, else the
-		--- file now; `adds` / `dels` counted; nothing loaded for `missing` files
 		--- what a turn's last write left behind, when that content can still be produced: its
 		--- backup, or the file itself when it still has that exact content
 		local function after_content(f)
@@ -243,6 +240,10 @@ return {
 			return nil
 		end
 
+		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
+		--- backup at the turn's start, `new` = what that turn's last write left behind (its
+		--- recorded result); `adds` / `dels` counted; nothing loaded for `missing` files, and an
+		--- `unavailable` result (its backup was trimmed) is marked rather than substituted
 		function changes.diffs(_, _)
 			local list = changes.turns(changes, ctx)
 			for i, t in ipairs(list) do
@@ -255,10 +256,13 @@ return {
 						local own = after_content(f)
 						if own ~= nil then
 							f.new = own
+						elseif f.after ~= nil then
+							-- the turn recorded a result but its backup is gone (trimmed or
+							-- damaged): say so instead of showing another turn's content
+							f.unavailable = true
 						else
-							-- no recorded result can be produced (write not completed, or the
-							-- version was never backed up and is gone): the next turn's
-							-- baseline, else the file as it is now
+							-- no completed write was recorded: the next turn's baseline,
+							-- else the file as it is now
 							local nxt
 							for j = i + 1, #list do
 								for _, g in ipairs(list[j].files) do
@@ -277,7 +281,9 @@ return {
 								f.new = mare.fs.read(f.path) or ""
 							end
 						end
-						f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
+						if not f.unavailable then
+							f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
+						end
 					end
 				end
 			end
@@ -305,6 +311,7 @@ return {
 				conflicts = r.conflicts,
 				missing = r.missing,
 				refused = r.refused,
+				interleaved = r.interleaved,
 				failed = r.failed,
 			})
 			return r
@@ -322,6 +329,12 @@ return {
 				return ui.Lines({
 					head,
 					ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
+				})
+			end
+			if f.unavailable then
+				return ui.Lines({
+					head,
+					ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
 				})
 			end
 			return ui.Lines({ head, ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }), ui.Line({}) })
@@ -359,6 +372,12 @@ return {
 			end
 			if #(r.refused or {}) > 0 then
 				parts[#parts + 1] = ("%d refused (now a link): %s"):format(#r.refused, table.concat(r.refused, ", "))
+			end
+			if #(r.interleaved or {}) > 0 then
+				parts[#parts + 1] = ("%d changed by another turn in between (not restored): %s"):format(
+					#r.interleaved,
+					table.concat(r.interleaved, ", ")
+				)
 			end
 			if #(r.failed or {}) > 0 then
 				local f = {}

@@ -934,9 +934,11 @@ async fn background_subagent_writes_stay_in_the_turn_that_started_it() {
     .await
 }
 
-/// Reverse write order: the parent's later turn changes A -> B first, then the background
-/// subagent (started in turn 1) changes B -> C. `/diff` must show each turn's own change
-/// (turn 1: B -> C, turn 2: A -> B) and a non-forced `/rewind` to turn 1 must restore A, not B.
+/// Reverse write order: turn 1 writes A -> B, turn 2 writes B -> C, then the background
+/// subagent started in turn 1 writes C -> D. `/diff` must show each turn's own result (turn 1:
+/// A -> D, turn 2: B -> C) even though C was never a later turn's baseline, and rewinding only
+/// turn 2 must report the interleaved earlier-turn write instead of calling it an outside edit
+/// or overwriting it. Rewinding turn 1 covers both turns and restores A.
 #[tokio::test]
 async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
     local(async {
@@ -949,15 +951,17 @@ async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
         let child_script = json!([
             { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
             { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
-            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "C\n" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "D\n" } }] },
             { "text": "child done" }
         ]);
         let parent_script = json!([
             { "tool_calls": [{ "name": "subagent", "arguments": {
                 "prompt": "wait, then change f.txt", "name": "bg-writer", "wait": false } }] },
-            { "text": "parent turn 1 done" },
             { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
             { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "B\n" } }] },
+            { "text": "parent turn 1 done" },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "C\n" } }] },
             { "text": "parent turn 2 done" }
         ]);
         let h =
@@ -981,7 +985,7 @@ async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
         assert_eq!(first["text"], "parent turn 1 done", "{first}");
         let second = h.prompt("change f.txt in the parent", json!({})).await.unwrap();
         assert_eq!(second["text"], "parent turn 2 done", "{second}");
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "B\n", "the parent's later turn must have written B");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "C\n", "the parent's turns must have written C");
 
         let id: String = eval(
             &h,
@@ -1007,9 +1011,10 @@ async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
         )
         .await;
         assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "C\n", "child messages: {messages}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "D\n", "child messages: {messages}");
 
-        // each turn's diff is its own write, in operation order
+        // each turn's diff is its own recorded result, including turn 2's C that no later
+        // turn backed up as a baseline
         let (diffs, first_old, first_new, second_old, second_new): (usize, String, String, String, String) = eval(
             &h,
             r#"
@@ -1023,25 +1028,43 @@ async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
         assert_eq!(diffs, 2);
         assert_eq!(
             (first_old.as_str(), first_new.as_str()),
-            ("B\n", "C\n"),
-            "turn 1's diff must be the subagent's own B -> C change"
+            ("A\n", "D\n"),
+            "turn 1's diff must end with the subagent's own result"
         );
         assert_eq!(
             (second_old.as_str(), second_new.as_str()),
-            ("A\n", "B\n"),
-            "turn 2's diff must be the parent's own A -> B change"
+            ("B\n", "C\n"),
+            "turn 2's diff must be its own B -> C change, not C -> D or B -> D"
         );
 
-        // non-forced rewind to before turn 1: no false conflict, and the original A comes back
-        let (restored, conflicts, turn): (usize, usize, String) = eval(
+        // rewinding only turn 2 cannot undo the earlier turn's write that happened afterwards:
+        // report it as interleaved, never as an outside edit and never overwrite it (even forced)
+        for force in ["", "force = true"] {
+            let (restored, conflicts, interleaved, kept): (usize, usize, usize, String) = eval(
+                &h,
+                &format!(
+                    r#"local t = mare.snapshot.turns()[2].turn
+                       local r = CH:rewind(t, {{ {force} }})
+                       return #r.restored, #r.conflicts, #r.interleaved, mare.fs.read({:?}) or """#,
+                    f
+                ),
+            )
+            .await;
+            assert_eq!(conflicts, 0, "force={force}: not an outside edit");
+            assert_eq!(interleaved, 1, "force={force}: the interleaved write must be reported");
+            assert_eq!(restored, 0, "force={force}: it must not be restored");
+            assert_eq!(kept, "D\n", "force={force}: the subagent's write must stay");
+        }
+
+        // rewinding turn 1 covers both turns and restores the original A
+        let (restored, conflicts, interleaved, body): (usize, usize, usize, String) = eval(
             &h,
-            r#"local t = mare.snapshot.turns()[1].turn
-               local r = CH:rewind(t, {})
-               return #r.restored, #r.conflicts, t"#,
+            r#"local r = CH:rewind(mare.snapshot.turns()[1].turn, {})
+               return #r.restored, #r.conflicts, #r.interleaved, mare.fs.read(mare.snapshot.turns()[1].files[1].path) or """#,
         )
         .await;
-        assert_eq!(conflicts, 0, "rewind to {turn} must not report the subagent's write as an outside edit");
-        assert_eq!(restored, 1);
+        assert_eq!((restored, conflicts, interleaved), (1, 0, 0));
+        assert_eq!(body, "A\n");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "A\n");
         h.shutdown().await;
     })
