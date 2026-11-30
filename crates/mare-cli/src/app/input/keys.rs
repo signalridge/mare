@@ -130,6 +130,9 @@ impl App {
                                 c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
                             self.accept_completion(c);
                             if auto && self.ed().raw_text().split_whitespace().count() == 1 {
+                                if self.defer_submit() {
+                                    return true;
+                                }
                                 let (text, elements) = self.ed().text_with_elements();
                                 self.ed().set_submitted_elements(elements);
                                 self.ed().clear();
@@ -140,6 +143,9 @@ impl App {
                     } else {
                         self.completion.invalidate();
                     }
+                }
+                if self.defer_submit() {
+                    return true;
                 }
                 let act = self.ed().enter();
                 return self.apply_editor_action(act);

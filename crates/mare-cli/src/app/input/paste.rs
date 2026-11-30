@@ -29,6 +29,24 @@ pub(in crate::app) enum PendingPaste {
     TerminalText(String),
 }
 
+/// A pending paste held while the external editor owns the draft; target and payload travel
+/// together so terminal text follows the same handoff/order rules as clipboard results.
+pub(in crate::app) struct DeferredPaste {
+    pub(in crate::app) target: PasteTarget,
+    pub(in crate::app) pending: PendingPaste,
+}
+
+pub(in crate::app) type ClipboardReader =
+    std::sync::Arc<dyn Fn(bool) -> std::result::Result<Option<ClipboardPaste>, String> + Send + Sync>;
+
+pub(in crate::app) fn read_clipboard(read_text: bool) -> std::result::Result<Option<ClipboardPaste>, String> {
+    choose_clipboard_paste(
+        || mare_binding::image::from_clipboard(2000),
+        || if read_text { mare_binding::clipboard::read_text() } else { Ok(None) },
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Start/delivery order for one editor or modal target. Targets carry their own generation, so
 /// an invalidated target's queue can never block a newer one.
 #[derive(Default)]
@@ -111,16 +129,30 @@ impl App {
     pub(super) fn paste_clipboard(&mut self) -> bool {
         let target = self.capture_paste_target();
         let sequence = self.begin_paste(target);
+        let reader = self.clipboard_reader.clone();
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let result = choose_clipboard_paste(
-                || mare_binding::image::from_clipboard(2000),
-                mare_binding::clipboard::read_text,
-            )
-            .map_err(|e| e.to_string());
+            let result = reader(true);
             let _ = app_tx.send(AppMsg::ClipboardPasteReady { sequence, target, report_error: true, result });
         });
         true
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_clipboard_reader(
+        &mut self,
+        reader: impl Fn(bool) -> std::result::Result<Option<ClipboardPaste>, String> + Send + Sync + 'static,
+    ) {
+        self.clipboard_reader = std::sync::Arc::new(reader);
+    }
+
+    /// Whether a paste into the current main-editor draft is still in flight or waiting to be
+    /// delivered. Submitting then would send an incomplete draft and discard the rest.
+    pub(in crate::app) fn pending_main_editor_pastes(&self) -> bool {
+        let target = PasteTarget::MainEditor {
+            draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed),
+        };
+        self.paste_queues.get(&target).is_some_and(|queue| queue.next_deliver < queue.next_start)
     }
 
     /// Buffer a completed clipboard read until every earlier paste into the same still-valid
@@ -158,31 +190,52 @@ impl App {
                 break;
             };
             match pending {
-                PendingPaste::Clipboard(p) => {
-                    self.handle_clipboard_paste_result(p.target, p.report_error, p.result);
+                PendingPaste::Clipboard(p) => self.deliver_pending_paste(target, PendingPaste::Clipboard(p)),
+                PendingPaste::TerminalText(text) => {
+                    self.deliver_pending_paste(target, PendingPaste::TerminalText(text));
                 }
-                PendingPaste::TerminalText(text) => self.paste_text_into_target(target, &text),
             }
         }
         if !self.paste_target_matches(target) {
             self.paste_queues.remove(&target);
         }
+        self.flush_pending_submit();
     }
 
+    /// Deliver one ordered paste unless the external editor owns the draft; then hold both
+    /// clipboard results and receipt-ready terminal text in the same deferred queue.
+    pub(in crate::app) fn deliver_pending_paste(&mut self, target: PasteTarget, pending: PendingPaste) {
+        if let Some(session) = self.external_editor.as_mut() {
+            session.pending_pastes.push(DeferredPaste { target, pending });
+            return;
+        }
+        match pending {
+            PendingPaste::Clipboard(p) => {
+                self.deliver_clipboard_paste_result(p.target, p.report_error, p.result);
+            }
+            PendingPaste::TerminalText(text) => self.paste_text_into_target(target, &text),
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::app) fn handle_clipboard_paste_result(
         &mut self,
         target: PasteTarget,
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
     ) {
-        // The external editor owns (and replaces) the draft: hold the result until the handoff
-        // finishes instead of writing to the hidden TUI editor where the returned text would
-        // overwrite it. The replacement bumps the draft generation, so a result for the old
-        // draft is then dropped rather than landing in the replaced one.
-        if let Some(session) = self.external_editor.as_mut() {
-            session.pending_pastes.push(PendingClipboardPaste { target, report_error, result });
-            return;
-        }
+        self.deliver_pending_paste(
+            target,
+            PendingPaste::Clipboard(PendingClipboardPaste { target, report_error, result }),
+        );
+    }
+
+    fn deliver_clipboard_paste_result(
+        &mut self,
+        target: PasteTarget,
+        report_error: bool,
+        result: std::result::Result<Option<ClipboardPaste>, String>,
+    ) {
         match result {
             Ok(Some(ClipboardPaste::Image(img))) => {
                 if matches!(target, PasteTarget::MainEditor { .. }) && self.paste_target_matches(target) {
@@ -328,11 +381,10 @@ impl App {
         if self.modal.is_none() && text.is_empty() {
             let target = self.capture_paste_target();
             let sequence = self.begin_paste(target);
+            let reader = self.clipboard_reader.clone();
             let app_tx = self.app_tx.clone();
             tokio::task::spawn_blocking(move || {
-                let result = mare_binding::image::from_clipboard(2000)
-                    .map(|img| img.map(ClipboardPaste::Image))
-                    .map_err(|e| e.to_string());
+                let result = reader(false);
                 let _ = app_tx.send(AppMsg::ClipboardPasteReady { sequence, target, report_error: false, result });
             });
             return;
@@ -561,6 +613,9 @@ mod clipboard_tests {
                 let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
                 let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
                 app.startup.starting = false;
+                // Isolate the first-launch hint: on Windows the next warning can merge into that
+                // card, so a card-count assertion is not a cross-platform behavior contract.
+                app.notices = Notices::new(None);
                 let target = app.capture_paste_target();
 
                 // Text delivery inserts into the main editor.
@@ -652,9 +707,16 @@ mod clipboard_tests {
                 // Error notice is pushed only when report_error is true.
                 let notices_before = app.notices.iter().count();
                 app.handle_clipboard_paste_result(modal_b_target, false, Err("silent failure".into()));
-                assert_eq!(app.notices.iter().count(), notices_before);
+                assert_eq!(app.notices.iter().count(), notices_before, "silent fallback must not add a notice");
+                assert!(
+                    !app.notices.iter().any(|n| n.0.contains("silent failure")),
+                    "silent fallback must not surface its error text"
+                );
                 app.handle_clipboard_paste_result(modal_b_target, true, Err("visible failure".into()));
                 assert_eq!(app.notices.iter().count(), notices_before + 1);
+                let visible = app.notices.iter().last().expect("visible failure notice");
+                assert!(visible.0.contains("clipboard: visible failure"), "notice text: {:?}", visible.0);
+                assert_eq!(visible.1, "warning", "clipboard errors are warnings");
 
                 host.shutdown().await;
             })
@@ -678,6 +740,12 @@ mod clipboard_tests {
     }
 
     async fn paste_test_app() -> (tempfile::TempDir, std::sync::Arc<mare_host::Host>, App) {
+        let (tmp, host, app, _app_rx) = paste_test_app_channel().await;
+        (tmp, host, app)
+    }
+
+    async fn paste_test_app_channel()
+    -> (tempfile::TempDir, std::sync::Arc<mare_host::Host>, App, tokio::sync::mpsc::UnboundedReceiver<AppMsg>) {
         let tmp = tempfile::tempdir().unwrap();
         let opts = mare_host::HostOptions {
             cwd: tmp.path().to_path_buf(),
@@ -690,10 +758,10 @@ mod clipboard_tests {
         };
         let ui = UiShared::new();
         let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
-        let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (app_tx, app_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
         app.startup.starting = false;
-        (tmp, host, app)
+        (tmp, host, app, app_rx)
     }
 
     #[tokio::test]
@@ -769,6 +837,310 @@ mod clipboard_tests {
 
                 app.handle_clipboard_paste_ready(first, target, true, Ok(Some(ClipboardPaste::Text("A".into()))));
                 assert_eq!(app.ed().text(), "AB", "pastes into the same draft must keep their start order");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn actual_paste_entries_preserve_order_across_out_of_order_completion() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                app.set_clipboard_reader({
+                    let calls = calls.clone();
+                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+                    move |read_text| {
+                        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if call == 0 {
+                            started_tx.lock().unwrap().send(()).unwrap();
+                            release_rx.lock().unwrap().recv().ok();
+                            Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                                mime: "image/png",
+                                data: "AAAA".into(),
+                                width: 1,
+                                height: 1,
+                            })))
+                        } else {
+                            assert!(read_text);
+                            Ok(Some(ClipboardPaste::Text("B".into())))
+                        }
+                    }
+                });
+
+                // A: the empty bracketed-paste entry (image read only).
+                app.handle_paste_at("", Instant::now());
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("image paste read started");
+                // B: the paste-action entry (clipboard text).
+                app.paste_clipboard();
+
+                let b = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("B completion")
+                    .expect("B message");
+                crate::app::event_loop::handle_app_msg(&mut app, b);
+                assert_eq!(app.ed().text(), "", "B must wait for the earlier image paste");
+
+                release_tx.send(()).unwrap();
+                let a = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("A completion")
+                    .expect("A message");
+                crate::app::event_loop::handle_app_msg(&mut app, a);
+                assert!(
+                    app.ed().text().contains("[Image #1]B"),
+                    "actual entries must deliver A then B: {:?}",
+                    app.ed().text()
+                );
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn actual_paste_entry_drops_old_target_after_history_navigation() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                app.set_clipboard_reader({
+                    let calls = calls.clone();
+                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+                    move |_read_text| {
+                        let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if call == 0 {
+                            started_tx.lock().unwrap().send(()).unwrap();
+                            release_rx.lock().unwrap().recv().ok();
+                            Ok(Some(ClipboardPaste::Text("old draft paste".into())))
+                        } else {
+                            Ok(Some(ClipboardPaste::Text("new draft paste".into())))
+                        }
+                    }
+                });
+
+                app.history.record("older entry");
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("old paste read started");
+
+                assert!(app.run_action("text.up"), "history navigation must recall the older draft");
+                app.paste_clipboard();
+
+                let fresh = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("new-target completion")
+                    .expect("new-target message");
+                crate::app::event_loop::handle_app_msg(&mut app, fresh);
+                assert!(
+                    app.ed().text().contains("new draft paste"),
+                    "new target must not wait for the invalid old one: {:?}",
+                    app.ed().text()
+                );
+                let after_fresh = app.ed().text();
+
+                release_tx.send(()).unwrap();
+                let stale = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("old-target completion")
+                    .expect("old-target message");
+                crate::app::event_loop::handle_app_msg(&mut app, stale);
+                assert_eq!(app.ed().text(), after_fresh, "old-target paste must be dropped");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn actual_slow_clipboard_reader_delivers_after_returning() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                app.set_clipboard_reader(|_read_text| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    Ok(Some(ClipboardPaste::Text("slow text".into())))
+                });
+
+                let started = Instant::now();
+                app.paste_clipboard();
+                assert!(
+                    started.elapsed() < Duration::from_millis(100),
+                    "clipboard paste must not block the event loop"
+                );
+
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("slow completion")
+                    .expect("slow message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+                assert_eq!(app.ed().text(), "slow text", "slow background paste must reach the main editor");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn submit_waits_for_pending_pastes_and_includes_them() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                app.set_clipboard_reader({
+                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+                    move |_read_text| {
+                        started_tx.lock().unwrap().send(()).unwrap();
+                        release_rx.lock().unwrap().recv().ok();
+                        Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                            mime: "image/png",
+                            data: "AAAA".into(),
+                            width: 1,
+                            height: 1,
+                        })))
+                    }
+                });
+
+                app.ed().set_text("prompt ");
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("image paste read started");
+
+                // The terminal delivers B while A is still encoding; B joins the same queue.
+                app.handle_paste_at("B", Instant::now());
+                assert_eq!(app.ed().text(), "prompt ", "B waits for the earlier image paste");
+
+                // Submit must not send the incomplete draft; it is held until the queue drains.
+                app.submit("prompt ".into());
+                assert!(app.pending_submit.is_some(), "submit must be deferred while a paste is in flight");
+                assert_eq!(app.ed().text(), "prompt ", "deferred submit must not clear the draft");
+
+                release_tx.send(()).unwrap();
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("paste completion")
+                    .expect("paste message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+
+                assert!(app.pending_submit.is_none(), "deferred submit runs after the queue drains");
+                assert_eq!(app.ed().text(), "", "deferred submit clears the completed draft");
+                let submitted = app.history.prev(String::new).expect("submitted history entry");
+                assert!(submitted.starts_with("prompt "), "submitted text: {submitted:?}");
+                assert!(submitted.contains("[Image #1]"), "submitted text lost the image: {submitted:?}");
+                assert!(submitted.ends_with('B'), "submitted text lost the queued terminal paste: {submitted:?}");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_and_clipboard_pastes_obey_external_editor_cancel() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                app.set_clipboard_reader({
+                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+                    move |_read_text| {
+                        started_tx.lock().unwrap().send(()).unwrap();
+                        release_rx.lock().unwrap().recv().ok();
+                        Ok(Some(ClipboardPaste::Text("A".into())))
+                    }
+                });
+
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("clipboard paste read started");
+                app.handle_paste_at("B", Instant::now());
+                assert_eq!(app.ed().text(), "", "B waits for the earlier clipboard paste");
+
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("draft.md");
+                std::fs::write(&path, "returned text").unwrap();
+                let child = tokio::process::Command::new("sh").arg("-c").arg("exit 1").spawn().unwrap();
+                app.external_editor =
+                    Some(crate::app::input::external_editor::ExternalEditorSession::for_test(path, child));
+
+                release_tx.send(()).unwrap();
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("paste completion")
+                    .expect("paste message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+                assert_eq!(app.ed().text(), "", "hidden editor must not be modified during handoff");
+                assert_eq!(
+                    app.external_editor.as_ref().map(|s| s.pending_pastes.len()),
+                    Some(2),
+                    "both paste kinds must defer on the external editor"
+                );
+
+                let mut session = app.external_editor.take().expect("external editor session");
+                let status = session.child.wait().await.unwrap();
+                app.finish_external_editor(session, Ok(status));
+                assert_eq!(app.ed().text(), "AB", "canceled handoff must deliver A then B");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_and_clipboard_pastes_are_dropped_after_external_editor_success() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (release_tx, release_rx) = std::sync::mpsc::channel();
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                app.set_clipboard_reader({
+                    let release_rx = std::sync::Arc::new(std::sync::Mutex::new(release_rx));
+                    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(started_tx));
+                    move |_read_text| {
+                        started_tx.lock().unwrap().send(()).unwrap();
+                        release_rx.lock().unwrap().recv().ok();
+                        Ok(Some(ClipboardPaste::Text("A".into())))
+                    }
+                });
+
+                app.paste_clipboard();
+                started_rx.recv_timeout(Duration::from_secs(5)).expect("clipboard paste read started");
+                app.handle_paste_at("B", Instant::now());
+
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("draft.md");
+                std::fs::write(&path, "returned text").unwrap();
+                let child = tokio::process::Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+                app.external_editor =
+                    Some(crate::app::input::external_editor::ExternalEditorSession::for_test(path, child));
+
+                release_tx.send(()).unwrap();
+                let msg = tokio::time::timeout(Duration::from_secs(5), app_rx.recv())
+                    .await
+                    .expect("paste completion")
+                    .expect("paste message");
+                crate::app::event_loop::handle_app_msg(&mut app, msg);
+
+                let mut session = app.external_editor.take().expect("external editor session");
+                let status = session.child.wait().await.unwrap();
+                app.finish_external_editor(session, Ok(status));
+                assert_eq!(app.ed().text(), "returned text", "old pastes must not overwrite returned text");
 
                 host.shutdown().await;
             })

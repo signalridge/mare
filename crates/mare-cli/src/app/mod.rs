@@ -41,8 +41,9 @@ use editor_bridge::SharedEditor;
 use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
+use input::PendingSubmit;
 use input::completion::{CompletionItem, CompletionState};
-use input::paste::{ClipboardPaste, PasteQueue, PasteTarget, PendingClipboardPaste};
+use input::paste::{ClipboardPaste, ClipboardReader, PasteQueue, PasteTarget, read_clipboard};
 use input::prompt_history::PromptHistory;
 use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
@@ -193,6 +194,10 @@ struct App {
     /// Per-target paste order: each still-valid editor/modal target has its own start/delivery
     /// sequence so an invalidated target cannot block a new one.
     paste_queues: std::collections::HashMap<PasteTarget, PasteQueue>,
+    /// Clipboard reader used by both paste entries (overridable in tests).
+    clipboard_reader: ClipboardReader,
+    /// A submit/steer/follow-up held until pending main-editor pastes are delivered.
+    pending_submit: Option<PendingSubmit>,
     /// Deferred OSC 2 window title requested while the terminal was handed off
     deferred_title: Option<String>,
     /// In-flight in-band Cursor Position Report (`CSI 6n`) used to re-anchor `renderer.top`
@@ -264,6 +269,7 @@ impl App {
         if let Some(live) = synced.live_elements {
             self.attachments.retain(|(id, _, _)| live.contains(id));
             if synced.lua_text_changed {
+                self.pending_submit = None;
                 self.prune_paste_queues();
                 self.history.reset();
                 self.request_completion(false);
@@ -554,6 +560,7 @@ impl App {
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
         self.modal = modal;
         self.modal_generation += 1;
+        self.pending_submit = None;
         self.prune_paste_queues();
     }
 
@@ -561,6 +568,7 @@ impl App {
         let prev = self.modal.take();
         if prev.is_some() {
             self.modal_generation += 1;
+            self.pending_submit = None;
             self.prune_paste_queues();
         }
         prev
@@ -568,6 +576,7 @@ impl App {
 
     pub(in crate::app) fn bump_draft_generation(&mut self) {
         self.draft_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.pending_submit = None;
         self.prune_paste_queues();
     }
 

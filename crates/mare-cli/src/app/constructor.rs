@@ -66,6 +66,8 @@ impl App {
             modal_generation: 0,
             draft_generation,
             paste_queues: std::collections::HashMap::new(),
+            clipboard_reader: std::sync::Arc::new(read_clipboard),
+            pending_submit: None,
             deferred_title: None,
             cpr_pending: false,
             cpr_stale_replies: 0,
