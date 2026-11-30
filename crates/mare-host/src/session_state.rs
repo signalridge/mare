@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use lru::LruCache;
 use mlua::{Function, Lua, Table, Value};
 use serde_json::Value as J;
 use sha2::Digest;
@@ -281,8 +282,7 @@ pub struct PromptRequestCache {
     max_total_bytes: usize,
     total_entries: usize,
     total_bytes: usize,
-    sessions: HashMap<String, SessionPromptRequests>,
-    session_order: VecDeque<String>,
+    sessions: LruCache<String, SessionPromptRequests>,
 }
 
 pub const PROMPT_REQUESTS_MAX: usize = 4096;
@@ -323,23 +323,12 @@ impl PromptRequestCache {
             max_total_bytes,
             total_entries: 0,
             total_bytes: 0,
-            sessions: HashMap::new(),
-            session_order: VecDeque::new(),
+            sessions: LruCache::unbounded(),
         }
-    }
-
-    fn touch_session(&mut self, sid: &str) {
-        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-            self.session_order.remove(pos);
-        }
-        self.session_order.push_back(sid.to_string());
     }
 
     pub fn remove_session(&mut self, sid: &str) -> bool {
-        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-            self.session_order.remove(pos);
-        }
-        if let Some(removed) = self.sessions.remove(sid) {
+        if let Some(removed) = self.sessions.pop(sid) {
             self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
             self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             true
@@ -349,21 +338,30 @@ impl PromptRequestCache {
     }
 
     fn evict_lru_session_except(&mut self, keep_sid: Option<&str>) -> bool {
-        let Some(pos) = self.session_order.iter().position(|s| keep_sid.is_none_or(|keep| s != keep)) else {
+        let removed = match keep_sid {
+            None => self.sessions.pop_lru().map(|(_, removed)| removed),
+            Some(keep) if self.sessions.peek_lru().is_some_and(|(s, _)| s != keep) => {
+                self.sessions.pop_lru().map(|(_, removed)| removed)
+            }
+            Some(keep) => {
+                let Some(evict_sid) =
+                    self.sessions.iter().rev().find(|(s, _)| s.as_str() != keep).map(|(s, _)| s.clone())
+                else {
+                    return false;
+                };
+                self.sessions.pop(&evict_sid)
+            }
+        };
+        let Some(removed) = removed else {
             return false;
         };
-        let Some(evict_sid) = self.session_order.remove(pos) else {
-            return false;
-        };
-        if let Some(removed) = self.sessions.remove(&evict_sid) {
-            self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
-            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-        }
+        self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
+        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
         true
     }
 
     fn pop_oldest_in_session(&mut self, sid: &str) -> bool {
-        let Some(session) = self.sessions.get_mut(sid) else {
+        let Some(session) = self.sessions.peek_mut(sid) else {
             return false;
         };
         while let Some(oldest) = session.order.pop_front() {
@@ -378,9 +376,11 @@ impl PromptRequestCache {
     }
 
     pub fn get(&mut self, sid: &str, rid: &str) -> Option<([u8; 32], J)> {
-        let entry = self.sessions.get(sid)?.entries.get(rid)?;
-        let found = (entry.fingerprint, entry.answer.clone());
-        self.touch_session(sid);
+        let found = {
+            let entry = self.sessions.peek(sid)?.entries.get(rid)?;
+            (entry.fingerprint, entry.answer.clone())
+        };
+        self.sessions.promote(sid);
         Some(found)
     }
 
@@ -396,7 +396,7 @@ impl PromptRequestCache {
         if entry_bytes > self.max_total_bytes {
             return;
         }
-        if let Some(session) = self.sessions.get_mut(&sid)
+        if let Some(session) = self.sessions.peek_mut(&sid)
             && let Some(entry) = session.entries.get_mut(&rid)
         {
             let old_bytes = entry.bytes;
@@ -411,13 +411,11 @@ impl PromptRequestCache {
                     break;
                 }
             }
-            if self.sessions.contains_key(&sid) {
-                self.touch_session(&sid);
-            }
+            self.sessions.promote(&sid);
             return;
         }
         let mut is_new_session = true;
-        if let Some(session) = self.sessions.get_mut(&sid) {
+        if let Some(session) = self.sessions.peek_mut(&sid) {
             is_new_session = false;
             while session.entries.len() >= self.per_session_max {
                 if let Some(oldest) = session.order.pop_front() {
@@ -448,7 +446,7 @@ impl PromptRequestCache {
                 break;
             }
         }
-        let session = self.sessions.entry(sid.clone()).or_insert_with(|| SessionPromptRequests {
+        let session = self.sessions.get_or_insert_mut(sid, || SessionPromptRequests {
             entries: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
@@ -458,12 +456,12 @@ impl PromptRequestCache {
         session.entries.insert(rid, PromptRequestEntry { fingerprint, answer, bytes: entry_bytes });
         self.total_entries += 1;
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
-        self.touch_session(&sid);
     }
 
     #[cfg(test)]
     fn remove(&mut self, sid: &str, rid: &str) {
-        if let Some(session) = self.sessions.get_mut(sid)
+        let mut become_empty = false;
+        if let Some(session) = self.sessions.peek_mut(sid)
             && let Some(removed) = session.entries.remove(rid)
         {
             if let Some(pos) = session.order.iter().position(|id| id == rid) {
@@ -472,12 +470,10 @@ impl PromptRequestCache {
             session.bytes = session.bytes.saturating_sub(removed.bytes);
             self.total_entries = self.total_entries.saturating_sub(1);
             self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-            if session.entries.is_empty() {
-                self.sessions.remove(sid);
-                if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
-                    self.session_order.remove(pos);
-                }
-            }
+            become_empty = session.entries.is_empty();
+        }
+        if become_empty {
+            self.sessions.pop(sid);
         }
     }
 }
@@ -714,7 +710,7 @@ mod tests {
             cache.remove("s1", &rid);
         }
         assert!(cache.sessions.is_empty(), "empty session must be removed after all entries removed");
-        assert!(cache.session_order.is_empty(), "session_order must be cleaned when session becomes empty");
+        assert!(cache.sessions.peek_lru().is_none(), "LRU list must be empty when session becomes empty");
         assert_eq!(cache.total_entries, 0);
         assert_eq!(cache.total_bytes, 0);
 
@@ -726,5 +722,65 @@ mod tests {
         cache.insert("s1".into(), "c".into(), prompt_content_fingerprint("c"), answer.clone());
         cache.insert("s1".into(), "reused".into(), prompt_content_fingerprint("reused"), answer.clone());
         assert!(cache.get("s1", "reused").is_some(), "reused rid must not be prematurely evicted");
+    }
+
+    #[test]
+    fn prompt_request_cache_miss_does_not_promote_session_and_hit_keeps_inner_fifo() {
+        let mut cache = PromptRequestCache::new(2, 2, 16, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), serde_json::json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), serde_json::json!({"turn": 2}));
+        cache.insert("s2".into(), "r1".into(), fp("d1"), serde_json::json!({"turn": 10}));
+
+        // A miss on an existing LRU session must not promote it ahead of s2.
+        assert!(cache.get("s1", "missing").is_none());
+        cache.insert("s3".into(), "r1".into(), fp("e1"), serde_json::json!({"turn": 20}));
+        assert!(cache.get("s1", "r1").is_none(), "miss must not have promoted s1");
+        assert!(cache.get("s2", "r1").is_some());
+        assert!(cache.get("s3", "r1").is_some());
+
+        // A hit on the oldest request in s2 promotes s2 in outer session LRU,
+        // while keeping r1 oldest in s2's inner FIFO queue.
+        cache.insert("s2".into(), "r2".into(), fp("d2"), serde_json::json!({"turn": 11}));
+        assert!(cache.get("s3", "r1").is_some()); // order: s2 (LRU), s3 (MRU)
+        assert_eq!(cache.get("s2", "r1").unwrap().1, serde_json::json!({"turn": 10})); // order: s3 (LRU), s2 (MRU)
+
+        // Evicting at session limit drops s3 (LRU), proving the hit promoted s2.
+        cache.insert("s4".into(), "r1".into(), fp("f1"), serde_json::json!({"turn": 30}));
+        assert!(cache.get("s3", "r1").is_none());
+        assert!(cache.get("s2", "r1").is_some());
+
+        // Inserting a 3rd entry into s2 evicts r1 (FIFO oldest), even though r1 was just hit.
+        cache.insert("s2".into(), "r3".into(), fp("d3"), serde_json::json!({"turn": 12}));
+        assert!(cache.get("s2", "r1").is_none(), "inner per-session eviction must remain FIFO");
+        assert_eq!(cache.get("s2", "r2").unwrap().1, serde_json::json!({"turn": 11}));
+        assert_eq!(cache.get("s2", "r3").unwrap().1, serde_json::json!({"turn": 12}));
+    }
+
+    #[test]
+    fn prompt_request_cache_update_keeps_target_session_and_remove_does_not_promote() {
+        let small = serde_json::json!({"turn": 1});
+        let big = serde_json::json!({"turn": 1, "note": "x".repeat(256)});
+        let max_bytes = prompt_entry_bytes("r1", &big) + 16;
+        let mut cache = PromptRequestCache::new(4, 2, 16, max_bytes);
+
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+        cache.insert("s2".into(), "r1".into(), fp("d1"), small.clone());
+        // s1 is LRU, s2 is MRU. Updating s1/r1 to exceed budget must evict s2, keeping s1.
+        cache.insert("s1".into(), "r1".into(), fp("c1-big"), big.clone());
+        assert!(cache.get("s2", "r1").is_none());
+        assert_eq!(cache.get("s1", "r1").unwrap().1, big);
+        assert_eq!(cache.total_entries, 1);
+        assert_eq!(cache.total_bytes, prompt_entry_bytes("r1", &big));
+
+        // Removing one entry from a multi-entry LRU session must not promote it.
+        let mut cache = PromptRequestCache::new(4, 2, 16, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+        cache.insert("s1".into(), "r2".into(), fp("c2"), small.clone());
+        cache.insert("s2".into(), "r1".into(), fp("d1"), small.clone());
+        cache.remove("s1", "r2");
+        cache.insert("s3".into(), "r1".into(), fp("e1"), small);
+        assert!(cache.get("s1", "r1").is_none(), "partial remove must not promote s1");
+        assert!(cache.get("s2", "r1").is_some());
+        assert!(cache.get("s3", "r1").is_some());
     }
 }

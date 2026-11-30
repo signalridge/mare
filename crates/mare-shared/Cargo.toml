@@ -18,6 +18,7 @@ test-support = ["dep:flate2"]
 [dependencies]
 dunce.workspace = true
 file-rotate.workspace = true
+lru.workspace = true
 mlua.workspace = true
 serde_json.workspace = true
 serde.workspace = true

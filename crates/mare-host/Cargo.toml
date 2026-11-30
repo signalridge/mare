@@ -22,6 +22,7 @@ mare-kernel.workspace = true
 mare-plugin.workspace = true
 mare-plugin-manager.workspace = true
 dunce.workspace = true
+lru.workspace = true
 sha2.workspace = true
 mlua.workspace = true
 tokio.workspace = true

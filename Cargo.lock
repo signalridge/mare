@@ -2365,6 +2365,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "dunce",
+ "lru",
  "mare-binding",
  "mare-config",
  "mare-kernel",
@@ -2473,6 +2474,7 @@ dependencies = [
  "flate2",
  "jsonschema",
  "libc",
+ "lru",
  "mlua",
  "pulldown-cmark",
  "regex",
