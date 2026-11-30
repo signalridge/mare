@@ -33,7 +33,7 @@ pub(in crate::app) struct ExternalEditorSession {
     pub(in crate::app) child: tokio::process::Child,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl ExternalEditorSession {
     /// A session backed by an already-finished child and a file that holds the returned text.
     pub(in crate::app) fn for_test(path: PathBuf, child: tokio::process::Child) -> Self {
