@@ -295,7 +295,8 @@ impl App {
             }
             return;
         }
-        if self.handle_paste_burst_key(key, at) {
+        let editor_altgr = self.modal.is_none() && altgr_char(&key).is_some();
+        if !editor_altgr && self.handle_paste_burst_key(key, at) {
             return;
         }
         if self.modal.is_some() {
@@ -314,6 +315,12 @@ impl App {
                 return;
             }
         }
+        // Treat a modified key as a shortcut while resolving bindings; restore the
+        // prior burst only if the key actually falls back to text.
+        let saved_burst = editor_altgr.then(|| {
+            self.paste_guard.clear();
+            std::mem::take(&mut self.burst)
+        });
         let chain = self.current_editor_chain();
         let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
@@ -338,7 +345,7 @@ impl App {
         let mut handled_in_editor = false;
         if self.dispatch_editor_bindings_stops(before_global, &ks) {
             handled_in_editor = true;
-        } else if printable && self.keymap.should_swallow_printable(before_global) {
+        } else if altgr.is_none() && printable && self.keymap.should_swallow_printable(before_global) {
             handled_in_editor = true;
         } else if altgr.is_none() && self.handle_editor_key(key) {
             handled_in_editor = true;
@@ -356,7 +363,11 @@ impl App {
         {
             return;
         }
-        if altgr.is_some() {
+        if let Some(burst) = saved_burst
+            && !self.keymap.should_swallow_printable(before_global)
+        {
+            self.burst = burst;
+            self.handle_paste_burst_key(key, at);
             self.handle_editor_key(key);
         }
     }
