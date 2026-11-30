@@ -45,27 +45,27 @@ fn apply_scroll_op(op: &str, scroll: &mut usize, max: Option<usize>, page: isize
 
 impl App {
     pub(super) fn handle_modal_key(&mut self, key: KeyEvent) {
-        self.handle_modal_key_at(key, app_now());
+        let _ = self.handle_modal_key_at(key, app_now());
     }
 
-    pub(super) fn handle_modal_key_at(&mut self, key: KeyEvent, at: Instant) {
+    pub(super) fn handle_modal_key_at(&mut self, key: KeyEvent, at: Instant) -> bool {
         // Keystrokes inside a non-approval modal count as active user input so a queued approval
         // prompt still waits the typing idle cooldown instead of firing immediately under a held
         // or double-tapped confirmation key.
         if !self.is_approval_modal() {
             self.record_editor_activity(at);
         }
-        self.handle_modal_key_inner(key);
+        let handled = self.handle_modal_key_inner(key);
         self.notify_highlight();
+        handled
     }
 
-    fn handle_modal_key_inner(&mut self, key: KeyEvent) {
+    fn handle_modal_key_inner(&mut self, key: KeyEvent) -> bool {
         if matches!(self.modal, Some(Modal::Input { .. })) {
-            self.handle_input_modal_key(key);
-            return;
+            return self.handle_input_modal_key(key);
         }
         match &mut self.modal {
-            None => {}
+            None => false,
             Some(Modal::Select { kind, .. }) if kind == "confirm" => self.handle_confirm_key(key),
             Some(Modal::Select { .. }) => self.handle_select_key(key),
             Some(Modal::Help { .. }) => self.handle_help_key(key),
@@ -74,26 +74,26 @@ impl App {
         }
     }
 
-    fn handle_confirm_key(&mut self, key: KeyEvent) {
+    fn handle_confirm_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&fold_fullwidth_key(key));
-        let _ = self.dispatch_bindings_stops(&["confirm"], &ks, false);
+        self.dispatch_bindings_stops(&["confirm"], &ks, false)
     }
 
-    fn handle_help_key(&mut self, key: KeyEvent) {
+    fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let altgr = super::keys::altgr_char(&key);
         if altgr.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
-            return;
+            return true;
         }
         if let Some(c) = altgr.or_else(|| mare_tui::keys::printable_char(&key)) {
             if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
                 filter.push(c);
                 *selected = 0;
             }
-            return;
+            return false;
         }
         if self.dispatch_bindings_stops(&["help"], &ks, false) {
-            return;
+            return true;
         }
         if key.code == KeyCode::Backspace
             && let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal
@@ -101,9 +101,10 @@ impl App {
             filter.pop();
             *selected = skip_unselectable(items, &filter_items(items, filter), 0, true);
         }
+        false
     }
 
-    fn handle_info_key(&mut self, key: KeyEvent) {
+    fn handle_info_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&fold_fullwidth_key(key));
         let ctx = match &self.modal {
             Some(Modal::Info { context: Some(ctx), .. }) => Some(ctx.clone()),
@@ -114,7 +115,7 @@ impl App {
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
         let handled = self.dispatch_bindings_stops(&refs, &ks, false);
         if handled {
-            return;
+            return true;
         }
         if custom {
             // Focused custom overlays resolve along `opts.context -> info` without falling through
@@ -126,11 +127,13 @@ impl App {
             // Plain info overlays close on any unbound key other than Ctrl+D.
             self.pop_modal_or_promote_delayed();
         }
+        false
     }
 
-    fn handle_select_key(&mut self, key: KeyEvent) {
+    fn handle_select_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let ks_folded = key_to_string(&fold_fullwidth_key(key));
+        let altgr = super::keys::altgr_char(&key).is_some();
         let (
             (prev_selected, prev_tab),
             (vim, searching, multi, allow_search, approval, drawn),
@@ -153,7 +156,7 @@ impl App {
                 ..
             }) = &self.modal
             else {
-                return;
+                return false;
             };
             let visible = filter_cache.get(items, *tab, filter);
             let sel_ok = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
@@ -195,7 +198,7 @@ impl App {
 
         // Never accept decision keys for an approval modal before it has been drawn at least once.
         if approval && !drawn {
-            return;
+            return false;
         }
 
         if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
@@ -203,7 +206,7 @@ impl App {
             let eff_ks = if searching { &ks } else { &ks_folded };
             if self.complete_prefix(KeyFocus::Select, &key, eff_ks, chain) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return altgr;
             }
         }
 
@@ -212,7 +215,7 @@ impl App {
         if multi && !searching && extra_hit.is_some() && self.key_selects_action(chain, &ks_folded, "select.toggle") {
             self.run_bindings(chain, &ks_folded, false);
             self.finish_select_key(prev_selected, prev_tab, false);
-            return;
+            return altgr;
         }
 
         // Plugin extra `keys` (`mare.ui.select{keys=...}`, ctrl keys and Tab included) win before the chain.
@@ -228,11 +231,10 @@ impl App {
             } else {
                 self.finish_select_key(prev_selected, prev_tab, false);
             }
-            return;
+            return false;
         }
 
         if searching {
-            let altgr = super::keys::altgr_char(&key).is_some();
             if self.try_prefix(&["select.search"], &ks, KeyFocus::Select)
                 || if altgr {
                     self.dispatch_bindings_stops(&["select.search"], &ks, false)
@@ -241,14 +243,14 @@ impl App {
                 }
             {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return altgr;
             }
-            if super::keys::altgr_char(&key).is_some() {
+            if altgr {
                 let parent = ["select"];
                 if self.try_prefix(&parent, &ks, KeyFocus::Select) || self.dispatch_bindings_stops(&parent, &ks, false)
                 {
                     self.finish_select_key(prev_selected, prev_tab, false);
-                    return;
+                    return true;
                 }
             }
             if let Some(c) = mare_tui::keys::printable_char(&key) {
@@ -258,17 +260,17 @@ impl App {
                     *selected = 0;
                 }
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return false;
             }
             if self.try_prefix(&["select"], &ks, KeyFocus::Select) || self.run_bindings(&["select"], &ks, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return altgr;
             }
         } else {
             let chain = select_chain(false, vim);
             if self.try_prefix(chain, &ks_folded, KeyFocus::Select) || self.run_bindings(chain, &ks_folded, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return altgr;
             }
         }
 
@@ -291,7 +293,7 @@ impl App {
             {
                 send_select_reply(reply, items, &visible, (position, *tab), filter, None, false);
                 self.pop_modal_or_promote_delayed();
-                return;
+                return false;
             }
         }
 
@@ -322,6 +324,7 @@ impl App {
             }
         }
         self.finish_select_key(prev_selected, prev_tab, keep_count);
+        false
     }
 
     pub(super) fn finish_select_key(&mut self, prev_selected: usize, prev_tab: usize, keep_count: bool) {
@@ -703,16 +706,17 @@ fn send_select_reply(
 }
 
 impl App {
-    fn handle_input_modal_key(&mut self, key: KeyEvent) {
+    fn handle_input_modal_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let printable = mare_shared::bindings::is_printable_key_name(&ks);
         if self.dispatch_bindings_stops(&["input", "text"], &ks, printable) {
-            return;
+            return true;
         }
         if let Some(c) = mare_tui::keys::printable_char(&key)
             && let Some(Modal::Input { editor, .. }) = self.modal.as_mut()
         {
             editor.insert_char(c);
         }
+        false
     }
 }

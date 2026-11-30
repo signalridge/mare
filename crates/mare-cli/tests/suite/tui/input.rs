@@ -2361,3 +2361,127 @@ async fn windows_altgr_help_binding_precedes_filter_text() {
     })
     .await
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_select_shortcut_precedes_paste_burst_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_SELECT_HITS = 0
+            ALTGR_SELECT_RESULT = nil
+            ALTGR_SELECT_FILTER = nil
+            mare.keymap.set("select.search", "<C-M-@>", function()
+                ALTGR_SELECT_HITS = ALTGR_SELECT_HITS + 1
+            end, { desc = "AltGr select shortcut", when = "!paste_burst" })
+            mare.task.spawn(function()
+                local index, _, _, filter = mare.ui.select({
+                    title = "AltGr Select Burst",
+                    items = { { label = "alpha" }, { label = "beta" } },
+                    filter = "a",
+                })
+                ALTGR_SELECT_RESULT = index
+                ALTGR_SELECT_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("AltGr Select Burst")).await;
+        tokio::time::pause();
+
+        t.vt.type_str("lpha");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_SELECT_HITS").await, 1);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select result returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<i64>>(&t.vt.host, "return ALTGR_SELECT_RESULT"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return ALTGR_SELECT_RESULT").await, Some(1));
+        assert_eq!(eval::<String>(&t.vt.host, "return ALTGR_SELECT_FILTER").await, "alpha");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_help_shortcut_precedes_paste_burst_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_HELP_HITS = 0
+            mare.keymap.set("help", "<C-M-@>", function()
+                ALTGR_HELP_HITS = ALTGR_HELP_HITS + 1
+            end, { desc = "AltGr help shortcut", when = "!paste_burst" })
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        tokio::time::pause();
+        t.vt.type_str("can");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_HELP_HITS").await, 1);
+        assert!(t.screen().contains("/ can"), "unmodified paste text should remain in Help's filter:\n{}", t.screen());
+        assert!(!t.screen().contains("/ can@"), "matched shortcut must not enter Help's filter:\n{}", t.screen());
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_input_shortcut_precedes_paste_burst_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_INPUT_HITS = 0
+            ALTGR_INPUT_RESULT = nil
+            mare.keymap.set("input", "<C-M-@>", function()
+                ALTGR_INPUT_HITS = ALTGR_INPUT_HITS + 1
+            end, { desc = "AltGr input shortcut", when = "!paste_burst" })
+            mare.task.spawn(function()
+                ALTGR_INPUT_RESULT = mare.ui.input({ title = "AltGr Input Burst" })
+            end)
+            "#,
+        )
+        .await;
+        t.until("input modal opens", |s| s.contains("AltGr Input Burst")).await;
+        tokio::time::pause();
+
+        t.vt.type_str("seed");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_INPUT_HITS").await, 1);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("input result returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return ALTGR_INPUT_RESULT"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return ALTGR_INPUT_RESULT").await.as_deref(), Some("seed"));
+    })
+    .await
+}

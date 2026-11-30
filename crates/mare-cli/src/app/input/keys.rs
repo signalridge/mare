@@ -290,17 +290,32 @@ impl App {
         // keys, Esc included; the overlay stays open underneath
         if self.transcript.is_open() {
             match self.modal {
-                Some(_) => self.handle_modal_key_at(key, at),
+                Some(_) => {
+                    let _ = self.handle_modal_key_at(key, at);
+                }
                 None => self.handle_transcript_key(key),
             }
             return;
         }
-        let editor_altgr = self.modal.is_none() && altgr_char(&key).is_some();
-        if !editor_altgr && self.handle_paste_burst_key(key, at) {
+        let is_altgr = altgr_char(&key).is_some();
+        let editor_altgr = self.modal.is_none() && is_altgr;
+        let modal_altgr = self.modal.is_some() && is_altgr;
+        if !editor_altgr && !modal_altgr && self.handle_paste_burst_key(key, at) {
             return;
         }
         if self.modal.is_some() {
-            self.handle_modal_key_at(key, at);
+            if modal_altgr {
+                // Match modal shortcuts before treating a Windows AltGr character as paste text.
+                // If the modal falls back to text, restore the prior burst and classify it then.
+                self.paste_guard.clear();
+                let saved_burst = std::mem::take(&mut self.burst);
+                if !self.handle_modal_key_at(key, at) {
+                    self.burst = saved_burst;
+                    self.handle_paste_burst_key(key, at);
+                }
+            } else {
+                self.handle_modal_key_at(key, at);
+            }
             return;
         }
         let ks = key_to_string(&key);
