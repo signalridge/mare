@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataSource, AuthorizationRequest,
-    AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthHttpClient, OAuthHttpClientError,
-    OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest, StoredCredentials,
+    AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataResolution,
+    AuthorizationMetadataSource, AuthorizationRequest, AuthorizationSession, CredentialRefreshGuard, CredentialStore,
+    OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest,
+    StoredCredentials,
 };
 use sha2::Digest;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
@@ -50,12 +51,7 @@ impl OAuthOpts {
             client_name: s("client_name"),
             callback_port: v.get("callback_port").and_then(|x| x.as_u64()).and_then(|p| u16::try_from(p).ok()),
             auth_server_metadata_url: s("auth_server_metadata_url"),
-            ca_bundle: v
-                .get("tls")
-                .and_then(|t| t.get("ca_bundle"))
-                .and_then(|x| x.as_str())
-                .filter(|x| !x.is_empty())
-                .map(str::to_string),
+            ca_bundle: v.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|x| x.as_str()).map(str::to_string),
         }
     }
 }
@@ -312,7 +308,7 @@ impl OAuthAddressPolicy {
             base_classes.push(AddressClass::Private);
         }
         // A proxied request resolves only the proxy's name; its address is not the resource's.
-        let unfiltered_hosts = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        let unfiltered_hosts = crate::proxyenv::PROXY_VARS
             .iter()
             .filter_map(|var| env(var))
             .filter_map(|proxy| {
@@ -425,6 +421,12 @@ impl OAuthHttpClients {
         }))?;
         let stop = build(reqwest::redirect::Policy::none())?;
         Ok(Self { follow, stop, policy })
+    }
+
+    /// The no-redirect client, for rmcp discovery on a manager that must keep its own
+    /// private-address flag (see [`discover_allowing_private_addresses`]).
+    fn stop_client(&self) -> reqwest::Client {
+        self.stop.clone()
     }
 }
 
@@ -737,10 +739,13 @@ pub(crate) async fn discover(
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
         let challenge = probe_challenge(server_url, opts.ca_bundle.as_deref(), env).await?;
-        let res = m
-            .resolve_metadata_from_challenge(challenge.as_deref())
-            .await
-            .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+        let res = match m.resolve_metadata_from_challenge(challenge.as_deref()).await {
+            Ok(res) => res,
+            Err(AuthError::AuthorizationServersUnavailable { .. }) if is_loopback(server_url) => {
+                discover_allowing_private_addresses(server_url, challenge.as_deref(), opts, env).await?
+            }
+            Err(e) => return Err(mare_shared::redact::redact_str(&e.to_string())),
+        };
         if res.source == AuthorizationMetadataSource::LegacyEndpointFallback {
             return Err("the MCP server publishes no OAuth metadata (no protected resource or authorization \
                  server metadata); set oauth.auth_server_metadata_url"
@@ -751,6 +756,29 @@ pub(crate) async fn discover(
     check_metadata(&meta)?;
     m.set_metadata(meta);
     Ok(())
+}
+
+/// `AuthorizationManager::new_with_oauth_http_client` cannot set rmcp's
+/// `allow_private_metadata_addresses` (it has no public setter), so a loopback resource naming a
+/// private IP authorization server — the local-development case
+/// `AuthorizationManager::new_allowing_private_addresses` covered — would be refused during
+/// discovery. Rediscover on rmcp's private-allowing manager with the same CA client; the session
+/// manager keeps the stricter client for every later request. rmcp records the protected
+/// resource's `resource` and scopes before it reaches the address check, so only the
+/// authorization server metadata is taken from the second manager.
+async fn discover_allowing_private_addresses(
+    server_url: &str,
+    challenge: Option<&str>,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<AuthorizationMetadataResolution, String> {
+    let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    let http = OAuthHttpClients::build(&base, true, opts.ca_bundle.as_deref(), env)?;
+    let mut m = AuthorizationManager::new_allowing_private_addresses(server_url)
+        .await
+        .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+    m.with_client(http.stop_client()).map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+    m.resolve_metadata_from_challenge(challenge).await.map_err(|e| mare_shared::redact::redact_str(&e.to_string()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

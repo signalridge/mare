@@ -615,7 +615,7 @@ pub(super) async fn spawn_stdio(
 
 /// The server's configured `tls.ca_bundle`, shared by the transport and OAuth clients.
 pub(super) fn spec_ca_bundle(spec: &Spec) -> Option<&str> {
-    spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str())
 }
 
 pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> {

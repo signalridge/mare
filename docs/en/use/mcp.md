@@ -63,7 +63,7 @@ A project entry that has no `command`, `url` or `type` is an override of the use
 | `command`, `args`, `env`, `env_file`, `cwd`, `env_include`, `env_exclude` | A stdio server. `env_file` is a dotenv file; `env` overrides it. |
 | `url`, `headers`, `env_http_headers`, `bearer_token`, `bearer_token_env_var` | A streamable HTTP server. `env_http_headers` maps a header name to an environment variable. |
 | `oauth` | `true`, or a table with `scopes`, `client_id`, `client_secret`, `client_name`, `callback_port`, `auth_server_metadata_url`. |
-| `tls` | `{ ca_bundle = "..." }` for a private certificate authority. |
+| `tls` | `{ ca_bundle = "..." }` for a private certificate authority. The bundle (or `MARE_CA_CERTIFICATE`) is used by the transport and by OAuth discovery, login and token refresh. |
 | `enabled` | `false` turns the server off. |
 | `required` | `true`: a request waits for this server to connect, with no time limit; a failure denies the request with the reason. |
 | `tier` | Exposure level; see below. |

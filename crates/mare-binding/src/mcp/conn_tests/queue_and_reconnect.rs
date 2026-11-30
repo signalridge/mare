@@ -961,7 +961,13 @@ AGdSbQmSOCP+zV+Q6Q==\n\
     let err_empty = http_client(&spec_empty).await.unwrap_err();
     assert!(err_empty.contains("tls.ca_bundle") && err_empty.contains("no certificates"), "{err_empty}");
 
-    // 3. Valid PEM bundle builds cleanly.
+    // 3. Explicitly configured empty path stays a configuration error (not "unset").
+    let spec_empty_path =
+        Spec::parse(serde_json::json!({ "url": "https://127.0.0.1:1/mcp", "tls": { "ca_bundle": "" } })).unwrap();
+    let err_empty_path = http_client(&spec_empty_path).await.unwrap_err();
+    assert!(err_empty_path.contains("tls.ca_bundle"), "{err_empty_path}");
+
+    // 4. Valid PEM bundle builds cleanly.
     let valid = dir.path().join("valid.pem");
     std::fs::write(&valid, VALID_CA_PEM).unwrap();
     let spec_valid =

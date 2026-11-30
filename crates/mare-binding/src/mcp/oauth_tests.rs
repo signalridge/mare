@@ -1403,62 +1403,45 @@ qtmV09yl2koHZTlwky62HperYI6hRANCAASOPCywubH3TBT5ooo45Bzx4wphd2KP\n\
 r3AM+pLeJb1Mh8cNjbCfKCEMhNVbya+d8tNUYbCE3Bx6W76Q2mExlFSD\n\
 -----END PRIVATE KEY-----\n";
 
-/// A local HTTPS OAuth fixture signed by [`OAUTH_TEST_CA_PEM`]: `/mcp` challenges with a
-/// same-origin `resource_metadata` pointer on every request.
-async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
+/// One request answered by [`tls_server`]: status line, extra headers, body.
+type TlsAnswer = dyn Fn(u16, &str, &str, &str) -> (String, String, String) + Send + Sync + 'static;
+
+fn tls_acceptor(cert_pem: &str, key_pem: &str) -> tokio_rustls::TlsAcceptor {
     use rustls::pki_types::pem::PemObject;
+
+    let certs =
+        rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap();
+    let config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
+/// A one-request-per-connection HTTPS server; `answer` gets the listening port, method, path and
+/// request body, and returns status line, extra headers and body.
+async fn tls_server(cert_pem: &str, key_pem: &str, answer: Arc<TlsAnswer>) -> (u16, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let certs = rustls::pki_types::CertificateDer::pem_slice_iter(OAUTH_TEST_SERVER_CERT_PEM.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(OAUTH_TEST_SERVER_KEY_PEM.as_bytes()).unwrap();
-    let config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let acceptor = tls_acceptor(cert_pem, key_pem);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let origin = format!("https://127.0.0.1:{port}");
     let server = tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else { break };
             let acceptor = acceptor.clone();
-            let origin = origin.clone();
+            let answer = answer.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                let mut buf = [0u8; 8192];
+                let mut buf = vec![0u8; 16384];
                 let n = tls.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let mut line = req.lines().next().unwrap_or("").split_whitespace();
-                let (method, path) =
-                    (line.next().unwrap_or(""), line.next().unwrap_or("").split('?').next().unwrap_or(""));
-                let (status, headers, body) = match (method, path) {
-                    ("GET", "/mcp") => (
-                        "401 Unauthorized",
-                        format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
-                        String::new(),
-                    ),
-                    ("GET", "/prm") => (
-                        "200 OK",
-                        String::new(),
-                        format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}"]}}"#),
-                    ),
-                    ("GET", "/.well-known/oauth-authorization-server") => (
-                        "200 OK",
-                        String::new(),
-                        format!(
-                            r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","registration_endpoint":"{origin}/register","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
-                        ),
-                    ),
-                    ("POST", "/token") => (
-                        "200 OK",
-                        String::new(),
-                        r#"{"access_token":"ca-access","token_type":"Bearer","refresh_token":"rt-ca"}"#.to_string(),
-                    ),
-                    _ => ("404 Not Found", String::new(), String::new()),
-                };
+                let method = line.next().unwrap_or("").to_string();
+                let path = line.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
+                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let (status, headers, resp_body) = answer(port, &method, &path, body);
                 let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
                 );
                 let _ = tls.write_all(resp.as_bytes()).await;
                 let _ = tls.shutdown().await;
@@ -1466,6 +1449,45 @@ async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
         }
     });
     (port, server)
+}
+
+/// A local HTTPS OAuth fixture signed by [`OAUTH_TEST_CA_PEM`]: `/mcp` challenges with a
+/// same-origin `resource_metadata` pointer, and `/prm` names this server as the authorization
+/// server.
+async fn https_oauth_fixture() -> (u16, tokio::task::JoinHandle<()>) {
+    tls_server(
+        OAUTH_TEST_SERVER_CERT_PEM,
+        OAUTH_TEST_SERVER_KEY_PEM,
+        Arc::new(|port, method, path, _body| {
+            let origin = format!("https://127.0.0.1:{port}");
+            match (method, path) {
+                ("GET", "/mcp") => (
+                    "401 Unauthorized".to_string(),
+                    format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
+                    String::new(),
+                ),
+                ("GET", "/prm") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}"]}}"#),
+                ),
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","registration_endpoint":"{origin}/register","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                ("POST", "/token") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    r#"{"access_token":"ca-access","token_type":"Bearer","refresh_token":"rt-ca"}"#.to_string(),
+                ),
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await
 }
 
 fn write_test_ca(dir: &tempfile::TempDir) -> String {
@@ -1585,4 +1607,292 @@ async fn oauth_refresh_uses_mare_ca_certificate() {
     let refreshed = mgr.refresh_token().await.expect("token refresh must trust MARE_CA_CERTIFICATE");
     server.abort();
     assert_eq!(serde_json::to_value(&refreshed).unwrap()["access_token"], "ca-access");
+}
+
+// ---- private-IP authorization server on a loopback resource (#234 must-fix) --------------
+
+/// Server certificate for the private address `10.9.8.7`, signed by [`OAUTH_TEST_CA_PEM`].
+const OAUTH_TEST_PRIVATE_AS_CERT_PEM: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBwDCCAWagAwIBAgIUddwpWKXfDv/xavoFdMj2FqyGBrwwCgYIKoZIzj0EAwIw\n\
+ITEfMB0GA1UEAwwWbWFyZSB0ZXN0IG9hdXRoIENBIDIzNDAgFw0yNjExMzAxMTA4\n\
+NDBaGA8yMTI2MTEwNjExMDg0MFowEzERMA8GA1UEAwwIMTAuOS44LjcwWTATBgcq\n\
+hkjOPQIBBggqhkjOPQMBBwNCAAQxFcEgL3GUH3n7tBkp7kfdY2IsjUufJxtJfGTu\n\
+c6tcfHGunAiSllfl46RIVteyjJAEAWCn8irMDWfnrIkiaFywo4GHMIGEMA8GA1Ud\n\
+EQQIMAaHBAoJCAcwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0l\n\
+BAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFLy9ng510YGfRKpoaaXR49yFWQC5MB8G\n\
+A1UdIwQYMBaAFIRE1yGcqauhAby1wWMNYFte2DaoMAoGCCqGSM49BAMCA0gAMEUC\n\
+ID8rLPrx6NaVK4zz3Khca07XZ59On9GZ4oul49L/wenuAiEA8VoKHPTTnWvuEvvQ\n\
+nSzaisJsKdvuwOTCtJYAOnY5zhk=\n\
+-----END CERTIFICATE-----\n";
+
+const OAUTH_TEST_PRIVATE_AS_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgscxUxzkx7TlLlVR9\n\
+2IieS/P4U0HmIgf8kjR8qO7DsS6hRANCAAQxFcEgL3GUH3n7tBkp7kfdY2IsjUuf\n\
+JxtJfGTuc6tcfHGunAiSllfl46RIVteyjJAEAWCn8irMDWfnrIkiaFyw\n\
+-----END PRIVATE KEY-----\n";
+
+/// A loopback MCP resource (certificate for `127.0.0.1`) whose protected resource metadata
+/// names `https://10.9.8.7:{as_port}` as the authorization server.
+async fn https_loopback_fixture_for_private_as(as_port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+    tls_server(
+        OAUTH_TEST_SERVER_CERT_PEM,
+        OAUTH_TEST_SERVER_KEY_PEM,
+        Arc::new(move |port, method, path, _body| {
+            let origin = format!("https://127.0.0.1:{port}");
+            match (method, path) {
+                ("GET", "/mcp") => (
+                    "401 Unauthorized".to_string(),
+                    format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
+                    String::new(),
+                ),
+                ("GET", "/prm") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["https://10.9.8.7:{as_port}"]}}"#),
+                ),
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await
+}
+
+/// The private-IP authorization server itself (certificate for `10.9.8.7`); records the
+/// `resource` form parameter of every token request.
+async fn https_private_as_fixture(
+    token_resources: Arc<std::sync::Mutex<Vec<String>>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    tls_server(
+        OAUTH_TEST_PRIVATE_AS_CERT_PEM,
+        OAUTH_TEST_PRIVATE_AS_KEY_PEM,
+        Arc::new(move |port, method, path, body| {
+            let origin = format!("https://10.9.8.7:{port}");
+            match (method, path) {
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                ("POST", "/token") => {
+                    let resource = url::form_urlencoded::parse(body.as_bytes())
+                        .find(|(k, _)| k == "resource")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    token_resources.lock().unwrap().push(resource);
+                    (
+                        "200 OK".to_string(),
+                        String::new(),
+                        r#"{"access_token":"private-access","token_type":"Bearer","refresh_token":"rt-private"}"#.to_string(),
+                    )
+                }
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await
+}
+
+/// A CONNECT proxy on loopback tunnelling every tunnel to `target_port`, so a test can reach a
+/// private IP literal without owning that address.
+async fn connect_proxy(target_port: u16) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = client.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let Some(first) = head.lines().next() else { return };
+                if !first.starts_with("CONNECT ") {
+                    let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n").await;
+                    return;
+                }
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await else {
+                    return;
+                };
+                let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    (port, server)
+}
+
+const PRIVATE_AS_CHILD: &str = "MARE_TEST_PRIVATE_AS_CHILD";
+
+/// Runs [`loopback_resource_discovers_private_ip_authorization_server_child`] in a child process
+/// whose environment is cleared, so the child's own `HTTPS_PROXY` / `NO_PROXY` are the only
+/// proxy settings seen by any client (no lower-case twins).
+fn run_private_as_child() {
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", "mcp::oauth::tests::loopback_resource_discovers_private_ip_authorization_server_child"])
+        .args(["--ignored", "--nocapture", "--test-threads=1"])
+        .env_clear()
+        .env(PRIVATE_AS_CHILD, "1");
+    for k in [
+        "PATH",
+        "TMPDIR",
+        "MARE_TMPDIR",
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "SYSTEMROOT",
+        "windir",
+        "USERPROFILE",
+        "HOME",
+        "MARE_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "private-AS child failed ({}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A loopback MCP resource naming a private IP authorization server is discovered, refreshed and
+/// keeps the protected resource's `resource` (the case
+/// `AuthorizationManager::new_allowing_private_addresses` covered before a custom CA client was
+/// installed). Runs in a cleared child only ([`run_private_as_child`]).
+#[tokio::test]
+#[ignore = "runs as a child of oauth_loopback_resource_discovers_a_private_ip_authorization_server"]
+async fn loopback_resource_discovers_private_ip_authorization_server_child() {
+    assert_eq!(std::env::var(PRIVATE_AS_CHILD).as_deref(), Ok("1"), "only runs in its cleared-environment child");
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let token_resources = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (as_port, as_srv) = https_private_as_fixture(token_resources.clone()).await;
+    let (base_port, base_srv) = https_loopback_fixture_for_private_as(as_port).await;
+    let (proxy_port, proxy) = connect_proxy(as_port).await;
+    // SAFETY: this child process runs this one test, before any client is built.
+    unsafe {
+        std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        std::env::set_var("https_proxy", format!("http://127.0.0.1:{proxy_port}"));
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    }
+
+    let server_url = format!("https://127.0.0.1:{base_port}/mcp");
+    let mut mgr = auth_manager_with_ca(&server_url, "private-as", Some(&ca)).await.unwrap();
+    let (store, token_resp) = seed_store(&dir, "private-as.json");
+    store.save(StoredCredentials::new("test-client".into(), Some(token_resp), vec![], None)).await.unwrap();
+    mgr.set_credential_store(store);
+    let opts = OAuthOpts { ca_bundle: Some(ca), ..Default::default() };
+    discover(&mut mgr, &server_url, &opts, &process_env)
+        .await
+        .expect("a loopback resource must discover a private IP authorization server");
+    assert!(mgr.initialize_from_store().await.unwrap());
+    mgr.refresh_token().await.expect("refresh must reach the private IP token endpoint");
+    let resources = token_resources.lock().unwrap().clone();
+    assert_eq!(resources, vec![server_url], "the protected resource's `resource` must survive discovery");
+
+    base_srv.abort();
+    as_srv.abort();
+    proxy.abort();
+}
+
+#[tokio::test]
+async fn oauth_loopback_resource_discovers_a_private_ip_authorization_server() {
+    run_private_as_child();
+}
+
+// ---- complete login + reconnect flow with the configured CA roots ------------------------
+
+/// `/mcp login` with `tls.ca_bundle`: begin, browser callback, authorization code exchange, saved
+/// token, reconnect and refresh.
+#[tokio::test]
+async fn oauth_login_exchange_reconnect_and_refresh_use_the_configured_ca_bundle() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let server_url = format!("https://127.0.0.1:{port}/mcp");
+    let opts = OAuthOpts { client_id: Some("ca-client".into()), ca_bundle: Some(ca.clone()), ..Default::default() };
+
+    let mut login = begin(server_url.clone(), "ca-flow".into(), opts.clone()).await.unwrap();
+    let default_cred_path = login.cred_path.clone();
+    login.cred_path = dir.path().join("mcp-oauth").join("ca-flow.json");
+    let state = url_state_param(&login.url).expect("authorization URL must carry state");
+    login.paste(format!("{}?code=code-ca&state={state}", login.redirect));
+    login.finish(Duration::from_secs(10)).await.expect("authorization code exchange must trust tls.ca_bundle");
+    assert!(
+        FileCredentialStore(default_cred_path.clone()).load_present().await.unwrap(),
+        "the authorization code exchange must save the token"
+    );
+    // keep the saved token in this test's directory and leave the shared state dir clean
+    let cred_path = dir.path().join("mcp-oauth").join("ca-flow-reconnect.json");
+    std::fs::create_dir_all(cred_path.parent().unwrap()).unwrap();
+    std::fs::copy(&default_cred_path, &cred_path).unwrap();
+    let _ = std::fs::remove_file(&default_cred_path);
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&default_cred_path));
+
+    // reconnect: a fresh manager, as connect_http builds it, discovers, loads the stored token
+    // and refreshes it — all over HTTPS signed by the configured CA.
+    let mut mgr = auth_manager_with_ca(&server_url, "ca-flow", Some(&ca)).await.unwrap();
+    mgr.set_credential_store(FileCredentialStore(cred_path));
+    discover(&mut mgr, &server_url, &opts, &process_env).await.unwrap();
+    assert!(mgr.initialize_from_store().await.unwrap());
+    let refreshed = mgr.refresh_token().await.expect("refresh must trust tls.ca_bundle");
+    server.abort();
+    assert_eq!(serde_json::to_value(&refreshed).unwrap()["access_token"], "ca-access");
+}
+
+/// Discovery with `MARE_CA_CERTIFICATE` (probe, protected resource metadata and authorization
+/// server metadata) uses the environment trust root like every other mare HTTP client.
+#[tokio::test]
+async fn oauth_discovery_uses_mare_ca_certificate() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let env = move |k: &str| {
+        if k == crate::cacerts::MARE_CA_VAR {
+            Some(ca.clone())
+        } else {
+            std::env::var(k).ok().filter(|v| !v.trim().is_empty())
+        }
+    };
+    let server_url = format!("https://127.0.0.1:{port}/mcp");
+    let mut mgr = auth_manager_with_env(
+        &server_url,
+        "env-ca-discovery",
+        AuthManagerMode::ProductionPathNoOfflineGuard,
+        None,
+        &env,
+    )
+    .await
+    .unwrap();
+    let opts = OAuthOpts { client_id: Some("env-ca-client".into()), ..Default::default() };
+    discover(&mut mgr, &server_url, &opts, &env).await.expect("OAuth discovery must trust MARE_CA_CERTIFICATE");
+    server.abort();
+}
+
+/// An explicitly configured empty `tls.ca_bundle` stays a configuration error (the path is read,
+/// not treated as unset).
+#[tokio::test]
+async fn oauth_empty_ca_bundle_is_an_error() {
+    let err = match auth_manager_with_ca("https://127.0.0.1:1/mcp", "empty-ca", Some("")).await {
+        Ok(_) => panic!("an empty tls.ca_bundle must be an error"),
+        Err(err) => err,
+    };
+    assert!(err.contains("tls.ca_bundle"), "{err}");
 }
