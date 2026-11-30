@@ -61,6 +61,14 @@ local RETRY_WORDS = {
 	"connection lost",
 	"connection closed",
 	"other side closed",
+	"socket hang up",
+	"socket connection was closed",
+	"reset before headers",
+	"upstream connect",
+	"stream disconnected before completion",
+	"ended the response before it was complete",
+	"connection to the provider was reset",
+	"reported a failure while generating the response",
 	"try your request again",
 	"fetch failed",
 	-- Chinese transient rate limits
@@ -76,7 +84,17 @@ local RETRY_WORDS = {
 	"超出rpm",
 	"超出qps",
 }
--- status codes as whole words only
+-- bare POSIX/Node socket error codes as whole words only (never inside longer identifiers)
+local RETRY_SOCKET_CODES = {
+	"econnreset",
+	"econnaborted",
+	"econnrefused",
+	"etimedout",
+	"epipe",
+	"enotfound",
+	"eai_again",
+}
+-- status codes as whole words only (never inside hyphenated/underscored identifiers)
 local RETRY_STATUS_WORDS = { "408", "409", "429", "500", "502", "503", "504", "520", "524", "529" }
 
 local FATAL_KINDS = {
@@ -180,6 +198,14 @@ end
 
 local function has_word(m, w)
 	return m:find("%f[%w]" .. w .. "%f[%W]") ~= nil
+end
+
+local function has_ident_word(m, w)
+	return m:find("%f[%w_]" .. w .. "%f[^%w_]") ~= nil
+end
+
+local function has_status_word(m, code)
+	return m:find("%f[%w_%-]" .. code .. "%f[^%w_%-]") ~= nil
 end
 
 local function is_stream_stalled(m)
@@ -457,7 +483,8 @@ local function classify(err, cancelled)
 	if t.aborted or t.kind == "aborted" then
 		return "aborted", false
 	end
-	local m = string.lower(tostring(t.message or ""))
+	local raw_msg = tostring(t.message or ""):gsub("%s*%[request%-id:%s*[^%]]+%]", "")
+	local m = string.lower(raw_msg)
 	if t.kind == "context_overflow" then
 		return "context_overflow", false
 	end
@@ -566,8 +593,16 @@ local function classify(err, cancelled)
 				true
 		end
 	end
+	for _, sock in ipairs(RETRY_SOCKET_CODES) do
+		if has_ident_word(m, sock) then
+			return "transport", true
+		end
+	end
+	if m:match("^%s*terminated%s*$") or m:match("^[^:\n]+:%s*terminated%s*$") then
+		return "transport", true
+	end
 	for _, code in ipairs(RETRY_STATUS_WORDS) do
-		if has_word(m, code) then
+		if has_status_word(m, code) then
 			return status_kind(tonumber(code)) or "server", true
 		end
 	end
@@ -875,11 +910,14 @@ local function classify_raw(raw, opts, providers)
 		return err, "aborted", false
 	end
 
-	-- 2. Provider `errors.map(raw)`: text mapping, per-request retry override, extra hints.
+	-- 2. Provider or wire `errors.map(raw, api_err, body)`: structured classification, retry override, delay, hints.
 	local mapped_kind, mapped_retryable
-	if prov_errors and type(prov_errors.map) == "function" then
+	local map_fn = (prov_errors and type(prov_errors.map) == "function" and prov_errors.map)
+		or (wire_errors and type(wire_errors.map) == "function" and wire_errors.map)
+		or nil
+	if map_fn then
 		local prev_kind, prev_sr = err.kind, err.should_retry
-		local mapped = prov_errors.map(err)
+		local mapped = map_fn(err, opts.api_err, opts.body)
 		if type(mapped) == "table" then
 			if mapped.message ~= nil then
 				err.message = mapped.message
@@ -898,6 +936,11 @@ local function classify_raw(raw, opts, providers)
 			if mapped.retryable ~= nil then
 				mapped_retryable = mapped.retryable
 				err.should_retry = mapped.retryable
+			end
+			if type(mapped.retry_after_ms) == "number" and mapped.retry_after_ms >= 0 then
+				if err.retry_after_ms == nil or mapped.retry_after_ms > err.retry_after_ms then
+					err.retry_after_ms = mapped.retry_after_ms
+				end
 			end
 			if mapped.reply_left ~= nil then
 				err.reply_left = mapped.reply_left
@@ -1038,6 +1081,16 @@ local function classify_raw(raw, opts, providers)
 		err.kind = "invalid"
 	end
 
+	local kind, retryable
+	if mapped_retryable ~= nil then
+		kind = mapped_kind or err.kind or status_kind(err.status) or "fatal"
+		retryable = mapped_retryable
+	else
+		kind, retryable = classify(err, opts.cancelled)
+	end
+
+	-- Display formatting runs after classification so diagnostic decorations (effort hints,
+	-- request IDs whose digits can look like HTTP status codes) never affect retry decisions.
 	local effort_hint = effort_refusal_hint(err)
 	if effort_hint then
 		err.message = append_hint(err.message, effort_hint)
@@ -1045,14 +1098,6 @@ local function classify_raw(raw, opts, providers)
 
 	if err.request_id and not tostring(err.message or ""):find(err.request_id, 1, true) then
 		err.message = ("%s [request-id: %s]"):format(tostring(err.message or ""), err.request_id)
-	end
-
-	local kind, retryable
-	if mapped_retryable ~= nil then
-		kind = mapped_kind or err.kind or status_kind(err.status) or "fatal"
-		retryable = mapped_retryable
-	else
-		kind, retryable = classify(err, opts.cancelled)
 	end
 	local raw_code = err.raw_code
 	if raw_code == nil then

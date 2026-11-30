@@ -589,6 +589,25 @@ return function(D)
 				if (req.purpose or "other") ~= "agent" then
 					emit_usage(res)
 				end
+				if ok and res and res.stop_reason ~= "error" and type(res.usage) == "table" then
+					local cw = type(model) == "table" and tonumber(model.context_window) or nil
+					if cw and cw > 0 then
+						local u = res.usage
+						local input_tokens = lib.usage_window_input(u)
+						local len_input, len_output = lib.usage_length_window(u)
+						local silent_stop = res.stop_reason == "stop" and input_tokens > cw
+						local silent_length = res.stop_reason == "length" and len_output == 0 and len_input >= cw * 0.99
+						if silent_stop or silent_length then
+							partial = {}
+							ok, res =
+								false, {
+									message = ("silent context overflow (%s): input tokens (%d) reached context window (%d)"):format(silent_stop and "stop" or "length", silent_stop and input_tokens or len_input, cw),
+									kind = "context_overflow",
+									usage = u,
+								}
+						end
+					end
+				end
 				local has_visible = false
 				if ok and res then
 					for _, b in ipairs(res.content or {}) do
@@ -617,26 +636,14 @@ return function(D)
 					-- Never persist reasoning-only or whitespace-only text as an interrupted partial reply.
 					partial = {}
 					if res.stop_reason == "length" then
-						local cw = type(model) == "table" and tonumber(model.context_window) or nil
-						local u = type(res.usage) == "table" and res.usage or nil
-						local inp, out = require("mare_lib").usage_length_window(u)
-						if cw and cw > 0 and u and out == 0 and inp >= cw * 0.99 then
-							-- Xiaomi MiMo style silent overflow
-							ok, res =
-								false, {
-									message = ("silent context overflow (length): input tokens (%d) reached context window (%d)"):format(inp, cw),
-									kind = "context_overflow",
-								}
-						else
-							-- thinking/reasoning consumed the entire max_tokens budget with zero visible
-							-- output; retrying with the same parameters would burn the budget again
-							ok, res =
-								false, {
-									message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
-									kind = "invalid",
-									should_retry = false,
-								}
-						end
+						-- thinking/reasoning consumed the entire max_tokens budget with zero visible
+						-- output; retrying with the same parameters would burn the budget again
+						ok, res =
+							false, {
+								message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
+								kind = "invalid",
+								should_retry = false,
+							}
 					else
 						-- a clean end with no content is transient;
 						-- an empty answer the content filter produced is not

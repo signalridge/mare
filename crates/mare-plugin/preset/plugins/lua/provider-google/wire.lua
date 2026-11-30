@@ -20,12 +20,236 @@ end
 
 local OVERFLOW = require("mare_lib.context_overflow")
 
+local GOOGLE_LONG_DELAY_MS = 5 * 60 * 1000
+
+local GOOGLE_LONG_QUOTA_WORDS = {
+	"perday",
+	"per_day",
+	"per day",
+	"daily",
+	"perhour",
+	"per_hour",
+	"per hour",
+	"hourly",
+	"perweek",
+	"per_week",
+	"per week",
+	"weekly",
+	"permonth",
+	"per_month",
+	"per month",
+	"monthly",
+	"billing",
+	"spending",
+	"spend_limit",
+	"budget",
+	"credit",
+	"balance",
+}
+
+local GOOGLE_SHORT_QUOTA_WORDS = {
+	"perminute",
+	"per_minute",
+	"per minute",
+	"persecond",
+	"per_second",
+	"per second",
+	"per100seconds",
+	"per_100_seconds",
+}
+
+local function has_any_word(s, words)
+	for _, w in ipairs(words) do
+		if s:find(w, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function ends_with(s, suffix)
+	return type(s) == "string" and #s >= #suffix and s:sub(-#suffix) == suffix
+end
+
+-- Parse Google protobuf JSON Duration strings (e.g. "0.05s", "34.074824224s", "500ms") into ms.
+local function parse_google_duration_ms(raw)
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local s = raw:match("^%s*(.-)%s*$")
+	if not s or s == "" then
+		return nil
+	end
+	local ms_str = s:match("^(%d+%.?%d*)ms$") or s:match("^(%.%d+)ms$")
+	if ms_str then
+		local v = tonumber(ms_str)
+		if v and v >= 0 and v < math.huge then
+			return v == 0 and 0 or math.ceil(v - 1e-9)
+		end
+		return nil
+	end
+	local sec_str = s:match("^(%d+%.?%d*)s$") or s:match("^(%.%d+)s$")
+	if sec_str then
+		local v = tonumber(sec_str)
+		if v and v >= 0 and v < math.huge then
+			return v == 0 and 0 or math.ceil(v * 1000 - 1e-9)
+		end
+		return nil
+	end
+	return nil
+end
+
+local function google_error_details(raw, api_err, body)
+	if type(api_err) == "table" and type(api_err.details) == "table" then
+		return api_err.details
+	end
+	if type(body) == "table" then
+		if type(body.error) == "table" and type(body.error.details) == "table" then
+			return body.error.details
+		elseif
+			type(body[1]) == "table"
+			and type(body[1].error) == "table"
+			and type(body[1].error.details) == "table"
+		then
+			return body[1].error.details
+		end
+	end
+	if type(raw) == "table" and type(raw.body) == "string" and raw.body:find("details", 1, true) then
+		local ok, decoded = pcall(mare.json.decode, raw.body)
+		if ok and type(decoded) == "table" then
+			if type(decoded.error) == "table" and type(decoded.error.details) == "table" then
+				return decoded.error.details
+			elseif
+				type(decoded[1]) == "table"
+				and type(decoded[1].error) == "table"
+				and type(decoded[1].error.details) == "table"
+			then
+				return decoded[1].error.details
+			end
+		end
+	end
+	return nil
+end
+
+-- Interpret Google RPC structured details (`ErrorInfo`, `QuotaFailure`, `RetryInfo`) so
+-- short-window per-minute throttles retry with the server's `retryDelay` while account,
+-- zero-entitlement, and daily/long-window exhaustions stay terminal `quota`.
+local function google_error_map(raw, api_err, body)
+	local details = google_error_details(raw, api_err, body)
+	if type(details) ~= "table" or #details == 0 then
+		return nil
+	end
+
+	local retry_ms
+	for _, detail in ipairs(details) do
+		if type(detail) == "table" and ends_with(detail["@type"], "google.rpc.RetryInfo") then
+			local ms = parse_google_duration_ms(detail.retryDelay)
+			if ms ~= nil and (retry_ms == nil or ms > retry_ms) then
+				retry_ms = ms
+			end
+		end
+	end
+
+	local api_type = string.upper(tostring(raw.api_type or raw.type or ""))
+	local is_resource_exhausted = raw.status == 429 or api_type == "RESOURCE_EXHAUSTED"
+	if not is_resource_exhausted then
+		if retry_ms ~= nil then
+			return { retry_after_ms = retry_ms }
+		end
+		return nil
+	end
+
+	-- 1. `ErrorInfo`: terminal quota/capacity reasons win immediately; generic `RATE_LIMIT_EXCEEDED`
+	-- is held until `QuotaFailure` is checked so a co-reported daily or zero-allowance cap wins.
+	local saw_rate_limit_info = false
+	for _, detail in ipairs(details) do
+		if type(detail) == "table" and ends_with(detail["@type"], "google.rpc.ErrorInfo") then
+			local reason = type(detail.reason) == "string" and string.upper(detail.reason:match("^%s*(.-)%s*$") or "")
+				or ""
+			if
+				reason == "QUOTA_EXHAUSTED"
+				or reason == "INSUFFICIENT_G1_CREDITS_BALANCE"
+				or reason == "BILLING_DISABLED"
+			then
+				return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+			elseif reason == "MODEL_CAPACITY_EXHAUSTED" or reason == "MODEL_CAPACITY_EXCEEDED" then
+				return { kind = "overloaded", retryable = true, retry_after_ms = retry_ms }
+			elseif reason == "RATE_LIMIT_EXCEEDED" then
+				saw_rate_limit_info = true
+			end
+		end
+	end
+
+	local msg_l = string.lower(tostring(raw.raw_message or raw.message or ""))
+	local prose_long_or_billing = has_any_word(msg_l, GOOGLE_LONG_QUOTA_WORDS)
+
+	-- 2. `QuotaFailure`: scan all violations before returning a short-window verdict so any
+	-- zero-entitlement (`quotaValue == 0`) or daily/long-window violation dominates.
+	local saw_quota_failure = false
+	local saw_short_window = false
+	for _, detail in ipairs(details) do
+		if
+			type(detail) == "table"
+			and ends_with(detail["@type"], "google.rpc.QuotaFailure")
+			and type(detail.violations) == "table"
+		then
+			saw_quota_failure = true
+			for _, v in ipairs(detail.violations) do
+				if type(v) == "table" then
+					if v.quotaValue ~= nil then
+						local qv = tonumber(v.quotaValue)
+						if qv ~= nil and qv == 0 then
+							return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+						end
+					end
+					local combined = string.lower(table.concat({
+						type(v.quotaId) == "string" and v.quotaId or "",
+						type(v.quotaMetric) == "string" and v.quotaMetric or "",
+						type(v.description) == "string" and v.description or "",
+					}, " "))
+					if has_any_word(combined, GOOGLE_LONG_QUOTA_WORDS) then
+						return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+					end
+					if has_any_word(combined, GOOGLE_SHORT_QUOTA_WORDS) then
+						saw_short_window = true
+					end
+				end
+			end
+		end
+	end
+
+	if saw_short_window or saw_rate_limit_info then
+		if prose_long_or_billing then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		return { kind = "rate_limit", retryable = true, retry_after_ms = retry_ms }
+	end
+
+	-- 3. Standalone `RetryInfo` without `ErrorInfo`/`QuotaFailure`: short delays are throttles
+	-- unless prose indicates billing/plan/long-window exhaustion.
+	if not saw_quota_failure and retry_ms ~= nil then
+		if prose_long_or_billing or msg_l:find("check your plan", 1, true) ~= nil then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		if retry_ms >= GOOGLE_LONG_DELAY_MS then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		return { kind = "rate_limit", retryable = true, retry_after_ms = retry_ms }
+	end
+
+	if retry_ms ~= nil then
+		return { retry_after_ms = retry_ms }
+	end
+	return nil
+end
+
 M.IMAGE_LIMIT = IMAGE_LIMIT
 M.OVERFLOW = OVERFLOW
 M.ERRORS = {
 	codes = { RESOURCE_EXHAUSTED = "rate_limit" },
 	overflow = OVERFLOW,
 	image_limit = IMAGE_LIMIT,
+	map = google_error_map,
 }
 
 local function gemini_major_version(model_id)

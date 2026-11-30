@@ -275,6 +275,90 @@ async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
     .await
 }
 
+/// #417: Silent `stop` overflow with empty visible content must classify as `context_overflow`
+/// before empty-reply rejection turns it into a retried `server` error, and trigger compaction.
+#[tokio::test]
+async fn repro_417_silent_stop_empty_reply_triggers_context_overflow() {
+    local(async {
+        // Part A: LLM:stream directly must classify as non-retryable `context_overflow` without retry.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let silent_empty_stop = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 130_000, "completion_tokens": 0, "total_tokens": 130_000 }
+            })]);
+            server.route("/compat", vec![Resp::sse(silent_empty_stop)]);
+            let h = provider_host(&mut env, &server, json!({
+                "models": { "compat/chat-model": { "context_window": 128000 } },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            })).await;
+
+            let m = stream(&h, "compat/chat-model").await;
+            assert_eq!(m["stop_reason"], "error", "#417 silent stop empty reply must error as overflow: {m}");
+            assert_eq!(m["error_kind"], "context_overflow", "#417 must classify as context_overflow, not server: {m}");
+            assert_eq!(server.count("/compat"), 1, "#417 silent stop overflow must not retry as server error: {m}");
+            assert_eq!(m["usage"]["input"], 130_000, "#417 must preserve usage on overflow: {m}");
+            h.shutdown().await;
+        }
+
+        // Part B: agent prompt flow must trigger compaction and recover cleanly.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let first = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 130_000, "completion_tokens": 0, "total_tokens": 130_000 }
+            })]);
+            let second = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "recovered" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::sse(first), Resp::sse(second)]);
+            let h = provider_host(&mut env, &server, json!({
+                "model": "compat/chat-model",
+                "models": { "compat/chat-model": { "context_window": 128000 } }
+            })).await;
+            expose(&h);
+            exec(&h, r#"COMPACTED = 0
+                C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#).await;
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let compacted: i64 = eval(&h, "return COMPACTED").await;
+            assert_eq!(compacted, 1, "#417 silent stop empty reply must trigger compaction: {result}");
+            assert_eq!(server.count("/compat"), 2, "#417 should retry after compaction");
+            h.shutdown().await;
+        }
+
+        // Part C (negative): empty `stop` within `context_window` must still retry as transient server error.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let empty_in_window = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 128_000, "completion_tokens": 0, "total_tokens": 128_000 }
+            })]);
+            let ok = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "ok" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::sse(empty_in_window), Resp::sse(ok)]);
+            let h = provider_host(&mut env, &server, json!({
+                "models": { "compat/chat-model": { "context_window": 128000 } },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            })).await;
+
+            let m = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                m["stop_reason"], "error",
+                "#417 empty stop at/below context_window must still retry as transient empty reply: {m}"
+            );
+            assert_eq!(server.count("/compat"), 2, "#417 in-window empty reply must retry: {m}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// PROV-E1: When 400 says the prompt fits in context_window and only prompt + max_tokens
 /// exceeds the window, retry once with max_tokens = remaining window instead of compacting
 #[tokio::test]
@@ -755,6 +839,386 @@ async fn effort_400_refusal_surfaces_supported_values_without_mutating_model() {
         assert!(e7.contains("/effort"), "missing-param error naming reasoning_effort must get /effort hint: {e7}");
 
         assert_eq!(server.count("/compat"), 7, "400 effort refusals must not retry");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (DashScope): DashScope short-window 429 throttle carrying `code/type = "insufficient_quota"`
+/// with "Allocated quota exceeded, please increase your quota limit." must retry and recover.
+#[tokio::test]
+async fn repro_271_dashscope_short_window_insufficient_quota_retries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/dashscope",
+            vec![
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Allocated quota exceeded, please increase your quota limit."}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "dashscope": {
+                        "base_url": format!("{}/dashscope", server.base),
+                        "dialect": "qwen",
+                        "no_key": true,
+                        "models": [{ "model_id": "qwen3-coder-plus" }]
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let msg = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "DashScope short-window 429 throttle with code=insufficient_quota should retry: {msg}"
+        );
+        assert_eq!(server.count("/dashscope"), 2, "DashScope throttle must retry once: {msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (Zhipu): Zhipu 5-hour quota code `1308` ("已达到 5 小时使用上限...") must not retry as rate_limit.
+#[tokio::test]
+async fn repro_271_zhipu_five_hour_1308_quota_does_not_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/zhipu",
+            vec![
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"1308","message":"已达到 5 小时使用上限，请于 2026-01-01 12:00:00 后重试"}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "zhipu-cn": {
+                        "base_url": format!("{}/zhipu", server.base),
+                        "no_key": true
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let msg = stream(&h, "zhipu-cn/glm-5.3").await;
+        assert_eq!(msg["stop_reason"], "error", "{msg}");
+        assert_eq!(msg["error_kind"], "quota", "{msg}");
+        assert_eq!(
+            server.count("/zhipu"),
+            1,
+            "Zhipu 5-hour 1308 quota must not be retried as a transient rate limit: {msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with prose "Quota exceeded", per-minute `QuotaFailure`,
+/// and `RetryInfo.retryDelay = "0.05s"` must classify as `rate_limit` and honor the server delay.
+#[tokio::test]
+async fn repro_312_gemini_retry_info_short_window_quota_honors_delay() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count",
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                        }]
+                    },
+                    {
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "0.05s"
+                    }
+                ]
+            }
+        })
+        .to_string();
+        server.route(
+            "/google",
+            vec![Resp::status(429, body), Resp::sse(fixture("google.sse"))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let started = std::time::Instant::now();
+        let msg = stream(&h, "google/gemini-2.5-pro").await;
+        let elapsed = started.elapsed();
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "short-window Gemini per-minute QuotaFailure + RetryInfo should retry and succeed, got: {msg}"
+        );
+        assert_eq!(server.count("/google"), 2, "Gemini short-window 429 must retry: {msg}");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(40),
+            "retry must honor RetryInfo.retryDelay (0.05s = 50ms), elapsed: {elapsed:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (preservations): DashScope billing/free-tier `insufficient_quota` and non-DashScope
+/// `insufficient_quota` remain terminal `quota`, while generic Zhipu 429 throttles still retry.
+#[tokio::test]
+async fn repro_271_preserves_billing_quota_and_generic_429() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/dashscope",
+            vec![
+                // 1) DashScope billing quota without token-limit doc anchor -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}"#,
+                )
+                .header("retry-after", "0"),
+                // 2) DashScope permanent free-tier exhaustion -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Free allocated quota exceeded."}}"#,
+                )
+                .header("retry-after", "0"),
+            ],
+        );
+        server.route(
+            "/compat",
+            vec![
+                // 3) Non-DashScope provider carrying the same wording + insufficient_quota -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Allocated quota exceeded, please increase your quota limit."}}"#,
+                )
+                .header("retry-after", "0"),
+            ],
+        );
+        server.route(
+            "/zhipu",
+            vec![
+                // 4) Generic Zhipu 429 throttle (code 1302) -> still retries and succeeds
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"1302","message":"Too many requests, please retry later."}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "dashscope": {
+                        "base_url": format!("{}/dashscope", server.base),
+                        "dialect": "qwen",
+                        "no_key": true,
+                        "models": [{ "model_id": "qwen3-coder-plus" }]
+                    },
+                    "zhipu-cn": {
+                        "base_url": format!("{}/zhipu", server.base),
+                        "no_key": true
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let ds_billing = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_eq!(ds_billing["stop_reason"], "error", "{ds_billing}");
+        assert_eq!(ds_billing["error_kind"], "quota", "{ds_billing}");
+
+        let ds_free = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_eq!(ds_free["stop_reason"], "error", "{ds_free}");
+        assert_eq!(ds_free["error_kind"], "quota", "{ds_free}");
+        assert_eq!(server.count("/dashscope"), 2, "DashScope billing/free-tier cases must not retry");
+
+        let non_ds = stream(&h, "compat/chat-model").await;
+        assert_eq!(non_ds["stop_reason"], "error", "{non_ds}");
+        assert_eq!(non_ds["error_kind"], "quota", "{non_ds}");
+        assert_eq!(server.count("/compat"), 1, "non-DashScope insufficient_quota must remain terminal");
+
+        let zhipu_429 = stream(&h, "zhipu-cn/glm-5.3").await;
+        assert_ne!(zhipu_429["stop_reason"], "error", "generic Zhipu 429 must still retry: {zhipu_429}");
+        assert_eq!(server.count("/zhipu"), 2, "generic Zhipu 429 must retry once");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #312 (terminal & budget cases): Gemini daily/zero-allowance `QuotaFailure` remains terminal
+/// even with a short `RetryInfo`, over-budget `RetryInfo` surfaces `retry_delay_too_long` without
+/// sleeping, and mid-stream SSE `QuotaFailure` + `RetryInfo` honors the delay and retries.
+#[tokio::test]
+async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let daily_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_model_per_day",
+                            "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let zero_quota_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-FreeTier",
+                            "quotaValue": "0"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let over_budget_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "120s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let sse_short_window = format!(
+            "data: {}\n\n",
+            json!({
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [{
+                                "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                            }]
+                        },
+                        { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                    ]
+                }
+            })
+        );
+
+        server.route(
+            "/google",
+            vec![
+                Resp::status(429, daily_body),
+                Resp::status(429, zero_quota_body),
+                Resp::status(429, over_budget_body),
+                Resp::sse(sse_short_window),
+                Resp::sse(fixture("google.sse")),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let daily = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(daily["stop_reason"], "error", "{daily}");
+        assert_eq!(daily["error_kind"], "quota", "daily QuotaFailure must remain terminal: {daily}");
+
+        let zero = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(zero["stop_reason"], "error", "{zero}");
+        assert_eq!(zero["error_kind"], "quota", "zero-entitlement QuotaFailure must remain terminal: {zero}");
+
+        let started_cap = std::time::Instant::now();
+        let over_budget = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(over_budget["stop_reason"], "error", "{over_budget}");
+        assert_eq!(
+            over_budget["error_kind"], "retry_delay_too_long",
+            "RetryInfo exceeding retry_after_max_ms must respect retry budget: {over_budget}"
+        );
+        assert!(
+            started_cap.elapsed() < std::time::Duration::from_secs(2),
+            "over-budget RetryInfo must fail fast without sleeping"
+        );
+
+        let started_sse = std::time::Instant::now();
+        let sse_ok = stream(&h, "google/gemini-2.5-pro").await;
+        assert_ne!(
+            sse_ok["stop_reason"], "error",
+            "mid-stream SSE per-minute QuotaFailure + RetryInfo should retry and succeed: {sse_ok}"
+        );
+        assert!(
+            started_sse.elapsed() >= std::time::Duration::from_millis(40),
+            "mid-stream SSE retry must honor RetryInfo.retryDelay"
+        );
+        // 3 non-retried errors + 2 attempts for the retried SSE = 5 total requests.
+        assert_eq!(server.count("/google"), 5);
         h.shutdown().await;
     })
     .await

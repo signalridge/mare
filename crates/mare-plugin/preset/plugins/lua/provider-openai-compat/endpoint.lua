@@ -242,7 +242,25 @@ return function(D)
 		end
 
 		local dialect_lc = type(entry.dialect) == "string" and entry.dialect:lower() or ""
-		local use_cerebras_map = dialect_lc == "cerebras" or host_matches(host_of(entry.base_url), "cerebras.ai")
+		local entry_host = host_of(entry.base_url)
+		local err_map = nil
+		if dialect_lc == "cerebras" or host_matches(entry_host, "cerebras.ai") then
+			err_map = "cerebras_overflow_map"
+		elseif
+			dialect_lc == "qwen"
+			or dialect_lc == "dashscope"
+			or host_matches(entry_host, "dashscope.aliyuncs.com")
+			or host_matches(entry_host, "dashscope-intl.aliyuncs.com")
+		then
+			err_map = "dashscope_error_map"
+		elseif
+			dialect_lc == "zai"
+			or dialect_lc == "zhipu"
+			or host_matches(entry_host, "z.ai")
+			or host_matches(entry_host, "bigmodel.cn")
+		then
+			err_map = "zai_error_map"
+		end
 
 		return {
 			route = "chat",
@@ -269,7 +287,7 @@ return function(D)
 					elseif k == "image_limit" then
 						return w.IMAGE_LIMIT
 					elseif k == "map" then
-						return use_cerebras_map and w.cerebras_overflow_map or nil
+						return err_map and w[err_map] or nil
 					end
 				end,
 			}),

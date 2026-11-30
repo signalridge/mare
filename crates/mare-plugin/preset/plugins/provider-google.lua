@@ -381,6 +381,7 @@ return {
 			is_configured = function()
 				return llm:has_api_key("google", { "GEMINI_API_KEY", "GOOGLE_API_KEY" })
 			end,
+			errors = wire_errors,
 			route = "google",
 			stream = stream,
 			-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot

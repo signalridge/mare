@@ -927,3 +927,120 @@ async fn generic_body_error_type_never_overrides_http_status_but_decides_in_stre
     })
     .await
 }
+
+/// #272 (1): Digits inside `request_id` (e.g. `req-500-abc`) appended to diagnostics must not
+/// trigger retry status-word classification on an otherwise non-retryable stream error.
+#[tokio::test]
+async fn repro_272_request_id_digits_must_not_trigger_retry_classification() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = "data: {\"error\":{\"message\":\"custom upstream rejection without status\",\"request_id\":\"req-500-abc\"}}\n\n";
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::sse(sse), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(
+            server.count("/compat"),
+            1,
+            "digits '500' inside request_id must not cause a non-retryable stream error to be retried: {msg}"
+        );
+        assert_eq!(msg["stop_reason"], "error", "{msg}");
+        assert_ne!(msg["error_kind"], "server", "{msg}");
+        assert!(
+            msg["error"].as_str().is_some_and(|e| e.contains("[request-id: req-500-abc]")),
+            "request_id diagnostic must still be preserved: {msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #272 (2): Unstructured transient disconnect messages (`"terminated: ECONNRESET"`) must retry.
+#[tokio::test]
+async fn repro_272_unstructured_transient_disconnect_message_retries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = "data: {\"error\":{\"message\":\"terminated: ECONNRESET\"}}\n\n";
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::sse(sse), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "unstructured transient disconnect ('terminated: ECONNRESET') should retry: {msg}"
+        );
+        assert_eq!(server.count("/compat"), 2, "{msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #272 (3): Verified gateway mid-stream disconnect phrases retry, while status-like digits in
+/// inline IDs/byte counts and non-transient `"account terminated"` messages do not retry.
+#[tokio::test]
+async fn repro_272_gateway_mid_stream_disconnects_and_inline_id_negatives() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+
+        let retryable_messages = [
+            "stream disconnected before completion: stream closed before response.completed",
+            "The provider ended the response before it was complete.",
+            "The connection to the provider was reset.",
+            "The provider reported a failure while generating the response.",
+        ];
+        let non_retryable_messages = [
+            "upstream failure (request_id=req_011CU503xyz)",
+            "image exceeds 5 MB maximum: 5316784 bytes > 5242880 bytes",
+            "account terminated",
+        ];
+
+        let mut responses = Vec::new();
+        for msg in retryable_messages {
+            responses.push(Resp::sse(format!("data: {}\n\n", json!({ "error": { "message": msg } }))));
+            responses.push(Resp::sse(ok_sse.clone()));
+        }
+        for msg in non_retryable_messages {
+            responses.push(Resp::sse(format!("data: {}\n\n", json!({ "error": { "message": msg } }))));
+        }
+        server.route("/compat", responses);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        for expected in retryable_messages {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                res["stop_reason"], "error",
+                "verified transient disconnect ({expected}) must retry and succeed: {res}"
+            );
+        }
+        for expected in non_retryable_messages {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "non-retryable stream error ({expected}) must not retry: {res}");
+        }
+        let expected_calls = retryable_messages.len() * 2 + non_retryable_messages.len();
+        assert_eq!(server.count("/compat"), expected_calls);
+        h.shutdown().await;
+    })
+    .await
+}

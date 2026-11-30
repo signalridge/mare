@@ -36,6 +36,76 @@ local function cerebras_overflow_map(raw)
 	end
 end
 
+local DASHSCOPE_BILLING_OR_LONG_WORDS = {
+	"free allocated quota",
+	"balance",
+	"credit",
+	"arrearage",
+	"欠费",
+	"余额",
+	"充值",
+	"per hour",
+	"per_hour",
+	"per day",
+	"per_day",
+	"per week",
+	"per_week",
+	"per month",
+	"per_month",
+	"hourly",
+	"daily",
+	"weekly",
+	"monthly",
+	"每小时",
+	"每天",
+	"每日",
+	"每周",
+	"每月",
+	"本月",
+}
+
+-- DashScope / Bailian reports short-window TPM/TPS throttles as HTTP 429 with
+-- `code`/`type = "insufficient_quota"`. Preserve real billing and free-tier exhaustion.
+local function dashscope_error_map(raw)
+	if raw.status ~= 429 then
+		return nil
+	end
+	local code_l = string.lower(tostring(raw.api_code ~= nil and raw.api_code or raw.code or ""))
+	local type_l = string.lower(tostring(raw.api_type ~= nil and raw.api_type or raw.type or ""))
+	if code_l ~= "insufficient_quota" and type_l ~= "insufficient_quota" then
+		return nil
+	end
+	local m = string.lower(tostring(raw.raw_message or raw.message or ""))
+	for _, w in ipairs(DASHSCOPE_BILLING_OR_LONG_WORDS) do
+		if m:find(w, 1, true) then
+			return nil
+		end
+	end
+	local is_allocated_throttle = m:find("allocated quota exceeded", 1, true) ~= nil
+	local is_token_limit_doc = m:find("error%-code[^()%s]*#token%-limit") ~= nil
+		and m:find("you exceeded your current quota, please check your plan and billing details", 1, true) ~= nil
+	if is_allocated_throttle or is_token_limit_doc then
+		return { kind = "rate_limit", retryable = true }
+	end
+	return nil
+end
+
+-- Zhipu / Z.ai plan usage-cap codes sent as HTTP 429 (1308: 5-hour window, 1310: weekly/monthly).
+-- Generic 429 throttles (e.g. 1302/1305) fall through and stay retryable.
+local ZAI_LONG_QUOTA_CODES = {
+	["1308"] = true,
+	["1310"] = true,
+}
+
+local function zai_error_map(raw)
+	local code_s = raw.api_code ~= nil and tostring(raw.api_code) or (raw.code ~= nil and tostring(raw.code) or "")
+	local type_s = raw.api_type ~= nil and tostring(raw.api_type) or (raw.type ~= nil and tostring(raw.type) or "")
+	if ZAI_LONG_QUOTA_CODES[code_s] or ZAI_LONG_QUOTA_CODES[type_s] then
+		return { kind = "quota", retryable = false }
+	end
+	return nil
+end
+
 local function ephemeral_cache_control(marker)
 	if type(marker) == "table" then
 		return { type = marker.type or "ephemeral", ttl = marker.ttl }
@@ -129,6 +199,8 @@ local M = {
 	OVERFLOW = OVERFLOW,
 	COMPAT_CODES = COMPAT_CODES,
 	cerebras_overflow_map = cerebras_overflow_map,
+	dashscope_error_map = dashscope_error_map,
+	zai_error_map = zai_error_map,
 	apply_anthropic_cache_control = apply_anthropic_cache_control,
 	is_openai_host = is_openai_host,
 	clamp_prompt_cache_key = clamp_prompt_cache_key,
