@@ -3,9 +3,12 @@
 
 use super::*;
 
-/// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
-/// replacing a session file never invalidates the lock.
-pub use mare_shared::paths::sibling_lock_path as lock_path;
+/// The lock file of a session: `<session>.jsonl.lock` (canonicalized from `.jsonl.gz` too so
+/// plain and compressed representations of one logical session share one lock). Separate from
+/// the session file so that replacing a session file never invalidates the lock.
+pub fn lock_path(path: &Path) -> PathBuf {
+    mare_shared::paths::sibling_lock_path(&crate::compression::plain_path(path))
+}
 
 /// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
 /// renamed entry in it durable.
@@ -299,6 +302,26 @@ pub(crate) fn session_locked(session_path: &Path) -> Result<bool> {
         // Do not create a lock file while probing an old rollback marker: deletion may have
         // removed it after the marker was stat'ed.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(path_id(&lock_path).ok() != Some(file_id(&file)?)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Non-creating busy check for background maintenance (compression): true when this process or
+/// another process currently holds the session lock; false when no lock file exists yet.
+pub(crate) fn session_is_busy(session_path: &Path) -> Result<bool> {
+    let key = session_lock_key(session_path);
+    if OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|open| open.contains(&key)) {
+        return Ok(true);
+    }
+    let lock_path = lock_path(session_path);
+    let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
     match file.try_lock() {

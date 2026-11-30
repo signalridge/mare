@@ -171,6 +171,14 @@ function mare.store.delete(path) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
+--- Canonical plain `.jsonl` path for a plain or `.jsonl.gz` session path.
+---@param path string
+---@return string
+function mare.store.plain_path(path) end
+--- Resolve an existing session file on disk, preferring `.jsonl` over `.jsonl.gz`.
+---@param path string
+---@return string?
+function mare.store.resolve_path(path) end
 --- Reverse read back to the latest compaction (and the message it keeps from). Strict and
 --- read-only like `read`.
 ---@async
@@ -250,6 +258,12 @@ function mare.store.index_reconcile() end
 ---@async
 ---@return integer count
 function mare.store.index_rebuild() end
+--- Losslessly compress cold inactive session `.jsonl` logs under `mare.store.root` into
+--- `.jsonl.gz` (never deletes data; throttled via `compression.lock`).
+---@async
+---@param opts? {min_age_days?: integer}
+---@return {scanned: integer, compressed: integer, skipped_not_cold: integer, skipped_busy: integer, skipped_changed: integer, skipped_already_compressed: integer, skipped_invalid: integer, failed: integer, skipped_throttled: boolean}
+function mare.store.compress_cold(opts) end
 --- Why the index had to be rebuilt in this process (a damaged file or a schema version
 --- change), once; nil when it wasn't or the reason was handed out.
 ---@return string? reason

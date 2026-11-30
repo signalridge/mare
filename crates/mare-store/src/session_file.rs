@@ -72,13 +72,27 @@ impl SessionFile {
     }
 
     fn open_impl(path: &Path, checkpoint: Option<&Checkpoint>, must_exist: bool, must_create: bool) -> Result<Self> {
-        if must_exist && !path.is_file() {
+        let plain = crate::compression::plain_path(path);
+        let gz = crate::compression::compressed_path(&plain);
+        let has_gz = crate::compression::is_plain_session_path(&plain) && gz.is_file();
+        if must_exist && !plain.is_file() && !has_gz {
             anyhow::bail!("{NOT_FOUND}: {}", path.display());
         }
+        let path = plain.as_path();
         let lock = lock_session(path)?;
         // A crash during a batch rollback leaves an odd revision. The new exclusive owner
         // completes it before validating or appending to the recovered file.
         lock.recover_rollback_revision(path)?;
+        let gz_exists = crate::compression::is_plain_session_path(path) && gz.is_file();
+        if must_create && (path.exists() || gz_exists) {
+            anyhow::bail!("session file already exists: {}", path.display());
+        }
+        let mut checkpoint = checkpoint;
+        if !path.exists() && gz_exists {
+            crate::compression::materialize_for_write(path, &gz)?;
+            // A checkpoint bound to the compressed file no longer matches the materialized plain journal.
+            checkpoint = None;
+        }
         let mut stats = OpenStats::default();
         let (mut len, mut torn_at) = (0u64, None);
         let existed = path.exists();

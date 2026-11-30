@@ -108,7 +108,7 @@ return function(D)
 			return
 		end
 		-- --fork-session: continue in a copy (a session that had to be forked anyway already is)
-		if opts and opts.fork and S.path == s.path then
+		if opts and opts.fork and S.path and mare.store.plain_path(S.path) == mare.store.plain_path(s.path) then
 			D.fork.fork_at(nil, true, opts.fork)
 		end
 	end

@@ -1,7 +1,7 @@
 -- session.startup: app/ready — --continue / --resume / --fork-session / --session-id / --name;
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 return function(D)
-	local ctx, S, disabled, dir, session = D.ctx, D.S, D.disabled, D.dir, D.session
+	local ctx, cfg, S, disabled, dir, session = D.ctx, D.cfg, D.S, D.disabled, D.dir, D.session
 	local ensure_file = D.store.ensure_file
 	local load_file = D.lifecycle.load_file
 	local function index_refresh(...)
@@ -85,11 +85,12 @@ return function(D)
 			return
 		end
 		if record.path then
-			if record.path == S.path or not mare.fs.exists(record.path) then
+			local target_path = mare.store.resolve_path(mare.fs.resolve(record.path))
+			if not target_path or (S.path and mare.store.plain_path(target_path) == mare.store.plain_path(S.path)) then
 				return
 			end
 			-- restoring where the user was, not a switch the user asked for: no before-switch vote
-			local ok, err = pcall(load_file, record.path, nil, { skip_policy = true, _from_reload = true })
+			local ok, err = pcall(load_file, target_path, nil, { skip_policy = true, _from_reload = true })
 			if not ok then
 				mare.log("warn", "the session could not be reopened after the reload: " .. tostring(err))
 			end
@@ -116,8 +117,24 @@ return function(D)
 		-- no mare was indexing it (a crash, an older mare), in the background — listings
 		-- read the index meanwhile and are never blocked by it
 		if not disabled then
+			mare.g["session.cold_compression"] = { done = false, ran = false }
 			ctx:spawn(function()
 				index_refresh().reconcile()
+				local days = cfg and cfg.compress_after_days or 7
+				local ran, stats = false, nil
+				if (not cfg or cfg.compress_cold_logs ~= false) and type(days) == "number" and days > 0 then
+					ran = true
+					local ok, res = pcall(mare.store.compress_cold, { min_age_days = days })
+					if ok and type(res) == "table" then
+						stats = res
+						if (res.compressed or 0) > 0 then
+							index_refresh().reconcile()
+						end
+					elseif not ok then
+						mare.log("warn", "cold session compression failed: " .. tostring(res))
+					end
+				end
+				mare.g["session.cold_compression"] = { done = true, ran = ran, stats = stats }
 			end)
 		end
 		-- `mare session new`: an empty session (header only), indexed so --resume <id> finds it
@@ -213,7 +230,7 @@ return function(D)
 			if not ok then
 				err_code = type(lerr) == "table" and type(lerr.code) == "string" and lerr.code or nil
 				err = tostring(lerr)
-			elseif fork and S.path == target then
+			elseif fork and S.path and mare.store.plain_path(S.path) == mare.store.plain_path(target) then
 				local fok, ferr = pcall(D.fork.fork_at, args.fork_before_entry, args.fork_before_entry == nil, fork)
 				if not fok then
 					capture_error(ferr, "--fork-session: ")

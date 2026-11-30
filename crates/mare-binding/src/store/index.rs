@@ -219,5 +219,51 @@ pub(super) fn install_index_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
+    // compress_cold(opts?) -> stats: background lossless gzip compression of cold inactive
+    // session logs under `sessions_root()`.
+    t.set(
+        "compress_cold",
+        lua.create_async_function(|lua, opts: Option<Table>| {
+            let allowed = host_only(&lua, "compress_cold");
+            let mut min_age_days: Option<i64> = None;
+            let opts_err: mlua::Result<()> = (|| {
+                if let Some(o) = opts {
+                    min_age_days = o.get::<Option<i64>>("min_age_days")?;
+                }
+                Ok(())
+            })();
+            async move {
+                allowed?;
+                opts_err?;
+                let days = min_age_days.unwrap_or(mare_store::compression::DEFAULT_MIN_AGE_DAYS as i64);
+                let stats = if days <= 0 {
+                    mare_store::compression::CompressionStats::default()
+                } else {
+                    let config = mare_store::compression::CompressionConfig {
+                        min_age: std::time::Duration::from_secs((days as u64).saturating_mul(24 * 60 * 60)),
+                        ..Default::default()
+                    };
+                    let root = sessions_root();
+                    crate::blocking::spawn(&lua, move || {
+                        mare_store::compression::compress_cold_sessions(&root, config)
+                    })?
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)?
+                };
+                let out = lua.create_table()?;
+                out.set("scanned", stats.scanned)?;
+                out.set("compressed", stats.compressed)?;
+                out.set("skipped_not_cold", stats.skipped_not_cold)?;
+                out.set("skipped_busy", stats.skipped_busy)?;
+                out.set("skipped_changed", stats.skipped_changed)?;
+                out.set("skipped_already_compressed", stats.skipped_already_compressed)?;
+                out.set("skipped_invalid", stats.skipped_invalid)?;
+                out.set("failed", stats.failed)?;
+                out.set("skipped_throttled", stats.skipped_throttled)?;
+                Ok(out)
+            }
+        })?,
+    )?;
     Ok(())
 }

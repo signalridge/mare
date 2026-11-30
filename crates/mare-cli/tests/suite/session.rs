@@ -6,6 +6,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 mod branching;
+mod cold_compression;
 mod crash;
 mod damaged_fork;
 mod edit_results;

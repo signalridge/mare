@@ -39,8 +39,25 @@ pub(crate) fn parse_line(line: &[u8]) -> Option<Value> {
 /// length up to and including the last '\n' and the frozen end; bytes between them are a torn
 /// final write. `line_no` counts from 1 at `from`.
 pub(crate) fn complete_lines(path: &Path, from: u64, f: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<(u64, u64)> {
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    complete_lines_held(&mut file, from, f)
+    let resolved = crate::compression::resolve_read_path(path);
+    let mut file = File::open(resolved.as_ref()).with_context(|| format!("opening {}", resolved.display()))?;
+    complete_lines_for_path(&mut file, resolved.as_ref(), from, f)
+}
+
+pub(crate) fn complete_lines_for_path(
+    file: &mut File,
+    path: &Path,
+    from: u64,
+    f: impl FnMut(usize, &[u8]) -> Result<()>,
+) -> Result<(u64, u64)> {
+    if crate::compression::is_compressed_path(path) {
+        if from != 0 {
+            anyhow::bail!("cannot seek into compressed session {}", path.display());
+        }
+        let end = file.metadata()?.len();
+        return crate::compression::stream_gzip_lines_held(file, path, end, f);
+    }
+    complete_lines_held(file, from, f)
 }
 
 pub(crate) fn complete_lines_held(
@@ -75,13 +92,14 @@ pub(crate) fn blank(line: &[u8]) -> bool {
 /// parse; bytes after the last '\n' are a torn write. Uses `IgnoredAny`, so it costs a fast scan,
 /// not a full decode, and streams (no whole-file buffer). Returns (complete length, file length).
 pub(crate) fn scan_file(path: &Path, start: u64) -> Result<(u64, u64)> {
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    scan_file_held(&mut file, path, start)
+    let resolved = crate::compression::resolve_read_path(path);
+    let mut file = File::open(resolved.as_ref()).with_context(|| format!("opening {}", resolved.display()))?;
+    scan_file_held(&mut file, resolved.as_ref(), start)
 }
 
-fn scan_file_held(file: &mut File, path: &Path, start: u64) -> Result<(u64, u64)> {
+pub(crate) fn scan_file_held(file: &mut File, path: &Path, start: u64) -> Result<(u64, u64)> {
     use serde::de::IgnoredAny;
-    complete_lines_held(file, start, |n, line| {
+    complete_lines_for_path(file, path, start, |n, line| {
         if !blank(line) && serde_json::from_slice::<IgnoredAny>(line).is_err() {
             anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display());
         }

@@ -44,7 +44,7 @@ pub(super) enum ReadErr {
 }
 
 fn is_session_file(path: &Path) -> bool {
-    path.extension().is_some_and(|x| x == "jsonl") || mare_store::bounded::is_gzip(path)
+    mare_store::compression::is_session_path(path) && !mare_store::compression::should_skip_compressed_sibling(path)
 }
 
 fn sanitize_header(h: &Value) -> mlua::Result<Option<Value>> {

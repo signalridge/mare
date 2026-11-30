@@ -132,14 +132,19 @@ fn before_stale_delete() {
 }
 
 /// Assign `seq` 1..n: rows the previous order knew keep their relative order; the others
-/// (never indexed) are merged in by time.
+/// (never indexed) are merged in by time. Matches by canonical plain path so `.jsonl` <-> `.jsonl.gz`
+/// transitions preserve ordering.
 fn assign_seq(rows: &mut [Row], prior: &[Row]) {
-    let pos: HashMap<&str, (usize, &str, i64)> =
-        prior.iter().enumerate().map(|(i, r)| (r.path.as_str(), (i, r.session_id.as_str(), r.updated_at_ms))).collect();
+    let plain_key = |p: &str| norm(&crate::compression::plain_path(Path::new(p)));
+    let pos: HashMap<String, (usize, &str, i64)> = prior
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (plain_key(&r.path), (i, r.session_id.as_str(), r.updated_at_ms)))
+        .collect();
     let mut known: Vec<(usize, i64, usize)> = vec![];
     let mut new: Vec<(i64, usize)> = vec![];
     for (i, r) in rows.iter().enumerate() {
-        match pos.get(r.path.as_str()) {
+        match pos.get(&plain_key(&r.path)) {
             Some(&(at, id, t)) if id == r.session_id => known.push((at, t, i)),
             None => new.push((r.updated_at_ms, i)),
             Some(_) => new.push((r.updated_at_ms, i)),
@@ -369,15 +374,17 @@ impl Index {
                 }
             }
             assign_seq(&mut rows, &known);
-            let known: HashMap<String, Row> = known.into_iter().map(|r| (r.path.clone(), r)).collect();
+            let known: HashMap<String, Row> =
+                known.into_iter().map(|r| (norm(&crate::compression::plain_path(Path::new(&r.path))), r)).collect();
             for r in &mut rows {
-                if let Some(k) = known.get(&r.path).filter(|k| k.session_id == r.session_id) {
+                let plain = norm(&crate::compression::plain_path(Path::new(&r.path)));
+                if let Some(k) = known.get(&plain).filter(|k| k.session_id == r.session_id) {
                     if !k.cwd.is_empty() {
                         r.cwd = k.cwd.clone();
                         r.project_root = k.project_root.clone();
                     }
                     r.git_branch = k.git_branch.clone();
-                    if same_source_generation(k, r) && checkpoint_anchor_matches(k, r) {
+                    if k.path == r.path && same_source_generation(k, r) && checkpoint_anchor_matches(k, r) {
                         (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
                     }
                 }
@@ -592,6 +599,7 @@ impl Index {
                 )
                 .optional()?;
             let mut removed = 0;
+            let mut preserved_sibling_seq = false;
             if let Some(o) = other {
                 let other_path = Path::new(&o);
                 let other_has_id = match scan::session_id(other_path) {
@@ -621,9 +629,25 @@ impl Index {
                     tx.commit()?;
                     return Ok(UpdateOutcome { removed, ..Default::default() });
                 }
+                // Compression or materialization transitions `.jsonl` <-> `.jsonl.gz` for the same
+                // logical session: preserve its `seq` and live metadata so `/resume` does not jump.
+                if old.is_none()
+                    && crate::compression::plain_path(other_path) == crate::compression::plain_path(path)
+                    && let Some(prev) = by_path(&tx, &o)?
+                {
+                    row.seq = prev.seq;
+                    if cwd.filter(|c| !c.is_empty()).is_none() {
+                        row.git_branch = prev.git_branch;
+                        if !prev.cwd.is_empty() {
+                            (row.cwd, row.project_root) = (prev.cwd, prev.project_root);
+                        }
+                    }
+                    gained = row.message_count - prev.message_count;
+                    preserved_sibling_seq = true;
+                }
                 removed += tx.execute("DELETE FROM sessions WHERE path = ?1", [&o])?;
             }
-            if old.is_none() || id_changed || gained > 0 {
+            if (old.is_none() && !preserved_sibling_seq) || id_changed || gained > 0 {
                 row.seq = next_seq(&tx)?;
             }
             if !scan::source_matches(path, &row)? {
@@ -731,11 +755,19 @@ impl Index {
                 }) {
                     continue;
                 }
-                let observed = scan::source_generation(path).ok();
-                match self.update_with_change(path, None) {
+                // If a session was compressed or materialized between index updates, refresh the
+                // surviving sibling representation in place so it never disappears from listings.
+                let target = if stamp.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    crate::compression::resolve_existing_path(path).unwrap_or_else(|| path.to_path_buf())
+                } else {
+                    path.to_path_buf()
+                };
+                let target = target.as_path();
+                let observed = scan::source_generation(target).ok();
+                match self.update_with_change(target, None) {
                     Ok(outcome) => changed |= outcome.changed(),
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                        if observed.is_some() && scan::source_generation(path).ok() == observed {
+                        if observed.is_some() && scan::source_generation(target).ok() == observed {
                             #[cfg(test)]
                             before_stale_delete();
                             let removed = self.remove_path_if_watermark(
@@ -751,11 +783,11 @@ impl Index {
                                 ),
                                 observed,
                             )?;
-                            if removed.is_some() && scan::source_generation(path).ok() == observed {
-                                self.unsupported.insert(row.path.clone());
+                            if removed.is_some() && scan::source_generation(target).ok() == observed {
+                                self.unsupported.insert(target.to_string_lossy().into_owned());
                             } else {
                                 self.unsupported.remove(&row.path);
-                                self.update_with_change(path, None)?;
+                                self.update_with_change(target, None)?;
                             }
                         }
                         changed = true;

@@ -1,0 +1,716 @@
+//! Background cold compression of inactive session JSONL logs (`.jsonl` -> `.jsonl.gz`).
+//!
+//! Follows `openai/codex`'s `rollout/src/compression.rs` design:
+//! - Lossless compression only; never deletes session data.
+//! - Compresses plain `.jsonl` files untouched for at least `min_age` (default 7 days).
+//! - Throttles sweeps with a private run marker (`compression.lock`, default 6 h interval) and
+//!   cleans up stale temp files.
+//! - Runs at most `max_concurrent_jobs` (default 2) compression jobs concurrently.
+//! - Encodes to a private temp file in the same directory, verifies byte-for-byte decompression
+//!   integrity, acquires the session lock, rechecks source file metadata, atomically publishes
+//!   without clobbering, syncs the parent directory, and only then removes the original `.jsonl`.
+//! - Opening a compressed session for writing transparently materializes it back to `.jsonl`
+//!   under the session lock.
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::fs::{File, Permissions};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+
+/// Default age threshold before a cold session log is eligible for compression (7 days).
+pub const DEFAULT_MIN_AGE_DAYS: u64 = 7;
+/// Default age threshold as a [`Duration`] (7 days).
+pub const DEFAULT_MIN_AGE: Duration = Duration::from_secs(DEFAULT_MIN_AGE_DAYS * 24 * 60 * 60);
+/// Minimum interval between background sweeps across processes (6 hours).
+pub const RUN_MARKER_STALE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+/// Age after which orphaned temporary compression files are cleaned up (6 hours).
+pub const TEMP_FILE_STALE_AFTER: Duration = RUN_MARKER_STALE_AFTER;
+/// Maximum concurrent compression jobs during one sweep.
+pub const MAX_CONCURRENT_JOBS: usize = 2;
+
+/// Suffix added to compressed session logs.
+pub const COMPRESSED_SUFFIX: &str = ".gz";
+const RUN_MARKER_FILE_NAME: &str = "compression.lock";
+const COMPRESS_TEMP_PREFIX: &str = ".mare-compress-";
+const DECOMPRESS_TEMP_PREFIX: &str = ".mare-decompress-";
+const TEMP_SUFFIX: &str = ".tmp";
+const IO_BUF_SIZE: usize = 64 * 1024;
+
+#[cfg(test)]
+type PathHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs after encoding and setting metadata on the temp `.jsonl.gz`, right before verification.
+    pub(crate) static BEFORE_VERIFY: std::cell::RefCell<Option<PathHook>> = const { std::cell::RefCell::new(None) };
+    /// Runs after acquiring the session lock and verifying, right before publishing `.jsonl.gz`.
+    pub(crate) static BEFORE_PUBLISH: std::cell::RefCell<Option<PathHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Configuration for a cold-log compression sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompressionConfig {
+    /// Minimum time since last modification before a plain `.jsonl` file is compressed.
+    pub min_age: Duration,
+    /// Minimum interval between sweeps enforced via the run marker.
+    pub run_interval: Duration,
+    /// Maximum concurrent compression jobs (clamped to at least 1).
+    pub max_concurrent_jobs: usize,
+}
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            min_age: DEFAULT_MIN_AGE,
+            run_interval: RUN_MARKER_STALE_AFTER,
+            max_concurrent_jobs: MAX_CONCURRENT_JOBS,
+        }
+    }
+}
+
+/// Outcome of attempting to compress one session file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionOutcome {
+    Compressed,
+    SkippedNotCold,
+    SkippedBusy,
+    SkippedChanged,
+    SkippedAlreadyCompressed,
+    SkippedInvalid,
+}
+
+/// Summary of a cold-log compression sweep.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CompressionStats {
+    pub scanned: usize,
+    pub compressed: usize,
+    pub skipped_not_cold: usize,
+    pub skipped_busy: usize,
+    pub skipped_changed: usize,
+    pub skipped_already_compressed: usize,
+    pub skipped_invalid: usize,
+    pub failed: usize,
+    pub skipped_throttled: bool,
+}
+
+/// True when `path` ends with `.jsonl.gz`.
+pub fn is_compressed_path(path: &Path) -> bool {
+    path.file_name().and_then(OsStr::to_str).is_some_and(|name| name.ends_with(".jsonl.gz"))
+}
+
+/// True when `path` ends with `.jsonl`.
+pub fn is_plain_session_path(path: &Path) -> bool {
+    path.file_name().and_then(OsStr::to_str).is_some_and(|name| name.ends_with(".jsonl"))
+}
+
+/// True when `path` is either a plain `.jsonl` or compressed `.jsonl.gz` session file.
+pub fn is_session_path(path: &Path) -> bool {
+    is_plain_session_path(path) || is_compressed_path(path)
+}
+
+/// Returns the canonical plain `.jsonl` path for either a `.jsonl` or `.jsonl.gz` path.
+/// Non-`.jsonl.gz` paths are returned unchanged.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return path.to_path_buf();
+    };
+    let Some(plain_name) = name.strip_suffix(COMPRESSED_SUFFIX).filter(|p| p.ends_with(".jsonl")) else {
+        return path.to_path_buf();
+    };
+    path.with_file_name(plain_name)
+}
+
+/// Returns the compressed `.jsonl.gz` path for a plain or compressed session path.
+pub fn compressed_path(path: &Path) -> PathBuf {
+    if is_compressed_path(path) {
+        return path.to_path_buf();
+    }
+    let mut os = path.as_os_str().to_os_string();
+    os.push(COMPRESSED_SUFFIX);
+    PathBuf::from(os)
+}
+
+/// True when `path` is a `.jsonl.gz` file shadowed by an existing plain `.jsonl` sibling.
+pub fn should_skip_compressed_sibling(path: &Path) -> bool {
+    is_compressed_path(path) && plain_path(path).exists()
+}
+
+/// Resolves an existing on-disk path for a session, preferring plain `.jsonl` over `.jsonl.gz`.
+pub fn resolve_existing_path(path: &Path) -> Option<PathBuf> {
+    if is_session_path(path) {
+        let plain = plain_path(path);
+        if plain.is_file() {
+            return Some(plain);
+        }
+        let gz = compressed_path(&plain);
+        if gz.is_file() {
+            return Some(gz);
+        }
+        return None;
+    }
+    path.is_file().then(|| path.to_path_buf())
+}
+
+/// For read paths: use `path` directly when present (preserving symlink/FIFO checks and test
+/// fixtures), falling back to the sibling representation only when `path` is `NotFound`.
+pub(crate) fn resolve_read_path(path: &Path) -> Cow<'_, Path> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Cow::Borrowed(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            resolve_existing_path(path).map_or(Cow::Borrowed(path), Cow::Owned)
+        }
+        Err(_) => Cow::Borrowed(path),
+    }
+}
+
+/// Read the first line (session header) from an open handle, transparently gunzipping `.jsonl.gz`.
+pub(crate) fn read_header_from_file(file: &mut File, is_gzip: bool) -> io::Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut line = String::new();
+    if is_gzip {
+        let mut reader = BufReader::new(GzDecoder::new(file));
+        reader.read_line(&mut line)?;
+    } else {
+        let mut reader = BufReader::new(file);
+        reader.read_line(&mut line)?;
+    }
+    Ok(line)
+}
+
+/// Stream complete `\n`-terminated lines from a gzip-compressed session file handle up to `end`
+/// compressed bytes, verifying the gzip trailer on EOF. Returns `(complete_bytes, total_bytes)`
+/// in the decompressed stream.
+pub(crate) fn stream_gzip_lines_held(
+    file: &mut File,
+    path: &Path,
+    end: u64,
+    mut f: impl FnMut(usize, &[u8]) -> Result<()>,
+) -> Result<(u64, u64)> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut r = BufReader::with_capacity(IO_BUF_SIZE, GzDecoder::new(file.take(end)));
+    let mut line = Vec::new();
+    let (mut complete, mut total, mut line_no) = (0u64, 0u64, 0usize);
+    loop {
+        line.clear();
+        let n = r
+            .read_until(b'\n', &mut line)
+            .with_context(|| format!("{}: failed to decompress {}", crate::CORRUPT, path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if line.last() != Some(&b'\n') {
+            // Confirm gzip trailer integrity by reading to EOF before stopping on a torn tail.
+            let mut trailer = [0u8; 16];
+            let extra = r
+                .read(&mut trailer)
+                .with_context(|| format!("{}: failed to decompress {}", crate::CORRUPT, path.display()))?;
+            if extra != 0 {
+                anyhow::bail!("{}: unexpected trailing data in {}", crate::CORRUPT, path.display());
+            }
+            break;
+        }
+        line_no += 1;
+        f(line_no, &line[..n - 1])?;
+        complete += n as u64;
+    }
+    Ok((complete, total))
+}
+
+/// Materialize a compressed `.jsonl.gz` session back to plain `.jsonl` for writing.
+///
+/// Must be called while holding the session's exclusive lock on `plain_path`.
+/// Validates the decompressed header and every complete line before publishing; a corrupt or
+/// unsupported `.jsonl.gz` is left byte-for-byte untouched and returns an error.
+pub(crate) fn materialize_for_write(plain_path: &Path, gz_path: &Path) -> Result<()> {
+    if plain_path.exists() {
+        return Ok(());
+    }
+    let parent = plain_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    crate::lock::private_dir(parent)?;
+
+    let input = open_regular_readonly(gz_path).with_context(|| format!("opening {}", gz_path.display()))?;
+    let source_modified = input.metadata()?.modified().ok();
+
+    let mut temp = tempfile::Builder::new()
+        .prefix(DECOMPRESS_TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .make_in(parent, mare_shared::private::create_new)
+        .with_context(|| format!("creating decompression temp file in {}", parent.display()))?;
+
+    {
+        let mut decoder = GzDecoder::new(&input);
+        let mut writer = BufWriter::with_capacity(IO_BUF_SIZE, temp.as_file_mut());
+        io::copy(&mut decoder, &mut writer)
+            .with_context(|| format!("{}: failed to decompress {}", crate::CORRUPT, gz_path.display()))?;
+        writer.flush()?;
+    }
+
+    // Validate the decompressed journal before publishing: corrupt or unsupported files stay untouched.
+    crate::format::check_file_header_held(temp.as_file_mut(), plain_path)?;
+    crate::validate::scan_file_held(temp.as_file_mut(), plain_path, 0)?;
+
+    if let Some(modified) = source_modified {
+        let _ = temp.as_file().set_modified(modified);
+    }
+    temp.as_file().sync_all()?;
+
+    persist_temp_noclobber(temp, plain_path)?;
+    crate::lock::sync_dir(plain_path)?;
+    drop(input);
+
+    match std::fs::remove_file(gz_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    crate::lock::sync_dir(plain_path)?;
+    Ok(())
+}
+
+/// Sweep a sessions root directory and compress cold inactive `.jsonl` files into `.jsonl.gz`.
+///
+/// Safe to invoke from a background thread at startup:
+/// - Does nothing if `root` does not exist yet.
+/// - Respects the run marker (`compression.lock`, default 6 h interval).
+/// - Cleans up stale temporary files older than [`TEMP_FILE_STALE_AFTER`].
+/// - Runs up to `config.max_concurrent_jobs` jobs concurrently.
+/// - Never deletes session data.
+pub fn compress_cold_sessions(root: &Path, config: CompressionConfig) -> Result<CompressionStats> {
+    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_dir()) {
+        return Ok(CompressionStats::default());
+    }
+
+    let Some(marker) = CompressionRunMarker::try_claim(root, config.run_interval)? else {
+        return Ok(CompressionStats { skipped_throttled: true, ..Default::default() });
+    };
+
+    cleanup_stale_temps(root, TEMP_FILE_STALE_AFTER);
+
+    let candidates = collect_plain_candidates(root);
+    let mut stats = CompressionStats { scanned: candidates.len(), ..Default::default() };
+
+    if !candidates.is_empty() {
+        let jobs = config.max_concurrent_jobs.max(1).min(candidates.len());
+        let next = AtomicUsize::new(0);
+        let outcomes: Vec<Vec<Result<CompressionOutcome>>> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(jobs);
+            for _ in 0..jobs {
+                handles.push(scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= candidates.len() {
+                            break;
+                        }
+                        local.push(compress_file_if_cold(&candidates[idx], config.min_age));
+                    }
+                    local
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        });
+
+        for batch in outcomes {
+            for res in batch {
+                match res {
+                    Ok(CompressionOutcome::Compressed) => stats.compressed += 1,
+                    Ok(CompressionOutcome::SkippedNotCold) => stats.skipped_not_cold += 1,
+                    Ok(CompressionOutcome::SkippedBusy) => stats.skipped_busy += 1,
+                    Ok(CompressionOutcome::SkippedChanged) => stats.skipped_changed += 1,
+                    Ok(CompressionOutcome::SkippedAlreadyCompressed) => stats.skipped_already_compressed += 1,
+                    Ok(CompressionOutcome::SkippedInvalid) => stats.skipped_invalid += 1,
+                    Err(_) => stats.failed += 1,
+                }
+            }
+        }
+    }
+
+    marker.persist();
+    Ok(stats)
+}
+
+/// Compress a single plain `.jsonl` session file if it is cold, inactive, valid, and unchanged.
+pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<CompressionOutcome> {
+    if !is_plain_session_path(path) {
+        return Ok(CompressionOutcome::SkippedInvalid);
+    }
+
+    let Some(before) = cold_file_state(path, min_age)? else {
+        return Ok(CompressionOutcome::SkippedNotCold);
+    };
+    if before.len == 0 {
+        return Ok(CompressionOutcome::SkippedInvalid);
+    }
+
+    let gz_path = compressed_path(path);
+    if std::fs::symlink_metadata(&gz_path).is_ok() {
+        return Ok(CompressionOutcome::SkippedAlreadyCompressed);
+    }
+
+    if crate::lock::session_is_busy(path)? || crate::lock::rollback_pending(path)? {
+        return Ok(CompressionOutcome::SkippedBusy);
+    }
+
+    let mut input = match open_regular_readonly(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(CompressionOutcome::SkippedChanged),
+        Err(err) => return Err(err.into()),
+    };
+
+    // Never compress corrupt or unsupported-version files: leave them untouched for inspection/repair.
+    if crate::format::check_file_header_held(&mut input, path).is_err()
+        || crate::validate::scan_file_held(&mut input, path, 0).is_err()
+    {
+        return Ok(CompressionOutcome::SkippedInvalid);
+    }
+    if !same_file_state(path, &before)? {
+        return Ok(CompressionOutcome::SkippedChanged);
+    }
+
+    let parent = gz_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::Builder::new()
+        .prefix(COMPRESS_TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .make_in(parent, mare_shared::private::create_new)
+        .with_context(|| format!("creating compression temp file in {}", parent.display()))?;
+
+    input.seek(SeekFrom::Start(0))?;
+    {
+        let mut limited = (&mut input).take(before.len);
+        let mut encoder =
+            GzEncoder::new(BufWriter::with_capacity(IO_BUF_SIZE, temp.as_file_mut()), Compression::default());
+        let copied = io::copy(&mut limited, &mut encoder)?;
+        let mut writer = encoder.finish()?;
+        writer.flush()?;
+        if copied != before.len {
+            return Ok(CompressionOutcome::SkippedChanged);
+        }
+    }
+
+    if !same_file_state(path, &before)? {
+        return Ok(CompressionOutcome::SkippedChanged);
+    }
+
+    let _ = temp.as_file().set_modified(before.modified);
+
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_VERIFY.with(|slot| slot.borrow_mut().take()) {
+        hook(temp.path());
+    }
+
+    // Reopen by path after setting metadata and verify lossless byte-for-byte identity.
+    verify_gzip_matches_source(temp.path(), &mut input, before.len)?;
+    temp.as_file().sync_all()?;
+    drop(input);
+
+    // Coordinate with live writers only for the final recheck, publish, and unlink.
+    let _lock = match crate::lock::lock_session(path) {
+        Ok(guard) => guard,
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains(crate::LOCKED) || msg.contains(crate::OPEN_HERE) {
+                return Ok(CompressionOutcome::SkippedBusy);
+            }
+            return Err(err);
+        }
+    };
+
+    if crate::lock::rollback_pending(path)? {
+        return Ok(CompressionOutcome::SkippedBusy);
+    }
+
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+        hook(path);
+    }
+
+    if !same_file_state(path, &before)? {
+        return Ok(CompressionOutcome::SkippedChanged);
+    }
+
+    match temp.persist_noclobber(&gz_path) {
+        Ok(_) => {}
+        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+            return Ok(CompressionOutcome::SkippedAlreadyCompressed);
+        }
+        Err(err) => return Err(err.error.into()),
+    }
+    crate::lock::sync_dir(&gz_path)?;
+
+    if !same_file_state(path, &before)? {
+        let _ = std::fs::remove_file(&gz_path);
+        let _ = crate::lock::sync_dir(&gz_path);
+        return Ok(CompressionOutcome::SkippedChanged);
+    }
+
+    std::fs::remove_file(path)?;
+    let _ = std::fs::remove_file(crate::lock::commit_path(path));
+    crate::lock::sync_dir(path)?;
+    Ok(CompressionOutcome::Compressed)
+}
+
+#[derive(Debug)]
+struct FileState {
+    len: u64,
+    modified: SystemTime,
+    dev: u64,
+    ino: u64,
+    permissions: Permissions,
+    #[cfg(unix)]
+    change_time: (i64, i64),
+}
+
+fn is_cold(modified: SystemTime, min_age: Duration) -> bool {
+    SystemTime::now().duration_since(modified).ok().is_some_and(|age| age >= min_age)
+}
+
+fn cold_file_state(path: &Path, min_age: Duration) -> io::Result<Option<FileState>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Ok(None);
+    }
+    let modified = meta.modified()?;
+    if !is_cold(modified, min_age) {
+        return Ok(None);
+    }
+    let (dev, ino) = crate::lock::path_id(path)?;
+    Ok(Some(FileState {
+        len: meta.len(),
+        modified,
+        dev,
+        ino,
+        permissions: meta.permissions(),
+        #[cfg(unix)]
+        change_time: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec())
+        },
+    }))
+}
+
+fn same_file_state(path: &Path, expected: &FileState) -> io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.ctime(), meta.ctime_nsec()) != expected.change_time {
+            return Ok(false);
+        }
+    }
+    let (dev, ino) = match crate::lock::path_id(path) {
+        Ok(id) => id,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    Ok((dev, ino) == (expected.dev, expected.ino)
+        && meta.len() == expected.len
+        && meta.modified()? == expected.modified
+        && meta.permissions() == expected.permissions)
+}
+
+fn open_regular_readonly(path: &Path) -> io::Result<File> {
+    let mut opts = File::options();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "session path is not a regular file"));
+    }
+    Ok(file)
+}
+
+fn verify_gzip_matches_source(gz_path: &Path, source: &mut File, expected_len: u64) -> Result<()> {
+    source.seek(SeekFrom::Start(0))?;
+    let gz_file = open_regular_readonly(gz_path).with_context(|| format!("reopening {}", gz_path.display()))?;
+    let mut decoder = GzDecoder::new(BufReader::with_capacity(IO_BUF_SIZE, gz_file));
+    let mut src_reader = BufReader::with_capacity(IO_BUF_SIZE, source.take(expected_len));
+
+    let mut dec_buf = vec![0u8; IO_BUF_SIZE];
+    let mut src_buf = vec![0u8; IO_BUF_SIZE];
+    let mut total = 0u64;
+
+    loop {
+        let n =
+            decoder.read(&mut dec_buf).with_context(|| format!("verifying compressed stream {}", gz_path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.checked_add(n as u64).ok_or_else(|| anyhow::anyhow!("decompressed length overflow"))?;
+        if total > expected_len {
+            anyhow::bail!("verified gzip stream exceeded expected length for {}", gz_path.display());
+        }
+        src_reader
+            .read_exact(&mut src_buf[..n])
+            .with_context(|| format!("reading source during verification for {}", gz_path.display()))?;
+        if dec_buf[..n] != src_buf[..n] {
+            anyhow::bail!("verified gzip stream content mismatch for {}", gz_path.display());
+        }
+    }
+
+    if total != expected_len {
+        anyhow::bail!(
+            "verified gzip stream length mismatch for {}: got {total}, expected {expected_len}",
+            gz_path.display()
+        );
+    }
+    Ok(())
+}
+
+fn persist_temp_noclobber(temp: tempfile::NamedTempFile, destination: &Path) -> io::Result<()> {
+    match std::fs::hard_link(temp.path(), destination) {
+        Ok(()) => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(_) => {}
+    }
+    match temp.persist_noclobber(destination) {
+        Ok(_) => Ok(()),
+        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err.error),
+    }
+}
+
+struct CompressionRunMarker {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl CompressionRunMarker {
+    fn try_claim(root: &Path, stale_after: Duration) -> io::Result<Option<Self>> {
+        let path = root.join(RUN_MARKER_FILE_NAME);
+        match create_run_marker(&path) {
+            Ok(()) => return Ok(Some(Self { path, remove_on_drop: true })),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+
+        let stale = std::fs::symlink_metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= stale_after);
+        if !stale {
+            return Ok(None);
+        }
+
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        match create_run_marker(&path) {
+            Ok(()) => Ok(Some(Self { path, remove_on_drop: true })),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn persist(mut self) {
+        if let Ok(file) = File::options().write(true).open(&self.path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        self.remove_on_drop = false;
+    }
+}
+
+impl Drop for CompressionRunMarker {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_run_marker(path: &Path) -> io::Result<()> {
+    let mut file = mare_shared::private::create_new(path)?;
+    writeln!(file, "pid={}", std::process::id())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Visit every session leaf directory under `root`: `<slug>`, `<slug>/archive`, and
+/// `<slug>/agents/<run_id>`, without following symlinks.
+pub(crate) fn visit_session_dirs(root: &Path, mut visit: impl FnMut(&Path)) {
+    for slug in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if !slug.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let dir = slug.path();
+        visit(&dir);
+        let archive = dir.join("archive");
+        if std::fs::symlink_metadata(&archive).is_ok_and(|m| m.file_type().is_dir()) {
+            visit(&archive);
+        }
+        let agents = dir.join("agents");
+        if std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir()) {
+            for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
+                if run.file_type().is_ok_and(|t| t.is_dir()) {
+                    visit(&run.path());
+                }
+            }
+        }
+    }
+}
+
+fn collect_plain_candidates(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    visit_session_dirs(root, |dir| {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_file()) && is_plain_session_path(&path) {
+                out.push(path);
+            }
+        }
+    });
+    out
+}
+
+fn cleanup_stale_temps(root: &Path, stale_after: Duration) {
+    visit_session_dirs(root, |dir| {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            let is_temp = path.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+                (name.starts_with(COMPRESS_TEMP_PREFIX) || name.starts_with(DECOMPRESS_TEMP_PREFIX))
+                    && name.ends_with(TEMP_SUFFIX)
+            });
+            if !is_temp {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age >= stale_after);
+            if stale {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    });
+}

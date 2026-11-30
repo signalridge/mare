@@ -567,12 +567,14 @@ return function(D)
 		local pre_revision = D.store.revision()
 		local source = S
 		if target then
-			if not target.path or not mare.fs.exists(target.path) then
-				require("mare_lib").fail("unknown_session", "fork target session has no persisted file")
+			local lib = require("mare_lib")
+			local target_path = target.path and mare.store.resolve_path(mare.fs.resolve(target.path)) or nil
+			if not target_path then
+				lib.fail("unknown_session", "fork target session has no persisted file")
 			end
-			local entries = read_validated_fork_snapshot(target.path, target.id)
+			local entries = read_validated_fork_snapshot(target_path, target.id)
 			source = D.store.new_snapshot()
-			source.path = target.path
+			source.path = target_path
 			local history =
 				require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
 			history.apply_entries(entries, true)

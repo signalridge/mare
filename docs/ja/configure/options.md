@@ -387,6 +387,8 @@
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
 | `branch_summary` | boolean | `true` | Summarize the branch left behind when switching branches. |
+| `compress_after_days` | integer | `7` | Compress inactive session logs untouched for at least this many days. |
+| `compress_cold_logs` | boolean | `true` | Compress inactive session logs to .jsonl.gz in the background without deleting data. |
 | `picker_looks` | map |  | Looks to add or replace, by name. |
 | `picker_segments` | map |  | Custom picker segments by name. |
 | `picker_split` | map |  | The list's share of a wide picker next to its preview. |

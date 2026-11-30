@@ -9,7 +9,7 @@ use mare_shared::lua::rt_err;
 use super::host_only;
 
 pub(super) fn attachment_dir(path: &Path) -> PathBuf {
-    let mut name = path.with_extension("").into_os_string();
+    let mut name = mare_store::compression::plain_path(path).with_extension("").into_os_string();
     name.push(".attachments");
     PathBuf::from(name)
 }

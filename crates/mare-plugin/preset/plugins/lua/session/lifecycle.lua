@@ -489,6 +489,7 @@ return function(D)
 			-- `existing`: a missing path never creates a new headerless session.
 			opened, f = pcall(mare.store.open, path, { existing = true, defer_activation = true })
 			if opened then
+				path = f:path()
 				lease.target = f
 				lease.discard_target = true
 			end
@@ -648,8 +649,8 @@ return function(D)
 			if not mare.contracts.allows_session_path(caller) then
 				lib.fail("denied", "restricted callers cannot address sessions by file path")
 			end
-			local resolved = mare.fs.resolve(sel_path)
-			if not mare.fs.exists(resolved) then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(sel_path))
+			if not resolved then
 				lib.fail("unknown_session", ("session file not found: %s"):format(sel_path))
 			end
 			return resolved
@@ -658,13 +659,13 @@ return function(D)
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
 		---@cast sel_id string
-		local path_like = sel_id:find("[/\\]") or sel_id:find("%.jsonl$")
+		local path_like = sel_id:find("[/\\]") or sel_id:find("%.jsonl$") or sel_id:find("%.jsonl%.gz$")
 		if path_like then
 			if not mare.contracts.allows_session_path(caller) then
 				lib.fail("denied", "restricted callers cannot address sessions by file path")
 			end
-			local resolved = mare.fs.resolve(sel_id)
-			if mare.fs.exists(resolved) then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(sel_id))
+			if resolved then
 				return resolved
 			end
 		end
@@ -859,8 +860,8 @@ return function(D)
 				if type(opts.path) ~= "string" or opts.path == "" then
 					lib.fail("invalid_arguments", "path must be a non-empty string")
 				end
-				local resolved = mare.fs.resolve(opts.path)
-				if not mare.fs.exists(resolved) then
+				local resolved = mare.store.resolve_path(mare.fs.resolve(opts.path))
+				if not resolved then
 					lib.fail("unknown_session", ("session file not found: %s"):format(opts.path))
 				end
 				path = resolved

@@ -1253,3 +1253,193 @@ fn cli_continue_and_resume_with_fork_session_succeed_without_resume_error() {
         assert!(child.wait().unwrap().success());
     }
 }
+
+#[test]
+fn cli_continue_and_resume_with_fork_session_work_on_compressed_sessions() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::time::{Duration, SystemTime};
+
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "orig answer" }, { "text": "forked answer" }]).to_string()).unwrap();
+
+    let rpc_call = |child_stdout: &mut BufReader<std::process::ChildStdout>,
+                    child_stdin: &mut std::process::ChildStdin,
+                    id: i64,
+                    method: &str,
+                    params: Value|
+     -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(child_stdin, "{req}").unwrap();
+        child_stdin.flush().unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = child_stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "unexpected EOF waiting for {method}");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("id").and_then(Value::as_i64) == Some(id) {
+                return v;
+            }
+        }
+    };
+
+    // 1. Seed a persisted session via normal RPC startup.
+    let mut seed = mare_cmd()
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut s_out = BufReader::new(seed.stdout.take().unwrap());
+    let mut s_in = seed.stdin.take().unwrap();
+    let s_init =
+        rpc_call(&mut s_out, &mut s_in, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+    assert!(s_init.get("error").is_none());
+    let orig_sid = s_init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+    let seed_start =
+        rpc_call(&mut s_out, &mut s_in, 3, "agent.prompt", json!({ "session_id": orig_sid, "input": "hello seed" }));
+    assert!(seed_start.get("error").is_none(), "{seed_start}");
+    assert!(
+        rpc_call(
+            &mut s_out,
+            &mut s_in,
+            4,
+            "agent.wait",
+            json!({ "session_id": orig_sid, "turn_id": seed_start["result"]["turn_id"] })
+        )
+        .get("error")
+        .is_none()
+    );
+    let _ = rpc_call(&mut s_out, &mut s_in, 5, "shutdown", json!({}));
+    drop(s_in);
+    assert!(seed.wait().unwrap().success());
+
+    let sessions_root = home.path().join("state/sessions");
+    let orig_plain = mare_store::index::session_files(&sessions_root)
+        .into_iter()
+        .find(|p| {
+            mare_store::read_header(p).and_then(|h| h["session_id"].as_str().map(str::to_owned))
+                == Some(orig_sid.clone())
+        })
+        .expect("seeded session file must exist");
+    let orig_gz = mare_store::compression::compressed_path(&orig_plain);
+
+    let recompress = || {
+        if orig_plain.is_file() {
+            let ten_days_ago = SystemTime::now().checked_sub(Duration::from_secs(10 * 24 * 60 * 60)).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&orig_plain).unwrap().set_modified(ten_days_ago).unwrap();
+            assert_eq!(
+                mare_store::compression::compress_file_if_cold(&orig_plain, mare_store::compression::DEFAULT_MIN_AGE)
+                    .unwrap(),
+                mare_store::compression::CompressionOutcome::Compressed
+            );
+        }
+        assert!(orig_gz.is_file() && !orig_plain.exists());
+        let ix = mare_store::index::ready(&sessions_root).unwrap();
+        mare_store::index::reconcile(&ix).unwrap();
+        drop(ix);
+        mare_store::index::close_idle(&sessions_root).unwrap();
+    };
+
+    let orig_messages: Vec<Value> =
+        mare_store::read_entries(&orig_plain).unwrap().into_iter().filter(|e| e["type"] == "message").collect();
+    let orig_messages_json = serde_json::to_string(&orig_messages).unwrap();
+    assert!(
+        orig_messages.len() >= 2
+            && orig_messages_json.contains("hello seed")
+            && orig_messages_json.contains("orig answer"),
+        "seeded session must contain user + assistant messages: {orig_messages_json}"
+    );
+
+    // 2. Launch CLI with `-c --fork-session` and `--resume <orig_sid> --fork-session` against the `.jsonl.gz`.
+    for (label, extra_args) in [
+        ("resume", vec!["--rpc", "--resume", orig_sid.as_str(), "--fork-session", "--yolo", "--model", "faux/echo"]),
+        ("continue", vec!["--rpc", "-c", "--fork-session", "--yolo", "--model", "faux/echo"]),
+    ] {
+        recompress();
+        // Reset faux script so the follow-up prompt in the fork gets a deterministic response.
+        std::fs::write(&faux, json!([{ "text": format!("forked answer {label}") }]).to_string()).unwrap();
+
+        let mut child = mare_cmd()
+            .args(&extra_args)
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &faux)
+            .current_dir(&work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut stdin = child.stdin.take().unwrap();
+        let init_reply =
+            rpc_call(&mut out, &mut stdin, 1, "initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+        assert!(init_reply.get("error").is_none());
+        let forked_sid = init_reply["result"]["session"]["session_id"].as_str().unwrap().to_string();
+        assert_ne!(
+            forked_sid, orig_sid,
+            "{label} --fork-session on compressed log must create a new session: {init_reply}"
+        );
+        let snap =
+            rpc_call(&mut out, &mut stdin, 3, "session.get", json!({ "session_id": forked_sid }))["result"].clone();
+        assert_eq!(snap["parent_session_id"], orig_sid, "{label} --fork-session parent_session_id: {snap}");
+        let msgs =
+            rpc_call(&mut out, &mut stdin, 4, "agent.list_messages", json!({ "session_id": forked_sid }))["result"]
+                .clone();
+        let msgs_json = msgs["data"].to_string();
+        assert!(
+            msgs_json.contains("hello seed") && msgs_json.contains("orig answer"),
+            "{label} --fork-session must inherit exact original messages: {msgs}"
+        );
+        // Send a turn in the forked session and verify the original session remains intact without the new turn.
+        let prompt_text = format!("only in fork {label}");
+        let turn = rpc_call(
+            &mut out,
+            &mut stdin,
+            5,
+            "agent.prompt",
+            json!({ "session_id": forked_sid, "input": prompt_text }),
+        );
+        assert!(turn.get("error").is_none(), "{turn}");
+        assert!(
+            rpc_call(
+                &mut out,
+                &mut stdin,
+                6,
+                "agent.wait",
+                json!({ "session_id": forked_sid, "turn_id": turn["result"]["turn_id"] })
+            )
+            .get("error")
+            .is_none()
+        );
+        let _ = rpc_call(&mut out, &mut stdin, 7, "shutdown", json!({}));
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+
+        let orig_disk = mare_store::compression::resolve_existing_path(&orig_plain)
+            .expect("original session file must remain on disk after forking");
+        let after_orig_entries = mare_store::read_entries(&orig_disk).unwrap();
+        let after_orig_messages: Vec<Value> =
+            after_orig_entries.into_iter().filter(|e| e["type"] == "message").collect();
+        assert_eq!(
+            after_orig_messages, orig_messages,
+            "original session messages must remain intact and unappended after forking ({label})"
+        );
+        assert!(
+            !mare_store::index::file_contains(&orig_disk, &prompt_text),
+            "original session must not receive messages appended to the fork ({label})"
+        );
+        // Delete the newly created fork file so the next iteration's `-c` targets the compressed original.
+        if let Some(fork_path) = snap["path"].as_str() {
+            let _ = mare_store::delete_session(std::path::Path::new(fork_path));
+        }
+    }
+}

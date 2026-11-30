@@ -23,11 +23,11 @@ mare-shared.workspace = true
 mare-protocol.workspace = true
 rusqlite.workspace = true
 flate2.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 mare-shared = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 

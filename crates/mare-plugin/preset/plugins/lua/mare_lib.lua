@@ -1254,7 +1254,8 @@ end
 
 --- Sibling `.attachments` directory for a session JSONL `path`.
 function M.attachments_dir(path)
-	return (path:gsub("%.jsonl$", "")) .. ".attachments"
+	local plain = (mare and mare.store and mare.store.plain_path) and mare.store.plain_path(path) or path
+	return (plain:gsub("%.jsonl$", "")) .. ".attachments"
 end
 
 local ESCAPED_UTF8_MARKER = "[mare:escaped-utf8-v1]"

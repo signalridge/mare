@@ -560,5 +560,21 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(d.to_string_lossy().into_owned())
         })?,
     )?;
+    // plain_path(path) -> canonical plain `.jsonl` path (strips `.gz` from `.jsonl.gz`)
+    t.set(
+        "plain_path",
+        lua.create_function(|_, p: String| {
+            Ok(mare_store::compression::plain_path(Path::new(&p)).to_string_lossy().into_owned())
+        })?,
+    )?;
+    // resolve_path(path) -> existing on-disk session file path (preferring `.jsonl` over `.jsonl.gz`), or nil
+    t.set(
+        "resolve_path",
+        lua.create_function(|lua, p: String| {
+            host_only(lua, "resolve_path")?;
+            Ok(mare_store::compression::resolve_existing_path(Path::new(&p))
+                .map(|path| path.to_string_lossy().into_owned()))
+        })?,
+    )?;
     Ok(())
 }

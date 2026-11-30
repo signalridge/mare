@@ -22,14 +22,19 @@ pub fn check_header(header: &Value) -> Result<()> {
 
 /// Check the first complete line, including on checkpoint and reverse-read paths.
 pub(crate) fn check_file_header(path: &Path) -> Result<()> {
-    check_file_header_held(&mut File::open(path)?, path)
+    let resolved = crate::compression::resolve_read_path(path);
+    check_file_header_held(&mut File::open(resolved.as_ref())?, resolved.as_ref())
 }
 
 pub(crate) fn check_file_header_held(file: &mut File, path: &Path) -> Result<()> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut line = String::new();
-    let mut reader = BufReader::new(file);
-    reader.read_line(&mut line)?;
+    let is_gz = crate::compression::is_compressed_path(path);
+    let line = crate::compression::read_header_from_file(file, is_gz).with_context(|| {
+        if is_gz {
+            format!("{CORRUPT}: invalid gzip session header in {}", path.display())
+        } else {
+            format!("reading session header in {}", path.display())
+        }
+    })?;
     if !line.ends_with('\n') {
         anyhow::bail!("{CORRUPT}: missing complete session header in {}", path.display());
     }

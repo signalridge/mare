@@ -1303,6 +1303,8 @@
 | `mare.store.files(path)` | Every file of a session: the session file, its lock file, attachments, snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent). |
 | `mare.store.delete(path)` | Delete a session and everything in `files(path)` under its lock: refused ("session locked by another process" / "already open in this process") while it is open. The index is the caller's: `index_append({session_id = session_id, path = path, deleted = true})` (never rebuild it). |
 | `mare.store.dir(cwd)` |  |
+| `mare.store.plain_path(path)` | Canonical plain `.jsonl` path for a plain or `.jsonl.gz` session path. |
+| `mare.store.resolve_path(path)` | Resolve an existing session file on disk, preferring `.jsonl` over `.jsonl.gz`. |
 | `mare.store.read_from_compaction(path)` | Reverse read back to the latest compaction (and the message it keeps from). Strict and read-only like `read`. |
 | `mare.store.read_tail(path, n)` |  |
 | `mare.store.search(path, query)` |  |
@@ -1311,6 +1313,7 @@
 | `mare.store.index_warn_unsupported(paths)` |  |
 | `mare.store.index_reconcile()` | Make the index agree with the session files: unchanged files are only stat'ed, changed ones caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in the background at startup). |
 | `mare.store.index_rebuild()` | Re-derive every row from the session files in one transaction (order and resume checkpoints kept). Returns the row count. |
+| `mare.store.compress_cold(opts)` | Losslessly compress cold inactive session `.jsonl` logs under `mare.store.root` into `.jsonl.gz` (never deletes data; throttled via `compression.lock`). |
 | `mare.store.index_notice()` | Why the index had to be rebuilt in this process (a damaged file or a schema version change), once; nil when it wasn't or the reason was handed out. |
 | `mare.store.file_contains(path, query)` |  |
 | `mare.store.project_items(entries)` | Project session journal entries to message and tool-call items; control records are omitted. |

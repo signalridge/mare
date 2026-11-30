@@ -240,16 +240,13 @@ fn read_from_opened() {
 /// Bind bytes and metadata to one physical
 /// generation rather than trusting a path, size, or modification time alone.
 fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
+    let is_gz = crate::compression::is_compressed_path(path);
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::stamp_file(&f)?;
         let rollback_before = rollback_revision(path)?;
-        let mut line = String::new();
-        let read = {
-            let mut reader = std::io::BufReader::new(&mut f);
-            reader.read_line(&mut line)
-        };
-        let header = read.map_err(anyhow::Error::from).and_then(|_| {
+        let read = crate::compression::read_header_from_file(&mut f, is_gz);
+        let header = read.map_err(anyhow::Error::from).and_then(|line| {
             if !line.ends_with('\n') {
                 anyhow::bail!("{}: missing complete session header in {}", crate::CORRUPT, path.display());
             }
@@ -287,6 +284,7 @@ fn stream_from<F>(path: &Path, from: u64, check_rollback: bool, mut on_event: F)
 where
     F: FnMut(Option<&[u8]>) -> std::ops::ControlFlow<()>,
 {
+    let is_gz = crate::compression::is_compressed_path(path);
     let mut line = Vec::new();
     for _ in 0..SOURCE_READ_TRIES {
         let _ = on_event(None);
@@ -297,7 +295,7 @@ where
         let before = crate::stable::stamp_file(&f)?;
         let at_line_start = if from == 0 {
             true
-        } else if before.len < from {
+        } else if is_gz || before.len < from {
             false
         } else {
             f.seek(SeekFrom::Start(from - 1))?;
@@ -310,7 +308,14 @@ where
         let mut saw_any_line = false;
         if before.len >= from && at_line_start {
             f.seek(SeekFrom::Start(from))?;
-            let mut reader = std::io::BufReader::with_capacity(64 * 1024, (&mut f).take(before.len - from));
+            let mut reader: Box<dyn BufRead> = if is_gz {
+                Box::new(std::io::BufReader::with_capacity(
+                    64 * 1024,
+                    flate2::read::GzDecoder::new((&mut f).take(before.len)),
+                ))
+            } else {
+                Box::new(std::io::BufReader::with_capacity(64 * 1024, (&mut f).take(before.len - from)))
+            };
             loop {
                 line.clear();
                 let n = reader.read_until(b'\n', &mut line)?;
@@ -516,7 +521,10 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
     if empty_header || scanned.bytes_read == 0 || row.session_id.is_empty() {
         return Ok(None);
     }
-    row.indexed_len = scanned.bytes_read as i64;
+    // Compressed files cannot be sought by decompressed offset; store the on-disk compressed
+    // length so `reconcile` and `list_checked` can skip unchanged `.jsonl.gz` files by stat alone.
+    row.indexed_len =
+        if crate::compression::is_compressed_path(path) { scanned.stamp.len as i64 } else { scanned.bytes_read as i64 };
     row.indexed_mtime = scanned.stamp.mtime_ns as i64;
     row.indexed_dev = scanned.stamp.dev as i64;
     row.indexed_ino = scanned.stamp.ino as i64;
@@ -543,6 +551,9 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
 
 /// Continue a row from its watermark with what was appended since.
 pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
+    if crate::compression::is_compressed_path(path) {
+        return Ok(Progress::NeedFull);
+    }
     let (header, header_stamp, header_rollback) = read_header_snapshot(path)?;
     if header.get("session_id").and_then(Value::as_str) != Some(row.session_id.as_str())
         || header.get("version").and_then(Value::as_i64) != Some(row.format_version)
@@ -616,33 +627,26 @@ pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
     Ok(header.get("session_id").and_then(Value::as_str).map(str::to_owned))
 }
 
-/// Every session file under the root: `<slug>/*.jsonl`, `<slug>/archive/*.jsonl` and
-/// `<slug>/agents/<run_id>/*.jsonl` (stat only, never opened).
+/// Every session file under the root: `<slug>/*.jsonl{,.gz}`, `<slug>/archive/*.jsonl{,.gz}` and
+/// `<slug>/agents/<run_id>/*.jsonl{,.gz}` (stat only, never opened; skips `.jsonl.gz` when its
+/// plain `.jsonl` sibling exists).
 pub fn session_files(root: &Path) -> Vec<PathBuf> {
-    let jsonl = |d: &Path, out: &mut Vec<PathBuf>| {
-        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+    let mut out = vec![];
+    crate::compression::visit_session_dirs(root, |dir| {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = f.path();
-            if p.extension().is_some_and(|x| x == "jsonl") && f.file_type().is_ok_and(|t| t.is_file()) {
+            if crate::compression::is_session_path(&p)
+                && !crate::compression::should_skip_compressed_sibling(&p)
+                && f.file_type().is_ok_and(|t| t.is_file())
+            {
                 out.push(p);
             }
         }
-    };
-    let mut out = vec![];
-    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        if !d.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let d = d.path();
-        jsonl(&d, &mut out);
-        jsonl(&d.join("archive"), &mut out);
-        for run in std::fs::read_dir(d.join("agents")).into_iter().flatten().flatten() {
-            if run.file_type().is_ok_and(|t| t.is_dir()) {
-                jsonl(&run.path(), &mut out);
-            }
-        }
-    }
+    });
     // newest first by the timestamp in the file name (`2026-11-08T07-49-17_<id>.jsonl`)
-    out.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    out.sort_by(|a, b| {
+        crate::compression::plain_path(b).file_name().cmp(&crate::compression::plain_path(a).file_name())
+    });
     out
 }
 

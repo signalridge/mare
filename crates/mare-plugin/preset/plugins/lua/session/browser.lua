@@ -57,7 +57,7 @@ return function(deps)
 		refresh.warn_unsupported(unsupported)
 		local out = {}
 		for _, e in ipairs(rows) do
-			if (include_current or e.session_id ~= S.id) and mare.fs.exists(e.path) then
+			if (include_current or e.session_id ~= S.id) and mare.store.resolve_path(e.path) then
 				out[#out + 1] = e
 			end
 		end
@@ -116,8 +116,11 @@ return function(deps)
 			end
 			return s.path, s
 		end
-		if (arg:find("[/\\]") or arg:find("%.jsonl$")) and mare.fs.exists(arg) then
-			return mare.fs.resolve(arg)
+		if arg:find("[/\\]") or arg:find("%.jsonl$") or arg:find("%.jsonl%.gz$") then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(arg))
+			if resolved then
+				return resolved
+			end
 		end
 		local hits, seen = {}, {}
 		local lower = arg:lower()
@@ -384,7 +387,7 @@ return function(deps)
 		local rows = mare.store.index_read({ scope = all and "all" or "project", archived = true })
 		local out = {}
 		for _, e in ipairs(rows) do
-			if mare.fs.exists(e.path) then
+			if mare.store.resolve_path(e.path) then
 				out[#out + 1] = e
 			end
 		end
@@ -420,7 +423,9 @@ return function(deps)
 		local items = {}
 		for i, s in ipairs(list) do
 			items[i] = {
-				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl$") or s.path),
+				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl%.gz$") or s.path:match(
+					"([^/\\]+)%.jsonl$"
+				) or s.path),
 				detail = relative_time(s.archived_at_ms or s.updated_at_ms or 0)
 					.. (all and s.cwd and (" · " .. s.cwd) or ""),
 			}

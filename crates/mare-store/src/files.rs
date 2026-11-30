@@ -11,14 +11,19 @@ pub fn session_files(path: &Path) -> Vec<PathBuf> {
 }
 
 fn single_session_files(path: &Path) -> Vec<PathBuf> {
-    let mut out =
-        vec![path.to_path_buf(), lock_path(path), crate::lock::rollback_path(path), crate::lock::commit_path(path)];
+    let plain = crate::compression::plain_path(path);
+    let mut out = vec![
+        path.to_path_buf(),
+        lock_path(&plain),
+        crate::lock::rollback_path(&plain),
+        crate::lock::commit_path(&plain),
+    ];
     // directories that belong to the session: pasted images and the file snapshot journal
     // (`<id>.attachments`, as compaction's image offload names it; `<id>.jsonl.snapshots`)
-    let base = path.with_extension("");
+    let base = plain.with_extension("");
     for d in [
         PathBuf::from(format!("{}.attachments", base.display())),
-        PathBuf::from(format!("{}.snapshots", path.display())),
+        PathBuf::from(format!("{}.snapshots", plain.display())),
     ] {
         if d.is_dir() {
             out.push(d);
@@ -27,8 +32,8 @@ fn single_session_files(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The sub-agent sessions of a session (`<dir>/agents/<run_id>/*.jsonl` whose header names it
-/// as `parent_session_id`). Only matching session files and their own artifacts are
+/// The sub-agent sessions of a session (`<dir>/agents/<run_id>/*.jsonl{,.gz}` whose header names
+/// it as `parent_session_id`). Only matching session files and their own artifacts are
 /// included; other files in a run directory are not necessarily owned by this session.
 fn child_session_files(path: &Path) -> Vec<PathBuf> {
     let Some(id) = read_header(path).and_then(|h| h.get("session_id").and_then(Value::as_str).map(str::to_string))
@@ -49,7 +54,7 @@ fn child_session_files(path: &Path) -> Vec<PathBuf> {
         let mut mine = vec![];
         for f in std::fs::read_dir(&run).into_iter().flatten().flatten() {
             let f = f.path();
-            if f.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            if !crate::compression::is_session_path(&f) || crate::compression::should_skip_compressed_sibling(&f) {
                 continue;
             }
             let belongs = read_header(&f).is_some_and(|h| {
@@ -80,6 +85,8 @@ thread_local! {
 /// failure is reported (with what could not be removed) after trying the rest. The session index
 /// is the caller's (a tombstone line, never a rebuild).
 pub fn delete_session(path: &Path) -> Result<()> {
+    let resolved = crate::compression::resolve_read_path(path);
+    let path = resolved.as_ref();
     if !path.exists() {
         anyhow::bail!("{NOT_FOUND}: {}", path.display());
     }
@@ -110,7 +117,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
         hook();
     }
     let mut child_guards = Vec::new();
-    for child in children.iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl") && p.is_file()) {
+    for child in children.iter().filter(|p| crate::compression::is_session_path(p) && p.is_file()) {
         child_guards.push(lock_session(child)?);
         if let Err(e) = crate::format::check_file_header(child)
             && !e.to_string().contains(UNSUPPORTED_VERSION)
@@ -181,7 +188,7 @@ pub fn list_sessions_with_unsupported(dir: &Path) -> (Vec<SessionInfo>, Vec<Stri
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+        if !crate::compression::is_session_path(&p) || crate::compression::should_skip_compressed_sibling(&p) {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };

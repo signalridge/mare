@@ -12,20 +12,23 @@ return function(D)
 			return nil, "session_id must be a non-empty string", "invalid_arguments"
 		end
 		local cross_project = not mare.contracts.is_peer(caller)
-		local path_like = arg:find("[/\\]") or arg:find("%.jsonl$")
+		local path_like = arg:find("[/\\]") or arg:find("%.jsonl$") or arg:find("%.jsonl%.gz$")
 		if path_like then
 			if not mare.contracts.allows_session_path(caller) then
 				return nil, "restricted callers cannot address sessions by file path", "denied"
 			end
-			if mare.fs.exists(arg) then
-				local resolved = mare.fs.resolve(arg)
+			local resolved = mare.store.resolve_path(mare.fs.resolve(arg))
+			if resolved then
+				local plain = mare.store.plain_path(resolved)
 				local rows = mare.store.index_read({ scope = "all", archived = "any" })
 				for _, row in ipairs(rows) do
-					if row.path == resolved or row.path == arg then
-						return { id = row.session_id, path = row.path }
+					if row.path == resolved or row.path == arg or mare.store.plain_path(row.path) == plain then
+						return { id = row.session_id, path = resolved }
 					end
 				end
-				local id = (S.path == resolved or S.path == arg) and S.id or nil
+				local id = (S.path == resolved or S.path == arg or (S.path and mare.store.plain_path(S.path) == plain))
+						and S.id
+					or nil
 				if not id then
 					local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved)
 					if
@@ -79,7 +82,11 @@ return function(D)
 		if
 			target.path
 			and S.path
-			and (target.path == S.path or mare.fs.resolve(target.path) == mare.fs.resolve(S.path))
+			and (
+				target.path == S.path
+				or mare.store.plain_path(mare.fs.resolve(target.path))
+					== mare.store.plain_path(mare.fs.resolve(S.path))
+			)
 		then
 			return true
 		end
@@ -94,12 +101,13 @@ return function(D)
 			end
 			return nil, tostring(f)
 		end
+		local actual_path = f:path()
 		local ok, err = pcall(f.append, f, entry, { sync = true })
 		pcall(f.close, f)
 		if not ok then
 			return nil, tostring(err)
 		end
-		local iok, ierr = pcall(mare.store.index_append, { path = path })
+		local iok, ierr = pcall(mare.store.index_append, { path = actual_path })
 		if not iok then
 			mare.log("warn", "session index not updated: " .. tostring(ierr))
 		end

@@ -74,20 +74,24 @@ pub fn check_file(path: &Path) -> Result<u64> {
 /// [`read_entries`] with a stat before and after ([`stable_read`]): `false` when the file still
 /// changed on the re-read — mark a read-only view "unstable", never fork from it.
 pub fn read_entries_stable(path: &Path) -> Result<(Vec<Value>, bool)> {
-    stable_read(path, || {
-        crate::format::check_file_header(path)?;
-        parse_lines(path)
+    let resolved = crate::compression::resolve_read_path(path);
+    stable_read(resolved.as_ref(), || {
+        crate::format::check_file_header(resolved.as_ref())?;
+        parse_lines(resolved.as_ref())
     })
 }
 
 /// [`read_entries_lenient`] with a stat before and after: `(entries, skipped, intact, stable)`.
 pub fn read_entries_lenient_stable(path: &Path) -> Result<(Vec<Value>, usize, usize, bool)> {
-    let ((e, s, i), stable) = stable_read(path, || read_entries_lenient(path))?;
+    let resolved = crate::compression::resolve_read_path(path);
+    let ((e, s, i), stable) = stable_read(resolved.as_ref(), || read_entries_lenient(resolved.as_ref()))?;
     Ok((e, s, i, stable))
 }
 
 /// Read a complete read-only view through one handle, refusing a changing source.
 pub fn read_entries_bound(path: &Path, lenient: bool) -> Result<(Vec<Value>, usize)> {
+    let resolved = crate::compression::resolve_read_path(path);
+    let path = resolved.as_ref();
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let before = crate::stable::stamp_file(&file)?;
     #[cfg(test)]
@@ -96,7 +100,7 @@ pub fn read_entries_bound(path: &Path, lenient: bool) -> Result<(Vec<Value>, usi
     }
     let mut entries = Vec::new();
     let mut skipped = 0;
-    crate::validate::complete_lines_held(&mut file, 0, |n, line| {
+    crate::validate::complete_lines_for_path(&mut file, path, 0, |n, line| {
         if n == 1 {
             let header = parse_line(line).ok_or_else(|| anyhow::anyhow!("{CORRUPT}: invalid session header"))?;
             crate::format::check_header(&header)?;
@@ -130,10 +134,52 @@ pub fn read_entries_bound(path: &Path, lenient: bool) -> Result<(Vec<Value>, usi
 
 /// Read only the first entry (session header) cheaply.
 pub fn read_header(path: &Path) -> Option<Value> {
-    let f = File::open(path).ok()?;
-    let mut line = String::new();
-    BufReader::new(f).read_line(&mut line).ok()?;
+    let resolved = crate::compression::resolve_read_path(path);
+    let mut f = File::open(resolved.as_ref()).ok()?;
+    let line =
+        crate::compression::read_header_from_file(&mut f, crate::compression::is_compressed_path(resolved.as_ref()))
+            .ok()?;
     serde_json::from_str(&line).ok()
+}
+
+fn read_compressed_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
+    let mut entries = Vec::new();
+    for attempt in 0..crate::stable::STABLE_READ_TRIES {
+        entries.clear();
+        let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let before = crate::stable::fork_stamp_file(&file)?;
+        crate::compression::stream_gzip_lines_held(&mut file, path, before.len, |n, line| {
+            if n == 1 {
+                let header = parse_line(line)
+                    .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line 1 of {} does not parse", path.display()))?;
+                crate::format::check_header(&header)
+                    .with_context(|| format!("session header in {}", path.display()))?;
+                entries.push(header);
+            } else if !blank(line) {
+                let value = parse_line(line)
+                    .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {n} of {} does not parse", path.display()))?;
+                entries.push(value);
+            }
+            Ok(())
+        })?;
+        let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
+            && crate::stable::fork_stamp(path).ok() == Some(before)
+            && !crate::stable::forced_unstable(path);
+        if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
+            break;
+        }
+    }
+    let header = entries
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: missing complete session header in {}", path.display()))?;
+    if header
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| expected_id.is_some_and(|expected| id != expected))
+    {
+        anyhow::bail!("session source id mismatch in {}", path.display());
+    }
+    Ok(entries)
 }
 
 /// Observe a fork source from its last fsynced prefix. Each attempt reads one
@@ -145,6 +191,12 @@ pub fn read_header(path: &Path) -> Option<Value> {
 /// bad lines are never skipped, and the expected session identity must match.
 pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
     use std::io::Read;
+
+    let resolved = crate::compression::resolve_read_path(path);
+    let path = resolved.as_ref();
+    if crate::compression::is_compressed_path(path) {
+        return read_compressed_fork_snapshot(path, expected_id);
+    }
 
     if crate::lock::read_committed_prefix(path)?.is_none() {
         // Upgrade an older journal once under its writer lock. New writers publish this marker

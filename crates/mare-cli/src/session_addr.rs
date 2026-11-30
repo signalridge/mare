@@ -146,7 +146,11 @@ fn resolve_session_from_service_entries(entries: &[J], s: &str, include_archived
 }
 
 fn is_path_like_session_selector(s: &str) -> bool {
-    s.contains('/') || s.contains('\\') || s.ends_with(".jsonl") || Path::new(s).is_absolute()
+    s.contains('/')
+        || s.contains('\\')
+        || s.ends_with(".jsonl")
+        || s.ends_with(".jsonl.gz")
+        || Path::new(s).is_absolute()
 }
 
 async fn list_all_session_pages(host: &Host, archived: bool) -> Result<Vec<J>> {
@@ -192,8 +196,10 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
             return Err(SelectorError::same(format!("no session matches `{s}`")).into());
         }
         let p = s.to_string();
-        if tokio::task::spawn_blocking(move || Path::new(&p).is_file()).await? {
-            return Ok(s.to_string());
+        if let Some(existing) =
+            tokio::task::spawn_blocking(move || mare_store::compression::resolve_existing_path(Path::new(&p))).await?
+        {
+            return Ok(existing.to_string_lossy().into_owned());
         }
     }
     let mut entries = list_all_session_pages(host, false).await?;
@@ -259,6 +265,7 @@ mod tests {
         assert!(is_path_like_session_selector("sub/session.txt"));
         assert!(is_path_like_session_selector(r"sub\session.txt"));
         assert!(is_path_like_session_selector("session.jsonl"));
+        assert!(is_path_like_session_selector("session.jsonl.gz"));
         assert!(!is_path_like_session_selector("Peer-Target"));
         assert!(!is_path_like_session_selector("aaaa1111-0000-0000-0000-000000000001"));
         assert!(!is_path_like_session_selector("aaaa1111"));
@@ -320,6 +327,14 @@ mod tests {
                     "resolve_session must route through session.list even for the builtin provider"
                 );
                 assert_eq!(resolved.unwrap(), "/spy/one.jsonl");
+
+                // Pre-compression `.jsonl` path resolves transparently to `.jsonl.gz` when `allow_path` is true.
+                let plain = dir.path().join("saved.jsonl");
+                let gz = dir.path().join("saved.jsonl.gz");
+                std::fs::write(&gz, b"placeholder").unwrap();
+                let resolved_gz = resolve_session(&host, plain.to_str().unwrap(), true, false).await.unwrap();
+                assert_eq!(resolved_gz, gz.to_string_lossy());
+                assert!(resolve_session(&host, plain.to_str().unwrap(), false, false).await.is_err());
 
                 host.shutdown().await;
             })

@@ -333,7 +333,7 @@ return function(D)
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
 		local cross_project = not mare.contracts.is_peer(caller)
-		local path_like = session_id:find("[/\\]") or session_id:find("%.jsonl$")
+		local path_like = session_id:find("[/\\]") or session_id:find("%.jsonl$") or session_id:find("%.jsonl%.gz$")
 		local allow_path = path_like and mare.contracts.allows_session_path(caller) or false
 		local resolved_host_cwd = D.normalize_cwd(mare.cwd)
 		local function same_project(cwd)
@@ -345,7 +345,11 @@ return function(D)
 			or (
 				allow_path
 				and cur_path
-				and (session_id == cur_path or D.normalize_cwd(session_id) == D.normalize_cwd(cur_path))
+				and (
+					session_id == cur_path
+					or mare.store.plain_path(D.normalize_cwd(session_id))
+						== mare.store.plain_path(D.normalize_cwd(cur_path))
+				)
 			)
 		then
 			if not cross_project and not same_project(S.cwd or mare.cwd) then
@@ -359,13 +363,21 @@ return function(D)
 		local resolved_query = (path_like and not allow_path) and nil or session_id
 		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
 		local hits = {}
-		local resolved_path = allow_path and mare.fs.exists(session_id) and mare.fs.resolve(session_id) or nil
+		local resolved_path = allow_path and mare.store.resolve_path(mare.fs.resolve(session_id)) or nil
+		local resolved_plain = resolved_path and mare.store.plain_path(resolved_path) or nil
 		if aok and type(arows) == "table" then
 			for _, r in ipairs(arows) do
 				-- Fail closed for restricted callers: rows without an explicit matching cwd are
 				-- excluded before id/prefix matching so cross-project sessions cannot be probed.
 				if cross_project or same_project(r.cwd) then
-					if resolved_path and (r.path == resolved_path or r.path == session_id) then
+					if
+						resolved_path
+						and (
+							r.path == resolved_path
+							or r.path == session_id
+							or mare.store.plain_path(r.path) == resolved_plain
+						)
+					then
 						hits = { r }
 						break
 					elseif resolved_query and r.session_id == resolved_query then

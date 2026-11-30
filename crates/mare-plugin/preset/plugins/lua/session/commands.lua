@@ -500,13 +500,14 @@ return function(D)
 			ctx:spawn(function()
 				local requested = (args or ""):match("^%s*(.-)%s*$")
 				if requested ~= "" then
-					local ok, path = pcall(mare.fs.resolve, requested)
-					if not ok or not path or not mare.fs.exists(path) then
+					local ok, resolved = pcall(mare.fs.resolve, requested)
+					local path = ok and resolved and mare.store.resolve_path(resolved) or nil
+					if not path then
 						ui.notify("Session file not found: " .. requested, "warning")
 						return
 					end
-					local current = S.path and mare.fs.exists(S.path) and mare.fs.resolve(S.path)
-					if path ~= current then
+					local current = S.path and mare.store.resolve_path(mare.fs.resolve(S.path))
+					if not current or mare.store.plain_path(path) ~= mare.store.plain_path(current) then
 						if not ui.confirm(("Delete session file %q permanently?"):format(path), false) then
 							return
 						end

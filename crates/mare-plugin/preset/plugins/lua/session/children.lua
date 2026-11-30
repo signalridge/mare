@@ -183,7 +183,7 @@ return function(D)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then
 				for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
-					if f.name:match("%.jsonl$") then
+					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
 						out[#out + 1] =
 							{ path = root .. "/" .. r.name .. "/" .. f.name, run_id = r.name, name = f.name }
 					end
@@ -274,7 +274,7 @@ return function(D)
 	--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open;
 	--- `opts.keys` go to `ui.transcript` (the view's own keys in its header)
 	function session.load_transcript(_, _, path, title, opts)
-		title = title or (path:match("([^/]+)%.jsonl$") or path)
+		title = title or (path:match("([^/]+)%.jsonl%.gz$") or path:match("([^/]+)%.jsonl$") or path)
 		cancel_transcript_poller()
 		local gen = transcript_gen
 		local cancel = mare.task.token()

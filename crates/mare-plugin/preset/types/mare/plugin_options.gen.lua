@@ -297,6 +297,8 @@
 ---@class mare.PluginOpts.Session
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field branch_summary? boolean Summarize the branch left behind when switching branches.
+---@field compress_after_days? integer Compress inactive session logs untouched for at least this many days.
+---@field compress_cold_logs? boolean Compress inactive session logs to .jsonl.gz in the background without deleting data.
 ---@field picker_looks? table<string, any> Looks to add or replace, by name.
 ---@field picker_segments? table<string, any> Custom picker segments by name.
 ---@field picker_split? table<string, any> The list's share of a wide picker next to its preview.

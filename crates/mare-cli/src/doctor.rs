@@ -641,7 +641,7 @@ fn visit_session_jsonl(root: &Path, visit: &mut impl FnMut(std::path::PathBuf)) 
             let path = entry.path();
             if ft.is_dir() {
                 stack.push(path);
-            } else if ft.is_file() && path.extension().is_some_and(|x| x == "jsonl") {
+            } else if ft.is_file() && mare_store::compression::is_session_path(&path) {
                 visit(path);
             }
         }

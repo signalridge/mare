@@ -138,14 +138,31 @@ pub struct Tail {
 /// counts. Strict like [`crate::read_entries`]: any complete line that does not parse within the
 /// region read is [`crate::CORRUPT`].
 pub fn read_from_compaction(path: &Path) -> Result<Tail> {
-    let (mut tail, stable) = crate::stable_read(path, || read_from_compaction_once(path))?;
+    let resolved = crate::compression::resolve_read_path(path);
+    let (mut tail, stable) = crate::stable_read(resolved.as_ref(), || read_from_compaction_once(resolved.as_ref()))?;
     tail.stable = stable;
     Ok(tail)
 }
 
 fn read_from_compaction_once(path: &Path) -> Result<Tail> {
     crate::format::check_file_header(path)?;
+    if crate::compression::is_compressed_path(path) {
+        return tail_from_gzip(path);
+    }
     tail_from_lines(ReverseLines::open(path)?, path)
+}
+
+fn tail_from_gzip(path: &Path) -> Result<Tail> {
+    let mut file = File::open(path)?;
+    let end = file.metadata()?.len();
+    let mut raw_lines: Vec<Vec<u8>> = Vec::new();
+    crate::compression::stream_gzip_lines_held(&mut file, path, end, |_, line| {
+        if !line.iter().all(|b| b.is_ascii_whitespace()) {
+            raw_lines.push(line.to_vec());
+        }
+        Ok(())
+    })?;
+    collect_compaction_tail(raw_lines.into_iter().rev().map(Ok), path, |it| it.len() > 0)
 }
 
 /// Read the header and reverse tail from the same already-open file handle.
@@ -166,11 +183,21 @@ pub(crate) fn read_from_compaction_held(file: &mut File, path: &Path) -> Result<
 fn tail_from_lines(mut lines: ReverseLines, path: &Path) -> Result<Tail> {
     // drop an unterminated final entry: back the frozen end up to just after the last '\n'
     lines.pos = complete_end(&mut lines.file, lines.pos)?;
+    // partial = earlier records exist that were not returned: either unread bytes before the
+    // current chunk, or lines already buffered from the chunk (a file smaller than one chunk
+    // is read in one go, so position() is 0 even though the scan stopped early)
+    collect_compaction_tail(lines, path, |l| l.position() > 0 || !l.pending.is_empty())
+}
+
+fn collect_compaction_tail<I>(mut rev_lines: I, path: &Path, has_earlier: impl FnOnce(&I) -> bool) -> Result<Tail>
+where
+    I: Iterator<Item = Result<Vec<u8>>>,
+{
     let mut out: Vec<Value> = Vec::new();
     let mut need: Option<String> = None;
     let mut found_compaction = false;
     let mut stopped = false;
-    for raw in lines.by_ref() {
+    for raw in rev_lines.by_ref() {
         let raw = raw?;
         if raw.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
@@ -196,10 +223,7 @@ fn tail_from_lines(mut lines: ReverseLines, path: &Path) -> Result<Tail> {
             break;
         }
     }
-    // partial = earlier records exist that were not returned: either unread bytes before the
-    // current chunk, or lines already buffered from the chunk (a file smaller than one chunk
-    // is read in one go, so position() is 0 even though the scan stopped early)
-    let partial = stopped && (lines.position() > 0 || !lines.pending.is_empty());
+    let partial = stopped && has_earlier(&rev_lines);
     out.reverse();
     Ok(Tail { entries: out, partial, stable: true })
 }
@@ -224,7 +248,26 @@ fn complete_end(file: &mut File, end: u64) -> Result<u64> {
 /// The last `n` parseable entries (file order). Lenient — index previews only, never used to
 /// load a session for writing.
 pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
+    let resolved = crate::compression::resolve_read_path(path);
+    let path = resolved.as_ref();
     crate::format::check_file_header(path)?;
+    if crate::compression::is_compressed_path(path) {
+        let mut ring = std::collections::VecDeque::with_capacity(n);
+        if n > 0 {
+            let mut file = File::open(path)?;
+            let end = file.metadata()?.len();
+            crate::compression::stream_gzip_lines_held(&mut file, path, end, |_, line| {
+                if let Some(v) = crate::parse_line(line) {
+                    if ring.len() == n {
+                        ring.pop_front();
+                    }
+                    ring.push_back(v);
+                }
+                Ok(())
+            })?;
+        }
+        return Ok(ring.into_iter().collect());
+    }
     let mut out = Vec::with_capacity(n);
     for raw in ReverseLines::open(path)? {
         if let Some(v) = crate::parse_line(&raw?) {
@@ -240,10 +283,16 @@ pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
 
 /// The first `n` parseable entries. Lenient — index previews only.
 pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> {
+    let resolved = crate::compression::resolve_read_path(path);
+    let path = resolved.as_ref();
     crate::format::check_file_header(path)?;
     use std::io::BufRead;
     let f = File::open(path)?;
-    let mut r = std::io::BufReader::new(f);
+    let mut r: Box<dyn BufRead> = if crate::compression::is_compressed_path(path) {
+        Box::new(std::io::BufReader::new(flate2::read::GzDecoder::new(f)))
+    } else {
+        Box::new(std::io::BufReader::new(f))
+    };
     let mut out = Vec::new();
     let mut used = 0usize;
     let mut line = String::new();

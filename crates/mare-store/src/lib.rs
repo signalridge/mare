@@ -24,6 +24,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 pub mod bounded;
+pub mod compression;
 pub mod index;
 pub mod record;
 pub mod reverse;
@@ -55,7 +56,13 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         id: mare_shared::artifact::ArtifactId::SessionJournal,
         root: mare_shared::artifact::Root::State,
         pattern: "sessions/*/*.jsonl",
-        sidecars: &["sessions/*/agents/*/*.jsonl"],
+        sidecars: &[
+            "sessions/*/*.jsonl.gz",
+            "sessions/*/archive/*.jsonl",
+            "sessions/*/archive/*.jsonl.gz",
+            "sessions/*/agents/*/*.jsonl",
+            "sessions/*/agents/*/*.jsonl.gz",
+        ],
         owner: "mare-store",
         format: mare_shared::artifact::Format::Jsonl,
         version: Some(CURRENT_VERSION as u32),
@@ -70,7 +77,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         id: mare_shared::artifact::ArtifactId::SessionLock,
         root: mare_shared::artifact::Root::State,
         pattern: "sessions/*/*.jsonl.lock",
-        sidecars: &["sessions/*/agents/*/*.jsonl.lock"],
+        sidecars: &["sessions/*/archive/*.jsonl.lock", "sessions/*/agents/*/*.jsonl.lock"],
         owner: "mare-store::lock",
         format: mare_shared::artifact::Format::Binary,
         version: None,
@@ -121,6 +128,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
             "sessions/index.sqlite-shm",
             "sessions/index.sqlite-journal",
             "sessions/index.sqlite.bad-*",
+            "sessions/compression.lock",
         ],
         owner: "mare-store::index",
         format: mare_shared::artifact::Format::Sqlite,

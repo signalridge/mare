@@ -242,12 +242,13 @@ return function(D)
 		end
 		local entries, source_path, expected_id
 		if target then
-			if not target.path or not mare.fs.exists(target.path) then
-				lib.fail("session.no_history", "target session has no persisted history")
+			local target_path = target.path and mare.store.resolve_path(mare.fs.resolve(target.path)) or nil
+			if not target_path then
+				return lib.fail("session.no_history", "target session has no persisted history")
 			end
-			source_path = target.path
+			source_path = target_path
 			expected_id = target.id
-			entries = mare.store.read_fork_snapshot(target.path, target.id)
+			entries = mare.store.read_fork_snapshot(target_path, target.id)
 		else
 			if S.readonly and S.lenient then
 				lib.fail(
@@ -255,6 +256,7 @@ return function(D)
 					"Cannot snapshot a damaged read-only view; back up or repair the source first"
 				)
 			end
+			local resolved = (not S.file and S.path) and mare.store.resolve_path(mare.fs.resolve(S.path)) or nil
 			if S.file then
 				if S.file.flush then
 					pcall(S.file.flush, S.file)
@@ -262,10 +264,10 @@ return function(D)
 				source_path = S.path or S.planned
 				expected_id = S.id
 				entries = mare.store.read_snapshot(S.file)
-			elseif S.path and mare.fs.exists(S.path) then
-				source_path = S.path
+			elseif resolved then
+				source_path = resolved
 				expected_id = S.id
-				entries = mare.store.read_fork_snapshot(S.path, S.id)
+				entries = mare.store.read_fork_snapshot(resolved, S.id)
 			elseif D.recorded_path then
 				source_path = D.recorded_path
 				expected_id = S.id
@@ -664,7 +666,7 @@ return function(D)
 			local prev = snapshot_receipts[req_key]
 			if prev then
 				local path = type(prev.snapshot) == "table" and prev.snapshot.path or nil
-				if type(path) == "string" and path ~= "" and not mare.fs.exists(path) then
+				if type(path) == "string" and path ~= "" and not mare.store.resolve_path(mare.fs.resolve(path)) then
 					snapshot_receipts[req_key] = nil
 				else
 					if prev.fp ~= req_fp then

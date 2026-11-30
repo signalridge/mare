@@ -22,8 +22,14 @@ pub fn content_snippet(path: &Path, query: &str) -> Option<String> {
     }
     let escaped = serde_json::to_string(&q).ok()?;
     let escaped = escaped.trim_matches('"').to_string();
-    let f = File::open(path).ok()?;
-    for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+    let resolved = crate::compression::resolve_read_path(path);
+    let f = File::open(resolved.as_ref()).ok()?;
+    let reader: Box<dyn BufRead> = if crate::compression::is_compressed_path(resolved.as_ref()) {
+        Box::new(std::io::BufReader::new(flate2::read::GzDecoder::new(f)))
+    } else {
+        Box::new(std::io::BufReader::new(f))
+    };
+    for line in reader.lines().map_while(Result::ok) {
         if !line.to_lowercase().contains(&escaped) {
             continue;
         }
