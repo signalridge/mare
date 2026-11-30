@@ -54,6 +54,143 @@ async fn subagent_type_registry_has_one_owned_and_isolated_view() {
 }
 
 #[tokio::test]
+async fn repro_236_explicitly_allowed_deferred_tool_runs_eager_without_tool_search() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let req_capture = env.home.path().join("deferred-tool-req.json");
+        std::fs::write(
+            plugins_dir.join("native-tu-provider.lua"),
+            format!(
+                r#"return {{
+  name = "native-tu-provider",
+  inject = {{ "llm", "tools" }},
+  apply = function(ctx)
+    local calls = 0
+    ctx.llm:register_provider({{
+      provider = "nat",
+      no_key = true,
+      models = {{
+        {{ model_id = "tu", name = "TU", reasoning = false, tool_update = "addition_only", context_window = 128000, max_output = 4096 }},
+      }},
+      stream = function(req)
+        calls = calls + 1
+        local converted = require("provider-anthropic.wire").convert_tools(req.tools or {{}})
+        local ping
+        for _, tool in ipairs(converted) do
+          if tool.name == "mcp__srv__ping" then ping = tool end
+        end
+        local has_result = false
+        for _, message in ipairs(req.messages or {{}}) do
+          if message.role == "tool_result" then has_result = true end
+        end
+        if not has_result then
+          mare.fs.write({:?}, mare.json.encode({{ raw = req.tools or {{}}, converted = converted }}))
+        end
+        if calls == 1 and ping and ping.defer_loading ~= true then
+          return {{
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{{{ type = "tool_call", id = "ping-1", name = "mcp__srv__ping", arguments = {{}} }}}},
+          }}
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+      end,
+    }})
+    ctx.tools:register("mcp__srv__ping", {{
+      description = "deferred MCP ping tool",
+      exposure = "deferred",
+      side_effect = "read",
+      parameters = {{ type = "object", properties = {{}}, additionalProperties = false }},
+      execute = function() return {{ content = "mcp__srv__ping executed" }} end,
+    }})
+  end,
+}}"#,
+                req_capture.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env.host().builtins(&["subagent", "provider-anthropic"]).no_session();
+        b.opts.config = json!({ "model": "nat/tu" });
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        let child_json: String = eval(
+            &h,
+            r#"
+            assert(C.cordis:get("llm"):set_model("nat/tu"))
+            local subagent = C.cordis:get("subagent")
+            local run = subagent:start({
+              prompt = "call the explicitly allowed ping tool",
+              model = "nat/tu",
+              tools = { "mcp__srv__ping" },
+            })
+            local done = subagent:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return mare.json.encode(done)
+            "#,
+        )
+        .await;
+        let child: Value = serde_json::from_str(&child_json).unwrap();
+        let tool_result = child["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| message["role"] == "tool_result" && message["content"].to_string().contains("mcp__srv__ping executed"));
+        assert!(tool_result.is_some(), "the explicitly allowed deferred tool must actually run: {child}");
+
+        let captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let tools = captured["converted"].as_array().unwrap_or_else(|| panic!("{captured}"));
+        assert!(!tools.iter().any(|tool| tool["name"] == "tool_search"), "fixture must omit tool_search: {captured}");
+        let ping = tools
+            .iter()
+            .find(|tool| tool["name"] == "mcp__srv__ping")
+            .unwrap_or_else(|| panic!("expected ping tool in child request: {captured}"));
+        assert_ne!(
+            ping.get("defer_loading").and_then(Value::as_bool),
+            Some(true),
+            "an explicitly allowed deferred tool without a loader must be eager: {captured}"
+        );
+
+        let loader_json: String = eval(
+            &h,
+            r#"
+            local subagent = C.cordis:get("subagent")
+            local run = subagent:start({
+              prompt = "keep the deferred declaration when tool_search is allowed",
+              model = "nat/tu",
+              tools = { "tool_search", "mcp__srv__ping" },
+            })
+            local done = subagent:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return done.status
+            "#,
+        )
+        .await;
+        assert_eq!(loader_json, "completed");
+        let captured_with_loader: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let tools_with_loader = captured_with_loader["converted"].as_array().unwrap_or_else(|| panic!("{captured_with_loader}"));
+        assert!(tools_with_loader.iter().any(|tool| tool["name"] == "tool_search"), "expected tool_search: {captured_with_loader}");
+        let ping_with_loader = tools_with_loader
+            .iter()
+            .find(|tool| tool["name"] == "mcp__srv__ping")
+            .unwrap_or_else(|| panic!("expected ping tool with loader: {captured_with_loader}"));
+        assert_eq!(
+            ping_with_loader.get("defer_loading").and_then(Value::as_bool),
+            Some(true),
+            "the tool should remain deferred when its loader is available: {captured_with_loader}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn type_registrations_do_not_cross_same_host_session_replacement() {
     local(async {
         let env = TestEnv::new().await;

@@ -607,9 +607,19 @@ return function(D)
 	function tools.definitions(_, _, model, names, opts)
 		local mode = edit_mode(model)
 		local admit_ctx = admission_context(model, mode, opts)
+		local search = registry.tool_search
+		local has_search = search ~= nil
+			and not excluded("tool_search")
+			and (not tool_allowed or tool_allowed("tool_search"))
+			and (not names or table.find(names, "tool_search") ~= nil)
+			and (not search.enabled or search.enabled(model, mode))
+			and is_admitted(search, model, mode, opts, admit_ctx)
+		local enabled_tools = mare.config.tools_enabled
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
+			local explicitly_allowed = (names ~= nil and table.find(names, n) ~= nil)
+				or (type(enabled_tools) == "table" and table.find(enabled_tools, n) ~= nil)
 			local ok = not excluded(n) and (not tool_allowed or tool_allowed(n))
 			if d.exposure == "nested" and not names then
 				ok = false
@@ -638,7 +648,9 @@ return function(D)
 					end
 					schema = compile_schema(n, params, d.param_order)
 				end
-				local defer_loading = d.exposure == "deferred" and native_tool_update(model)
+				local defer_loading = d.exposure == "deferred"
+					and native_tool_update(model)
+					and not (explicitly_allowed and not has_search)
 				local declaration = {
 					name = n,
 					description = desc,
@@ -649,6 +661,7 @@ return function(D)
 					schema = schema,
 					definition = d,
 					version = d._version,
+					explicit_allow = explicitly_allowed,
 					model = model,
 					edit_mode = mode,
 					step_id = opts and opts.step_id or nil,
@@ -666,6 +679,13 @@ return function(D)
 	function tools.bind_declarations(_, _, list, opts)
 		local llm_svc = D.svc.llm
 		local default_model = (opts and opts.model) or (llm_svc and llm_svc:current()) or nil
+		local has_search = false
+		for _, declaration in ipairs(list or {}) do
+			if type(declaration) == "table" and declaration.type ~= "hosted" and declaration.name == "tool_search" then
+				has_search = true
+				break
+			end
+		end
 		local bound, wire = {}, {}
 		for _, declaration in ipairs(list or {}) do
 			if type(declaration) == "table" and declaration.type == "hosted" then
@@ -715,7 +735,9 @@ return function(D)
 				session_generation = admit_ctx.session and admit_ctx.session.session_epoch or record.session_generation,
 			}
 			bound[declaration.name] = token
-			local defer_loading = record.definition.exposure == "deferred" and native_tool_update(bound_model)
+			local defer_loading = record.definition.exposure == "deferred"
+				and native_tool_update(bound_model)
+				and not (record.explicit_allow and not has_search)
 			wire[#wire + 1] = {
 				name = declaration.name,
 				description = declaration.description,
