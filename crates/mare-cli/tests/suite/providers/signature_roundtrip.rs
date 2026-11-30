@@ -405,3 +405,116 @@ async fn sealed_reasoning_from_the_stream_is_replayed_before_its_call() {
     }
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+/// #408: Repeated signature-only SSE events accumulate in `P.content` without a total budget;
+/// exceeding the total block or byte budget must fail fast as `malformed_response`, while
+/// streams within budget continue to succeed.
+#[tokio::test]
+async fn repro_408_google_signature_only_replay_blocks_enforce_total_budget() {
+    fn sig_only_sse(sig: &str, count: usize) -> String {
+        let sig_event = format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{ "thoughtSignature": sig }]
+                    }
+                }]
+            })
+        );
+        let stop_event = format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                    "finishReason": "STOP"
+                }]
+            })
+        );
+        format!("{}{stop_event}", sig_event.repeat(count))
+    }
+
+    local(async {
+        let big_sig = "A".repeat(160 * 1024);
+        // 1) Block-count budget overflow (300 small events > 256 blocks)
+        // 2) Total-byte budget overflow (8 events * ~160 KiB > 1 MiB total, each < 16 MiB SSE cap)
+        for (case_name, sse) in
+            [("count_overflow", sig_only_sse("U0lHX0JVR0dFVFP=", 300)), ("byte_overflow", sig_only_sse(&big_sig, 8))]
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            server.route("/google", vec![Resp::sse(sse)]);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+            let msg = ask(&h, "google/gemini-2.5-pro").await;
+            h.shutdown().await;
+            assert_eq!(msg["stop_reason"], "error", "{case_name}: excessive signature-only blocks must fail: {msg}");
+            assert_eq!(
+                msg["error_kind"], "malformed_response",
+                "{case_name}: budget overflow must classify as malformed_response: {msg}"
+            );
+        }
+
+        // 3) Within-budget signature-only events + text still succeed
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            server.route("/google", vec![Resp::sse(sig_only_sse("U0lHX09L", 3))]);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+            let msg = ask(&h, "google/gemini-2.5-pro").await;
+            h.shutdown().await;
+            assert_eq!(msg["stop_reason"], "stop", "#408 within-budget stream must succeed: {msg}");
+        }
+    })
+    .await
+}
+
+/// #469: A Google `STOP` response containing only signed opaque extension parts (`inlineData` or
+/// `executableCode`, with no text or tool_call) emits no visible output event and must trigger
+/// shared empty-response handling rather than succeeding as a visible reply.
+#[tokio::test]
+async fn repro_469_google_stop_with_only_signed_inline_data_or_executable_code_is_empty_response() {
+    local(async {
+        for (case_name, part) in [
+            (
+                "signed_inline_data_only",
+                json!({
+                    "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo=" },
+                    "thoughtSignature": "U0lHX0lOTElORV9EQVRB"
+                }),
+            ),
+            (
+                "signed_executable_code_only",
+                json!({
+                    "executableCode": { "language": "PYTHON", "code": "print(1 + 1)" },
+                    "thoughtSignature": "U0lHX0VYRUNfQ09ERQ=="
+                }),
+            ),
+        ] {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let sse = format!(
+                "data: {}\n\n",
+                json!({
+                    "candidates": [{
+                        "content": { "role": "model", "parts": [part] },
+                        "finishReason": "STOP"
+                    }]
+                })
+            );
+            server.route("/google", vec![Resp::sse(sse)]);
+            let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+            let msg = ask(&h, "google/gemini-2.5-pro").await;
+            h.shutdown().await;
+            assert_eq!(
+                msg["stop_reason"], "error",
+                "{case_name}: STOP with only opaque signed extension part must not succeed as visible reply: {msg}"
+            );
+            assert!(
+                msg["error"].as_str().is_some_and(|e| e.contains("empty response")),
+                "{case_name}: expected shared empty response error, got: {msg}"
+            );
+        }
+    })
+    .await
+}

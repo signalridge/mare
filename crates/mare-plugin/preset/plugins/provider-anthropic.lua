@@ -327,7 +327,7 @@ return {
 			errors = wire_errors,
 			provider = anthropic_provider_factory,
 			provider_fields = {
-				auth = "string",
+				auth = "enum:x-api-key|bearer",
 				replay_unsigned_reasoning = "boolean",
 				fine_grained_tool_streaming = "boolean",
 				supports_long_cache_retention = "boolean",

@@ -20,6 +20,11 @@ end
 
 local OVERFLOW = require("mare_lib.context_overflow")
 
+-- Total per-stream budget for signature-only replay blocks across SSE events;
+-- per-line / per-event SSE caps alone do not bound many small signature-only events.
+local MAX_SIGNATURE_ONLY_BLOCKS = 256
+local MAX_SIGNATURE_ONLY_BYTES = 1024 * 1024
+
 local GOOGLE_LONG_DELAY_MS = 5 * 60 * 1000
 
 local GOOGLE_LONG_QUOTA_WORDS = {
@@ -609,6 +614,8 @@ function M.new_parser(sink, on_error)
 	local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
 	local current_record_id = nil
 	local parser_call_seq = 0
+	local signature_only_blocks = 0
+	local signature_only_bytes = 0
 
 	local function finalize_active_tool(from_end)
 		local tc = P.active_tool
@@ -788,6 +795,17 @@ function M.new_parser(sink, on_error)
 					end
 				elseif type(part.thoughtSignature) == "string" and part.thoughtSignature ~= "" then
 					if is_signature_only_part(part) then
+						signature_only_blocks = signature_only_blocks + 1
+						signature_only_bytes = signature_only_bytes + #part.thoughtSignature
+						if
+							signature_only_blocks > MAX_SIGNATURE_ONLY_BLOCKS
+							or signature_only_bytes > MAX_SIGNATURE_ONLY_BYTES
+						then
+							error({
+								message = "Google: signature-only replay blocks exceeded stream budget",
+								kind = "malformed_response",
+							}, 0)
+						end
 						-- Replay-only signed part without any other payload: store as an invisible
 						-- `reasoning` block with `signature_only = true` metadata so shared stream
 						-- visibility still treats signature-only STOP responses as empty output.

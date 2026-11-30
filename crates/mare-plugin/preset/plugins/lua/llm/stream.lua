@@ -612,7 +612,9 @@ return function(D)
 				if ok and res then
 					for _, b in ipairs(res.content or {}) do
 						if type(b) == "table" then
-							if b.type == "text" then
+							local is_text_like = b.type == "text"
+								or (type(b.type) == "string" and b.type:find(".", 1, true) ~= nil)
+							if is_text_like then
 								if type(b.text) == "string" and b.text:match("%S") ~= nil then
 									has_visible = true
 									break
