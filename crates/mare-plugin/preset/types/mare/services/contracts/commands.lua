@@ -28,6 +28,18 @@ local command_info_or_nil = {
 	additionalProperties = false,
 }
 
+local resolved_command_or_nil = {
+	type = { "object", "null" },
+	properties = {
+		name = string,
+		invoked = string,
+		args = string,
+		local_only = boolean,
+	},
+	required = { "name", "invoked", "args" },
+	additionalProperties = false,
+}
+
 local command_input = object({
 	content = {
 		type = "array",
@@ -62,9 +74,11 @@ return {
 		},
 		methods = {
 			list = {
-				doc = "Registered non-alias slash commands, sorted by name (data only, no callbacks).",
+				doc = "Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.",
 				expose = "both",
 				access = "peer",
+				params = object({ available = boolean }),
+				order = { "..." },
 				result = list_of(command_info),
 			},
 			get = {
@@ -74,6 +88,14 @@ return {
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
 				result = command_info_or_nil,
+			},
+			get_match = {
+				doc = "Parse a slash-command line using the registry's parser and resolve aliases; returns `{ name, invoked, args, local_only? }` or nil if the line is not a matching command (or not currently executable when `available = true`).",
+				expose = "both",
+				access = "peer",
+				params = object({ line = string, available = boolean }, { "line" }),
+				order = { "line", "..." },
+				result = resolved_command_or_nil,
 			},
 			run = {
 				doc = "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",

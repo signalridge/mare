@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionInfo,
+    AvailableCommand, AvailableCommandInput, ContentBlock, EmbeddedResourceResource, ListSessionsResponse, McpServer,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionInfo, UnstructuredCommandInput,
 };
 use serde_json::{Map, Value as J, json};
 
@@ -1149,6 +1149,72 @@ pub(super) async fn set_config_option(
     Ok(config_options(host).await)
 }
 
+/// Parse and resolve a slash-command line via the Lua `commands.get_match` service (following
+/// aliases and evaluating live availability without duplicating the parser in Rust).
+pub(super) async fn resolve_available_command(host: &Host, line: &str) -> Option<String> {
+    if !line.starts_with('/') {
+        return None;
+    }
+    let Ok(val) = call_service(host, "commands", "get_match", vec![json!(line), json!({ "available": true })]).await
+    else {
+        return None;
+    };
+    val.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Project pre-evaluated executable entries from `commands.list({ available = true })` into ACP
+/// `AvailableCommand` descriptors without re-implementing availability rules in Rust.
+pub(super) fn commands_to_acp(list: &J) -> Vec<AvailableCommand> {
+    let Some(entries) = list.get("data").and_then(J::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(J::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let description = entry.get("description").and_then(J::as_str).unwrap_or("").to_string();
+        let mut cmd = AvailableCommand::new(name, description);
+        if let Some(args) = entry.get("args").and_then(J::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            cmd = cmd.input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(args)));
+        }
+        out.push(cmd);
+    }
+    out
+}
+
+/// Query the host's command registry for commands currently executable in this ACP session.
+pub(super) async fn available_commands(host: &Host) -> Vec<AvailableCommand> {
+    let Ok(list) = call_service(host, "commands", "list", vec![json!({ "available": true })]).await else {
+        return Vec::new();
+    };
+    commands_to_acp(&list)
+}
+
+pub(super) fn available_commands_update(commands: &[AvailableCommand]) -> J {
+    json!({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": commands,
+    })
+}
+
+/// Extract a human-readable reply from `commands.run`'s `{ result? }` return payload, if any.
+pub(super) fn command_result_text(val: &J) -> Option<String> {
+    let pick = |v: &J| match v {
+        J::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        J::Object(map) => {
+            for key in ["message", "text", "summary"] {
+                if let Some(s) = map.get(key).and_then(J::as_str).filter(|s| !s.trim().is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+            None
+        }
+        _ => None,
+    };
+    val.get("result").and_then(pick).or_else(|| pick(val))
+}
+
 #[derive(Clone)]
 pub(super) struct PersistedSession {
     pub(super) cwd: PathBuf,
@@ -1886,5 +1952,34 @@ mod tests {
                 serde_json::from_value(json!({ "sessionId": "s1", "update": u }));
             assert!(parsed.is_ok(), "invalid compaction_update {u}: {parsed:?}");
         }
+    }
+
+    #[test]
+    fn available_commands_projection_produces_valid_updates() {
+        let evaluated = json!({
+            "data": [
+                { "name": "compact", "description": "Compact history", "args": "[focus]" },
+                { "name": "rename", "description": "Rename session" }
+            ]
+        });
+
+        let projected = commands_to_acp(&evaluated);
+        let names: Vec<&str> = projected.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["compact", "rename"]);
+        assert!(matches!(
+            projected[0].input,
+            Some(AvailableCommandInput::Unstructured(ref u)) if u.hint == "[focus]"
+        ));
+        assert!(projected[1].input.is_none());
+
+        let update = available_commands_update(&projected);
+        assert!(
+            serde_json::from_value::<SessionNotification>(json!({ "sessionId": "s1", "update": update })).is_ok(),
+            "available_commands_update must parse as a valid ACP SessionNotification"
+        );
+
+        assert_eq!(command_result_text(&json!({ "result": "done" })).as_deref(), Some("done"));
+        assert_eq!(command_result_text(&json!({ "result": { "message": "ok" } })).as_deref(), Some("ok"));
+        assert_eq!(command_result_text(&json!({})), None);
     }
 }

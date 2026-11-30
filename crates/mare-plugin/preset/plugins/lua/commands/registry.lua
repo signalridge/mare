@@ -206,18 +206,58 @@ function M.create(ctx)
 		return to_info(def)
 	end
 
-	function Commands:list()
+	function Commands:list(opts)
+		local only_available = type(opts) == "table" and opts.available == true
+		local running = only_available and avail.busy(ctx) or nil
 		local out = {}
 		for _, st in pairs(stacks) do
 			local d = st[#st]
 			if not d.alias_of then
-				out[#out + 1] = to_info(d)
+				local include = true
+				if only_available then
+					if d.local_only == true then
+						include = false
+					elseif avail.refusal(ctx, d, running) ~= nil then
+						include = false
+					end
+				end
+				if include then
+					out[#out + 1] = to_info(d)
+				end
 			end
 		end
 		table.sort(out, function(a, b)
 			return a.name < b.name
 		end)
 		return { data = out }
+	end
+
+	function Commands:get_match(line, opts)
+		if type(line) ~= "string" then
+			return nil
+		end
+		local invoked, args = parse_command_line(line)
+		if not invoked or not args then
+			return nil
+		end
+		local target, chain_local_only = resolve(invoked)
+		if not target then
+			return nil
+		end
+		local only_available = type(opts) == "table" and opts.available == true
+		if only_available then
+			if chain_local_only then
+				return nil
+			end
+			if avail.refusal(ctx, target, avail.busy(ctx)) ~= nil then
+				return nil
+			end
+		end
+		local info = { name = target.name, invoked = invoked, args = args }
+		if chain_local_only then
+			info.local_only = true
+		end
+		return info
 	end
 
 	local function dispatch_line(caller_ctx, line, input, opts)

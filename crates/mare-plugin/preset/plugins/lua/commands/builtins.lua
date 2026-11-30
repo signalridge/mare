@@ -58,6 +58,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("help", {
 		description = "Show commands and keyboard shortcuts",
+		availability = "tui",
 		run = function()
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
@@ -95,6 +96,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("status", {
 		description = "Show version, model, session and working directory",
+		availability = "tui",
 		run = function()
 			return require("commands.status")(ctx)
 		end,
@@ -125,6 +127,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("config", {
 		description = "Show options, their values and where each was set",
+		availability = "tui",
 		run = function(args)
 			return require("commands.config")(ctx, args)
 		end,
@@ -133,6 +136,7 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("model", {
 		description = "Select model",
+		availability = "tui",
 		args = "[provider/id]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -157,6 +161,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("commands", {
 		description = "Browse slash commands; Enter runs one",
+		availability = "tui",
 		run = function()
 			browse(commands, run_local, "Commands", function(n)
 				return string.sub(n, 1, 6) ~= "skill:"
@@ -166,6 +171,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("skills", {
 		description = "Browse skills; Enter loads one",
+		availability = "tui",
 		run = function()
 			browse(commands, run_local, "Skills", function(n)
 				return string.sub(n, 1, 6) == "skill:"
@@ -176,6 +182,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 	local show_reasoning = false
 	reg("show-reasoning", {
 		description = "Toggle showing full reasoning instead of “Thought for N s”",
+		availability = "tui",
 		run = function(args)
 			if args == "on" then
 				show_reasoning = true
@@ -191,6 +198,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("effort", {
 		description = "Set reasoning effort (/effort [level] [--session]; lists the model's levels)",
+		availability = "tui",
 		args = "[level]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -216,6 +224,7 @@ local function register_ops(ctx, commands)
 
 	reg("doctor", {
 		description = "Check the installation, credentials, plugins and MCP servers",
+		availability = "tui",
 		run = function()
 			ctx:spawn(function()
 				require("commands.doctor")(ctx)
@@ -225,6 +234,7 @@ local function register_ops(ctx, commands)
 
 	reg("theme", {
 		description = "Pick the theme flavor (auto / dark / light / installed flavors)",
+		availability = "tui",
 		args = "[flavor]",
 		auto_execute = true,
 		run = function(args)
@@ -236,6 +246,7 @@ local function register_ops(ctx, commands)
 
 	reg("terminal-setup", {
 		description = "Check this terminal's keys (Shift+Enter, Alt+Enter) and show how to fix them",
+		availability = "tui",
 		run = function()
 			require("commands.terminal_setup")(ctx)
 		end,
@@ -243,6 +254,7 @@ local function register_ops(ctx, commands)
 
 	reg("memory", {
 		description = "Show the instruction files (AGENTS.md) in effect; /memory add [--user] <text>",
+		availability = "tui",
 		args = "[add [--user] <text>]",
 		auto_execute = true,
 		run = function(args)
@@ -275,6 +287,7 @@ local function register_ops(ctx, commands)
 
 	reg("hotkeys", {
 		description = "Show key bindings",
+		availability = "tui",
 		run = function()
 			return require("commands.hotkeys")(ctx)
 		end,
@@ -282,6 +295,7 @@ local function register_ops(ctx, commands)
 
 	reg("login", {
 		description = "Log in to a provider (/login [provider])",
+		availability = "tui",
 		run = function(args)
 			return require("commands.login")(ctx, args)
 		end,
@@ -296,6 +310,7 @@ local function register_ops(ctx, commands)
 
 	reg("debug", {
 		description = "Show recent log lines and the latest crash report",
+		availability = "tui",
 		run = function()
 			return require("commands.debug")(ctx)
 		end,
@@ -303,6 +318,7 @@ local function register_ops(ctx, commands)
 
 	reg("logout", {
 		description = "Remove a provider's stored credentials (/logout [provider])",
+		availability = "tui",
 		complete = function(prefix)
 			local out = {}
 			for _, n in ipairs(ctx:get("llm"):logged_in()) do

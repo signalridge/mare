@@ -361,9 +361,27 @@ Result:
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | yes |  |
 
+#### `commands.get_match`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
+| `line` | `string` | yes |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `args` | `string` | yes |  |
+| `invoked` | `string` | yes |  |
+| `local_only` | `boolean` |  |  |
+| `name` | `string` | yes |  |
+
 #### `commands.list`
 
-No parameters.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
 
 Result:
 

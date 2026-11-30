@@ -361,9 +361,27 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | 是 |  |
 
+#### `commands.get_match`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
+| `line` | `string` | 是 |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `args` | `string` | 是 |  |
+| `invoked` | `string` | 是 |  |
+| `local_only` | `boolean` |  |  |
+| `name` | `string` | 是 |  |
+
 #### `commands.list`
 
-无参数。
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
 
 结果:
 

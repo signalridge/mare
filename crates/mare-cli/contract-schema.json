@@ -1379,11 +1379,60 @@
       ]
     }
   },
-  "commands.list": {
-    "description": "Registered non-alias slash commands, sorted by name (data only, no callbacks).",
+  "commands.get_match": {
+    "description": "Parse a slash-command line using the registry's parser and resolve aliases; returns `{ name, invoked, args, local_only? }` or nil if the line is not a matching command (or not currently executable when `available = true`).",
     "params": {
-      "type": "object",
-      "additionalProperties": false
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "line": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "type": "string"
+        },
+        "invoked": {
+          "type": "string"
+        },
+        "local_only": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "invoked",
+        "args"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "commands.list": {
+    "description": "Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "result": {
       "additionalProperties": false,

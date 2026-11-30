@@ -361,9 +361,27 @@ Parameters for `baseline.read`.
 | `local_only` | `boolean` |  |  |
 | `name` | `string` | はい |  |
 
+#### `commands.get_match`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
+| `line` | `string` | はい |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `args` | `string` | はい |  |
+| `invoked` | `string` | はい |  |
+| `local_only` | `boolean` |  |  |
+| `name` | `string` | はい |  |
+
 #### `commands.list`
 
-パラメーターなし。
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `available` | `boolean` |  |  |
 
 結果:
 
