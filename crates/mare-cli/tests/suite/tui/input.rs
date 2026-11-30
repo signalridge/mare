@@ -2259,7 +2259,7 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
         assert!(!t.screen().contains("/ @"), "global binding must precede transcript search text:\n{}", t.screen());
         t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
-        t.until("unbound transcript AltGr text", |s| s.contains("/ €")).await;
+        t.until("unbound transcript AltGr text", |s| s.contains("/€")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.ctrl('c');
         t.until("transcript closed", |s| !s.contains("Transcript (expanded)")).await;
