@@ -2696,4 +2696,45 @@ mod tests {
         assert!(texts[1].contains("+new readme") && !texts[1].contains("rename to"), "README keeps only its hunks");
         assert!(texts[2].contains("+more"), "last rename keeps its hunks");
     }
+
+    #[test]
+    fn review_split_files_keeps_real_b_prefix() {
+        let lua = mlua::Lua::new();
+        let git_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/review/git.lua"),
+        )
+        .unwrap();
+        let (count, paths, adds, dels): (usize, Vec<String>, Vec<usize>, Vec<usize>) = lua
+            .load(format!(
+                r###"
+                local git = (function() {git_src} end)()
+                local diff = table.concat({{
+                    "diff --git a/b/notes.md b/b/notes.md",
+                    "--- a/b/notes.md",
+                    "+++ b/b/notes.md",
+                    "@@ -1 +1 @@",
+                    "-old",
+                    "+new",
+                    "diff --git a/old.md b/b/new.md",
+                    "similarity index 100%",
+                    "rename from old.md",
+                    "rename to b/new.md",
+                }}, "\n")
+                local files = git.split_files(diff)
+                local paths, adds, dels = {{}}, {{}}, {{}}
+                for i, f in ipairs(files) do
+                    paths[i] = f.path
+                    adds[i] = f.adds
+                    dels[i] = f.dels
+                end
+                return #files, paths, adds, dels
+                "###
+            ))
+            .eval()
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(paths, ["b/notes.md", "b/new.md"], "a real top-level b/ directory must survive normalization");
+        assert_eq!(adds, [1, 0]);
+        assert_eq!(dels, [1, 0]);
+    }
 }

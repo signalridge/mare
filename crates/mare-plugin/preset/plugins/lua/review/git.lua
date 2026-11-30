@@ -132,6 +132,16 @@ local function header_path(line)
 	return split_unquoted(rest)
 end
 
+--- The header's `b/…` token is the only path source still carrying git's synthetic side
+--- prefix; `rename to` and the `+++`/`---` markers are already repository-relative.
+local function header_name(line)
+	local p = header_path(line)
+	if p and p:sub(1, 2) == "b/" then
+		return p:sub(3)
+	end
+	return p
+end
+
 --- A quoted or verbatim path token (no side prefix).
 local function path_token(raw)
 	if raw:sub(1, 1) == '"' then
@@ -159,7 +169,7 @@ function M.split_files(diff)
 	for line in string.gmatch(diff .. "\n", "(.-)\n") do
 		if line:sub(1, 11) == "diff --git " then
 			-- every section starts a file entry even when its header alone is ambiguous
-			cur = { header = header_path(line), lines = { line }, adds = 0, dels = 0, metadata = true }
+			cur = { header = header_name(line), lines = { line }, adds = 0, dels = 0, metadata = true }
 			files[#files + 1] = cur
 		elseif cur then
 			cur.lines[#cur.lines + 1] = line
@@ -186,11 +196,8 @@ function M.split_files(diff)
 		end
 	end
 	for _, f in ipairs(files) do
-		local p = f.new_path or f.header or f.old_path or ""
-		if p:sub(1, 2) == "b/" then
-			p = p:sub(3)
-		end
-		f.path = p
+		-- all sources now use repository-relative paths; do not strip a real `b/` directory
+		f.path = f.new_path or f.header or f.old_path or ""
 		f.header, f.new_path, f.old_path, f.metadata = nil, nil, nil, nil
 		f.text = table.concat(f.lines, "\n")
 		f.lines = nil
