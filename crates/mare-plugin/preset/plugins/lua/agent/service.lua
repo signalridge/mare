@@ -2,9 +2,17 @@
 -- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply.
 local outcome = require("agent.outcome")
 local wakeup = require("agent.wakeup")(outcome)
-local typed_err = require("agent.typed_err")
-local notify_reset = require("mare_lib.crash_guard_reset")
+local load_typed_err = require("mare_lib").lazy(function()
+	return require("agent.typed_err")
+end)
+local load_notify_reset = require("mare_lib").lazy(function()
+	return require("mare_lib.crash_guard_reset")
+end)
 local poison_reason = mare.task.session_error
+
+local function typed_err(...)
+	return load_typed_err()(...)
+end
 
 local function enqueue(s, queue, text, opts, operation, on_commit, expected_owner, sess_override)
 	local kind = queue == s.A.steer and "steer" or "follow_up"
@@ -557,8 +565,8 @@ local function finish_prompt(s, text, opts, turn_id)
 	-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
 	if s.A.resume_request then
 		local okc, reset_path = pcall(mare.crash.finish, "req:" .. s.A.resume_request.request_id)
-		if okc then
-			notify_reset(reset_path)
+		if okc and reset_path then
+			load_notify_reset()(reset_path)
 		end
 		s.A.resume_request = nil
 	end

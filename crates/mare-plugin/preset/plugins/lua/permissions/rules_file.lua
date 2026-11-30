@@ -13,7 +13,7 @@
 -- Format: { version = 1, rules = {...}, ... } — unknown top-level fields and unknown rule fields
 -- are kept verbatim.
 local lib = require("mare_lib")
-local same = require("mare_lib.same_state")
+local same = lib.same_state
 local VERSION = 1
 
 return function(path, bump_policy_revision)

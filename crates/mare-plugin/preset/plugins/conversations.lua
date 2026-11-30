@@ -7,7 +7,12 @@ return {
 	provide = { "conversations" },
 	apply = function(ctx)
 		local lib = require("mare_lib")
-		local project_value = require("conversations.project_value")
+		local load_project_value = lib.lazy(function()
+			return require("conversations.project_value")
+		end)
+		local function project_value(value)
+			return load_project_value()(value)
+		end
 		local follow_session = lib.follow(ctx, "session")
 		local follow_context = lib.follow(ctx, "context")
 		local loop = require("conversations.side_loop")

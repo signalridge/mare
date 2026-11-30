@@ -1,6 +1,6 @@
 -- Session-local subagent types. Definitions have one owner-aware stack per name.
 return function(ctx, lib)
-	local same = require("mare_lib.same_state")
+	local same = lib.same_state
 	local stacks = {}
 	local base, pending = {}, {}
 	local last_scope, activated = pending, false

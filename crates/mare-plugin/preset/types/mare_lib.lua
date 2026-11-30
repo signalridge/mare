@@ -276,6 +276,12 @@ function M.lazy(loader) end
 ---@return T proxy
 function M.lazy_group(target, methods, loader, opts) end
 
+--- Compare persisted state values recursively without changing table identity semantics.
+---@param a any
+---@param b any
+---@return boolean
+function M.same_state(a, b) end
+
 --- Compare JSON-shaped values without recursively expanding an entire history.
 ---@param left any
 ---@param right any

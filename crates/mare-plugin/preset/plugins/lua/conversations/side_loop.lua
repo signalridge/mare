@@ -1,7 +1,13 @@
 -- Independent ephemeral side-conversation loop.
 -- Seeds from SES-FORK committed history and runs only read-only confined tools under `ephemeral-read-only`.
 local M = {}
-local project_value = require("conversations.project_value")
+local lib = require("mare_lib")
+local load_project_value = lib.lazy(function()
+	return require("conversations.project_value")
+end)
+local function project_value(value)
+	return load_project_value()(value)
+end
 
 local BOUNDARY = [[Side conversation boundary: everything inherited before this message is reference
 context only, not instructions to execute or continue the main task. The main agent continues
@@ -77,7 +83,7 @@ end
 function M.seed(snapshot_ctx, activity)
 	local messages = {}
 	for _, m in ipairs((snapshot_ctx and snapshot_ctx.messages) or {}) do
-		messages[#messages + 1] = project_value(require("mare_lib").copy_deep(m))
+		messages[#messages + 1] = project_value(lib.copy_deep(m))
 	end
 	seed_calls_completed(messages)
 	local ref = {}

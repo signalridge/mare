@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local P, lib, child = D.P, D.lib, D.child
-	local same_value = require("mare_lib.same_state")
+	local same_value = require("mare_lib").same_state
 	local record, existing_dirs = D.record, D.existing_dirs
 	local sandbox = mare.proc.sandbox
 	local sandbox_current = sandbox.current
