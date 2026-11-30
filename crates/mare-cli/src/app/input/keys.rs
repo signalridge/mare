@@ -104,7 +104,7 @@ impl App {
             "history-search" => self.history_search(),
             "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
-                if self.completion.is_open() && self.completion_matches_current_token() {
+                if self.completion.is_rendered_visible() && self.completion_matches_current_token() {
                     if let Some(c) = self.completion.popup.take() {
                         self.completion.invalidate();
                         self.accept_completion(c);
@@ -120,7 +120,7 @@ impl App {
             }
             "external-editor" => self.external_editor_requested = true,
             "paste-image" => return self.paste_clipboard(),
-            "text.up" | "text.down" if self.completion.is_open() => {
+            "text.up" | "text.down" if self.completion.is_rendered_visible() => {
                 let c = self.completion.popup.as_mut().expect("open completion");
                 c.selected = if action == "text.up" {
                     c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1))

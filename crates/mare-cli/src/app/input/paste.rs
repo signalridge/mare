@@ -344,7 +344,9 @@ impl App {
                 restored.push_str(rest);
                 consumed = text.len();
                 rest = "";
-                restored.push(' ');
+                if !restored.is_empty() {
+                    restored.push(' ');
+                }
                 self.fresh_image_marker(text)
             };
             // Only collide against markers active in the current editor buffer, not attachments

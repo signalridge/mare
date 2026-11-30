@@ -150,6 +150,69 @@ return function(D)
 
 	local user_text = msg_text
 
+	--- Reconstruct `(text, set_editor_opts)` from a prompt entry, hydrating any on-disk
+	--- image attachments and restoring `[Image #N]` markers so editing preserves images.
+	local function build_editor_prompt(e)
+		if type(e) == "table" and S.path and D.store and D.store.hydrate then
+			D.store.hydrate(e, S.path)
+		end
+		local m = type(e) == "table" and e.message or e
+		local text, images = "", {}
+		if type(m) == "table" then
+			if type(m.content) == "string" then
+				text = m.content
+			elseif type(m.content) == "table" then
+				local text_parts = {}
+				for _, b in ipairs(m.content) do
+					if type(b) == "table" then
+						if b.type == "text" and type(b.text) == "string" then
+							text_parts[#text_parts + 1] = b.text
+						elseif b.type == "image" and type(b.data) == "string" and b.data ~= "" then
+							images[#images + 1] = {
+								type = "image",
+								mime = b.mime,
+								data = b.data,
+								path = type(b.path) == "string" and b.path or nil,
+							}
+						end
+					end
+				end
+				text = table.concat(text_parts, "\n")
+			end
+		end
+		local opts = { keep_draft = true }
+		if #images > 0 then
+			opts.images = images
+			local saved = (type(e) == "table" and type(e.image_markers) == "table" and e.image_markers)
+				or (type(m) == "table" and type(m._image_markers) == "table" and m._image_markers)
+				or nil
+			if saved and #saved > 0 then
+				local markers, cursor = {}, 0
+				for i = 1, math.min(#images, #saved) do
+					local mk = saved[i]
+					if
+						type(mk) == "table"
+						and type(mk.text) == "string"
+						and mk.text ~= ""
+						and type(mk.offset) == "number"
+						and mk.offset % 1 == 0
+						and mk.offset >= cursor
+						and string.sub(text, mk.offset + 1, mk.offset + #mk.text) == mk.text
+					then
+						markers[#markers + 1] = { text = mk.text, offset = mk.offset }
+						cursor = mk.offset + #mk.text
+					else
+						break
+					end
+				end
+				if #markers > 0 then
+					opts.image_markers = markers
+				end
+			end
+		end
+		return text, opts
+	end
+
 	--- when an entry was written (older entries may have no time)
 	local function when(e)
 		local t = e.created_at_ms or (e.message and e.message.timestamp)
@@ -161,12 +224,13 @@ return function(D)
 	-- editor unless a draft is there. Files are not
 	-- touched: /rewind (the `changes` plugin) restores files.
 	local function rewind_to(e)
+		local text, opts = build_editor_prompt(e)
 		local ok, err = session.set_leaf(session, ctx, e.parent_entry_id)
 		if not ok then
 			ui.notify("Not rewound: " .. tostring(err), "warning")
 			return false
 		end
-		ui.set_editor(user_text(e.message), { keep_draft = true })
+		ui.set_editor(text, opts)
 		return true
 	end
 	--- your prompts on the complete current path (oldest first)
@@ -252,6 +316,7 @@ return function(D)
 
 	return {
 		build_branch_summary = build_branch_summary,
+		build_editor_prompt = build_editor_prompt,
 		user_text = user_text,
 		when = when,
 		rewind_to = rewind_to,

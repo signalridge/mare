@@ -350,7 +350,7 @@ return function(D)
 		return nil
 	end
 
-	local function build_user(text, images, content, source, peer_message, notification)
+	local function build_user(text, images, content, source, peer_message, notification, image_markers)
 		local msg
 		if type(content) == "table" and #content > 0 then
 			msg = {
@@ -364,9 +364,27 @@ return function(D)
 				table.insert(msg.content, img)
 			end
 		end
+		local safe_markers
+		if type(image_markers) == "table" and #image_markers > 0 then
+			local marker_text = type(text) == "string" and text or ""
+			if marker_text == "" and type(content) == "table" then
+				local parts = {}
+				for _, b in ipairs(content) do
+					if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
+						parts[#parts + 1] = b.text
+					end
+				end
+				marker_text = table.concat(parts, "\n")
+			end
+			local _, reconciled = require("mare_lib").project_text_and_markers(marker_text, image_markers, array_copy)
+			safe_markers = reconciled
+		end
 		-- the host's control fields are attached after the content is projected: they are its
 		-- classification, not user data a registered value may rewrite
 		msg = mare.projection.project(msg)
+		if safe_markers and #safe_markers > 0 then
+			msg._image_markers = safe_markers
+		end
 		if type(source) == "string" and source ~= "" then
 			msg.source = source
 		end
@@ -386,7 +404,7 @@ return function(D)
 			msg = mare.projection.project(copy(e.custom_message))
 			msg.timestamp = mare.task.now()
 		else
-			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message)
+			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message, nil, e.image_markers)
 		end
 		msg._input_id = e.input_id
 		msg.input_id = e.input_id
@@ -612,7 +630,17 @@ return function(D)
 					candidate = mare.projection.project(copy(item.custom_message))
 					candidate.timestamp = mare.task.now()
 				else
-					candidate = copy(build_user(item.text, item.images, item.content, item.source, item.peer_message))
+					candidate = copy(
+						build_user(
+							item.text,
+							item.images,
+							item.content,
+							item.source,
+							item.peer_message,
+							nil,
+							item.image_markers
+						)
+					)
 				end
 				candidate.content = project_content(candidate.content)
 				rec.voted_content_json = mare.json.encode(candidate.content)

@@ -96,6 +96,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     _ => vec![],
                 };
                 let vim = t.get::<Option<bool>>("vim")?.unwrap_or(false);
+                let background = t.get::<Option<bool>>("background")?.unwrap_or(false);
                 // on_highlight(index, tab) -> node | nil: a preview pane computed only for the
                 // item the user is on (1-based, like the reply)
                 let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
@@ -135,6 +136,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     token,
                     modal_id,
                     approval: false,
+                    background,
                 };
                 if !s.send(cmd) {
                     open.store(false, Ordering::SeqCst);
@@ -372,6 +374,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     token: 0,
                     modal_id,
                     approval: true,
+                    background: false,
                 };
                 if !s.send(cmd) {
                     return Ok((None::<String>, None::<String>));
@@ -551,6 +554,7 @@ async fn run_input_modal(
     };
     let placeholder = t.get::<Option<String>>("placeholder")?.unwrap_or_default();
     let secret = if is_editor { false } else { t.get::<Option<bool>>("secret")?.unwrap_or(false) };
+    let background = t.get::<Option<bool>>("background")?.unwrap_or(false);
     let ok = s.send(UiCmd::Input {
         title: t.get::<Option<String>>("title")?.unwrap_or_default(),
         placeholder,
@@ -558,6 +562,7 @@ async fn run_input_modal(
         secret,
         reply: tx,
         modal_id,
+        background,
     });
     if !ok {
         return Ok((None, Some("unavailable".to_string())));

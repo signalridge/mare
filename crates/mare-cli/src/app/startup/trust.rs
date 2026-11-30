@@ -305,6 +305,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
             token: 0,
             modal_id: 0,
             approval: false,
+            background: false,
         });
         let reply = if sent {
             rx.await.unwrap_or(Err(mare_shared::ui::Dismissed::Cancelled))

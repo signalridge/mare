@@ -1621,6 +1621,197 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
     .await
 }
 
+/// Issue #486: a completion popup clipped to zero visible rows by terminal height must not
+/// capture Up, Down, or Tab (each key verified independently from a fresh `(true, false)` state).
+#[tokio::test]
+async fn clipped_zero_height_completion_does_not_capture_up_down_or_tab_repro_486() {
+    async fn setup_clipped_completion(cursor_on_third_line: bool) -> Term {
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 6).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.completion.register({
+                name = "clipped-nav",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@s" then
+                        return {
+                            { label = "@src/one.rs", insert = "@src/one.rs " },
+                            { label = "@src/two.rs", insert = "@src/two.rs " },
+                        }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("line 1");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line 2");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        if cursor_on_third_line {
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+            t.vt.type_str("line 4");
+            t.key(KeyCode::Up, Modifiers::NONE);
+        } else {
+            t.vt.type_str("line 3");
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+        }
+        t.vt.type_str("@s");
+        t.until_vt("clipped completion computed", |t| {
+            t.vt.completion_reply_seen("@src/one.rs") && t.vt.completion_popup_state() == (true, false)
+        })
+        .await;
+        t
+    }
+
+    local(async {
+        // 1. Tab independently from fresh `(popup_open, rendered_visible) == (true, false)`.
+        {
+            let mut t = setup_clipped_completion(false).await;
+            t.key(KeyCode::Tab, Modifiers::NONE);
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\nline 3\n@s",
+                "Tab must not accept an invisible 0-row clipped completion popup"
+            );
+        }
+
+        // 2. Up independently from fresh `(popup_open, rendered_visible) == (true, false)`.
+        {
+            let mut t = setup_clipped_completion(false).await;
+            t.key(KeyCode::Up, Modifiers::NONE);
+            t.step().await;
+            t.vt.type_str("X");
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\nliXne 3\n@s",
+                "Up must move cursor to previous editor line when completion popup is clipped to 0 rows"
+            );
+        }
+
+        // 3. Down independently from fresh `(popup_open, rendered_visible) == (true, false)`
+        //    with `@s` on line 3 above `line 4`.
+        {
+            let mut t = setup_clipped_completion(true).await;
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+            t.vt.type_str("Y");
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\n@s\nliYne 4",
+                "Down must move cursor to next editor line when completion popup is clipped to 0 rows"
+            );
+        }
+    })
+    .await
+}
+
+/// Issue #486 scope check: restricting `is_rendered_visible()` to Up/Down/Tab leaves `Esc`
+/// during queue-edit and `COMPLETION_OPEN` predicates (like `<S-Tab>`) governed by `is_open()`.
+#[tokio::test]
+async fn queue_edit_esc_and_shift_tab_respect_open_completion_when_clipped_repro_486() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::with(
+            json!([{ "text": slow, "delay_ms": 20 }]),
+            json!({"plugins": {"file-ref": {"enabled": false}}}),
+            80,
+            6,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "P", t.vt.host.service_table("permissions").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.completion.register({
+                name = "clipped-nav",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@s" then
+                        return {
+                            { label = "@src/one.rs", insert = "@src/one.rs " },
+                            { label = "@src/two.rs", insert = "@src/two.rs " },
+                        }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.submit("go slowly").await;
+        t.until_vt("turn running", |t| t.vt.busy()).await;
+        t.vt.type_str("first");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("first queued", |t| t.vt.queued_count() == 1).await;
+
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until_vt("first selected", |t| t.vt.queue_mode() == mare_tui::queue_keys::SELECTING).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("first loaded into queue edit", |t| {
+            t.vt.queue_mode() == mare_tui::queue_keys::EDITING && t.vt.editor_text() == "first"
+        })
+        .await;
+
+        for n in 2..=3 {
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+            t.vt.type_str(&format!("line {n}"));
+        }
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("@s");
+        t.until_vt("clipped completion computed during queue edit", |t| {
+            t.vt.completion_reply_seen("@src/one.rs") && t.vt.completion_popup_state() == (true, false)
+        })
+        .await;
+
+        let preset_before: String = eval(&t.vt.host, "return P:preset()").await;
+        t.key(KeyCode::BackTab, Modifiers::SHIFT);
+        t.step().await;
+        let preset_after: String = eval(&t.vt.host, "return P:preset()").await;
+        assert!(
+            !t.vt.has_modal(),
+            "COMPLETION_OPEN must prevent `<S-Tab>` from opening the permission picker while popup is open"
+        );
+        assert_eq!(
+            preset_after, preset_before,
+            "COMPLETION_OPEN must still suppress `<S-Tab>` permission cycling while popup is open"
+        );
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.completion_popup_state(),
+            (false, false),
+            "Esc during queue-edit must close the open completion popup first"
+        );
+        assert_eq!(
+            t.vt.editor_text(),
+            "first\nline 2\nline 3\n@s",
+            "Esc with open clipped completion must not emit queue-cancel or discard the edited draft"
+        );
+        assert_eq!(
+            t.vt.queue_mode(),
+            mare_tui::queue_keys::EDITING,
+            "queue editing must remain active after Esc closes completion"
+        );
+    })
+    .await
+}
+
 #[tokio::test]
 async fn visible_completion_with_changed_cursor_does_not_submit() {
     local(async {

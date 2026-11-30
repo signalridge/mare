@@ -840,3 +840,256 @@ async fn image_hold_deadline_wakes_production_loop_and_commits_after_wait_limit(
     })
     .await
 }
+
+/// Issue #290: `/undo` and `/fork` must restore original image attachments into the editor
+/// while preserving any existing non-empty draft (`keep_draft = true`).
+#[tokio::test]
+async fn undo_and_fork_restore_image_attachments_repro_290() {
+    local(async {
+        let mut t = Term::new(
+            json!([
+                { "text": "setup answer" },
+                { "text": "first answer" },
+                { "text": "second answer after undo" },
+                { "text": "third answer after fork" },
+                { "text": "draft only answer" }
+            ]),
+            100,
+            30,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+
+        // Seed an initial completed turn so `/fork` (which forks before the latest prompt) has a
+        // prior completed turn boundary to fork from.
+        t.submit("initial turn").await;
+        t.idle().await;
+
+        let img = t._env.cwd.join("repro-290.png");
+        std::fs::write(&img, TINY_PNG).unwrap();
+        t.vt.paste(&img.display().to_string());
+        t.vt.type_str(" describe this");
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe this");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        let host = t.vt.host.clone();
+        let count_images = || {
+            let host = host.clone();
+            async move {
+                eval::<i64>(
+                    &host,
+                    "local n = 0; for _, m in ipairs(AG:list_messages().data) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+                )
+                .await
+            }
+        };
+        assert_eq!(count_images().await, 1, "initial submission must carry 1 image");
+
+        // 1. /undo with an empty editor restores the prompt text AND its atomic image attachment.
+        t.submit("/undo").await;
+        t.until("rewind picker", |s| s.contains("Rewind the conversation") && s.contains("describe this")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("restored editor text after /undo", |t| t.vt.editor_text() == "[Image #1] describe this").await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            1,
+            "re-submitting a prompt restored via /undo must retain its original image attachment"
+        );
+
+        // 2. /fork with an empty editor restores the prompt text AND its atomic image attachment.
+        t.submit("/fork").await;
+        t.until("fork notice", |s| s.contains("Forked to new session")).await;
+        t.until_vt("restored editor text after /fork", |t| t.vt.editor_text() == "[Image #1] describe this").await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            1,
+            "re-submitting a prompt restored via /fork must retain its original image attachment"
+        );
+
+        // 3. /undo with a non-empty draft keeps the draft without attaching the undone image.
+        t.vt.type_str("keep my draft");
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/undo 1")"#).await;
+        t.until("draft kept notice", |s| s.contains("Kept your draft")).await;
+        assert_eq!(t.vt.editor_text(), "keep my draft");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 0, "kept draft must not inherit undone image attachment");
+    })
+    .await
+}
+
+/// Issue #290: `/undo` and `/fork` must restore the original atomic marker identity (and byte
+/// offset) rather than matching lookalike `[Image #1]` prose, and historical entries lacking
+/// `image_markers` must fall back to `restore_images`'s fresh marker without binding lookalikes.
+#[tokio::test]
+async fn undo_and_fork_preserve_atomic_image_marker_identity_over_lookalike_prose_repro_290() {
+    local(async {
+        let mut t = Term::new(
+            json!([
+                { "text": "seed answer" },
+                { "text": "lookalike undo answer" },
+                { "text": "after deleting undo marker" },
+                { "text": "lookalike fork answer" },
+                { "text": "after deleting fork marker" },
+                { "text": "legacy historical answer" },
+                { "text": "after deleting legacy fallback marker" }
+            ]),
+            100,
+            30,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+
+        let host = t.vt.host.clone();
+        let count_images = || {
+            let host = host.clone();
+            async move {
+                eval::<i64>(
+                    &host,
+                    "local n = 0; for _, m in ipairs(AG:list_messages().data) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+                )
+                .await
+            }
+        };
+
+        // Seed a completed turn so `/fork` always has a prior turn boundary.
+        t.submit("seed turn").await;
+        t.idle().await;
+
+        let img = t._env.cwd.join("identity-290.png");
+        std::fs::write(&img, TINY_PNG).unwrap();
+
+        // 1. Type lookalike `[Image #1]` prose BEFORE pasting a real image (`[Image #2]`), submit,
+        // then `/undo` and verify deleting the trailing atomic `[Image #2]` removes the only image
+        // while keeping `[Image #1]` prose intact.
+        t.vt.type_str("ordinary [Image #1] inspect ");
+        t.vt.paste(&img.display().to_string());
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] inspect [Image #2]");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        t.submit("/undo").await;
+        t.until("undo picker shows lookalike prompt", |s| s.contains("Rewind the conversation") && s.contains("inspect"))
+            .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("restored editor after /undo", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] inspect [Image #2]"
+        })
+        .await;
+        // Edit the prose `[Image #1]` first (delete its `]` at index 18) and confirm `[Image #2]`
+        // remains intact as the atomic image attachment, OR delete the atomic `[Image #2]`.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(
+            t.vt.editor_text(),
+            "ordinary [Image #1] inspect ",
+            "/undo must restore [Image #2] as the one atomic element, not lookalike [Image #1]"
+        );
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "deleting the restored atomic marker after /undo must drop the attachment without binding lookalike prose"
+        );
+
+        // 2. Repeat with `/fork`, plus edit inside the literal `[Image #1]` prose without corrupting
+        // the real atomic `[Image #3]` marker, then delete `[Image #3]`.
+        t.vt.type_str("ordinary [Image #1] forkcheck ");
+        t.vt.paste(&img.display().to_string());
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] forkcheck [Image #3]");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        t.submit("/fork").await;
+        t.until("fork notice", |s| s.contains("Forked to new session")).await;
+        t.until_vt("restored editor after /fork", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] forkcheck [Image #3]"
+        })
+        .await;
+        // Editing the literal prose `[Image #1]` (changing it to `[Image #9]`) is ordinary text
+        // editing and must leave the atomic `[Image #3]` element untouched.
+        t.key(KeyCode::Home, Modifiers::NONE);
+        for _ in 0.."ordinary [Image #1]".len() {
+            t.key(KeyCode::Right, Modifiers::NONE);
+        }
+        t.key(KeyCode::Backspace, Modifiers::NONE); // delete ']'
+        t.key(KeyCode::Backspace, Modifiers::NONE); // delete '1'
+        t.vt.type_str("9]");
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #9] forkcheck [Image #3]");
+        // Now delete the actual atomic `[Image #3]` marker at the end.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(
+            t.vt.editor_text(),
+            "ordinary [Image #9] forkcheck ",
+            "/fork must keep [Image #3] atomic while ordinary [Image #1] prose edits cleanly"
+        );
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "deleting the restored atomic marker after /fork must drop the attachment"
+        );
+
+        // 3. Historical prompt lacking stored `image_markers`: send a prompt directly via agent
+        // without `image_markers` (mimicking legacy entries written before marker identity existed),
+        // then `/undo 1` and verify `restore_images` uses its fresh-marker fallback (`[Image #4]`)
+        // instead of binding to the prose `[Image #1]`.
+        exec(
+            &t.vt.host,
+            r#"
+            AG:prompt({
+                { type = "text", text = "ordinary [Image #1] legacy" },
+                { type = "image", mime = "image/png", data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+            })
+            "#,
+        )
+        .await;
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/undo 1")"#).await;
+        t.until_vt("historical entry falls back to fresh marker", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] legacy [Image #4]"
+        })
+        .await;
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] legacy ");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "legacy prompt fallback must bind only to its fresh marker, not lookalike prose"
+        );
+    })
+    .await
+}

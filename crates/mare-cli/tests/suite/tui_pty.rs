@@ -1659,3 +1659,263 @@ fn issue285_pty_unbracketed_paste_burst_tabs_and_newlines() {
     p.send(b"\x04");
     assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
 }
+
+/// Shared helper for #440 PTY tests under Zellij (`flavor = "auto"`), logging `ui/background`
+/// and `ui/resume` events via `init.lua` while reusing `MareCmd` / `PtySession`.
+#[cfg(unix)]
+fn start_zellij_bg_pty(bg_log: &Path, respond: impl FnMut(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> PtySession {
+    MareCmd::new()
+        .args(["--set", "flavor=auto"])
+        .init_tail(
+            r#"
+local log_path = os.getenv("MARE_REPRO_440_LOG")
+local function append(line)
+    local f = io.open(log_path, "a")
+    if f then
+        f:write(line .. "\n")
+        f:close()
+    end
+end
+mare.on("ui/background", function(ev)
+    append(string.format("bg:%s:%d,%d,%d", tostring(ev.dark), ev.r, ev.g, ev.b))
+end)
+mare.on("ui/resume", function()
+    append("resumed")
+end)
+"#,
+        )
+        .env("ZELLIJ", "1")
+        .env("MARE_REPRO_440_LOG", bg_log)
+        .respond(respond)
+        .pty(80, 24)
+}
+
+#[cfg(unix)]
+fn wait_bg_log(p: &PtySession, log: &Path, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(WAIT_SECS);
+    loop {
+        let contents = std::fs::read_to_string(log).unwrap_or_default();
+        if contents.contains(needle) {
+            return contents;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {needle:?} in bg log; log={contents:?}\nscreen:\n{}",
+            p.screen()
+        );
+        // sleep-ok: poll interval waiting for async bg log file write from PTY child
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Issue #440: under a color-scheme-owning multiplexer (`ZELLIJ`), startup must actively query
+/// `CSI ?996n`, bursts of live DEC 2031 (`CSI ?997;Pn n`) reports must coalesce follow-up OSC 11
+/// queries over 100ms (without emitting extra `?996n` loops), and a later conflicting OSC 11 reply
+/// must not override the DEC 2031 theme polarity.
+#[cfg(unix)]
+#[test]
+fn live_dec2031_theme_change_coalesces_and_survives_later_osc11_repro_440() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let bg_log = dir.path().join("bg.log");
+    let replied_startup = Arc::new(AtomicBool::new(false));
+    let replied_flag = replied_startup.clone();
+
+    let mut p = start_zellij_bg_pty(&bg_log, move |snapshot| {
+        if replied_flag.load(Ordering::Acquire) {
+            return None;
+        }
+        let s = String::from_utf8_lossy(snapshot);
+        if s.contains("\x1b]11;?")
+            && s.contains("\x1b[?996n")
+            && s.contains("\x1b[c")
+            && replied_flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        {
+            return Some(b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?997;1n\x1b[?62;22c".to_vec());
+        }
+        None
+    });
+
+    p.wait_text("startup UI and OSC11+?996n probe", |s| {
+        s.contains("\x1b]11;?") && s.contains("\x1b[?996n") && s.contains(INPUT_BOX)
+    });
+    wait_bg_log(&p, &bg_log, "bg:true:0,0,0");
+
+    // Burst 3 DEC 2031 Light reports; must coalesce into a single follow-up OSC 11 query (~100ms).
+    let after_startup = p.bytes().len();
+    p.send(b"\x1b[?997;2n\x1b[?997;2n\x1b[?997;2n");
+
+    p.wait_raw("coalesced follow-up OSC 11 query", |bytes| {
+        String::from_utf8_lossy(&bytes[after_startup..]).contains("\x1b]11;?")
+    });
+    // Allow 250ms settle window to confirm the 3 reports produced only 1 follow-up OSC 11 query
+    // and zero re-emitted `CSI ?996n` queries.
+    // sleep-ok: settle window verifying no extra coalesced OSC 11 / ?996n queries arrive
+    std::thread::sleep(Duration::from_millis(250));
+    let post_burst = p.bytes();
+    let tail_str = String::from_utf8_lossy(&post_burst[after_startup..]);
+    let follow_up_queries = tail_str.matches("\x1b]11;?").count();
+    assert_eq!(
+        follow_up_queries, 1,
+        "burst of 3 DEC 2031 notifications must coalesce into 1 OSC 11 query, got {follow_up_queries}"
+    );
+    assert!(!tail_str.contains("\x1b[?996n"), "DEC 2031 debounce must only send OSC 11, not ?996n: {tail_str:?}");
+
+    // Send a later conflicting dark OSC 11 reply (e.g. multiplexer outer bg): DEC 2031 Light must hold.
+    p.send(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\");
+    let log_contents = wait_bg_log(&p, &bg_log, "30,30,30");
+    let last_line = log_contents.lines().last().unwrap_or("");
+    assert!(
+        last_line.starts_with("bg:false:"),
+        "later OSC 11 reply must not override DEC 2031 Light report; log={log_contents:?}"
+    );
+}
+
+/// Issue #440: startup DEC 2031 without an OSC 11 RGB reply must still emit `ui/background` and
+/// schedule a follow-up OSC 11 query, and `Ctrl+Z` -> `fg` resume in Zellij must clear stale
+/// DEC 2031 state and re-query both OSC 11 and `CSI ?996n`.
+#[cfg(unix)]
+#[test]
+fn zellij_startup_dec2031_without_rgb_and_sigtstp_resume_refresh_repro_440() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let bg_log = dir.path().join("bg-startup-resume.log");
+    let state_file = dir.path().join("job-stopped");
+    let resume_file = dir.path().join("job-fg");
+    let replied_startup = Arc::new(AtomicBool::new(false));
+    let replied_flag = replied_startup.clone();
+
+    let mare = mare_pty_program(&mut Vec::new()).to_string();
+    // Tiny job-control wrapper inside `MareCmd::pty` so `mare` sits in a non-orphaned foreground
+    // process group and genuinely stops on Ctrl+Z (`SIGTSTP`) then resumes on `fg` (`tcsetpgrp` + `SIGCONT`).
+    let job_ctl_py = r#"
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+signal.signal(signal.SIGTTIN, signal.SIG_IGN)
+mare_bin, state_path, resume_path = sys.argv[1], sys.argv[2], sys.argv[3]
+proc = subprocess.Popen(
+    [mare_bin, "--model", "faux/echo", "--no-session", "--no-trust",
+     "--set", "plugins.onboarding.plugins=false", "--set", "flavor=auto"],
+    preexec_fn=lambda: os.setpgid(0, 0),
+)
+os.tcsetpgrp(0, proc.pid)
+while True:
+    pid, status = os.waitpid(proc.pid, os.WUNTRACED)
+    if os.WIFSTOPPED(status):
+        os.tcsetpgrp(0, os.getpgrp())
+        with open(state_path, "w") as f:
+            f.write("stopped\n")
+        while not os.path.exists(resume_path):
+            time.sleep(0.02)
+        os.tcsetpgrp(0, proc.pid)
+        os.killpg(proc.pid, signal.SIGCONT)
+    else:
+        sys.exit(os.waitstatus_to_exitcode(status))
+"#;
+
+    // Startup answers `?996n` + DA1 with DEC 2031 Light ONLY (no OSC 11 RGB reply).
+    let mut p = MareCmd::new()
+        .shell_wrap(
+            "python3",
+            vec![
+                "-c".into(),
+                job_ctl_py.into(),
+                mare,
+                state_file.to_string_lossy().into_owned(),
+                resume_file.to_string_lossy().into_owned(),
+            ],
+        )
+        .init_tail(
+            r#"
+local log_path = os.getenv("MARE_REPRO_440_LOG")
+local function append(line)
+    local f = io.open(log_path, "a")
+    if f then
+        f:write(line .. "\n")
+        f:close()
+    end
+end
+mare.on("ui/background", function(ev)
+    append(string.format("bg:%s:%d,%d,%d", tostring(ev.dark), ev.r, ev.g, ev.b))
+end)
+mare.on("ui/resume", function()
+    append("resumed")
+end)
+"#,
+        )
+        .env("ZELLIJ", "1")
+        .env("MARE_REPRO_440_LOG", &bg_log)
+        .respond(move |snapshot| {
+            if replied_flag.load(Ordering::Acquire) {
+                return None;
+            }
+            let s = String::from_utf8_lossy(snapshot);
+            if s.contains("\x1b[?996n")
+                && s.contains("\x1b[c")
+                && replied_flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                return Some(b"\x1b[?997;2n\x1b[?62;22c".to_vec());
+            }
+            None
+        })
+        .pty(80, 24);
+
+    // Startup must emit Light immediately and schedule a follow-up OSC 11 query even without RGB.
+    wait_bg_log(&p, &bg_log, "bg:false:255,255,255");
+    p.wait_text("startup UI", |s| s.contains(INPUT_BOX));
+    let startup_osc11_count = p.text().matches("\x1b]11;?").count();
+    if startup_osc11_count < 2 {
+        p.wait_raw("startup follow-up OSC 11 query after DEC 2031 without RGB", |bytes| {
+            String::from_utf8_lossy(bytes).matches("\x1b]11;?").count() >= 2
+        });
+    }
+
+    // Answer the follow-up OSC 11 with dark RGB [30,30,30]; DEC 2031 Light must still win.
+    p.send(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\");
+    let log_before_suspend = wait_bg_log(&p, &bg_log, "bg:false:30,30,30");
+    assert!(
+        log_before_suspend.contains("bg:false:30,30,30"),
+        "startup DEC 2031 Light must hold against follow-up dark OSC 11; log={log_before_suspend:?}"
+    );
+
+    // Suspend via Ctrl+Z (`\x1a`), wait for the job-control parent to observe SIGTSTP, then `fg`.
+    let before_suspend = p.bytes().len();
+    p.send(b"\x1a");
+    let stop_deadline = Instant::now() + Duration::from_secs(10);
+    while !state_file.exists() {
+        assert!(Instant::now() < stop_deadline, "mare did not stop on Ctrl+Z; screen:\n{}", p.screen());
+        // sleep-ok: poll interval waiting for job-control wrapper to report SIGTSTP stop
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&resume_file, b"fg\n").unwrap();
+    wait_bg_log(&p, &bg_log, "resumed");
+
+    // Resume in Zellij must actively query BOTH OSC 11 and CSI ?996n.
+    p.wait_raw("post-resume OSC 11 and ?996n queries", |bytes| {
+        let post = String::from_utf8_lossy(&bytes[before_suspend..]);
+        post.contains("\x1b]11;?") && post.contains("\x1b[?996n")
+    });
+
+    // Reply ONLY with dark OSC 11 first: stale pre-suspend Light (`Some(false)`) MUST have been
+    // cleared on resume so dark OSC 11 produces `bg:true:0,0,0` (not poisoned by old Light state).
+    p.send(b"\x1b]11;rgb:0000/0000/0000\x1b\\");
+    wait_bg_log(&p, &bg_log, "bg:true:0,0,0");
+
+    // Then answer `?996n` with DEC 2031 Dark (`?997;1n`) + conflicting light OSC 11 -> Dark holds.
+    p.send(b"\x1b[?997;1n");
+    p.send(b"\x1b]11;rgb:f0f0/f0f0/f0f0\x1b\\");
+    let final_log = wait_bg_log(&p, &bg_log, "240,240,240");
+    let last_line = final_log.lines().last().unwrap_or("");
+    assert!(
+        last_line.starts_with("bg:true:"),
+        "fresh post-resume DEC 2031 Dark must govern conflicting OSC 11; log={final_log:?}"
+    );
+}

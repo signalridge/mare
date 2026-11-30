@@ -1799,3 +1799,48 @@ fn vt100_driver_keeps_prompt_and_status_after_an_insert_lines_scroll_region_comm
     assert_eq!(&rows[..5], ["two", "answer", "", "", ""], "inserted commit rows:\n{contents}");
     assert_eq!(&rows[5..7], ["PROMPT", "STATUS"], "live prompt and status stay below the region:\n{contents}");
 }
+
+/// Issue #436: the retry working line must surface a short failure reason/category (e.g.
+/// `stream closed` or `rate limited`) rather than dropping it completely.
+#[tokio::test]
+async fn retry_working_line_includes_short_failure_reason_repro_436() {
+    local(async {
+        let rate_err = json!({
+            "error": "429 too many requests from upstream",
+            "retryable": true,
+            "kind": "rate_limit",
+        });
+        let stream_err = json!({
+            "error": "socket closed before response.completed",
+            "retryable": true,
+            "kind": "stream_closed",
+        });
+        let mut t = Term::with(
+            json!([rate_err, stream_err, { "text": "RECOVERED_436" }]),
+            json!({ "plugins": { "llm": { "retries": 3, "retry_base_ms": 800 } } }),
+            110,
+            24,
+        )
+        .await;
+        t.vt.dismiss_notices();
+        t.submit("go").await;
+        t.until("retry 1 status line", |s| s.contains("Retrying (1/3) in 0.")).await;
+        let retry_screen = t.screen();
+        assert!(
+            retry_screen.contains("rate limited"),
+            "retry working line must show a short failure reason instead of dropping it:\n{retry_screen}"
+        );
+        assert!(
+            !retry_screen.contains("429 too many requests from upstream"),
+            "retry working line must show short category, not raw error message:\n{retry_screen}"
+        );
+        t.until("retry 2 status line", |s| s.contains("Retrying (2/3) in ")).await;
+        let retry2_screen = t.screen();
+        assert!(
+            retry2_screen.contains("stream closed"),
+            "second retry working line must show `stream closed`:\n{retry2_screen}"
+        );
+        t.idle().await;
+    })
+    .await
+}

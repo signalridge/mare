@@ -7,9 +7,10 @@ function M.request(req)
 			if key == "messages" and type(req.messages) == "table" then
 				local cleaned = {}
 				for i, m in ipairs(req.messages) do
-					if type(m) == "table" and m.turn_id ~= nil then
+					if type(m) == "table" and (m.turn_id ~= nil or m._image_markers ~= nil) then
 						local mc = table.copy(m)
 						mc.turn_id = nil
+						mc._image_markers = nil
 						cleaned[i] = mc
 					else
 						cleaned[i] = m

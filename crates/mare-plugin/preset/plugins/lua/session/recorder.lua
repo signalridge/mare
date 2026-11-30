@@ -373,6 +373,7 @@ return function(D)
 				message = ev.message,
 				input_id = ev.message._input_id,
 				transition_id = ev.message._transition_id,
+				image_markers = ev.message._image_markers,
 				created_at_ms = lib.to_epoch_ms(mare.task.now()),
 			}
 			local persist_flag
@@ -567,6 +568,7 @@ return function(D)
 					parent_entry_id = next_leaf,
 					message = message,
 					input_id = message._input_id,
+					image_markers = message._image_markers,
 					created_at_ms = now_ms,
 				}
 				next_leaf = id

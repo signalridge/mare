@@ -29,7 +29,8 @@ pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
             match fin {
                 Some(f) => {
                     let params = &buf[i + 2..f];
-                    let reply = (params.first() == Some(&b'?') && matches!(buf[f], b'c' | b'y' | b'u'))
+                    let reply = (params.first() == Some(&b'?')
+                        && (matches!(buf[f], b'c' | b'y' | b'u') || (buf[f] == b'n' && params.starts_with(b"?997;"))))
                         || (buf[f] == b't' && params.starts_with(b"6;"))
                         || (buf[f] == b'R'
                             && params.contains(&b';')
@@ -74,6 +75,8 @@ pub struct Probe {
     pub da1: Vec<u32>,
     /// cell size in pixels (`CSI 16 t` → `CSI 6 ; h ; w t`), width × height
     pub cell_px: Option<(u32, u32)>,
+    /// DEC 2031 color-scheme report (`CSI ? 997 ; 1 n` = dark, `2` = light)
+    pub theme_dark: Option<bool>,
 }
 
 /// Terminals known to answer DECRQM / XTGETTCAP cleanly (others may echo unknown queries).
@@ -89,11 +92,24 @@ pub fn query_whitelisted(var: &dyn Fn(&str) -> Option<String>) -> bool {
 /// OSC 11 dynamic background color query (ST-terminated).
 pub const OSC11_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
 
+/// DEC 2031 color-scheme status query (`CSI ? 996 n` -> `CSI ? 997 ; 1|2 n`).
+pub const COLOR_SCHEME_QUERY: &[u8] = b"\x1b[?996n";
+
+/// Whether a multiplexer session answers `CSI ?996n` with its own light/dark mode
+/// (`CSI ?997;Pn n`) while forwarding OSC 11 to the host terminal (currently Zellij),
+/// so its color-scheme report outranks the host background's luminance.
+pub fn multiplexer_owns_color_scheme(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    var("ZELLIJ").is_some_and(|v| !v.is_empty())
+}
+
 /// The probe sequence. Everything is fenced by DA1 (`ESC [ c`), which every terminal answers.
-pub fn probe_query(osc11: bool, whitelisted: bool) -> Vec<u8> {
+pub fn probe_query(osc11: bool, whitelisted: bool, scheme_owner: bool) -> Vec<u8> {
     let mut q = Vec::new();
     if osc11 {
         q.extend_from_slice(OSC11_QUERY);
+    }
+    if scheme_owner {
+        q.extend_from_slice(COLOR_SCHEME_QUERY);
     }
     if whitelisted {
         // DECRQM 2026 / 2027; XTGETTCAP RGB (hex 524742) and Tc (hex 5463)
@@ -137,6 +153,11 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
                 }
             }
             b'u' if params.starts_with('?') => p.kitty = params[1..].parse().ok(),
+            b'n' if params.starts_with("?997;") => match &params[5..] {
+                "1" => p.theme_dark = Some(true),
+                "2" => p.theme_dark = Some(false),
+                _ => {}
+            },
             b'c' if params.starts_with('?') => {
                 p.da1 = params[1..].split(';').filter_map(|v| v.parse().ok()).collect();
             }
@@ -180,7 +201,6 @@ pub struct EscapeProbe {
     pub rgb: Option<[u8; 3]>,
     pub probe: Probe,
     pub saw_da1: bool,
-    pub theme_report: bool,
 }
 
 /// Extract terminal capability / background / cursor-position data from a `tty::Event` escape reply.
@@ -229,11 +249,9 @@ pub fn parse_termina_escape(ev: &termina::Event) -> Option<EscapeProbe> {
             }
         }
         termina::Event::Csi(csi::Csi::Mode(csi::Mode::ReportTheme(theme))) => {
-            out.rgb = Some(match theme {
-                csi::ThemeMode::Dark => [0, 0, 0],
-                csi::ThemeMode::Light => [255, 255, 255],
-            });
-            out.theme_report = true;
+            let dark = matches!(theme, csi::ThemeMode::Dark);
+            out.rgb = Some(if dark { [0, 0, 0] } else { [255, 255, 255] });
+            out.probe.theme_dark = Some(dark);
             any = true;
         }
         termina::Event::Csi(csi::Csi::Window(win)) => {
@@ -809,6 +827,7 @@ mod tests {
                 xtversion: Some("foot(1.16.2)".into()),
                 da1: vec![62, 4, 22],
                 cell_px: Some((10, 20)),
+                theme_dark: None,
             }
         );
         // typed `h`, `i` and the Left arrow survive; every reply is gone
@@ -1084,5 +1103,29 @@ mod tests {
         assert_eq!(replay[1], Event::Key(KeyEvent::new(KeyCode::Enter, Modifiers::CONTROL)));
         assert_eq!(replay[2], Event::Key(KeyEvent::new(KeyCode::Tab, Modifiers::SHIFT)));
         assert_eq!(replay[3], Event::Paste("\x1b[27;2;13~".into()));
+    }
+
+    #[test]
+    fn dec2031_reports_are_parsed_and_stripped() {
+        assert_eq!(parse_probe(b"\x1b[?997;1n").theme_dark, Some(true));
+        assert_eq!(parse_probe(b"\x1b[?997;2n").theme_dark, Some(false));
+        assert_eq!(parse_probe(b"\x1b[?997;3n").theme_dark, None);
+        assert_eq!(strip_replies(b"ab\x1b[?997;2ncd"), b"abcd");
+
+        let mut parser = termina::Parser::default();
+        parser.parse(b"\x1b[?997;2n", false);
+        let ev = crate::tty::Event::from(parser.pop().unwrap());
+        let ep = parse_escape_event(&ev).unwrap();
+        assert_eq!(ep.probe.theme_dark, Some(false));
+        assert_eq!(ep.rgb, Some([255, 255, 255]));
+    }
+
+    #[test]
+    fn multiplexer_color_scheme_ownership_and_query_follow_zellij() {
+        assert!(multiplexer_owns_color_scheme(&|k| (k == "ZELLIJ").then(|| "0".into())));
+        assert!(!multiplexer_owns_color_scheme(&|k| (k == "ZELLIJ").then(String::new)));
+        assert!(!multiplexer_owns_color_scheme(&|k| (k == "TMUX").then(|| "/tmp/tmux".into())));
+        assert!(probe_query(true, false, true).windows(COLOR_SCHEME_QUERY.len()).any(|w| w == COLOR_SCHEME_QUERY));
+        assert!(!probe_query(true, false, false).windows(COLOR_SCHEME_QUERY.len()).any(|w| w == COLOR_SCHEME_QUERY));
     }
 }

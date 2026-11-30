@@ -245,12 +245,19 @@ struct App {
     select: SelectMode,
     /// validated stacked region layout (`ui.layout`)
     layout: mare_shared::layout::LayoutConfig,
-    /// cumulative terminal capability replies (startup probe + late in-band replies)
+    /// cumulative terminal capability replies (startup probe + late in-band replies;
+    /// `probe_state.theme_dark` tracks authoritative DEC 2031 polarity when a mux owns it)
     probe_state: mare_tui::term_input::Probe,
     /// whether the terminal has answered our probe fence (DA1) at least once
     probe_complete: bool,
     /// whether we already triggered a one-shot in-band re-probe after a startup timeout
     late_reprobed: bool,
+    /// Coalesced follow-up OSC 11 query deadline after DEC 2031 theme-change notifications.
+    theme_osc11_due: Option<Instant>,
+    /// Periodic Windows Terminal / console appearance poll deadline (when DEC 2031 is absent).
+    win_appearance_due: Option<Instant>,
+    /// Last Windows console background RGB read via `winprobe::console_background`.
+    last_win_console_bg: Option<[u8; 3]>,
 }
 
 impl App {
@@ -560,7 +567,8 @@ impl App {
         if self.delayed_approvals.is_empty() || self.modal.is_some() {
             return None;
         }
-        Some(match self.prompt_delay_remaining(now) {
+        let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
+        Some(match needs_idle_delay.then(|| self.prompt_delay_remaining(now)).flatten() {
             Some(delay) => now + delay,
             None => now,
         })
@@ -601,7 +609,8 @@ impl App {
         if self.delayed_approvals.is_empty() || self.modal.is_some() {
             return false;
         }
-        if self.prompt_delay_remaining(now).is_some() {
+        let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
+        if needs_idle_delay && self.prompt_delay_remaining(now).is_some() {
             return false;
         }
         let Some(modal) = self.delayed_approvals.pop_front() else {

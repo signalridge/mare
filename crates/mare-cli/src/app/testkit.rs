@@ -152,6 +152,21 @@ impl Vt {
         self.app.modal.is_some()
     }
 
+    /// Number of background modals waiting in `delayed_approvals` behind an active modal.
+    pub fn delayed_modal_count(&self) -> usize {
+        self.app.delayed_approvals.len()
+    }
+
+    /// Current queue-editing mode (`mare_tui::queue_keys::{OFF, SELECTING, EDITING}`).
+    pub fn queue_mode(&self) -> u8 {
+        self.app.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Number of queued messages currently reported to the TUI.
+    pub fn queued_count(&self) -> usize {
+        self.app.ui.queued.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn drain(&mut self) {
         if self.app.external_editor_requested {
             self.app.external_editor_requested = false;

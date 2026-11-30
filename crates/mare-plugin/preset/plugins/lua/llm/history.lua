@@ -225,6 +225,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 			for k, v in pairs(m) do
 				c[k] = v
 			end
+			c._image_markers = nil
 			c.content = content
 			out[#out + 1] = c
 		else

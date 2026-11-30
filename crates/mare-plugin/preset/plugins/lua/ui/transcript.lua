@@ -915,6 +915,35 @@ return function(D)
 		end
 	end)
 
+	local RETRY_REASON_LABELS = {
+		rate_limit = "rate limited",
+		overloaded = "overloaded",
+		server = "server error",
+		transport = "network error",
+		stream_closed = "stream closed",
+		malformed_response = "malformed response",
+		timeout = "timed out",
+		context_overflow = "context overflow",
+		image_limit = "image limit",
+		payload_too_large = "payload too large",
+		auth = "auth error",
+	}
+
+	local function format_retry_reason(ev)
+		local err = type(ev.error) == "table" and ev.error or nil
+		local kind = (type(ev.error_kind) == "string" and ev.error_kind ~= "" and ev.error_kind)
+			or (err and type(err.data) == "table" and type(err.data.kind) == "string" and err.data.kind ~= "" and err.data.kind)
+			or (err and type(err.code) == "string" and err.code ~= "" and err.code)
+			or nil
+		if not kind or kind == "error" or kind == "fatal" then
+			return nil
+		end
+		if RETRY_REASON_LABELS[kind] then
+			return RETRY_REASON_LABELS[kind]
+		end
+		return (kind:gsub("_", " "))
+	end
+
 	local function format_retry_delay(delay_ms)
 		local ms = tonumber(delay_ms)
 		if not ms or ms <= 0 then
@@ -963,7 +992,11 @@ return function(D)
 		local count = (max_attempts and max_attempts >= attempt) and ("%d/%d"):format(attempt, math.floor(max_attempts))
 			or tostring(attempt)
 		local wait = format_retry_delay(ev.delay_ms)
+		local reason = format_retry_reason(ev)
 		local label = wait and ("Retrying (%s) in %s"):format(count, wait) or ("Retrying (%s)"):format(count)
+		if reason then
+			label = ("%s · %s"):format(label, reason)
+		end
 		local err_msg = (type(ev.error) == "table" and ev.error.message) or ev.error or ""
 		if err_msg ~= "" then
 			mare.log("warn", ("%s: %s"):format(label, tostring(err_msg)))

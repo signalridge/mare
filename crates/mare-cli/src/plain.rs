@@ -629,6 +629,7 @@ mod tests {
             token: 0,
             modal_id: 0,
             approval: false,
+            background: false,
         });
         assert!(p.answer("1,2"));
         let answer = rx.await.unwrap().unwrap();
@@ -673,6 +674,7 @@ mod tests {
             token: 1,
             modal_id: 1,
             approval: false,
+            background: false,
         });
         // Plain mode ignores SelectUpdate; typing "1" must still carry the original item's item_id.
         p.handle(UiCmd::SelectUpdate {
@@ -739,6 +741,7 @@ mod tests {
                     secret: false,
                     reply: input_tx,
                     modal_id: 0,
+                    background: false,
                 })
                 .unwrap();
                 let (select_tx, select_rx) = oneshot::channel();
@@ -758,6 +761,7 @@ mod tests {
                             secret: false,
                             reply: late_tx,
                             modal_id: 0,
+                            background: false,
                         })
                         .unwrap();
                     assert_eq!(
@@ -790,6 +794,7 @@ mod tests {
                     token: 0,
                     modal_id: 0,
                     approval: false,
+                    background: false,
                 })
                 .unwrap();
                 let mut out = Vec::new();
@@ -825,6 +830,7 @@ mod tests {
             secret: false,
             reply: tx1,
             modal_id: 42,
+            background: false,
         });
         assert!(p.pending.is_some());
         p.handle(UiCmd::CancelModal { modal_id: 99 }); // non-matching id leaves it open
@@ -841,6 +847,7 @@ mod tests {
             secret: false,
             reply: tx2,
             modal_id: 43,
+            background: false,
         });
         assert!(p.answer(""));
         assert_eq!(rx2.try_recv().unwrap(), Ok("prefilled".to_string()));

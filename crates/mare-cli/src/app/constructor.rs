@@ -101,6 +101,9 @@ impl App {
             probe_state: Default::default(),
             probe_complete: false,
             late_reprobed: false,
+            theme_osc11_due: None,
+            win_appearance_due: None,
+            last_win_console_bg: None,
         };
         app.renderer.height = h as usize;
         if let Some(text) = startup_hint {

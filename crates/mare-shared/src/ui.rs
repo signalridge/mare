@@ -394,6 +394,9 @@ pub enum UiCmd {
         /// Tool-approval modal (`mare.ui.approve`): waits for typing idle, ignores decision keys
         /// until drawn at least once, and disables digit shortcuts.
         approval: bool,
+        /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
+        /// stealing focus.
+        background: bool,
     },
     /// replace the items of the open select `token` in place, keeping its search text, searching
     /// state and highlighted item (by id, else label); `tabs` non-empty: every tab's items
@@ -417,6 +420,9 @@ pub enum UiCmd {
         secret: bool,
         reply: oneshot::Sender<Result<String, Dismissed>>,
         modal_id: u64,
+        /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
+        /// stealing focus.
+        background: bool,
     },
     /// Close an open modal if its `modal_id` matches (e.g. `cancel` token fired or caller dropped).
     CancelModal {

@@ -680,6 +680,8 @@ pub(crate) async fn step_loop(
     let esc_at = if editor_open { None } else { state.esc_join.deadline() };
     let hold_at = image_hold_select_deadline(editor_open, state.dirty, app.image_hold_deadline());
     let delayed_prompt_at = if editor_open { None } else { app.delayed_prompt_deadline(now) };
+    let theme_osc11_at = if editor_open { None } else { app.theme_osc11_due };
+    let win_appearance_at = if editor_open { None } else { app.win_appearance_due };
     tokio::select! {
         // Suspend takes priority; otherwise typing must not wait behind streaming output.
         biased;
@@ -784,12 +786,15 @@ pub(crate) async fn step_loop(
             state.dirty = true;
         }
         // Coalesce all active event-loop deadlines (resize reflow, delayed approval modal,
-        // lone ESC disambiguation, animation tick, and image-placeholder hold) onto one timer.
+        // lone ESC disambiguation, DEC 2031 theme-refresh coalesce, Windows appearance poll,
+        // animation tick, and image-placeholder hold) onto one timer.
         _ = tokio::time::sleep_until(
             [
                 reflow_pending.then_some(reflow_at),
                 delayed_prompt_at,
                 esc_at,
+                theme_osc11_at,
+                win_appearance_at,
                 animating.then_some(anim_at),
                 hold_at,
             ]
@@ -798,7 +803,7 @@ pub(crate) async fn step_loop(
             .min()
             .unwrap_or(now)
             .into(),
-        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || animating || hold_at.is_some() => {
+        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || theme_osc11_at.is_some() || win_appearance_at.is_some() || animating || hold_at.is_some() => {
             let now = loop_now();
             if reflow_pending && now >= reflow_at {
                 match app.reflow.take_due(now, app.width) {
@@ -818,6 +823,13 @@ pub(crate) async fn step_loop(
                 }
                 state.urgent = true;
                 state.dirty = true;
+            }
+            if theme_osc11_at.is_some_and(|at| now >= at) {
+                app.theme_osc11_due = None;
+                super::term::probe::refresh_background_inband(app, false);
+            }
+            if win_appearance_at.is_some_and(|at| now >= at) {
+                super::term::probe::poll_windows_appearance(app, now);
             }
             if animating && now >= anim_at {
                 let lateness = now.saturating_duration_since(anim_at);

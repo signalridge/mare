@@ -1131,6 +1131,7 @@ mod tests {
                 secret: false,
                 reply: tx,
                 modal_id: 1,
+                background: false,
             }),
             RpcUiBoundary::RpcRequest(methods::UI_INPUT)
         );

@@ -1432,3 +1432,167 @@ async fn apply_patch_approval_preview_renders_chained_hunks_via_dry_run() {
     })
     .await
 }
+
+/// Issue #313: a background MCP elicitation arriving while an active user dialog (e.g. history
+/// picker) owns input must queue behind it instead of preempting focus, while a user-initiated
+/// nested dialog still opens immediately.
+#[tokio::test]
+async fn repro_313_background_elicitation_defers_behind_active_dialog() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            HIST_PICKED = nil
+            ELICIT_RES = nil
+            mare.task.spawn(function()
+                local idx, err = mare.ui.select({
+                    title = "History Picker",
+                    items = { "older prompt", "latest prompt" },
+                })
+                HIST_PICKED = { idx = idx, err = err }
+            end)
+            "#,
+        )
+        .await;
+        t.until("history picker open", |s| s.contains("History Picker") && s.contains("older prompt")).await;
+
+        // Invoke the real MCP elicitation module from an async task while History Picker is active.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                local elicit = require("mcp.elicit").elicit
+                local client = {
+                    respond = function(_, id, r)
+                        ELICIT_RES = { id = id, r = r }
+                    end,
+                }
+                elicit(
+                    { name = "demo" },
+                    client,
+                    {
+                        id = "req-313",
+                        params = {
+                            mode = "form",
+                            message = "Provide token",
+                            requestedSchema = {
+                                type = "object",
+                                properties = { token = { type = "string", title = "API Token" } },
+                            },
+                        },
+                    }
+                )
+            end)
+            "#,
+        )
+        .await;
+
+        t.until_vt("background elicitation queued behind History Picker", |t| t.vt.delayed_modal_count() == 1).await;
+        let while_picker_open = t.screen();
+        assert!(
+            while_picker_open.contains("History Picker") && !while_picker_open.contains("MCP demo asks for input"),
+            "background elicitation dialog must defer behind active History Picker instead of preempting focus:\n{while_picker_open}"
+        );
+
+        // Selecting an item in History Picker completes it, and the queued elicitation opens next.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("queued mcp elicitation promotes after picker closes", |s| {
+            s.contains("MCP demo asks for input") && s.contains("Answer")
+        })
+        .await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return HIST_PICKED and HIST_PICKED.idx").await, Some(1));
+
+        // User-initiated nested dialog (`?` help) while elicitation is open must still open immediately.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("user-initiated help opens immediately over elicitation", |s| s.contains("Keys")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("elicitation returns after nested help closes", |s| s.contains("MCP demo asks for input")).await;
+
+        // Answer the elicitation and submit the schema input field.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("elicitation schema input field opens", |s| s.contains("API Token")).await;
+        t.vt.type_str("secret-42");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("elicitation responded", |t| {
+            eval::<bool>(&t.vt.host, "return ELICIT_RES ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+        let (action, token): (String, String) =
+            eval(&t.vt.host, "return ELICIT_RES.r.action, ELICIT_RES.r.content.token").await;
+        assert_eq!(action, "accept");
+        assert_eq!(token, "secret-42");
+    })
+    .await
+}
+
+/// Issue #313: a background `mare.ui.input` also defers behind an active modal while a user-initiated
+/// nested `mare.ui.input` opens immediately.
+#[tokio::test]
+async fn background_input_defers_behind_active_modal_and_nested_user_input_opens_immediately() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            BASE_RES = nil
+            BG_INPUT = nil
+            NESTED_INPUT = nil
+            mare.task.spawn(function()
+                BASE_RES = mare.ui.select({ title = "Base Picker", items = { "one", "two" } })
+            end)
+            "#,
+        )
+        .await;
+        t.until("base picker open", |s| s.contains("Base Picker")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                BG_INPUT = mare.ui.input({ title = "Queued Background Input", background = true })
+            end)
+            "#,
+        )
+        .await;
+        t.until_vt("background input queued behind Base Picker", |t| t.vt.delayed_modal_count() == 1).await;
+        assert!(!t.screen().contains("Queued Background Input"), "background input must defer:\n{}", t.screen());
+
+        // User-initiated nested input opens immediately over Base Picker.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                NESTED_INPUT = mare.ui.input({ title = "Nested User Input" })
+            end)
+            "#,
+        )
+        .await;
+        t.until("nested user input opens immediately", |s| s.contains("Nested User Input")).await;
+        assert!(!t.screen().contains("Queued Background Input"));
+        t.vt.type_str("user-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("base picker returns after nested user input", |s| s.contains("Base Picker")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return NESTED_INPUT").await.as_deref(), Some("user-val"));
+
+        // Completing Base Picker promotes Queued Background Input.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("queued background input promotes", |s| s.contains("Queued Background Input")).await;
+        t.vt.type_str("bg-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("background input resolved", |t| {
+            eval::<bool>(&t.vt.host, "return BG_INPUT ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return BG_INPUT").await.as_deref(), Some("bg-val"));
+    })
+    .await
+}

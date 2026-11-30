@@ -254,6 +254,7 @@ impl App {
                 token,
                 modal_id,
                 approval,
+                background,
             } => {
                 // a search given up front is a search: the first Esc clears it
                 let searching = allow_search && !filter.is_empty();
@@ -300,11 +301,16 @@ impl App {
                     drawn: false,
                 };
                 let now = app_now();
-                if approval
-                    && (!self.delayed_approvals.is_empty()
+                let defer = if approval {
+                    !self.delayed_approvals.is_empty()
                         || self.modal.is_some()
-                        || self.prompt_delay_remaining(now).is_some())
-                {
+                        || self.prompt_delay_remaining(now).is_some()
+                } else if background {
+                    !self.delayed_approvals.is_empty() || self.modal.is_some()
+                } else {
+                    false
+                };
+                if defer {
                     self.delayed_approvals.push_back(modal);
                 } else {
                     self.activate_select_modal(modal);
@@ -347,6 +353,7 @@ impl App {
                         .modal_stack
                         .iter_mut()
                         .rev()
+                        .chain(self.delayed_approvals.iter_mut())
                         .find(|m| matches!(m, Modal::Select { token: t, .. } if *t == token))
                 {
                     super::select_update::apply(items, selected, tabs, tab, filter, new, new_tabs);
@@ -364,9 +371,13 @@ impl App {
                 {
                     self.modal.as_mut()
                 } else {
-                    self.modal_stack.iter_mut().rev().find(|m| {
-                        matches!(m, Modal::Select { modal_id: mid, list_rev, .. } if *mid == modal_id && *list_rev == revision)
-                    })
+                    self.modal_stack
+                        .iter_mut()
+                        .rev()
+                        .chain(self.delayed_approvals.iter_mut())
+                        .find(|m| {
+                            matches!(m, Modal::Select { modal_id: mid, list_rev, .. } if *mid == modal_id && *list_rev == revision)
+                        })
                 };
                 if let Some(Modal::Select { items, tabs, tab, .. }) = target {
                     let list = if t == *tab { Some(items) } else { tabs.get_mut(t).map(|x| &mut x.items) };
@@ -375,17 +386,17 @@ impl App {
                     }
                 }
             }
-            UiCmd::Input { title, placeholder, default, secret, reply, modal_id } => {
-                if self.select.active() {
-                    self.leave_select_mode();
-                }
+            UiCmd::Input { title, placeholder, default, secret, reply, modal_id, background } => {
                 let mut editor = Editor::new();
                 if !default.is_empty() {
                     editor.set_text(&default);
                 }
-                self.disarm_quit();
-                self.push_overlay_under_modal();
-                self.set_modal(Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id }));
+                let modal = Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id };
+                if background && (!self.delayed_approvals.is_empty() || self.modal.is_some()) {
+                    self.delayed_approvals.push_back(modal);
+                } else {
+                    self.activate_select_modal(modal);
+                }
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
                 self.delayed_approvals.retain(|m| m.modal_id() != Some(modal_id));
@@ -437,6 +448,7 @@ impl App {
         match cmd {
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
                 let empty = self.ed().is_empty();
+                let has_images = !images.is_empty();
                 let (text, restored_elements) = if prepend || !keep_draft || empty {
                     self.restore_images(&text, images, image_markers)
                 } else {
@@ -447,7 +459,7 @@ impl App {
                     self.register_restored_editor_attachments(&text, restored_elements);
                 } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
-                    if !text.is_empty() {
+                    if !text.is_empty() || has_images {
                         self.push_notice((
                             "Kept your draft (the message text was not put in the input)".into(),
                             "info".into(),

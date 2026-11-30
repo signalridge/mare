@@ -592,7 +592,15 @@ local function finish_prompt(s, text, opts, turn_id)
 		if run_opts.queued then
 			return s.run(nil, run_opts)
 		end
-		local user = s.build_user(text, run_opts.images, run_opts.content, run_opts.source, run_opts.peer_message)
+		local user = s.build_user(
+			text,
+			run_opts.images,
+			run_opts.content,
+			run_opts.source,
+			run_opts.peer_message,
+			nil,
+			run_opts.image_markers
+		)
 		if run_opts.transition_id then
 			user._transition_id = run_opts.transition_id
 		end

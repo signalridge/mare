@@ -16,7 +16,9 @@ pub(in crate::app) fn suspend(app: &mut App, guard: &TermGuard) {
     }
     app.reacquire_terminal(app_now());
     app.emit("ui/resume", serde_json::json!({}));
-    super::probe::refresh_background_inband(app);
+    app.probe_state.theme_dark = None;
+    app.theme_osc11_due = None;
+    super::probe::refresh_background_inband(app, true);
 }
 
 #[cfg(unix)]

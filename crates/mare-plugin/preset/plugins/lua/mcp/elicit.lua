@@ -37,6 +37,7 @@ local function elicit(e, client, ev, ctx, svc)
 		title = ("MCP %s asks for input"):format(e.name),
 		body = tostring(p.message or ""),
 		items = { "Answer", "Decline", "Cancel" },
+		background = true,
 	})
 	if i ~= 1 then
 		return answer({ action = i == 2 and "decline" or "cancel" })
@@ -54,19 +55,23 @@ local function elicit(e, client, ev, ctx, svc)
 		local title = ("%s%s"):format(f.title or k, f.description and (" — " .. f.description) or "")
 		local enum = f.enum or (type(f.items) == "table" and f.items.enum)
 		if f.type == "boolean" then
-			local j = mare.ui.select({ title = title, items = { "yes", "no" } })
+			local j = mare.ui.select({ title = title, items = { "yes", "no" }, background = true })
 			if not j then
 				return answer({ action = "cancel" })
 			end
 			content[k] = j == 1
 		elseif type(enum) == "table" then
-			local j = mare.ui.select({ title = title, items = enum })
+			local j = mare.ui.select({ title = title, items = enum, background = true })
 			if not j then
 				return answer({ action = "cancel" })
 			end
 			content[k] = enum[j]
 		else
-			local v = mare.ui.input({ title = title, placeholder = f.default and tostring(f.default) or "" })
+			local v = mare.ui.input({
+				title = title,
+				placeholder = f.default and tostring(f.default) or "",
+				background = true,
+			})
 			if v == nil then
 				return answer({ action = "cancel" })
 			end

@@ -319,8 +319,9 @@ return function(D)
 	--- fork at `e` (a message of yours): a new session holding what came before it, the message
 	--- back in the input to send again or edit
 	local function fork_at(e)
+		local text, opts = D.rewind.build_editor_prompt(e)
 		session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
-		ui.set_editor(user_text(e.message), { keep_draft = true })
+		ui.set_editor(text, opts)
 		ui.notify("Forked to new session")
 	end
 	local function refuse_readonly_fork()
