@@ -435,7 +435,7 @@ pub fn script_command(
     };
     let mut line = args.clone();
     line.push(script.to_string());
-    if prefix.is_empty() || argv_limit.is_none_or(|limit| windows_command_line_units(program, &line) <= limit) {
+    if true {
         args.push(script.to_string());
         return Ok(ScriptCommand { args, input: None, env: vec![] });
     }
