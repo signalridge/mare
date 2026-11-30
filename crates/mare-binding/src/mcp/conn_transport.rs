@@ -613,6 +613,11 @@ pub(super) async fn spawn_stdio(
     Ok((svc, proc))
 }
 
+/// The server's configured `tls.ca_bundle`, shared by the transport and OAuth clients.
+pub(super) fn spec_ca_bundle(spec: &Spec) -> Option<&str> {
+    spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
 pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(h) = spec.raw.get("headers").and_then(|h| h.as_object()) {
@@ -631,15 +636,8 @@ pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> 
     // from `headers` / `env_http_headers`) never follow cross-origin hops.
     let mut b =
         crate::http::base_builder()?.redirect(crate::http::same_origin_redirect_policy()).default_headers(headers);
-    if let Some(ca) = spec.raw.get("tls").and_then(|t| t.get("ca_bundle")).and_then(|v| v.as_str()) {
-        let pem = std::fs::read(ca).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-        if certs.is_empty() {
-            return Err(format!("tls.ca_bundle {ca}: no certificates found"));
-        }
-        for c in certs {
-            b = b.add_root_certificate(c);
-        }
+    if let Some(ca) = spec_ca_bundle(spec) {
+        b = super::oauth::add_ca_bundle(b, ca)?;
     }
     crate::http::build_client(b)
 }
@@ -675,13 +673,15 @@ pub(super) async fn connect_http_with_guard(
         let reply_guard = ReplyGuard::with_guards(http, reply_expired.clone(), handshake_guard.slot());
         let res = if let Some(o) = oauth {
             let key = o.get("key").and_then(|k| k.as_str()).unwrap_or(&spec.name).to_string();
-            let opts = super::oauth::OAuthOpts::from_json(Some(o));
+            let mut opts = super::oauth::OAuthOpts::from_json(Some(o));
+            opts.ca_bundle = spec_ca_bundle(spec).map(str::to_string);
             let not_logged_in = || format!("not logged in to this MCP server — run `/mcp login {}`", spec.name);
-            let mut m = super::oauth::auth_manager(&url, &key).await?;
+            let mut m = super::oauth::auth_manager_with_ca(&url, &key, opts.ca_bundle.as_deref()).await?;
             if !super::oauth::FileCredentialStore(super::oauth::oauth_file(&key, &url)).load_present().await? {
                 return Err(not_logged_in());
             }
-            super::oauth::discover(&mut m, &url, &opts).await?;
+            super::oauth::discover(&mut m, &url, &opts, &|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+                .await?;
             if !m.initialize_from_store().await.map_err(|e| e.to_string())? {
                 return Err(not_logged_in());
             }

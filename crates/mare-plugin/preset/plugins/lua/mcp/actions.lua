@@ -156,6 +156,15 @@ return function(D)
 			error(("MCP server %s has no `oauth` configured — /mcp login only applies to OAuth servers"):format(name))
 		end
 		local opts = type(e.srv.oauth) == "table" and e.srv.oauth or {}
+		if type(e.srv.tls) == "table" and e.srv.tls.ca_bundle then
+			-- login must trust the same roots as the transport
+			local merged = {}
+			for k, v in pairs(opts) do
+				merged[k] = v
+			end
+			merged.tls = { ca_bundle = e.srv.tls.ca_bundle }
+			opts = merged
+		end
 		local login = mare.mcp.oauth_begin(e.srv.url, name, opts)
 		pcall(mare.proc.open, login.url)
 		on_url(login.url)
