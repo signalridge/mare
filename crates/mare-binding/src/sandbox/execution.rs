@@ -3,7 +3,7 @@ use super::{
     process::Settings,
     wire::{self, HostFrame, Reply, Response, Start},
 };
-use crate::platform::{self, ProcessBackend, Signal};
+use crate::platform::{self, ProcessBackend};
 use futures_util::StreamExt;
 use mare_shared::lua::{json_to_lua_lossless, strict_lua_to_json};
 use mlua::{Lua, MultiValue, Value};
@@ -20,11 +20,10 @@ use tokio::{
 use tokio_util::task::AbortOnDrop;
 struct Worker {
     child: Child,
-    tree_id: Option<crate::trees::TreeIdentity>,
+    tree: crate::trees::Tree,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        crate::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill);
         let _ = self.child.start_kill();
     }
 }
@@ -49,7 +48,7 @@ impl Session {
             .kill_on_drop(true);
         <platform::Process as ProcessBackend>::isolate(&mut cmd);
         let mut child = platform::spawn(&mut cmd).map_err(mlua::Error::external)?;
-        let tree_id = child.id().map(crate::trees::TreeIdentity::capture);
+        let tree = crate::trees::Tree::new(child.id(), None);
         let input = child.stdin.take().ok_or_else(|| mlua::Error::runtime("sandbox stdin unavailable"))?;
         let mut output =
             BufReader::new(child.stdout.take().ok_or_else(|| mlua::Error::runtime("sandbox stdout unavailable"))?);
@@ -65,7 +64,7 @@ impl Session {
             }
         });
         let mut stderr = child.stderr.take().ok_or_else(|| mlua::Error::runtime("sandbox stderr unavailable"))?;
-        let worker = Worker { child, tree_id };
+        let worker = Worker { child, tree };
         let diagnostics = Arc::new(Mutex::new(String::new()));
         let diagnostic_limit = Arc::new(std::sync::atomic::AtomicUsize::new(1024 * 1024));
         let captured = diagnostics.clone();
@@ -101,14 +100,14 @@ impl Session {
             _stderr_reader: AbortOnDrop::new(stderr_abort),
         })
     }
-    pub fn pid(&self) -> Option<u32> {
-        self.worker.child.id()
+    pub(super) fn tree_identity(&self) -> Option<crate::trees::TreeIdentity> {
+        self.worker.tree.identity().cloned()
     }
     pub fn diagnostic(&self) -> String {
         self.diagnostics.lock().unwrap().clone()
     }
     pub async fn close(&mut self, grace: std::time::Duration, drain: std::time::Duration) -> (bool, bool) {
-        let stopped = crate::proc::stop_tree(&mut self.worker.child, self.worker.tree_id.as_ref(), grace).await.1;
+        let stopped = crate::proc::stop_tree(&mut self.worker.child, self.worker.tree.identity(), grace).await.1;
         let drained = if let Some(mut task) = self.stderr_task.take() {
             match tokio::time::timeout(drain, &mut task).await {
                 Ok(Ok(Ok(()))) => true,
@@ -244,9 +243,9 @@ mod tests {
         let (tx, frames) = mpsc::channel(capacity);
         let reader = tokio::spawn(async { std::future::pending::<()>().await });
         let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
-        let tree_id = child.id().map(crate::trees::TreeIdentity::capture);
+        let tree = crate::trees::Tree::new(child.id(), None);
         let session = Session {
-            worker: Worker { child, tree_id },
+            worker: Worker { child, tree },
             input,
             frames,
             _reader: AbortOnDrop::new(reader.abort_handle()),
@@ -396,5 +395,42 @@ mod tests {
         assert!(!cancel_completed);
 
         let _ = session.close(std::time::Duration::from_secs(2), std::time::Duration::from_millis(50)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandbox_session_owns_tree_and_cleans_up_live_registry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let worker_script = dir.path().join("fake-worker.sh");
+        std::fs::write(&worker_script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&worker_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let mut session = Session::spawn(&worker_script).unwrap();
+                let pid = session.worker.child.id().expect("spawned worker pid");
+                assert!(
+                    crate::trees::live_snapshot().contains(&pid),
+                    "spawned sandbox session must register worker pid {pid} in LIVE"
+                );
+                let id_from_session = session.tree_identity().expect("session tree identity");
+                assert_eq!(id_from_session.pid(), pid);
+                assert!(
+                    id_from_session.matches_identity(&crate::trees::identity_for_registered_pid(pid)),
+                    "Session Tree must share LIVE's captured TreeIdentity without creating a duplicate capture"
+                );
+
+                let (stopped, _drained) =
+                    session.close(std::time::Duration::from_secs(2), std::time::Duration::from_millis(50)).await;
+                assert!(stopped, "fake worker should stop cleanly");
+                drop(session);
+                assert!(
+                    !crate::trees::live_snapshot().contains(&pid),
+                    "dropping closed sandbox Session must unregister worker pid {pid} from LIVE"
+                );
+            })
+            .await;
     }
 }

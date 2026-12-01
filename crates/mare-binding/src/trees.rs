@@ -106,7 +106,17 @@ impl TreeIdentity {
     pub(crate) fn matches_identity(&self, other: &Self) -> bool {
         #[cfg(unix)]
         {
-            self.pid == other.pid && self.start_time == other.start_time
+            if self.pid != other.pid || self.start_time != other.start_time {
+                return false;
+            }
+            if Arc::ptr_eq(&self.confirmed_dead, &other.confirmed_dead) {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            if self.pidfd.is_some() || other.pidfd.is_some() {
+                return false;
+            }
+            !self.confirmed_dead.load(Ordering::Acquire) && !other.confirmed_dead.load(Ordering::Acquire)
         }
         #[cfg(not(unix))]
         {
@@ -583,6 +593,25 @@ pub(crate) fn live_snapshot() -> Vec<u32> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|m| m.keys().copied()).collect()
 }
 
+pub(crate) fn identity_for_registered_pid(pid: u32) -> TreeIdentity {
+    if let Ok(g) = LIVE.lock()
+        && let Some(existing) = g.as_ref().and_then(|m| m.get(&pid))
+    {
+        #[cfg(unix)]
+        if existing.identity_status() == IdentityStatus::RootPresent {
+            return existing.clone();
+        }
+        #[cfg(not(unix))]
+        return existing.clone();
+    }
+    TreeIdentity::capture(pid)
+}
+
+pub(crate) fn unregister_failed_spawn(id: &TreeIdentity) {
+    track_identity(id, false);
+    super::pgroups::set(id.pid(), false);
+}
+
 fn track_identity(id: &TreeIdentity, live: bool) {
     ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
     let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -617,16 +646,7 @@ impl Tree {
     }
 
     pub fn new(pid: Option<u32>, owner: Option<Owner>) -> Self {
-        let identity = pid.map(|p| {
-            // Reuse an already-admitted identity from `LIVE` when available so `pidfd` / `start_time`
-            // captured atomically at spawn time is preserved even if the child exited quickly.
-            if let Ok(g) = LIVE.lock()
-                && let Some(existing) = g.as_ref().and_then(|m| m.get(&p))
-            {
-                return existing.clone();
-            }
-            TreeIdentity::capture(p)
-        });
+        let identity = pid.map(identity_for_registered_pid);
         Self::from_identity(identity, owner)
     }
 
@@ -957,5 +977,53 @@ mod tests {
             unsafe { libc::kill(child_pid as i32, libc::SIGKILL) };
         }
         assert!(!still_running, "Tree::drop must clean up surviving original descendants");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn matches_identity_rejects_same_start_time_reuse_in_live_and_owner() {
+        let mut exited = std::process::Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+        let pid = exited.id();
+        let _ = exited.wait().unwrap();
+
+        let live_proc = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(live_proc);
+        let live_pid = _guard.0.id();
+        let live_pidfd = TreeIdentity::capture(live_pid).pidfd.expect("linux pidfd");
+
+        let id_old = TreeIdentity::with_parts_for_test(pid, Some(12345), None);
+        let id_new = TreeIdentity::with_parts_for_test(pid, Some(12345), Some(live_pidfd));
+
+        assert!(id_old.matches_identity(&id_old), "cloned TreeIdentity must match itself");
+        assert!(id_new.matches_identity(&id_new), "cloned TreeIdentity with pidfd must match itself");
+        assert!(!id_new.matches_identity(&id_old), "different captures with equal (pid, start_time) must not match");
+        assert!(!id_old.matches_identity(&id_new), "older identity without pidfd must not match newer pidfd identity");
+
+        let owner = Owner::default();
+        let tree_old = Tree::from_identity(Some(id_old), Some(owner.clone()));
+        let tree_new = Tree::from_identity(Some(id_new), Some(owner.clone()));
+        assert!(live_snapshot().contains(&pid));
+        assert!(!owner.is_empty());
+
+        drop(tree_old);
+        assert!(
+            live_snapshot().contains(&pid),
+            "dropping old Tree must not remove newer live identity at same (pid, start_time) from LIVE"
+        );
+        assert!(
+            !owner.is_empty(),
+            "dropping old Tree must not remove newer live identity at same (pid, start_time) from Owner"
+        );
+
+        drop(tree_new);
+        assert!(!live_snapshot().contains(&pid));
+        assert!(owner.is_empty());
     }
 }

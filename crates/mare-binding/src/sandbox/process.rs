@@ -235,12 +235,15 @@ impl UserData for Sandbox {
             struct RunGuard<'a> {
                 sandbox: &'a Sandbox,
                 armed: std::cell::Cell<bool>,
-                pid: std::cell::Cell<Option<u32>>,
+                tree_id: std::cell::RefCell<Option<crate::trees::TreeIdentity>>,
             }
             impl Drop for RunGuard<'_> {
                 fn drop(&mut self) {
                     if self.armed.get() {
-                        crate::platform::signal_tree(self.pid.get(), crate::platform::Signal::Kill);
+                        crate::trees::signal_tree_identity(
+                            self.tree_id.borrow().as_ref(),
+                            crate::platform::Signal::Kill,
+                        );
                         self.sandbox.poisoned.store(true, Ordering::SeqCst);
                         if let Ok(mut state) = self.sandbox.session.try_lock() {
                             *state = None;
@@ -251,7 +254,7 @@ impl UserData for Sandbox {
                 }
             }
             let guard =
-                RunGuard { sandbox: &this, armed: std::cell::Cell::new(false), pid: std::cell::Cell::new(None) };
+                RunGuard { sandbox: &this, armed: std::cell::Cell::new(false), tree_id: std::cell::RefCell::new(None) };
             if !this.persistent && this.used.swap(true, Ordering::SeqCst) {
                 return nil_err(&lua, "sandbox: VM is single-use");
             }
@@ -274,7 +277,7 @@ impl UserData for Sandbox {
             if state.is_none() {
                 *state = Some(Session::spawn(&this.executable)?);
             }
-            guard.pid.set(state.as_ref().and_then(Session::pid));
+            *guard.tree_id.borrow_mut() = state.as_ref().and_then(Session::tree_identity);
             guard.armed.set(true);
             let ledger = Arc::new(Mutex::new(super::output::Ledger::new(settings.limits.output_bytes)));
             let (mut result, completed) =
@@ -284,6 +287,9 @@ impl UserData for Sandbox {
                 let (stopped, drained) =
                     state.as_mut().unwrap().close(settings.limits.stop_grace, settings.limits.drain_grace).await;
                 confirmed = stopped;
+                if confirmed {
+                    guard.armed.set(false);
+                }
                 if !drained {
                     result = Err(mlua::Error::runtime("sandbox worker output did not drain cleanly"));
                 }
@@ -401,6 +407,44 @@ mod tests {
                 }
                 let (_, used_err): (Value, String) = lua.load("return sb:run('return 1')").eval_async().await.unwrap();
                 assert!(used_err.contains("single-use"), "{used_err}");
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandbox_run_abort_cleans_up_worker_and_live_registry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let worker_script = dir.path().join("fake-worker.sh");
+        std::fs::write(&worker_script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&worker_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let lua = Lua::new();
+                let opts: Table = lua.load("return { persistent = true }").eval().unwrap();
+                let mut sb = Sandbox::new(&lua, Some(opts)).unwrap();
+                sb.executable = worker_script;
+                let ud = lua.create_userdata(sb).unwrap();
+                lua.globals().set("sb", ud).unwrap();
+
+                let mut run_fut = Box::pin(lua.load("return sb:run('return 1')").eval_async::<mlua::MultiValue>());
+                tokio::select! {
+                    _ = &mut run_fut => panic!("sleep worker should not complete request"),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+                }
+                drop(run_fut);
+
+                let ud = lua.globals().get::<mlua::AnyUserData>("sb").unwrap();
+                let sb_ref = ud.borrow::<Sandbox>().unwrap();
+                assert!(sb_ref.poisoned.load(Ordering::SeqCst), "aborted run must poison sandbox");
+                assert!(sb_ref.session.try_lock().unwrap().is_none(), "aborted run must drop Session");
+                assert!(
+                    crate::trees::live_snapshot().is_empty(),
+                    "aborted sandbox run must clean up LIVE process-tree registry"
+                );
             })
             .await;
     }

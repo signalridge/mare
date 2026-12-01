@@ -643,6 +643,7 @@ fn stop_failed_terminal(term: &mut Terminal) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    super::trees::unregister_failed_spawn(&tree_id);
 }
 
 /// A PTY mare opens and starts `prog args…` on ([`Terminal`]); output goes to `tx`.
@@ -967,6 +968,7 @@ mod linux_failure_tests {
         FAIL_PTY_WORKER.with(|flag| flag.set(true));
         let restrict = pre_exec_restrict(&wrapped).unwrap();
         assert!(spawn_native(&s, &wrapped.prog, &wrapped.args, &wrapped.env, restrict, tx, Some(&prepared)).is_err());
+        assert!(crate::trees::live_snapshot().is_empty(), "failed PTY spawn must unregister process tree from LIVE");
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert!(!dir.path().join("continued").exists(), "child continued after an error return");
         for _ in 0..100 {
@@ -976,6 +978,36 @@ mod linux_failure_tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!dir.path().join(".mare").exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_failure_tests {
+    use super::*;
+
+    #[test]
+    fn failed_pty_worker_init_unregisters_from_live_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Spec {
+            cmd: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_string_lossy().into_owned(),
+            env: vec![],
+            clear_env: false,
+            env_policy: Default::default(),
+            cols: 80,
+            rows: 24,
+            buffer_bytes: 4 * 1024 * 1024,
+            scrollback_lines: 10000,
+            emulate: false,
+        };
+        let (tx, _, _) = output::channel();
+        FAIL_PTY_WORKER.with(|flag| flag.set(true));
+        assert!(spawn_native(&s, &s.cmd, &s.args, &s.env, None, tx, None).is_err());
+        assert!(
+            crate::trees::live_snapshot().is_empty(),
+            "failed PTY worker initialization must clean up LIVE registry"
+        );
     }
 }
 

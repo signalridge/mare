@@ -425,13 +425,13 @@ pub struct ScriptCommand {
 }
 
 fn needs_windows_bash_env_transport(script: &str) -> bool {
-    if script.contains('\\') || script.starts_with('-') {
+    if script.contains('\\') || script.starts_with(['-', '+']) {
         return true;
     }
     // Without whitespace or double quotes, Windows CRT leaves the argument unquoted on the
     // command line, where MSYS2/Cygwin's argv parser interprets single quotes, globs, and `@file`.
     let unquoted = !script.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'));
-    unquoted && (script.contains(['\'', '*', '?', '[']) || script.starts_with('@'))
+    unquoted && (script.contains(['\'', '*', '?', '[', '{', '}', '(', ')']) || script.starts_with(['@', '~']))
 }
 
 /// How one one-shot script reaches `kind`'s shell. `argv_limit` (from discovery, Windows only) is
@@ -465,7 +465,7 @@ pub fn script_command(
         || (!force_env && argv_limit.is_none_or(|limit| windows_command_line_units(program, &line) <= limit))
     {
         if prefix == BASH_SCRIPT_ENV
-            && script.starts_with('-')
+            && script.starts_with(['-', '+'])
             && args.last().is_some_and(|flag| flag == "-c" || flag == "-lc")
         {
             args.push("--".to_string());
@@ -1271,9 +1271,16 @@ mod tests {
         let bash = ["-c".to_string()];
         let budget = WINDOWS_BASH_ARGV_LIMIT;
 
-        for script in
-            [r"printf '%s' 'C:\Users\name\file'", r#"printf '%s' 'a\"b\\c\'"#, r"printf '%s' 'trailing\'", "x='a';echo"]
-        {
+        for script in [
+            r"printf '%s' 'C:\Users\name\file'",
+            r#"printf '%s' 'a\"b\\c\'"#,
+            r"printf '%s' 'trailing\'",
+            "x='a';echo",
+            "echo{1,2}",
+            "{ls;pwd}",
+            "(ls;pwd)",
+            "~user/cmd",
+        ] {
             let bs = script_command(program, "bash", &bash, Transport::Argv, Some(budget), script).unwrap();
             assert!(!bs.env.is_empty(), "short Windows Git Bash script {script:?} must use env transport: {bs:?}");
             assert_eq!(bs.env, [("MARE_BASH_COMMAND_0".to_string(), script.to_string())]);
@@ -1283,26 +1290,19 @@ mod tests {
             );
         }
 
-        let dash = script_command(
-            program,
-            "bash",
-            &bash,
-            Transport::Argv,
-            Some(budget),
-            "-x_nonexistent; echo leading-dash-ok",
-        )
-        .unwrap();
-        assert!(
-            dash.args
-                .last()
-                .is_some_and(|a| a.contains("eval -- \"$__mare_command\"") || dash.args.contains(&"--".to_string())),
-            "leading `-` script must guard against option parsing: {dash:?}"
-        );
+        for script in ["-x_nonexistent; echo leading-dash-ok", "+x;echo"] {
+            let opt = script_command(program, "bash", &bash, Transport::Argv, Some(budget), script).unwrap();
+            assert!(
+                opt.args
+                    .last()
+                    .is_some_and(|a| a.contains("eval -- \"$__mare_command\"") || opt.args.contains(&"--".to_string())),
+                "leading option script {script:?} must guard against option parsing: {opt:?}"
+            );
 
-        // Unix leading-dash script also receives `--` before the script argument.
-        let unix_dash =
-            script_command("/bin/bash", "bash", &bash, Transport::Argv, None, "-x_nonexistent; echo unix-ok").unwrap();
-        assert_eq!(unix_dash.args, ["-c", "--", "-x_nonexistent; echo unix-ok"]);
+            // Unix leading-option script also receives `--` before the script argument.
+            let unix_opt = script_command("/bin/bash", "bash", &bash, Transport::Argv, None, script).unwrap();
+            assert_eq!(unix_opt.args, ["-c", "--", script]);
+        }
     }
 
     #[cfg(unix)]

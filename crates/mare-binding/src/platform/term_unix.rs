@@ -190,7 +190,7 @@ impl Imp {
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
         let pid = child.id();
-        let identity = crate::trees::TreeIdentity::capture(pid);
+        let identity = crate::trees::identity_for_registered_pid(pid);
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
         let exited_sig = exited.clone();
@@ -206,11 +206,13 @@ impl Imp {
             Ok(handle) => handle,
             Err(e) => {
                 if let Ok(raw_pid) = i32::try_from(pid) {
+                    crate::trees::signal_tree_identity(Some(&identity), crate::platform::Signal::Kill);
                     unsafe {
                         libc::kill(raw_pid, libc::SIGKILL);
                         libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
                     }
                 }
+                crate::trees::unregister_failed_spawn(&identity);
                 return Err(e);
             }
         };
