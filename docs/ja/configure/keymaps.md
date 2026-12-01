@@ -74,6 +74,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。検索入力中はプラグイン追加 `keys` の後に `select.search` → `text` → `select` を解決します。 |
 | `select.vim` | `select.vim` → `select` | `vim = true` で開いた選択ダイアログで検索入力中でないときに有効。 |
 | `select.search` | `select.search` → `text` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (プラグイン追加 `keys` の後、単一行 `text` アクションが `select` より先に処理されます)。 |
+| `select.approval` | `select.approval` → `select` | ツール承認ダイアログ (`mare.ui.approve`) で有効。 |
 | `confirm` | `confirm` | 確認ダイアログ (`mare.ui.confirm`)。 |
 | `help` | `help` | キーヘルプのモーダル (`?`)。印字可能文字と抑止されない単一行 `text` アクションは `help` より先に処理されます。 |
 | `info` | `info` | スクロール可能な情報オーバーレイ (`mare.ui.overlay`)。 |
@@ -146,7 +147,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 `transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
 
 モーダルコンテキストのアクションと既定キー (`keymap-default` が登録):
-- `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
+- `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加、`select.approval` は `<C-t>` に `select.transcript` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
 - `confirm`: `confirm.yes` (`y`、`<S-y>`)、`confirm.no` (`n`、`<S-n>`)、`confirm.toggle` (`<Left>`、`<Right>`、`<Tab>`、`<S-Tab>`、`h`、`l`)、`confirm.accept` (`<CR>`)、`confirm.cancel` (`<Esc>`、`q`)、`confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom` (`<Up>`/`k`、`<Down>`/`j`、`<PageUp>`、`<PageDown>`、`<Home>`、`<End>`)。
 - `help`: `help.up` (`<Up>`)、`help.down` (`<Down>`)、`help.accept` (`<CR>`)、`help.cancel` (`<Esc>`)。
 - `info`: `info.up` (`<Up>`、`k`)、`info.down` (`<Down>`、`j`)、`info.page_up` (`<PageUp>`)、`info.page_down` (`<PageDown>`、`<Space>`)、`info.top` (`<Home>`)、`info.bottom` (`<End>`)。
@@ -383,6 +384,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select.vim` | `K` | `select.up` |  | previous item |
 | `select.vim` | `L` | `select.tab_next` |  | next tab |
 | `select.vim` | `Shift+G` | `select.bottom` |  | last item |
+| `select.approval` | `Ctrl+T` | `select.transcript` |  | inspect the transcript |
 | `confirm` | `Ctrl+[` | `confirm.cancel` |  | cancel |
 | `confirm` | `↓` | `confirm.scroll_down` |  | scroll down |
 | `confirm` | `End` | `confirm.bottom` |  | scroll to bottom |
@@ -427,6 +429,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `↑` | `info.up` |  | scroll up |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |
 | `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
 | `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
 | `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |

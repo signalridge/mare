@@ -34,6 +34,7 @@ return {
 		local side_turns = {}
 		local side_turns_live = {}
 		local side_turn_order = {}
+		local sync_side_context = nil
 
 		local function session_id()
 			local sess = follow_session()
@@ -217,9 +218,20 @@ return {
 			end
 		end
 
+		local function active()
+			return current ~= nil and current.selected and current.owner == session_id()
+		end
+
+		local function sync_focus()
+			if sync_side_context then
+				sync_side_context()
+			end
+		end
+
 		local function close()
 			local side = current
 			current = nil
+			sync_focus()
 			local removed = {}
 			local active_turn_id = side and side.turn_id or nil
 			if side then
@@ -247,10 +259,6 @@ return {
 
 		ctx:on("session/changed", close)
 		ctx:on("session/loaded", close)
-
-		local function active()
-			return current ~= nil and current.selected and current.owner == session_id()
-		end
 
 		local service = {}
 
@@ -290,6 +298,7 @@ return {
 				return nil, "No side conversation is open"
 			end
 			current.selected = not current.selected
+			sync_focus()
 			ctx.bus:emit("conversation/changed", {
 				id = current.id,
 				session_id = current.owner,
@@ -381,6 +390,7 @@ return {
 				return nil, err_msg
 			end
 			current = side_or_err
+			sync_focus()
 			ctx.bus:emit("conversation/opened", {
 				id = current.id,
 				session_id = current.owner,
@@ -711,6 +721,35 @@ return {
 
 		-- Ordered submit & interrupt isolation when optional `ui` is loaded.
 		ctx:inject({ "ui" }, function(sub)
+			local side_ctx = sub.ui:context("editor.side", { parent = "editor", active = active() })
+			sync_side_context = function()
+				if side_ctx then
+					side_ctx:set_active(active())
+				end
+			end
+			sub:effect(function()
+				return function()
+					sync_side_context = nil
+					side_ctx = nil
+				end
+			end, "conversations keymap context")
+
+			sub.ui:action("conversations.back", function()
+				if not active() then
+					return false
+				end
+				close()
+				return true
+			end, {
+				desc = "close the side conversation and return",
+				keys = {
+					["editor.side"] = {
+						key = "<C-d>",
+						when = { "editor_empty", "!completion_open" },
+					},
+				},
+			})
+
 			sub.ui:handler("submit", "conversations", { order = 15 }, function(ev)
 				if type(ev) ~= "table" or type(ev.text) ~= "string" or not active() then
 					return false

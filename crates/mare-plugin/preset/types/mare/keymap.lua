@@ -4,9 +4,9 @@
 ---@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|"editor.submit"|"input.accept"|"input.cancel"|string|fun()|false
 --- A keymap context: "global", "text", "editor", "editor.completion", "editor.queue",
 --- "editor.history", "editor.selection", "input", "transcript", "transcript.search", "select",
---- "select.vim", "select.search", "confirm", "help", "info", or a plugin-declared subcontext
+--- "select.vim", "select.search", "select.approval", "confirm", "help", "info", or a plugin-declared subcontext
 --- (`mare.keymap.context`).
----@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|"select"|"select.vim"|"select.search"|"confirm"|"help"|"info"|string
+---@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|"select"|"select.vim"|"select.search"|"select.approval"|"confirm"|"help"|"info"|string
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
 ---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|"kitty_keyboard"|string
 ---@class mare.KeymapResolveOpts

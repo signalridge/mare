@@ -74,6 +74,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `select` | `select` | 选择弹窗（`mare.ui.select`），支持按键序列；激活搜索时在插件额外 `keys` 之后依次查 `select.search` → `text` → `select`。 |
 | `select.vim` | `select.vim` → `select` | 在 `vim = true` 的选择弹窗且未输入搜索时生效。 |
 | `select.search` | `select.search` → `text` → `select` | 在选择弹窗中输入 `/` 搜索词时生效（在插件额外 `keys` 之后，单行 `text` 动作优先于 `select`）。 |
+| `select.approval` | `select.approval` → `select` | 在工具审批弹窗（`mare.ui.approve`）中生效。 |
 | `confirm` | `confirm` | 确认弹窗（`mare.ui.confirm`）。 |
 | `help` | `help` | 按键帮助浮层（`?`）；可打印字符及未被抑制的单行 `text` 动作优先于 `help`。 |
 | `info` | `info` | 可滚动信息浮层（`mare.ui.overlay`）。 |
@@ -146,7 +147,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 在 `transcript` 上下文下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
 
 模态上下文的动作及默认按键（由 `keymap-default` 注册）：
-- `select`（`select.vim` 补充 `k`/`j`/`g`/`<S-g>`/`l`/`h`）：`select.up`（`<Up>`）、`select.down`（`<Down>`）、`select.page_up`（`<PageUp>`）、`select.page_down`（`<PageDown>`）、`select.top`（`<Home>`）、`select.bottom`（`<End>`）、`select.accept`（`<CR>`）、`select.back`（`<Esc>`）、`select.search`（`/`）、`select.tab_next`（`<Tab>`、`<Right>`、`]`）、`select.tab_prev`（`<S-Tab>`、`<Left>`、`[`）、`select.help`（`?`）、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`）、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`）。
+- `select`（`select.vim` 补充 `k`/`j`/`g`/`<S-g>`/`l`/`h`，`select.approval` 在 `<C-t>` 绑定 `select.transcript`）：`select.up`（`<Up>`）、`select.down`（`<Down>`）、`select.page_up`（`<PageUp>`）、`select.page_down`（`<PageDown>`）、`select.top`（`<Home>`）、`select.bottom`（`<End>`）、`select.accept`（`<CR>`）、`select.back`（`<Esc>`）、`select.search`（`/`）、`select.tab_next`（`<Tab>`、`<Right>`、`]`）、`select.tab_prev`（`<S-Tab>`、`<Left>`、`[`）、`select.help`（`?`）、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`）、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`）。
 - `confirm`：`confirm.yes`（`y`、`<S-y>`）、`confirm.no`（`n`、`<S-n>`）、`confirm.toggle`（`<Left>`、`<Right>`、`<Tab>`、`<S-Tab>`、`h`、`l`）、`confirm.accept`（`<CR>`）、`confirm.cancel`（`<Esc>`、`q`）、`confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom`（`<Up>`/`k`、`<Down>`/`j`、`<PageUp>`、`<PageDown>`、`<Home>`、`<End>`）。
 - `help`：`help.up`（`<Up>`）、`help.down`（`<Down>`）、`help.accept`（`<CR>`）、`help.cancel`（`<Esc>`）。
 - `info`：`info.up`（`<Up>`、`k`）、`info.down`（`<Down>`、`j`）、`info.page_up`（`<PageUp>`）、`info.page_down`（`<PageDown>`、`<Space>`）、`info.top`（`<Home>`）、`info.bottom`（`<End>`）。
@@ -383,6 +384,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select.vim` | `K` | `select.up` |  | previous item |
 | `select.vim` | `L` | `select.tab_next` |  | next tab |
 | `select.vim` | `Shift+G` | `select.bottom` |  | last item |
+| `select.approval` | `Ctrl+T` | `select.transcript` |  | inspect the transcript |
 | `confirm` | `Ctrl+[` | `confirm.cancel` |  | cancel |
 | `confirm` | `↓` | `confirm.scroll_down` |  | scroll down |
 | `confirm` | `End` | `confirm.bottom` |  | scroll to bottom |
@@ -427,6 +429,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `↑` | `info.up` |  | scroll up |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |
 | `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
 | `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
 | `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |

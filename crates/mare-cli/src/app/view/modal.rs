@@ -262,7 +262,7 @@ impl App {
                 approval,
                 ..
             }) => {
-                let c = crate::app::input::select_chain(*searching, *vim);
+                let c = crate::app::input::select_chain(*searching, *vim, *approval);
                 let accept = accept_label.as_deref().unwrap_or(if *multi { "apply" } else { "select" });
                 if !accept.is_empty() {
                     push(&mut h, self.modal_hint_entry(&["select.accept"], c, accept));
@@ -300,6 +300,9 @@ impl App {
                 }
                 if tabs.len() > 1 {
                     push(&mut h, self.modal_hint_entry(&["select.tab_next"], c, "switch tab"));
+                }
+                if *approval {
+                    push(&mut h, self.modal_hint_entry(&["select.transcript"], c, "transcript"));
                 }
                 if !*searching {
                     push(&mut h, self.modal_hint_entry(&["select.back"], c, "cancel"));

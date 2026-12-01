@@ -44,6 +44,7 @@ impl App {
             hint: None,
             modal: None,
             modal_stack: vec![],
+            suspended_approval: None,
             last_key_select: None,
             last_editor_activity: None,
             queue_edit_loading: false,

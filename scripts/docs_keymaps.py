@@ -10,7 +10,7 @@ from typing import Callable
 KEYMAPS_BEGIN = "<!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->"
 KEYMAPS_END = "<!-- END GENERATED KEYMAPS -->"
 KEYMAP_CONTEXT_ORDER = (
-    "global", "editor", "text", "input", "transcript", "select", "select.vim", "confirm", "help", "info",
+    "global", "editor", "text", "input", "transcript", "select", "select.vim", "select.approval", "confirm", "help", "info",
 )
 KEY_TOKEN_NAMES = {
     "ctrl": "Ctrl",

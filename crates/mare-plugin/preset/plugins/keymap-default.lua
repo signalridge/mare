@@ -95,6 +95,7 @@ return {
 			{ "select", { "?" }, "select.help" },
 			{ "select", { "<Space>" }, "select.toggle" },
 			{ "select", { "<C-o>" }, "select.toggle_preview" },
+			{ "select.approval", { "<C-t>" }, "select.transcript" },
 			{ "select", { "<S-Up>" }, "select.preview_up" },
 			{ "select", { "<S-Down>" }, "select.preview_down" },
 			{ "select", { "<S-PageUp>" }, "select.preview_page_up" },

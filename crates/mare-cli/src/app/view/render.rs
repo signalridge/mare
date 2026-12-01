@@ -780,7 +780,12 @@ impl App {
                 ed_chain.iter().map(String::as_str).collect()
             }
             KeyFocus::Transcript => self.transcript_chain(),
-            KeyFocus::Select => vec!["select"],
+            KeyFocus::Select => match &self.modal {
+                Some(Modal::Select { searching, vim, approval, .. }) => {
+                    crate::app::input::select_chain(*searching, *vim, *approval).to_vec()
+                }
+                _ => vec!["select"],
+            },
         };
         let prefix = format!("{p} ");
         let state = self.key_state();
@@ -1097,7 +1102,7 @@ impl App {
             let rank = |desc: &str| match desc {
                 "all keys" => 9,
                 "preview" | "toggle preview" | "scroll" => 8,
-                "search" | "switch tab" => 7,
+                "search" | "switch tab" | "transcript" => 7,
                 "move" => 6,
                 "this session" | "remember" => 5,
                 "toggle" => 4,

@@ -74,6 +74,7 @@ Keys are resolved along a context lookup chain determined by focus and state:
 | `select` | `select` | Selection dialogs (`mare.ui.select`); sequences are allowed. Active search checks plugin extra `keys` first, then `select.search` → `text` → `select`. |
 | `select.vim` | `select.vim` → `select` | Active in a selection dialog opened with `vim = true` while not searching. |
 | `select.search` | `select.search` → `text` → `select` | Active while typing a `/` search filter in a selection dialog (runs after plugin extra `keys`; single-line `text` actions run before `select`). |
+| `select.approval` | `select.approval` → `select` | Active in a tool-approval dialog (`mare.ui.approve`). |
 | `confirm` | `confirm` | Confirmation dialogs (`mare.ui.confirm`). |
 | `help` | `help` | Key help modals (`?`); printable text and single-line `text` actions run alongside `help` (`text` runs before `help` for non-suppressed single-line editing ops). |
 | `info` | `info` | Scrollable info overlays (`mare.ui.overlay`). |
@@ -146,7 +147,7 @@ In the `input` context, the dialog actions are `input.accept` (confirm the dialo
 In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
 
 In modal contexts the actions and their default keys (registered by `keymap-default`) are:
-- `select` (`select.vim` adds `k`/`j`/`g`/`<S-g>`/`l`/`h`): `select.up` (`<Up>`), `select.down` (`<Down>`), `select.page_up` (`<PageUp>`), `select.page_down` (`<PageDown>`), `select.top` (`<Home>`), `select.bottom` (`<End>`), `select.accept` (`<CR>`), `select.back` (`<Esc>`), `select.search` (`/`), `select.tab_next` (`<Tab>`, `<Right>`, `]`), `select.tab_prev` (`<S-Tab>`, `<Left>`, `[`), `select.help` (`?`), `select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`), `select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`).
+- `select` (`select.vim` adds `k`/`j`/`g`/`<S-g>`/`l`/`h`; `select.approval` adds `select.transcript` on `<C-t>`): `select.up` (`<Up>`), `select.down` (`<Down>`), `select.page_up` (`<PageUp>`), `select.page_down` (`<PageDown>`), `select.top` (`<Home>`), `select.bottom` (`<End>`), `select.accept` (`<CR>`), `select.back` (`<Esc>`), `select.search` (`/`), `select.tab_next` (`<Tab>`, `<Right>`, `]`), `select.tab_prev` (`<S-Tab>`, `<Left>`, `[`), `select.help` (`?`), `select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`), `select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`).
 - `confirm`: `confirm.yes` (`y`, `<S-y>`), `confirm.no` (`n`, `<S-n>`), `confirm.toggle` (`<Left>`, `<Right>`, `<Tab>`, `<S-Tab>`, `h`, `l`), `confirm.accept` (`<CR>`), `confirm.cancel` (`<Esc>`, `q`), `confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom` (`<Up>`/`k`, `<Down>`/`j`, `<PageUp>`, `<PageDown>`, `<Home>`, `<End>`).
 - `help`: `help.up` (`<Up>`), `help.down` (`<Down>`), `help.accept` (`<CR>`), `help.cancel` (`<Esc>`).
 - `info`: `info.up` (`<Up>`, `k`), `info.down` (`<Down>`, `j`), `info.page_up` (`<PageUp>`), `info.page_down` (`<PageDown>`, `<Space>`), `info.top` (`<Home>`), `info.bottom` (`<End>`).
@@ -383,6 +384,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select.vim` | `K` | `select.up` |  | previous item |
 | `select.vim` | `L` | `select.tab_next` |  | next tab |
 | `select.vim` | `Shift+G` | `select.bottom` |  | last item |
+| `select.approval` | `Ctrl+T` | `select.transcript` |  | inspect the transcript |
 | `confirm` | `Ctrl+[` | `confirm.cancel` |  | cancel |
 | `confirm` | `↓` | `confirm.scroll_down` |  | scroll down |
 | `confirm` | `End` | `confirm.bottom` |  | scroll to bottom |
@@ -427,6 +429,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `↑` | `info.up` |  | scroll up |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |
 | `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
 | `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
 | `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |

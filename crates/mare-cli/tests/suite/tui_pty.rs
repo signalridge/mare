@@ -2963,3 +2963,100 @@ fn issue622_pty_stacked_zellij_and_tmux_caps_and_setup_are_consistent() {
     p.send(b"\x04");
     assert!(p.wait_exit(15));
 }
+
+/// Real-binary PTY verification for #286: pressing Ctrl+T while a tool approval is pending opens
+/// the transcript overlay without dropping or auto-answering the approval, lets the user scroll
+/// history, and returning to the approval preserves the selected option and completes the tool.
+#[cfg(unix)]
+#[test]
+fn pty_approval_allows_transcript_inspection_and_returns_to_pending_approval() {
+    let mut history = String::new();
+    for i in 1..=35 {
+        use std::fmt::Write as _;
+        let _ = writeln!(history, "EARLY_PTY_ROW_{i:02}\n");
+    }
+    let script = json!([
+        { "text": history },
+        { "tool_calls": [{ "name": "write", "arguments": { "path": "pty_ok.txt", "content": "PTY_OK" } }] },
+        { "text": "PTY_APPROVAL_DONE" }
+    ]);
+    let mut p = start_pty(
+        script,
+        false,
+        "reduce_motion = true, plugins = { permissions = { enabled = true, preset = \"read-only\" } }",
+        "",
+        &[],
+    );
+    p.wait_text("startup UI", |s| s.contains(INPUT_BOX));
+    p.prompt("seed history", "history printed", |s| screen(s).contains("EARLY_PTY_ROW_35"));
+    p.wait_screen("seed history settled", |s| s.contains("EARLY_PTY_ROW_35") && s.contains("Ask mare anything"));
+
+    p.send(b"write pty_ok.txt\r");
+    p.wait_screen("approval modal visible", |s| s.contains("Allow write?") && s.contains("1 of 5"));
+    p.send(b"\x1b[B"); // Down -> 2 of 5 ("Allow this exact call for this session (a)")
+    p.wait_screen("selection moved to 2 of 5", |s| s.contains("2 of 5"));
+
+    let mark = p.bytes().len();
+    p.send(b"\x14"); // Ctrl+T
+    p.wait_raw("alt-screen transcript opened", |bytes| String::from_utf8_lossy(&bytes[mark..]).contains("\x1b[?1049h"));
+    p.wait_screen("transcript opened without approval covering it", |s| {
+        s.contains("EARLY_PTY_ROW_35") && !s.contains("Allow write?")
+    });
+
+    p.send(b"g");
+    p.wait_screen("scrolled to top of transcript", |s| {
+        s.contains("Transcript (expanded)") && s.contains("EARLY_PTY_ROW_01")
+    });
+
+    let close_mark = p.bytes().len();
+    p.send(b"q");
+    p.wait_raw("alt-screen closed back to main screen", |bytes| {
+        String::from_utf8_lossy(&bytes[close_mark..]).contains("\x1b[?1049l")
+    });
+    p.wait_screen("pending approval restored with selection 2 of 5", |s| {
+        s.contains("Allow write?") && s.contains("2 of 5") && !s.contains("Transcript (expanded)")
+    });
+    assert!(p.running());
+
+    // Confirm preserved choice 2 with Enter.
+    p.send(b"\r");
+    p.wait_screen("tool executed after confirming returned approval", |s| {
+        s.contains("PTY_APPROVAL_DONE") && s.contains("Ask mare anything")
+    });
+    p.send(b"\x04");
+    p.wait_exit(15);
+}
+
+/// Real-binary PTY verification for #288: Ctrl+D on an empty side editor (both idle and during an
+/// active side turn) does not exit Mare, while Ctrl+D on the idle empty main input exits cleanly.
+#[cfg(unix)]
+#[test]
+fn pty_ctrl_d_while_side_owns_input_keeps_mare_alive() {
+    let slow_side = "SIDE_PTY_CHUNK ".repeat(40);
+    let script = json!([
+        { "text": slow_side, "delay_ms": 40 }
+    ]);
+    let mut p = start_pty(script, false, "reduce_motion = true", "", &[]);
+    p.wait_text("startup UI", |s| s.contains("Ask mare anything"));
+
+    // 1. Idle side conversation with empty editor & idle parent: Ctrl+D must keep Mare alive.
+    p.prompt("/side", "side conversation open", |s| screen(s).contains("SIDE · Esc / /side back"));
+    p.send(b"\x04");
+    p.wait_screen("idle side closed on Ctrl+D", |s| !s.contains("SIDE · Esc") && s.contains("Ask mare anything"));
+    assert!(p.running(), "Ctrl+D in idle side conversation must not quit Mare");
+
+    // 2. Active streaming side turn with empty editor & idle parent: Ctrl+D must keep Mare alive.
+    p.prompt("/side explain slowly", "active side turn streaming", |s| {
+        let sc = screen(s);
+        sc.contains("SIDE · Esc / /side back") && sc.contains("SIDE_PTY_CHUNK")
+    });
+    p.send(b"\x04");
+    p.wait_screen("active side closed on Ctrl+D without quitting", |s| {
+        !s.contains("SIDE · Esc") && s.contains("Ask mare anything")
+    });
+    assert!(p.running(), "Ctrl+D during active side turn must not quit Mare");
+
+    // 3. Back on idle empty main editor: Ctrl+D exits Mare normally.
+    p.send(b"\x04");
+    p.wait_exit(15);
+}

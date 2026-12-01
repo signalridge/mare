@@ -114,7 +114,7 @@ mare.setup {
 | `/side` 或 `/btw` | 在编辑器上方打开空白旁路窗口 |
 | `/side <问题>` / `/btw <问题>` | 打开旁路窗口并立即发送问题 |
 | `/side toggle` | 显示或隐藏当前旁路窗口 |
-| `/side back`、`/side close` 或 `Esc` | 关闭并丢弃临时旁路对话 |
+| `/side back`、`/side close`、`Esc` 或 `Ctrl+D`（输入框为空时） | 关闭并丢弃临时旁路对话 |
 
 旁路窗口打开期间，输入框发送的内容会进入旁路线程而不打扰主代理，窗口顶部会显示父代理的实时状态（`idle`、`working` 或 `blocked`）。输入框里只允许运行安全检查命令（`/side`、`/btw`、`/help`、`/status`、`/session`），旁路循环中的工具调用也会在 `ephemeral-read-only` 生命周期约束下执行。旁路请求消耗的 token 和费用仍会由 `usage` 插件计入当前会话统计。
 

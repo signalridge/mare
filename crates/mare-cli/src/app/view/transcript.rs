@@ -145,6 +145,19 @@ impl TranscriptView {
         self.search.as_ref().is_some_and(|s| s.typing)
     }
 
+    pub(in crate::app) fn is_plugin_view(&self) -> bool {
+        self.src.is_some()
+    }
+
+    pub(in crate::app) fn clear_plugin_view(&mut self) {
+        self.src = None;
+        self.subagent_id = None;
+        self.keys.clear();
+        self.cache = None;
+        self.search = None;
+        self.visible_anim = None;
+    }
+
     pub(in crate::app) fn cancel_typing_search(&mut self) -> bool {
         if self.search.as_ref().is_some_and(|search| search.typing) {
             self.search = None;
@@ -501,7 +514,7 @@ impl App {
         self.height.saturating_sub(hdr.len() + btm.len() + search_rows).max(1)
     }
 
-    fn save_current_view_scroll(&mut self) {
+    pub(in crate::app) fn save_current_view_scroll(&mut self) {
         if !self.transcript.is_open() {
             return;
         }
@@ -649,6 +662,19 @@ impl App {
         self.invalidate_live_area(app_now());
         self.invalidate_cpr();
         self.sync_position_known();
+        if let Some(mut modal) = self.suspended_approval.take().map(|b| *b) {
+            if let Modal::Select { drawn, .. } = &mut modal {
+                *drawn = false;
+            }
+            if self.modal.is_none() {
+                self.set_modal(Some(modal));
+                self.notify_highlight();
+            } else {
+                self.modal_stack.push(modal);
+            }
+        } else if self.modal.is_none() {
+            self.pop_modal_or_promote_delayed();
+        }
     }
 
     /// Ctrl+T `y`: the message at the reading position (a third down the page, like search) as

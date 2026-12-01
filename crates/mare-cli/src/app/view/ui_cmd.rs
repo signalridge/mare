@@ -371,12 +371,11 @@ impl App {
                     drawn: false,
                 };
                 let now = app_now();
+                let busy_modal = self.modal.is_some() || self.suspended_approval.is_some();
                 let defer = if approval {
-                    !self.delayed_approvals.is_empty()
-                        || self.modal.is_some()
-                        || self.prompt_delay_remaining(now).is_some()
+                    !self.delayed_approvals.is_empty() || busy_modal || self.prompt_delay_remaining(now).is_some()
                 } else if background {
-                    !self.delayed_approvals.is_empty() || self.modal.is_some()
+                    !self.delayed_approvals.is_empty() || busy_modal
                 } else {
                     false
                 };
@@ -423,6 +422,7 @@ impl App {
                         .modal_stack
                         .iter_mut()
                         .rev()
+                        .chain(self.suspended_approval.as_deref_mut())
                         .chain(self.delayed_approvals.iter_mut())
                         .find(|m| matches!(m, Modal::Select { token: t, .. } if *t == token))
                 {
@@ -444,6 +444,7 @@ impl App {
                     self.modal_stack
                         .iter_mut()
                         .rev()
+                        .chain(self.suspended_approval.as_deref_mut())
                         .chain(self.delayed_approvals.iter_mut())
                         .find(|m| {
                             matches!(m, Modal::Select { modal_id: mid, list_rev, .. } if *mid == modal_id && *list_rev == revision)
@@ -470,7 +471,9 @@ impl App {
                     modal_id,
                     approval_subagent_id,
                 };
-                if background && (!self.delayed_approvals.is_empty() || self.modal.is_some()) {
+                if background
+                    && (!self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some())
+                {
                     self.delayed_approvals.push_back(modal);
                 } else {
                     self.activate_select_modal(modal);
@@ -478,6 +481,11 @@ impl App {
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
                 self.delayed_approvals.retain(|m| m.modal_id() != Some(modal_id));
+                let mut cancelled_suspended = false;
+                if self.suspended_approval.as_deref().and_then(Modal::modal_id) == Some(modal_id) {
+                    self.suspended_approval = None;
+                    cancelled_suspended = true;
+                }
                 let mut popped = false;
                 if self.modal.as_ref().and_then(Modal::modal_id) == Some(modal_id) {
                     self.pop_modal_or_promote_delayed();
@@ -490,6 +498,9 @@ impl App {
                     popped = true;
                 } else {
                     self.modal_stack.retain(|m| m.modal_id() != Some(modal_id));
+                    if cancelled_suspended && self.modal.is_none() && !self.transcript.is_open() {
+                        self.maybe_show_delayed_prompts(app_now());
+                    }
                 }
                 if popped {
                     self.notify_highlight();
@@ -502,7 +513,9 @@ impl App {
                     self.leave_select_mode();
                 }
                 let info = Modal::Info { title, node, scroll: 0, scroll_max: None, context, cursor };
-                if self.modal.is_none() || matches!(self.modal, Some(Modal::Info { .. })) {
+                if (self.modal.is_none() && self.suspended_approval.is_none())
+                    || matches!(self.modal, Some(Modal::Info { .. }))
+                {
                     self.set_modal(Some(info));
                 } else if let Some(slot) = self.modal_stack.iter_mut().rev().find(|m| matches!(m, Modal::Info { .. })) {
                     *slot = info;

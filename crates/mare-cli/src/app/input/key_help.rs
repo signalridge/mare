@@ -53,8 +53,9 @@ impl App {
             self.leave_select_mode();
         }
         let vim = matches!(&self.modal, Some(Modal::Select { vim: true, .. }));
+        let approval = matches!(&self.modal, Some(Modal::Select { approval: true, .. }));
         let allow_search = !matches!(&self.modal, Some(Modal::Select { allow_search: false, .. }));
-        let chain = super::select_chain(false, vim);
+        let chain = super::select_chain(false, vim, approval);
         let mut items: Vec<SelectItem> = Vec::new();
         let mut acts: Vec<HelpAct> = Vec::new();
         let multi = matches!(&self.modal, Some(Modal::Select { multi: true, .. }));
@@ -76,6 +77,8 @@ impl App {
             if a.name.starts_with("select.")
                 && (allow_search || a.name != "select.search")
                 && (multi || a.name != "select.toggle")
+                && (approval || a.name != "select.transcript")
+                && (!approval || a.name != "select.toggle_preview")
                 && seen.insert(a.name.to_string())
             {
                 push_action(a.name, a.desc.to_string());
@@ -86,6 +89,8 @@ impl App {
             let action = entry.action.clone();
             if (allow_search || action != "select.search")
                 && (multi || action != "select.toggle")
+                && (approval || action != "select.transcript")
+                && (!approval || action != "select.toggle_preview")
                 && seen.insert(action.clone())
             {
                 let desc = per_binding

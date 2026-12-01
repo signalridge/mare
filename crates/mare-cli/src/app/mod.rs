@@ -163,6 +163,9 @@ struct App {
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)
     modal_stack: Vec<Modal>,
+    /// Approval modal temporarily hidden while inspecting the transcript (`<C-t>`),
+    /// restored with its reply channel, selection, and scroll state on transcript close.
+    suspended_approval: Option<Box<Modal>>,
     /// Prior searchable `Modal::Select` closed via a custom action key (e.g. Ctrl+X / Ctrl+D),
     /// preserved across confirmation dialogs so reopening retains item identity or visible position.
     last_key_select: Option<KeyReopenSelect>,
@@ -615,7 +618,7 @@ impl App {
     }
 
     pub(in crate::app) fn delayed_prompt_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.delayed_approvals.is_empty() || self.modal.is_some() {
+        if self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some() {
             return None;
         }
         let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
@@ -660,7 +663,7 @@ impl App {
     }
 
     pub(in crate::app) fn maybe_show_delayed_prompts(&mut self, now: Instant) -> bool {
-        if self.delayed_approvals.is_empty() || self.modal.is_some() {
+        if self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some() {
             return false;
         }
         let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
@@ -672,6 +675,31 @@ impl App {
         };
         self.activate_select_modal(modal);
         true
+    }
+
+    /// Suspend an active approval modal and open (or uncover) the transcript overlay so the user
+    /// can inspect conversation context without dropping or answering the pending approval.
+    pub(in crate::app) fn inspect_transcript_from_approval(&mut self) {
+        if !self.is_approval_modal() {
+            return;
+        }
+        if let Some(modal) = self.take_modal()
+            && let Some(prev) = self.suspended_approval.replace(Box::new(modal))
+        {
+            self.modal_stack.push(*prev);
+        }
+        if self.transcript.is_open() && !self.transcript.is_plugin_view() {
+            self.pending_prefix = None;
+            self.transcript.frame.clear();
+        } else {
+            if self.transcript.is_plugin_view() {
+                self.save_current_view_scroll();
+                self.transcript.clear_plugin_view();
+                *self.ui.transcript_title.write().unwrap() = None;
+                *self.ui.transcript_view_id.write().unwrap() = None;
+            }
+            self.transcript_overlay();
+        }
     }
 
     pub(in crate::app) fn mark_modal_drawn(&mut self) {

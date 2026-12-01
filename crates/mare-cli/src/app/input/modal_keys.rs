@@ -8,10 +8,12 @@ fn is_scroll_op(op: &str) -> bool {
     matches!(op, "up" | "scroll_up" | "down" | "scroll_down" | "page_up" | "page_down" | "top" | "bottom")
 }
 
-/// Context lookup chain for a list modal (`select.search` / `select.vim` / `select`).
-pub(in crate::app) fn select_chain(searching: bool, vim: bool) -> &'static [&'static str] {
+/// Context lookup chain for a list modal (`select.search` / `select.approval` / `select.vim` / `select`).
+pub(in crate::app) fn select_chain(searching: bool, vim: bool, approval: bool) -> &'static [&'static str] {
     if searching {
         &["select.search", "select"]
+    } else if approval {
+        &["select.approval", "select"]
     } else if vim {
         &["select.vim", "select"]
     } else {
@@ -200,7 +202,7 @@ impl App {
         }
 
         if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
-            let chain = select_chain(searching, vim);
+            let chain = select_chain(searching, vim, approval);
             let eff_ks = if searching { &ks } else { &ks_folded };
             if self.complete_prefix(KeyFocus::Select, &key, eff_ks, chain) {
                 self.finish_select_key(prev_selected, prev_tab, false);
@@ -209,7 +211,7 @@ impl App {
         }
 
         // The multi-select toggle takes precedence over a same-key extra action.
-        let chain = select_chain(searching, vim);
+        let chain = select_chain(searching, vim, approval);
         if multi && !searching && extra_hit.is_some() && self.key_selects_action(chain, &ks_folded, "select.toggle") {
             self.run_bindings(chain, &ks_folded, false);
             self.finish_select_key(prev_selected, prev_tab, false);
@@ -280,7 +282,7 @@ impl App {
                 return modified_text;
             }
         } else {
-            let chain = select_chain(false, vim);
+            let chain = select_chain(false, vim, approval);
             if self.try_prefix(chain, &ks_folded, KeyFocus::Select) || self.run_bindings(chain, &ks_folded, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
                 return modified_text;
@@ -445,6 +447,7 @@ impl App {
                 | "tab_prev"
                 | "toggle"
                 | "toggle_preview"
+                | "transcript"
         ) || op.strip_prefix("preview_").is_some_and(is_scroll_op)
             || op.strip_prefix("body_").is_some_and(is_scroll_op);
         if !known {
@@ -454,6 +457,14 @@ impl App {
             if matches!(&self.modal, Some(Modal::Select { kind, .. }) if kind != "confirm") {
                 self.pending_prefix = None;
                 self.open_modal_help();
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if op == "transcript" {
+            if self.is_approval_modal() {
+                self.pending_prefix = None;
+                self.inspect_transcript_from_approval();
                 return Some(true);
             }
             return Some(false);

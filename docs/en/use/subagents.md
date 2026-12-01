@@ -114,7 +114,7 @@ The `conversations` plugin runs ephemeral, parent-isolated side conversations br
 | `/side` or `/btw` | Open an empty side thread widget above the editor |
 | `/side <question>` / `/btw <question>` | Open a side thread and send the question immediately |
 | `/side toggle` | Show or hide the active side thread |
-| `/side back`, `/side close`, or `Esc` | Close and discard the side thread |
+| `/side back`, `/side close`, `Esc`, or `Ctrl+D` (when empty) | Close and discard the side thread |
 
 While a side thread is open, prompts you type in the input go to the side thread rather than the main agent, and the widget header displays the parent agent's live state (`idle`, `working`, or `blocked`). In the input box, only safe inspection commands (`/side`, `/btw`, `/help`, `/status`, `/session`) run inside a side thread, and any tool calls executed by the side loop run under the `ephemeral-read-only` tool execution lifetime. Token usage and cost from side requests are still counted by the `usage` plugin.
 

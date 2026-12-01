@@ -8,7 +8,7 @@ pub enum ClipboardFixture {
 }
 
 pub struct Vt {
-    app: App,
+    app: Box<App>,
     ui: Arc<UiShared>,
     ui_rx: mpsc::UnboundedReceiver<UiCmd>,
     app_rx: mpsc::UnboundedReceiver<AppMsg>,
@@ -45,7 +45,7 @@ impl Vt {
         let host = Host::with_ui(opts, ui.clone()).await?;
         let taps = host.kernel.open_cursor(Arc::new(|_| Some(true)));
         let (app_tx, app_rx) = mpsc::unbounded_channel();
-        let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
+        let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, w, h));
         app.renderer.anchor(0);
         // keys arrive here at machine speed but are typed keys, never a paste (pastes go
         // through `paste`): the unbracketed-paste heuristic (on by default on Windows) would

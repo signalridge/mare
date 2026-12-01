@@ -1046,3 +1046,388 @@ async fn ctrl_p_and_ctrl_n_navigate_pickers_and_help_preserving_preview() {
     })
     .await
 }
+
+#[tokio::test]
+async fn ctrl_t_opens_transcript_while_approval_pending_and_returns_to_same_approval() {
+    local(async {
+        let history_lines: String =
+            (0..24).map(|i| format!("EARLIER_TRANSCRIPT_ROW_{i:02}")).collect::<Vec<_>>().join("\n");
+        let script = json!([
+            { "text": history_lines },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "A" } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": "B" } }] },
+            { "text": "denied b" }
+        ]);
+        let cfg =
+            json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 130, 26).await;
+        let cwd = t._env.cwd.clone();
+
+        t.submit("seed history").await;
+        t.idle().await;
+
+        t.submit("write a").await;
+        t.until("approval dialog open", |s| s.contains("Allow write?") && s.contains("1 of 5")).await;
+        assert!(
+            t.screen().contains("Ctrl+T transcript"),
+            "wide approval hints should advertise Ctrl+T:\n{}",
+            t.screen()
+        );
+
+        // Move selection to choice 2 ("Allow this exact call for this session (a)") before opening transcript.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selection moved to 2 of 5", |s| s.contains("2 of 5")).await;
+
+        t.ctrl('t');
+        t.step().await;
+        assert!(t.vt.transcript_open(), "Ctrl+T must open transcript while approval is pending");
+        t.until_vt("transcript opened over pending approval", |t| t.vt.transcript_open()).await;
+        let ts_screen = t.screen();
+        assert!(ts_screen.contains("Transcript (expanded)"), "transcript header missing:\n{ts_screen}");
+        assert!(
+            !ts_screen.contains("Allow write?"),
+            "approval modal must hide while inspecting transcript:\n{ts_screen}"
+        );
+
+        // Scroll to top and search inside transcript while approval remains pending.
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.until("scrolled to top", |s| s.contains("EARLIER_TRANSCRIPT_ROW_00")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("EARLIER_TRANSCRIPT_ROW_05");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("search match shown", |s| s.contains("/EARLIER_TRANSCRIPT_ROW_05") && s.contains(" of ")).await;
+        // First Esc clears search; second Esc closes transcript and restores the exact approval state.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert!(t.vt.transcript_open(), "first Esc clears transcript search first");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("returned from transcript to approval", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        let restored = t.screen();
+        assert!(
+            restored.contains("Allow write?") && restored.contains("2 of 5"),
+            "pending approval selection 2 of 5 must be preserved:\n{restored}"
+        );
+        assert!(!cwd.join("a.txt").exists(), "inspecting transcript must not auto-answer approval");
+
+        // Confirm the preserved selection (2: allow_session) with Enter.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).ok().as_deref(), Some("A"));
+
+        // Second approval: inspect with Ctrl+T, close with `q`, then deny with `n` + reason.
+        t.submit("write b").await;
+        t.until("second approval open", |s| s.contains("Allow write?") && s.contains("b.txt")).await;
+        t.ctrl('t');
+        t.until_vt("transcript opened on second approval", |t| t.vt.transcript_open()).await;
+        t.key(KeyCode::Char('q'), Modifiers::NONE);
+        t.until_vt("q returns to second approval", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("reason input opens after deny", |s| s.contains("Tell the model why")).await;
+        t.vt.type_str("keep b out");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(!cwd.join("b.txt").exists(), "denied b.txt must not be written");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn suspended_approval_blocks_incoming_delayed_approvals_and_respects_cancel() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            TOK1 = mare.task.token()
+            TOK2 = mare.task.token()
+            RES1, RES2 = "pending", "pending"
+            local b1 = { owner = "test", turn = "t1", request = "r1", snapshot = "s1" }
+            local b2 = { owner = "test", turn = "t1", request = "r2", snapshot = "s2" }
+            mare.approvals.register_snapshot(b1, { call = { name = "write", arguments = { path = "1.txt" }, protected_arguments = false }, info = {} })
+            mare.approvals.register_snapshot(b2, { call = { name = "write", arguments = { path = "2.txt" }, protected_arguments = false }, info = {} })
+            mare.task.spawn(function()
+                RES1 = mare.ui.approve({ approval_binding = b1, approval_arguments = { path = "1.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = TOK1 }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+        t.until("first approval visible", |s| s.contains("1.txt") && s.contains("Allow once")).await;
+
+        // Inspect transcript while first approval is pending.
+        t.ctrl('t');
+        t.until_vt("transcript open", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+
+        // Second approval arrives while transcript is open for the suspended first approval:
+        // it must queue behind the suspended approval instead of covering the transcript.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                RES2 = mare.ui.approve({ approval_binding = { owner = "test", turn = "t1", request = "r2", snapshot = "s2" }, approval_arguments = { path = "2.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = TOK2 }) or "nil"
+            end)"#,
+        )
+        .await;
+        for _ in 0..4 {
+            t.step().await;
+        }
+        assert!(t.vt.transcript_open(), "transcript must remain open");
+        assert!(!t.vt.has_modal(), "queued second approval must not jump ahead of suspended approval");
+        assert_eq!(t.vt.delayed_modal_count(), 1, "second approval must wait in delayed_approvals");
+
+        // Cancel first approval while transcript is open; second approval promotes instead of cancelled first.
+        exec(&t.vt.host, "TOK1:cancel()").await;
+        t.until_vt("second approval promoted after first cancelled", |t| t.vt.transcript_open() && t.vt.has_modal()).await;
+        assert!(t.screen().contains("2.txt"), "cancelled first approval must not return; second approval expected:\n{}", t.screen());
+        assert_eq!(eval::<String>(&t.vt.host, "return RES1").await, "nil");
+
+        // Second approval can also suspend to finish inspecting transcript, then return on close.
+        t.ctrl('t');
+        t.until_vt("transcript uncovered again", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+        t.ctrl('t');
+        t.until_vt("transcript closed, second approval restored", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        assert!(t.screen().contains("2.txt"), "second approval must return on close:\n{}", t.screen());
+
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until_vt("second approval answered", |t| !t.vt.has_modal()).await;
+        assert_eq!(eval::<String>(&t.vt.host, "return RES2").await, "allow");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn approval_help_menu_lists_ctrl_t_and_custom_select_approval_rebinding_works() {
+    local(async {
+        let mut t = Term::new(json!([]), 110, 24).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        // Non-approval select must NOT expose `select.transcript` in `?` help.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare.ui.select({ title = "PlainPick", items = { "alpha" } }) end)"#,
+        )
+        .await;
+        t.until("plain select open", |s| s.contains("PlainPick")).await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("plain help open", |s| s.contains("─ Keys ─")).await;
+        assert!(
+            !t.screen().contains("inspect the transcript"),
+            "non-approval select help must not list select.transcript:\n{}",
+            t.screen()
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("back to plain select", |s| s.contains("PlainPick")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("plain select closed", |s| !s.contains("PlainPick")).await;
+
+        // Approval modal `?` help lists `Ctrl+T inspect the transcript` and invokes it on Enter.
+        exec(
+            &t.vt.host,
+            r#"
+            RES_HELP = "pending"
+            local b = { owner = "test", turn = "t1", request = "help-r1", snapshot = "help-s1" }
+            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "h.txt" }, protected_arguments = false }, info = {} })
+            mare.task.spawn(function()
+                RES_HELP = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "h.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+        t.until("approval open", |s| s.contains("Allow write?") && s.contains("h.txt")).await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("approval help open", |s| s.contains("─ Keys ─") && s.contains("inspect the transcript")).await;
+        assert!(
+            !t.screen().contains("toggle preview"),
+            "approval help must omit non-approval toggle preview:\n{}",
+            t.screen()
+        );
+        t.vt.type_str("inspect");
+        t.until("filtered to inspect the transcript", |s| s.contains("Ctrl+T") && s.contains("inspect the transcript")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("help action opened transcript", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+        t.key(KeyCode::Char('q'), Modifiers::NONE);
+        t.until_vt("transcript closed, approval returned", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+
+        // User rebinding on `select.approval` (F4 -> select.transcript) works and <C-t> unbind applies cleanly.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.keymap.set("select.approval", "<F4>", "select.transcript")
+            mare.keymap.set("select.approval", "<C-t>", false)
+            "#,
+        )
+        .await;
+        t.ctrl('t');
+        t.step().await;
+        assert!(!t.vt.transcript_open(), "unbound Ctrl+T must not open transcript");
+        t.key(KeyCode::Function(4), Modifiers::NONE);
+        t.until_vt("rebound F4 opens transcript", |t| t.vt.transcript_open()).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("returned to approval", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until_vt("approval resolved", |t| !t.vt.has_modal()).await;
+        assert_eq!(eval::<String>(&t.vt.host, "return RES_HELP").await, "allow");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn suspended_approval_cancel_surfaces_deferred_info_overlay_on_transcript_close() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            OV_TOK = mare.task.token()
+            OV_RES = "pending"
+            local b = { owner = "test", turn = "t1", request = "ov-r1", snapshot = "ov-s1" }
+            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "ov.txt" }, protected_arguments = false }, info = {} })
+            mare.task.spawn(function()
+                OV_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "ov.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = OV_TOK }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+        t.until("approval visible", |s| s.contains("Allow write?") && s.contains("ov.txt")).await;
+
+        // Suspend approval into transcript inspection, then push a Modal::Info overlay (defers to modal_stack).
+        t.ctrl('t');
+        t.until_vt("transcript open", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+        exec(&t.vt.host, r#"mare.ui.overlay("DeferredInfo", mare.ui.Line("OVERLAY_BODY_286"))"#).await;
+        t.step().await;
+        assert!(!t.vt.has_modal(), "overlay must defer to modal_stack while approval is suspended");
+
+        // Cancel the suspended approval while transcript is still open, then close transcript.
+        exec(&t.vt.host, "OV_TOK:cancel()").await;
+        t.step().await;
+        t.ctrl('t');
+        t.until_vt("transcript closed and deferred info surfaced", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        assert!(
+            t.screen().contains("DeferredInfo") && t.screen().contains("OVERLAY_BODY_286"),
+            "deferred Modal::Info must surface after suspended approval cancel + transcript close:\n{}",
+            t.screen()
+        );
+        assert_eq!(eval::<String>(&t.vt.host, "return OV_RES").await, "nil");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn which_key_box_shows_continuations_for_select_approval_and_select_vim() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.keymap.set("select.approval", "<C-x> t", "select.transcript", { desc = "inspect via chord" })
+            mare.keymap.set("select.vim", "z z", "select.top", { desc = "vim chord top" })
+            WK_RES = "pending"
+            local b = { owner = "test", turn = "t1", request = "wk-r1", snapshot = "wk-s1" }
+            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "wk.txt" }, protected_arguments = false }, info = {} })
+            mare.task.spawn(function()
+                WK_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "wk.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+        t.until("approval visible", |s| s.contains("Allow write?") && s.contains("wk.txt")).await;
+
+        t.ctrl('x');
+        t.until("select.approval which-key popup shown", |s| s.contains("inspect via chord")).await;
+        t.key(KeyCode::Char('t'), Modifiers::NONE);
+        t.until_vt("chord opened transcript", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("returned to approval", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until_vt("approval answered", |t| !t.vt.has_modal()).await;
+        assert_eq!(eval::<String>(&t.vt.host, "return WK_RES").await, "allow");
+
+        // Verify `select.vim` sequence continuations also render in which_key_box.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare.ui.select({ title = "VimChordPick", vim = true, allow_search = false, items = { "one", "two" } }) end)"#,
+        )
+        .await;
+        t.until("vim select visible", |s| s.contains("VimChordPick")).await;
+        t.key(KeyCode::Char('z'), Modifiers::NONE);
+        t.until("select.vim which-key popup shown", |s| s.contains("vim chord top")).await;
+        t.key(KeyCode::Char('z'), Modifiers::NONE);
+        t.step().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_t_during_approval_over_plugin_transcript_switches_to_conversation_transcript() {
+    local(async {
+        let script = json!([{ "text": "CONVERSATION_HISTORY_LINE_286" }]);
+        let mut t = Term::new(script, 110, 24).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        t.submit("seed history").await;
+        t.idle().await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.transcript("PluginView286", mare.ui.Lines({
+                "PLUGIN_VIEW_LINE_286_A",
+                "PLUGIN_VIEW_LINE_286_B",
+            }))
+            "#,
+        )
+        .await;
+        t.until("plugin transcript open", |s| {
+            s.contains("PluginView286") && s.contains("PLUGIN_VIEW_LINE_286_A")
+        })
+        .await;
+
+        // Trigger an approval modal while the plugin view is open underneath.
+        exec(
+            &t.vt.host,
+            r#"
+            PV_RES = "pending"
+            local b = { owner = "test", turn = "t1", request = "pv-r1", snapshot = "pv-s1" }
+            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "pv.txt" }, protected_arguments = false }, info = {} })
+            mare.task.spawn(function()
+                PV_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "pv.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+        t.until("approval open over plugin view", |s| s.contains("Allow write?") && s.contains("pv.txt")).await;
+
+        // Pressing Ctrl+T must clear the plugin view and open the built-in conversation transcript.
+        t.ctrl('t');
+        t.until_vt("conversation transcript opened", |t| t.vt.transcript_open() && !t.vt.has_modal()).await;
+        let ts_screen = t.screen();
+        assert!(
+            ts_screen.contains("Transcript (expanded)") && ts_screen.contains("CONVERSATION_HISTORY_LINE_286"),
+            "Ctrl+T during approval must show built-in conversation transcript, got:\n{ts_screen}"
+        );
+        assert!(
+            !ts_screen.contains("PluginView286") && !ts_screen.contains("PLUGIN_VIEW_LINE_286_A"),
+            "plugin view must be cleared rather than uncovered on Ctrl+T:\n{ts_screen}"
+        );
+
+        // Esc closes transcript and restores the pending approval modal.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("returned to approval", |t| !t.vt.transcript_open() && t.vt.has_modal()).await;
+        assert!(t.screen().contains("Allow write?") && t.screen().contains("pv.txt"));
+
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until_vt("approval answered", |t| !t.vt.has_modal()).await;
+        assert_eq!(eval::<String>(&t.vt.host, "return PV_RES").await, "allow");
+    })
+    .await
+}
