@@ -298,6 +298,19 @@ pub fn style_sgr(st: Style, mode: ColorMode) -> String {
     out
 }
 
+/// Whether `line_to_ansi` can use Background Color Erase (`CSI n X`) for `fill_bg` rows.
+static BCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_bce(on: bool) {
+    if BCE.swap(on, std::sync::atomic::Ordering::AcqRel) != on {
+        theme_changed();
+    }
+}
+
+pub fn bce() -> bool {
+    BCE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Encode a line as an ANSI string, clipped to `width` cells. Ends with a reset.
 pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
     let line = if line.width() > width { truncate_line(line, width) } else { line.clone() };
@@ -308,14 +321,16 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
             continue;
         }
         if last != Some(span.style) {
-            let prev_link = last.map_or(0, |l| l.link);
-            if prev_link != span.style.link {
+            let prev_link = last.map_or((0, 0), |l| (l.link, l.link_occ));
+            let cur_link = (span.style.link, span.style.link_occ);
+            if prev_link != cur_link {
                 // OSC 8 hyperlinks: close the previous target, open the new one
-                if prev_link != 0 {
+                if prev_link.0 != 0 {
                     out.push_str("\x1b]8;;\x1b\\");
                 }
                 if let Some(url) = link_url(span.style.link) {
-                    out.push_str("\x1b]8;;");
+                    let occ = if span.style.link_occ != 0 { span.style.link_occ } else { u64::from(span.style.link) };
+                    let _ = write!(out, "\x1b]8;id={occ};");
                     out.extend(url.chars().filter(|c| !c.is_control()));
                     out.push_str("\x1b\\");
                 }
@@ -336,11 +351,15 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
     }
     if let Some(bg) = line.fill_bg {
         let w = line.width();
-        if w < width {
+        if w < width && mode != ColorMode::NoColor && bg != Color::Reset {
             let mut st = Style::new();
             st.bg = Some(bg);
             out.push_str(&style_sgr(st, mode));
-            out.extend(std::iter::repeat_n(' ', width - w));
+            if bce() {
+                let _ = write!(out, "\x1b[{}X", width - w);
+            } else {
+                out.extend(std::iter::repeat_n(' ', width - w));
+            }
         }
     }
     out.push_str("\x1b[0m");

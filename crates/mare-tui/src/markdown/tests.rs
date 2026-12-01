@@ -31,7 +31,8 @@ fn structure() {
     assert!(p.iter().any(|l| l.starts_with("  [ ] todo")));
     assert!(p.iter().any(|l| l.starts_with("2. second")));
     assert!(p.iter().any(|l| l.starts_with("▎ quoted")));
-    assert!(p.iter().any(|l| l.starts_with(" fn main() {") && l.ends_with("rust ")));
+    let label_i = p.iter().position(|l| l.trim() == "rust").expect("rust label row");
+    assert_eq!(p[label_i + 1], " fn main() { ");
     assert!(p.iter().any(|l| l.contains("link (https://x.y)")));
     // tight list: no blank between items
     let i = p.iter().position(|l| l.starts_with("• one")).unwrap();
@@ -68,8 +69,9 @@ fn unclosed_fence_is_code() {
     let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = Theme::default();
     let p = plain(&render_markdown("intro\n\n```python\ndef f():\n\n    return 1\n", 40, &t));
-    // still streaming: the card's label says so
-    assert!(p.iter().any(|l| l.starts_with(" def f():") && l.ends_with("python ⋯ ")), "{p:?}");
+    // still streaming: the card's label says so on its own row above the code
+    let label_i = p.iter().position(|l| l.trim() == "python ⋯").expect("streaming python label row");
+    assert_eq!(p[label_i + 1], " def f(): ");
     assert!(p.iter().any(|l| l == "     return 1 "));
     assert_eq!(stable_split("intro\n\n```python\ndef f():\n\n    return 1\n"), "intro\n\n".len());
 }
@@ -352,17 +354,20 @@ fn fenced_code_renders_nerd_font_language_icons_and_clean_fallbacks() {
     let mut nerd = Theme { icons: "nerd".into(), ..Theme::default() };
     let nerd_lines = render_markdown(src, 48, &nerd);
     let nerd_plain = plain(&nerd_lines);
-    let rust_row = nerd_lines.iter().find(|l| l.plain().contains("fn main()")).expect("rust code line");
-    assert_eq!(rust_row.width(), 48, "inline nerd label must align exactly to card width: {:?}", rust_row.plain());
+    let rust_label_row = nerd_lines.iter().find(|l| l.plain().ends_with("\u{e7a8} Rust ")).expect("rust label row");
+    assert_eq!(rust_label_row.width(), 48, "nerd label row must align to card width: {:?}", rust_label_row.plain());
     assert_eq!(
-        mare_shared::style::str_width(&rust_row.plain()),
+        mare_shared::style::str_width(&rust_label_row.plain()),
         48,
         "Unicode width of nerd label row must equal 48: {:?}",
-        rust_row.plain()
+        rust_label_row.plain()
     );
-    assert!(rust_row.plain().ends_with("\u{e7a8} Rust "), "{:?}", rust_row.plain());
+    let rust_row = nerd_lines.iter().find(|l| l.plain().contains("fn main()")).expect("rust code line");
+    assert!(!rust_row.plain().contains("Rust"), "code row must stay clean of label: {:?}", rust_row.plain());
+    let unknown_label = nerd_plain.iter().find(|l| l.ends_with(" unknownlang ")).expect("unknown label row");
+    assert_eq!(mare_shared::style::str_width(unknown_label), 48);
     let unknown_row = nerd_plain.iter().find(|l| l.contains("hello")).expect("unknown code line");
-    assert!(unknown_row.ends_with(" unknownlang "), "unsupported language falls back to plain text: {unknown_row:?}");
+    assert!(!unknown_row.contains("unknownlang"), "{unknown_row:?}");
 
     // Streaming open fence in Nerd Font mode includes both language icon and streaming glyph.
     let mut sm = StreamingMarkdown::new();
@@ -389,15 +394,15 @@ fn fenced_code_renders_nerd_font_language_icons_and_clean_fallbacks() {
     nerd.icons = "nerd".into();
     set_ambiwidth_double(true);
     let wide_lines = render_markdown("```rust\nx\n```\n", 48, &nerd);
-    let wide_rust = wide_lines.iter().find(|l| l.plain().contains(" x ")).unwrap();
-    let wide_w = wide_rust.width();
+    let wide_label = wide_lines.iter().find(|l| l.plain().ends_with("rust ")).unwrap();
+    let wide_w = wide_label.width();
     set_ambiwidth_double(false);
     assert_eq!(
         wide_w,
         48,
         "ambiwidth=double width accounting must match card width (got {}): {:?}",
         wide_w,
-        wide_rust.plain()
+        wide_label.plain()
     );
 
     // Narrow width keeps header label row bounded to available width.
@@ -419,4 +424,132 @@ fn backtick_in_info_string_and_quoted_fences_follow_commonmark() {
     let t = Theme::default();
     let lines = plain(&render_markdown(quoted, 50, &t));
     assert!(!lines.iter().any(|l| l.contains("⋯")), "closed quoted fence marked open: {lines:?}");
+}
+
+#[test]
+fn repro_177_osc8_hyperlinks_preserve_identity_across_wraps_and_repeated_urls() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = Theme::default();
+    t.md.osc8 = true;
+    let wrapped =
+        render_markdown("[a very long link label that wraps across two lines](https://example.com/doc)", 24, &t);
+    let mut wrapped_ids = Vec::new();
+    for line in &wrapped {
+        let ansi = mare_shared::style::line_to_ansi(line, 24, mare_shared::style::ColorMode::TrueColor);
+        for part in ansi.split("\x1b]8;").skip(1) {
+            let Some((params, rest)) = part.split_once(';') else { continue };
+            if rest.starts_with("https://example.com/doc") {
+                let id = params.strip_prefix("id=").expect("OSC 8 open must include id= parameter");
+                wrapped_ids.push(id.to_string());
+            }
+        }
+    }
+    assert!(wrapped_ids.len() >= 2, "expected wrapped link fragments, got {wrapped_ids:?}");
+    assert!(wrapped_ids.iter().all(|id| id == &wrapped_ids[0]), "wrapped runs must share id: {wrapped_ids:?}");
+
+    let repeated = render_markdown("[first](https://example.com/doc) and [second](https://example.com/doc)", 80, &t);
+    let ansi = mare_shared::style::line_to_ansi(&repeated[0], 80, mare_shared::style::ColorMode::TrueColor);
+    let rep_ids: Vec<&str> = ansi
+        .split("\x1b]8;")
+        .skip(1)
+        .filter_map(|p| {
+            p.split_once(';').filter(|(_, r)| r.starts_with("https://example.com/doc")).map(|(params, _)| params)
+        })
+        .collect();
+    assert_eq!(rep_ids.len(), 2, "expected two separate link opens in {ansi:?}");
+    assert_ne!(rep_ids[0], rep_ids[1], "separate links to same URL must have distinct OSC 8 ids: {rep_ids:?}");
+
+    // Streaming: a link's id stays stable across streaming appends, and two separate messages
+    // with identical link text get distinct ids.
+    let mut sm1 = StreamingMarkdown::new();
+    sm1.push("See [doc](https://example.com/doc) ");
+    let first_line = sm1.render(80, &t).remove(0);
+    sm1.push("and more trailing text");
+    let second_line = sm1.render(80, &t).remove(0);
+    let extract_id = |line: &Line| -> String {
+        let a = mare_shared::style::line_to_ansi(line, 80, mare_shared::style::ColorMode::TrueColor);
+        a.split("\x1b]8;id=").nth(1).and_then(|s| s.split_once(';')).map(|(id, _)| id.to_string()).unwrap()
+    };
+    assert_eq!(extract_id(&first_line), extract_id(&second_line));
+
+    let mut sm2 = StreamingMarkdown::new();
+    sm2.push("See [doc](https://example.com/doc)");
+    let other_msg = sm2.render(80, &t).remove(0);
+    assert_ne!(extract_id(&second_line), extract_id(&other_msg));
+}
+
+#[test]
+fn repro_178_markdown_inline_tabs_expand_to_spaces_matching_layout_width() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Theme::default();
+    let body = render_markdown("alpha\tbeta", 80, &t);
+    assert!(!body[0].plain().contains('\t'), "literal tab survived into span: {:?}", body[0].plain());
+    assert_eq!(body[0].plain(), "alpha   beta");
+
+    let code = render_markdown("`alpha\tbeta`", 80, &t);
+    assert!(!code[0].plain().contains('\t'), "literal tab survived in inline code: {:?}", code[0].plain());
+    assert_eq!(code[0].plain(), " alpha  beta ");
+
+    let styled = render_markdown("**a**\t*b*", 80, &t);
+    assert_eq!(styled[0].plain(), "a   b");
+
+    // Table cell tab expansion + wrapping width match ANSI output.
+    let tbl = render_markdown("| c |\n|---|\n| x\ty |\n", 40, &t);
+    assert!(tbl.iter().any(|l| l.plain().contains("x   y")), "{tbl:?}");
+
+    // Non-tab control characters do not advance tab stops and stay filtered in line_to_ansi.
+    let mut line = Line::raw("a\x07\tb");
+    mare_shared::style::expand_line_tabs(&mut line);
+    assert_eq!(line.plain(), "a\x07   b");
+    let ansi = mare_shared::style::line_to_ansi(&line, 40, mare_shared::style::ColorMode::TrueColor);
+    assert!(!ansi.contains('\x07') && ansi.contains("a   b"), "{ansi:?}");
+}
+
+#[test]
+fn repro_228_code_card_decorations_stay_out_of_copyable_text() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Theme::default();
+    let lines = render_markdown("```rust\nlet x = 1;\nlet y = 2;\n```\n", 60, &t);
+    let label_idx = lines.iter().position(|l| l.plain().trim() == "rust").expect("separate language label row");
+    let code_rows: Vec<&Line> = lines.iter().filter(|l| l.plain().contains("let ")).collect();
+    assert_eq!(code_rows.len(), 2);
+    assert!(lines[label_idx + 1].plain().contains("let x = 1;"));
+    assert!(
+        !code_rows[0].plain().contains("rust"),
+        "first code row must not append language label inline into copyable text: {:?}",
+        code_rows[0].plain()
+    );
+    let ansi = mare_shared::style::line_to_ansi(code_rows[1], 60, mare_shared::style::ColorMode::TrueColor);
+    assert!(!ansi.contains("          "), "fill_bg row must not emit trailing literal space padding: {ansi:?}");
+    assert!(ansi.contains("\x1b[48X"), "expected ECH background erase for remaining 48 columns: {ansi:?}");
+
+    // Non-BCE fallback emits literal spaces.
+    mare_shared::style::set_bce(false);
+    let non_bce = mare_shared::style::line_to_ansi(code_rows[1], 60, mare_shared::style::ColorMode::TrueColor);
+    mare_shared::style::set_bce(true);
+    assert!(!non_bce.contains("\x1b[48X") && non_bce.contains(&" ".repeat(48)), "{non_bce:?}");
+}
+
+#[test]
+fn repro_253_remote_image_empty_alt_shows_destination() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = Theme::default();
+    let lines = render_markdown("![](https://example.com/diagram.png)", 80, &t);
+    assert_eq!(lines[0].plain(), "[image: https://example.com/diagram.png]");
+
+    let ws_alt = render_markdown("![   ](https://example.com/diagram.png)", 80, &t);
+    assert!(ws_alt[0].plain().contains("https://example.com/diagram.png"), "{ws_alt:?}");
+
+    let non_empty = render_markdown("![diagram](https://example.com/diagram.png)", 80, &t);
+    assert_eq!(non_empty[0].plain(), "[image: diagram]");
+
+    let unsafe_scheme = render_markdown("![](javascript:alert(1))", 80, &t);
+    assert_eq!(unsafe_scheme[0].plain(), "[image: javascript:alert(1)]");
+    t.md.osc8 = true;
+    let unsafe_osc8 = render_markdown("![](javascript:alert(1))", 80, &t);
+    assert!(unsafe_osc8[0].spans.iter().all(|s| s.style.link == 0), "unsafe scheme must not get OSC 8 link");
+
+    let safe_osc8 = render_markdown("![](https://example.com/diagram.png)", 80, &t);
+    assert_eq!(safe_osc8[0].plain(), "[image: https://example.com/diagram.png]");
+    assert!(safe_osc8[0].spans.iter().any(|s| s.text == "https://example.com/diagram.png" && s.style.link != 0));
 }

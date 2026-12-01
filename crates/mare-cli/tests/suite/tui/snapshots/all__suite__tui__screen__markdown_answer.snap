@@ -2,7 +2,6 @@
 source: crates/mare-cli/tests/suite/tui/screen.rs
 expression: t.snap().await
 ---
-
 ● Title
 
   Some  code  here.
@@ -11,7 +10,8 @@ expression: t.snap().await
     ◦ nested
 
   ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
-   fn main() {}                                        rust
+                                                       rust
+   fn main() {}
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
   a  b

@@ -152,6 +152,14 @@ pub fn line_end_margin(var: &dyn Fn(&str) -> Option<String>) -> usize {
     usize::from(is_tmux(var) || is_screen(var))
 }
 
+/// Whether the terminal supports Background Color Erase (BCE) with ECH (`CSI Ps X`) so
+/// background-filled rows avoid emitting selectable trailing space padding.
+pub fn supports_bce(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let var_non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
+    let term = var_non_empty("TERM").unwrap_or_default();
+    !matches!(term.as_str(), "dumb" | "vt100" | "linux") && !is_screen(var)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

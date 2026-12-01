@@ -42,6 +42,7 @@ pub(in crate::app) fn init_terminal(ui: &UiShared, config: &serde_json::Value) -
     ui.height.store(height, std::sync::atomic::Ordering::Relaxed);
     // the width rule from the environment until the probe's mode 2027 answer refines it
     mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&|k| std::env::var(k).ok(), None));
+    mare_shared::style::set_bce(mare_tui::termcaps::supports_bce(&|k| std::env::var(k).ok()));
 
     let guard = TermGuard::enter()?;
     // stdout/stderr writes from inside mare (plugin `print`, libraries, inherited child stdio)

@@ -51,16 +51,27 @@ type Ev<'a> = (Event<'a>, std::ops::Range<usize>);
 /// The body and the footnote definitions of `src`, rendered separately so a streaming message
 /// can keep its footnotes after the still-growing tail.
 fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>) {
-    render_parts_streaming(src, width, theme, None)
+    render_parts_with_link_ctx(src, width, theme, None, 0, 0)
 }
 
-fn render_parts_streaming(
+pub(super) fn render_parts_with_link_ctx(
     src: &str,
     width: usize,
     theme: &Theme,
     highlight: Option<&mut super::highlight::StreamingHighlight>,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> (Vec<Line>, Vec<Line>) {
-    render_parts_presented(src, width, theme, highlight, &std::collections::BTreeMap::new(), 0)
+    render_parts_presented_ctx(
+        src,
+        width,
+        theme,
+        highlight,
+        &std::collections::BTreeMap::new(),
+        0,
+        link_doc_id,
+        link_base_offset,
+    )
 }
 
 /// Render cached, pure-node presentations in the original parser context (lists and quotes
@@ -72,18 +83,21 @@ pub fn render_presented(
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
 ) -> Vec<Line> {
-    let (mut body, notes) = render_parts_presented(src, width, theme, None, blocks, frame);
+    let (mut body, notes) = render_parts_presented_ctx(src, width, theme, None, blocks, frame, 0, 0);
     join_blocks(&mut body, notes);
     body
 }
 
-fn render_parts_presented(
+#[allow(clippy::too_many_arguments)]
+fn render_parts_presented_ctx(
     src: &str,
     width: usize,
     theme: &Theme,
     mut highlight: Option<&mut super::highlight::StreamingHighlight>,
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
     let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
@@ -100,12 +114,13 @@ fn render_parts_presented(
         }
         if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
     }
-    let body = run(&body, width, theme, src, highlight.as_deref_mut(), blocks, frame);
+    let body = run(&body, width, theme, src, highlight.as_deref_mut(), blocks, frame, link_doc_id, link_base_offset);
     let _offset = crate::image::row_offset(if body.is_empty() { 0 } else { body.len() + 1 });
-    let notes = run(&notes, width, theme, src, highlight, blocks, frame);
+    let notes = run(&notes, width, theme, src, highlight, blocks, frame, link_doc_id, link_base_offset);
     (body, notes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     events: &[Ev],
     width: usize,
@@ -114,10 +129,14 @@ fn run(
     highlight: Option<&mut super::highlight::StreamingHighlight>,
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> Vec<Line> {
     let mut r = Renderer::new(width, theme, src, highlight);
     r.presentations = blocks.clone();
     r.presentation_frame = frame;
+    r.link_doc_id = link_doc_id;
+    r.link_base_offset = link_base_offset;
     for i in 0..events.len() {
         let (ev, range) = events[i].clone();
         if let Event::Start(Tag::List(Some(_))) = &ev {
@@ -244,9 +263,15 @@ struct TableState {
 
 struct Link {
     url: String,
-    /// where the link text starts: (inline line index, span count)
-    text_start: (usize, usize),
+    /// where the link text starts: (inline line index, span index, byte offset in that span)
+    text_start: (usize, usize, usize),
     local: bool,
+}
+
+struct RemoteImage {
+    url: String,
+    text_start: (usize, usize, usize),
+    range_start: usize,
 }
 
 struct Renderer<'t> {
@@ -274,6 +299,9 @@ struct Renderer<'t> {
     links: Vec<Link>,
     /// a local Markdown image being shown: its path (alt text is not printed)
     image: Option<String>,
+    remote_images: Vec<RemoteImage>,
+    link_doc_id: u32,
+    link_base_offset: usize,
 }
 
 impl<'t> Renderer<'t> {
@@ -305,7 +333,46 @@ impl<'t> Renderer<'t> {
             table: None,
             links: Vec::new(),
             image: None,
+            remote_images: Vec::new(),
+            link_doc_id: 0,
+            link_base_offset: 0,
         }
+    }
+
+    fn link_occ_at(&self, range_start: usize) -> u64 {
+        let off = (self.link_base_offset + range_start) as u64 + 1;
+        ((self.link_doc_id as u64) << 32) | off
+    }
+
+    fn inline_cursor(&self) -> (usize, usize, usize) {
+        let Some(last_line) = self.inline.last() else {
+            return (0, 0, 0);
+        };
+        let li = self.inline.len() - 1;
+        match last_line.spans.last() {
+            Some(last_span) => (li, last_line.spans.len() - 1, last_span.text.len()),
+            None => (li, 0, 0),
+        }
+    }
+
+    fn inline_text_since(&self, text_start: (usize, usize, usize)) -> String {
+        let (li, si, bi) = text_start;
+        let mut out = String::new();
+        for (i, l) in self.inline.iter().enumerate().skip(li) {
+            for (j, s) in l.spans.iter().enumerate() {
+                if i == li && j < si {
+                    continue;
+                }
+                if i == li && j == si {
+                    if let Some(tail) = s.text.get(bi..) {
+                        out.push_str(tail);
+                    }
+                } else {
+                    out.push_str(&s.text);
+                }
+            }
+        }
+        out
     }
 
     fn st(&self, name: &str) -> Style {
@@ -425,7 +492,8 @@ impl<'t> Renderer<'t> {
         }
         let lines = std::mem::take(&mut self.inline);
         let avail = self.avail();
-        for logical in lines {
+        for mut logical in lines {
+            expand_line_tabs(&mut logical);
             for wrapped in wrap_line(&logical, avail) {
                 self.emit(wrapped, true);
             }
@@ -646,7 +714,7 @@ impl<'t> Renderer<'t> {
                 self.push_style(|s| s.patch(st).strike())
             }
             Tag::Link { dest_url, .. } => {
-                let pos = (self.inline.len(), self.inline.last().map_or(0, |l| l.spans.len()));
+                let pos = self.inline_cursor();
                 let local = is_local_path(&dest_url);
                 self.links.push(Link { url: dest_url.to_string(), text_start: pos, local });
                 let st = if local {
@@ -655,7 +723,7 @@ impl<'t> Renderer<'t> {
                     let mut st = self.st("md.link");
                     // OSC 8: the text is clickable where the terminal supports it
                     if self.theme.md.osc8 && !dest_url.starts_with('#') {
-                        st = st.link(&dest_url);
+                        st = st.link_occurrence(&dest_url, self.link_occ_at(self.range.start));
                     }
                     st
                 };
@@ -669,6 +737,8 @@ impl<'t> Renderer<'t> {
                     let st = self.st("md.image");
                     self.styles.push(st);
                     self.text("[image: ");
+                    let pos = self.inline_cursor();
+                    self.remote_images.push(RemoteImage { url, text_start: pos, range_start: self.range.start });
                 }
             }
             Tag::FootnoteDefinition(label) => {
@@ -760,6 +830,7 @@ impl<'t> Renderer<'t> {
                         cell.push(s);
                     }
                 }
+                expand_line_tabs(&mut cell);
                 if let Some(t) = &mut self.table {
                     t.cur.push(cell);
                 }
@@ -787,16 +858,7 @@ impl<'t> Renderer<'t> {
             TagEnd::Link => {
                 self.pop_style();
                 if let Some(link) = self.links.pop() {
-                    let text: String = self
-                        .inline
-                        .iter()
-                        .enumerate()
-                        .skip(link.text_start.0.saturating_sub(1))
-                        .flat_map(|(i, l)| {
-                            let skip = if i + 1 == link.text_start.0 { link.text_start.1 } else { 0 };
-                            l.spans.iter().skip(skip).map(|s| s.text.clone()).collect::<Vec<_>>()
-                        })
-                        .collect();
+                    let text = expand_tabs(&self.inline_text_since(link.text_start));
                     let url = link.url.trim_start_matches("mailto:");
                     // without OSC 8 the URL follows the text, dim; the same text and URL once
                     let osc8 = self.theme.md.osc8 && mare_shared::ansi::valid_link(url) && !link.local;
@@ -820,6 +882,21 @@ impl<'t> Renderer<'t> {
                         self.emit(l, true);
                     }
                 } else {
+                    if let Some(img) = self.remote_images.pop() {
+                        let alt = self.inline_text_since(img.text_start);
+                        if alt.trim().is_empty() && !img.url.is_empty() {
+                            let safe_dest = sanitize(&img.url).replace('\n', " ");
+                            if self.theme.md.osc8 && mare_shared::ansi::valid_link(&img.url) {
+                                let link_st =
+                                    self.st("md.link").link_occurrence(&img.url, self.link_occ_at(img.range_start));
+                                self.push_style(|s| s.patch(link_st));
+                                self.text(&safe_dest);
+                                self.pop_style();
+                            } else {
+                                self.text(&safe_dest);
+                            }
+                        }
+                    }
                     self.text("]");
                     self.pop_style();
                 }

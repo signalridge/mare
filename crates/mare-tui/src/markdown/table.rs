@@ -30,7 +30,7 @@ impl Renderer<'_> {
             }
             let st = self.st("md.html");
             for l in t.source.trim_end().lines() {
-                for w in wrap_line(&Line::styled(l, st), avail) {
+                for w in wrap_line(&Line::styled(expand_tabs(l), st), avail) {
                     self.emit(w, true);
                 }
             }

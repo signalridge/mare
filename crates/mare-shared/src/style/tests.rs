@@ -8,7 +8,7 @@ fn no_color_keeps_only_bold_underline_and_reverse() {
     assert_eq!(sgr, "\x1b[0m\x1b[1m\x1b[4m\x1b[7m");
     let l = Line::styled("hi", st).with_fill(Color::Rgb(9, 9, 9));
     let a = line_to_ansi(&l, 6, ColorMode::NoColor);
-    assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("    \x1b[0m"), "{a:?}");
+    assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("hi\x1b[0m"), "{a:?}");
     assert!(no_color_env(&|k| (k == "NO_COLOR").then(|| "1".into())));
     assert!(!no_color_env(&|k| (k == "NO_COLOR").then(String::new)), "empty means unset");
 }
@@ -215,7 +215,7 @@ fn truncate() {
 fn osc8_links() {
     let l = Line::new(vec![Span::raw("see "), Span::styled("docs", Style::new().link("https://x.dev"))]);
     let a = line_to_ansi(&l, 80, ColorMode::TrueColor);
-    assert!(a.contains("\x1b]8;;https://x.dev\x1b\\"), "{a:?}");
+    assert!(a.contains("\x1b]8;id=") && a.contains(";https://x.dev\x1b\\"), "{a:?}");
     assert!(a.contains("docs\x1b]8;;\x1b\\"), "{a:?}");
 }
 

@@ -112,11 +112,19 @@ fn try_open_fence(tail: &str) -> Option<(char, usize, String, usize)> {
     Some((fc, flen, lang, header_end))
 }
 
+static NEXT_MD_DOC_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+fn next_md_doc_id() -> u32 {
+    const MASK: u32 = (1 << 31) - 1;
+    let id = NEXT_MD_DOC_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & MASK;
+    if id == 0 { 1 } else { id }
+}
+
 /// Incremental renderer for a growing markdown message. The rendered lines of the stable prefix
 /// (completed blocks) are cached per width; only the tail block is re-rendered on every update.
-#[derive(Default)]
 pub struct StreamingMarkdown {
     text: String,
+    link_doc_id: u32,
     cache_src_len: usize,
     cache_width: usize,
     cache: Vec<Line>,
@@ -132,9 +140,28 @@ pub struct StreamingMarkdown {
     highlight: super::super::highlight::StreamingHighlight,
 }
 
+impl Default for StreamingMarkdown {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StreamingMarkdown {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            text: String::new(),
+            link_doc_id: next_md_doc_id(),
+            cache_src_len: 0,
+            cache_width: 0,
+            cache: Vec::new(),
+            cache_notes: Vec::new(),
+            cache_images: 0,
+            cache_theme: None,
+            cache_theme_gen: 0,
+            frame: None,
+            open_fence: None,
+            highlight: Default::default(),
+        }
     }
 
     pub fn set_text(&mut self, src: &str) {
@@ -234,8 +261,7 @@ impl StreamingMarkdown {
             None
         };
         let label = super::code::code_label(&open.lang, true, &open.card_style);
-        let first_w = open.completed_cards.first().or(tail_card.as_ref()).map(Line::width).unwrap_or(0);
-        let extra_label = super::code::top_label_row(first_w, avail, &label, &open.card_style);
+        let extra_label = super::code::top_label_row(avail, &label, &open.card_style);
         let has_extra_label = extra_label.is_some();
         let has_lead_blank = !cache.is_empty();
         let has_notes = !cache_notes.is_empty();
@@ -274,34 +300,12 @@ impl StreamingMarkdown {
         if let Some(extra) = extra_label {
             push_one(&mut out, &mut pos, skip, extra);
         }
-        if !open.completed_cards.is_empty() {
-            if !has_extra_label && !label.is_empty() {
-                // Label goes inline on row 0 when it fits.
-                if pos >= skip {
-                    let mut row0 = open.completed_cards[0].clone();
-                    super::code::attach_inline_label(&mut row0, first_w, avail, &label, &open.card_style);
-                    out.push(row0);
-                }
-                pos += 1;
-                let rest_start = skip.saturating_sub(pos);
-                if rest_start < open.completed_cards.len() - 1 {
-                    out.extend(open.completed_cards[1 + rest_start..].iter().cloned());
-                }
-                pos += open.completed_cards.len() - 1;
-            } else {
-                let start = skip.saturating_sub(pos);
-                if start < open.completed_cards.len() {
-                    out.extend(open.completed_cards[start..].iter().cloned());
-                }
-                pos += open.completed_cards.len();
-            }
-            if let Some(tc) = tail_card {
-                push_one(&mut out, &mut pos, skip, tc);
-            }
-        } else if let Some(mut tc) = tail_card {
-            if !has_extra_label {
-                super::code::attach_inline_label(&mut tc, first_w, avail, &label, &open.card_style);
-            }
+        let start = skip.saturating_sub(pos);
+        if start < open.completed_cards.len() {
+            out.extend(open.completed_cards[start..].iter().cloned());
+        }
+        pos += open.completed_cards.len();
+        if let Some(tc) = tail_card {
             push_one(&mut out, &mut pos, skip, tc);
         }
         push_one(
@@ -359,8 +363,11 @@ impl StreamingMarkdown {
         let split = from + stable_split(&self.text[from..]);
         let waited = super::image::unsettled();
         if !fresh || split < self.cache_src_len {
-            (self.cache, self.cache_notes) =
-                if split == 0 { Default::default() } else { render_parts(&self.text[..split], width, theme) };
+            (self.cache, self.cache_notes) = if split == 0 {
+                Default::default()
+            } else {
+                render_parts_with_link_ctx(&self.text[..split], width, theme, None, self.link_doc_id, 0)
+            };
             self.cache_src_len = split;
             self.cache_width = width;
             self.cache_images = images;
@@ -368,7 +375,14 @@ impl StreamingMarkdown {
             self.cache_theme_gen = theme_gen;
         } else if split > self.cache_src_len {
             // only the newly completed blocks are parsed; earlier blocks stay cached
-            let (more, notes) = render_parts(&self.text[self.cache_src_len..split], width, theme);
+            let (more, notes) = render_parts_with_link_ctx(
+                &self.text[self.cache_src_len..split],
+                width,
+                theme,
+                None,
+                self.link_doc_id,
+                self.cache_src_len,
+            );
             join_blocks(&mut self.cache, more);
             join_blocks(&mut self.cache_notes, notes);
             self.cache_src_len = split;
@@ -400,7 +414,14 @@ impl StreamingMarkdown {
             return out;
         }
         // footnotes stay after the growing tail: at the end of the answer
-        let (tail, tail_notes) = render_parts_streaming(&self.text[split..], width, theme, Some(&mut self.highlight));
+        let (tail, tail_notes) = render_parts_with_link_ctx(
+            &self.text[split..],
+            width,
+            theme,
+            Some(&mut self.highlight),
+            self.link_doc_id,
+            split,
+        );
         let mut rest = tail;
         let mut notes = self.cache_notes.clone();
         join_blocks(&mut notes, tail_notes);

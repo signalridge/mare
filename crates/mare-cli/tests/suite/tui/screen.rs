@@ -214,6 +214,7 @@ async fn user_messages_are_a_full_width_bar() {
         assert_ne!(bg(0), vt100::Color::Default, "the bar starts at the left edge");
         assert_eq!(bg(0), bg(4), "under the text too");
         assert_eq!(bg(0), bg(59), "and reaches the right edge");
+        assert!(!screen.cell(row, 59).unwrap().has_contents(), "right fill uses BCE erase rather than space chars");
     })
     .await
 }
@@ -1729,8 +1730,8 @@ async fn theme_and_osc8_changes_recolor_and_relink_existing_node_blocks() {
             "Node::Block string title fg must update to light theme (was {dark_title_fg:?})"
         );
         assert!(
-            replayed.contains("\x1b]8;;https://example.com\x1b\\"),
-            "OSC 8 link must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
+            replayed.contains(";https://example.com\x1b\\") && replayed.contains("\x1b]8;id="),
+            "OSC 8 link with id= must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
         );
     })
     .await

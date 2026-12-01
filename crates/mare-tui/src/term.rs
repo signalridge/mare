@@ -1013,4 +1013,30 @@ mod tests {
         let resumed = s(tr.frame(&[], &lines(&["modal row"]), None));
         assert!(resumed.contains("\x1b[?25l"), "post-handoff cursorless frame must re-hide cursor: {resumed:?}");
     }
+
+    #[test]
+    fn osc8_hyperlink_keeps_same_id_across_partial_cell_redraws() {
+        let mut tr = r(40, 10);
+        let st = Style::new().link("https://example.com/doc");
+        let row1 = Line::new(vec![Span::styled("click here", st)]);
+        let first = s(tr.frame(&[], &[row1], None));
+        let id1 = first
+            .split("\x1b]8;id=")
+            .nth(1)
+            .and_then(|rest| rest.split_once(';'))
+            .map(|(id, _)| id.to_string())
+            .expect("first frame OSC 8 id");
+
+        // Partial redraw: prefix "click " stays unchanged, suffix "here" changes to "now!".
+        let row2 = Line::new(vec![Span::styled("click now!", st)]);
+        let second = s(tr.frame(&[], &[row2], None));
+        let id2 = second
+            .split("\x1b]8;id=")
+            .nth(1)
+            .and_then(|rest| rest.split_once(';'))
+            .map(|(id, _)| id.to_string())
+            .expect("partial redraw OSC 8 id");
+        assert_eq!(id1, id2, "partial redraw must keep the same OSC 8 id: {first:?} vs {second:?}");
+        assert!(!second.contains("click "), "only changed suffix should be redrawn: {second:?}");
+    }
 }
