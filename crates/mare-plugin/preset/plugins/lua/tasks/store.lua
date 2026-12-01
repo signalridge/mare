@@ -290,9 +290,9 @@ return function(ctx, svc)
 
 	ctx:on("session/new", reset_session)
 	ctx:on("session/loaded", reset_session)
-	ctx:on("session/started", function(ev)
+	ctx:on("session/started", function(data, ev)
 		local prev_sid, prev_ep = cur_sid, cur_epoch
-		local sid = type(ev) == "table" and ev.session_id or nil
+		local sid = type(data) == "table" and data.session_id or nil
 		local ep = type(ev) == "table" and ev.session_epoch or nil
 		refresh_session_identity()
 		if sid then
@@ -307,9 +307,9 @@ return function(ctx, svc)
 			reset_session()
 		end
 	end)
-	ctx:on("session/changed", function(ev)
+	ctx:on("session/changed", function(data, ev)
 		local prev_sid, prev_ep = cur_sid, cur_epoch
-		local sid = type(ev) == "table" and ev.session_id or nil
+		local sid = type(data) == "table" and data.session_id or nil
 		local ep = type(ev) == "table" and ev.session_epoch or nil
 		refresh_session_identity()
 		if sid then

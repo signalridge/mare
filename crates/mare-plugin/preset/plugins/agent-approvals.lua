@@ -68,8 +68,8 @@ return {
 					ui_ctx.ui:invalidate("agent-approvals")
 				end
 			end
-			local function on_session_reset(ev)
-				local sid = type(ev) == "table" and ev.session_id or nil
+			local function on_session_reset(data, ev)
+				local sid = type(data) == "table" and data.session_id or nil
 				local ep = type(ev) == "table" and ev.session_epoch or nil
 				refresh_session_identity()
 				if sid then
@@ -93,9 +93,9 @@ return {
 			ui_ctx:on("session/new", on_session_reset)
 			ui_ctx:on("session/loaded", on_session_reset)
 			ui_ctx:on("session/changed", on_session_reset)
-			ui_ctx:on("session/started", function(ev)
+			ui_ctx:on("session/started", function(data, ev)
 				local prev_sid, prev_epoch = cur_sid, cur_epoch
-				local sid = type(ev) == "table" and ev.session_id or nil
+				local sid = type(data) == "table" and data.session_id or nil
 				local ep = type(ev) == "table" and ev.session_epoch or nil
 				refresh_session_identity()
 				if sid then
