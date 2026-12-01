@@ -403,7 +403,11 @@ return {
 					if reviewers[selected_reviewer] ~= entry or revision ~= reviewed_at then
 						return false, "approval policy or reviewer changed during admission"
 					end
-					return pcall(entry.review, copy(action), cancel)
+					local reviewed_action = copy(action)
+					if reviewed_action.history == nil then
+						reviewed_action.history = svc.agent and svc.agent:list_messages().data or {}
+					end
+					return pcall(entry.review, reviewed_action, cancel)
 				end, function()
 					return deadline(cancel)
 				end)

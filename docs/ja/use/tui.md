@@ -78,7 +78,7 @@ mare.setup { editor = "nvim" }
 | コンテキスト | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全性 | `/permission` (`/permissions`)、`/yolo`、`/approval` |
 | 確認 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| インターフェース | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning` |
+| インターフェース | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | その他 | `/btw`、`/reload`、`/plugins`、`/exit` (`/quit`) |
 
 コマンド一覧はどのプラグインが有効かによって変わります。お使いの環境での正確な一覧は `/help` で確認してください。完全なリファレンスは [スラッシュコマンド](../reference/slash-commands.md) にあります。
@@ -108,7 +108,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 !!cat .env.example    runs the command; the output is shown but not added to the context
 ```
 
-コマンドは、エージェントの `bash` ツールと同じ設定済みのシェルプログラムとプレリュードを使いますが、別のプロセスです。エージェントのシェルの状態 (作業ディレクトリやエクスポートした変数) は共有せず、`bash` ツールの `env_include` と `env_exclude` のポリシーも適用されません。`Esc` または `Ctrl+C` で中止できます。空のシェルプロンプトで Backspace を押すと、シェルモードを抜けます。エージェントがビジー状態の場合、出力は現在のツール結果の後に、steer のメッセージと同様に届けられます。モデルが見る出力は最大 2000 行または 50 KiB です (中間が切り詰められます)。
+コマンドは、エージェントの `bash` ツールと同じ設定済みのシェルプログラムとプレリュードを使い、`bash` ツールの `env_include` と `env_exclude` のフィルタリングポリシーも引き継ぎますが、別のプロセスであるためエージェントのシェルの状態 (作業ディレクトリやエクスポートした変数) は共有しません。`Esc` または `Ctrl+C` で中止できます。空のシェルプロンプトで Backspace を押すと、シェルモードを抜けます。エージェントがビジー状態の場合、出力は現在のツール結果の後に、steer のメッセージと同様に届けられます。モデルが見る出力は最大 2000 行または 50 KiB です (中間が切り詰められます)。
 
 入力したシェルコマンドは承認の確認を通りません。あなた自身のコマンドだからです。ポリシーが対象とする範囲は [権限](permissions.md) を参照してください。
 

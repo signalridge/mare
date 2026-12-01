@@ -370,27 +370,67 @@ def registered_commands(mare: str) -> dict:
         return json.loads(out.read_text(encoding="utf-8"))
 
 
-TUI_ONLY_CMD = re.compile(
-    r'ctx\.commands:register\(\s*"([^"]+)"\s*,\s*\{(.*?)\}\s*\)',
-    re.S,
+TUI_ONLY_CMD_HEAD = re.compile(
+    r'\b(?:[A-Za-z_]\w*\.)?commands:register\(\s*"([^"]+)"\s*,\s*\{',
 )
 TUI_CMD_FIELD = {
     "description": re.compile(r'\bdescription\s*=\s*"([^"]+)"'),
     "args": re.compile(r'\bargs\s*=\s*"([^"]+)"'),
+    "availability": re.compile(r'\bavailability\s*=\s*"([^"]+)"'),
     "local_only": re.compile(r'\blocal_only\s*=\s*true\b'),
 }
 
 
+def _extract_lua_table_body(text: str, open_brace_idx: int) -> str | None:
+    """Return the contents inside balanced `{ ... }` starting at `open_brace_idx`."""
+    depth = 0
+    i = open_brace_idx
+    n = len(text)
+    in_str: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_str is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : i]
+        i += 1
+    return None
+
+
 def tui_only_commands(existing: set[str]) -> list[dict]:
-    """Built-in slash commands whose plugin returns early outside TUI mode (such as `/lua`)."""
+    """Built-in TUI-only slash commands missed by headless probing (e.g. `/lua`, `/notifications`)."""
     extra: list[dict] = []
     for path in sorted((PRESET / "plugins").rglob("*.lua")):
         text = path.read_text(encoding="utf-8")
-        if 'mare.mode ~= "tui"' not in text:
-            continue
-        for m in TUI_ONLY_CMD.finditer(text):
-            name, body = m.group(1), m.group(2)
+        is_tui_file = 'mare.mode ~= "tui"' in text
+        for m in TUI_ONLY_CMD_HEAD.finditer(text):
+            name = m.group(1)
             if name in existing:
+                continue
+            body = _extract_lua_table_body(text, m.end() - 1)
+            if body is None:
+                continue
+            av = TUI_CMD_FIELD["availability"].search(body)
+            is_tui_cmd = is_tui_file or (av is not None and av.group(1) == "tui")
+            if not is_tui_cmd:
                 continue
             dm = TUI_CMD_FIELD["description"].search(body)
             am = TUI_CMD_FIELD["args"].search(body)

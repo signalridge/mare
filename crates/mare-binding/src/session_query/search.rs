@@ -3,8 +3,132 @@ use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded,
 use mare_store::search::SortOrder;
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+static BATCH_COLLECT_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static FTS_PREPARE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn search_cache_counts() -> (usize, usize) {
+    (BATCH_COLLECT_COUNT.load(Ordering::Relaxed), FTS_PREPARE_COUNT.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+pub(super) fn search_cache_stats() -> (usize, usize) {
+    let guard = search_batch_cache().lock().unwrap_or_else(|e| e.into_inner());
+    (guard.entries.len(), guard.total_bytes)
+}
+
+pub(super) type SearchCacheKey = (String, String, usize);
+
+pub(super) struct CachedSearchBatch {
+    pub(super) documents: Vec<mare_store::search::Document>,
+    pub(super) metas: Vec<HitMeta>,
+    pub(super) next_batch: usize,
+    pub(super) incomplete: bool,
+    pub(super) fts: Option<Arc<mare_store::search::PreparedSearch>>,
+    pub(super) sorted_positions: Option<Vec<usize>>,
+    pub(super) approx_bytes: usize,
+}
+
+#[derive(Default)]
+pub(super) struct SearchBatchCache {
+    pub(super) entries: HashMap<SearchCacheKey, Arc<CachedSearchBatch>>,
+    order: VecDeque<SearchCacheKey>,
+    pub(super) total_bytes: usize,
+}
+
+const SEARCH_CACHE_MAX_ENTRIES: usize = 8;
+
+impl SearchBatchCache {
+    fn get(&mut self, key: &SearchCacheKey) -> Option<Arc<CachedSearchBatch>> {
+        let entry = self.entries.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+        Some(entry)
+    }
+
+    pub(super) fn insert(&mut self, key: SearchCacheKey, entry: Arc<CachedSearchBatch>) {
+        let max_bytes = TOTAL_BYTES as usize;
+        if entry.approx_bytes > max_bytes {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while self.entries.len() >= SEARCH_CACHE_MAX_ENTRIES || self.total_bytes + entry.approx_bytes > max_bytes {
+            let Some(evict_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+        self.total_bytes += entry.approx_bytes;
+        self.order.push_back(key.clone());
+        self.entries.insert(key, entry);
+    }
+}
+
+fn search_batch_cache() -> &'static Mutex<SearchBatchCache> {
+    static CACHE: OnceLock<Mutex<SearchBatchCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SearchBatchCache::default()))
+}
+
+fn estimate_json_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => std::mem::size_of::<Value>(),
+        Value::String(s) => std::mem::size_of::<Value>().saturating_add(s.capacity()),
+        Value::Array(items) => std::mem::size_of::<Value>()
+            .saturating_add(items.capacity().saturating_mul(std::mem::size_of::<Value>()))
+            .saturating_add(items.iter().map(estimate_json_bytes).sum()),
+        Value::Object(map) => std::mem::size_of::<Value>().saturating_add(
+            map.iter().map(|(k, v)| k.capacity().saturating_add(estimate_json_bytes(v)).saturating_add(32)).sum(),
+        ),
+    }
+}
+
+fn estimate_meta_bytes(meta: &HitMeta) -> usize {
+    std::mem::size_of::<HitMeta>()
+        .saturating_add(meta.session_id.capacity())
+        .saturating_add(meta.session_digest.capacity())
+        .saturating_add(meta.title.capacity())
+        .saturating_add(meta.event_type.capacity())
+        .saturating_add(estimate_json_bytes(&meta.timestamp))
+        .saturating_add(meta.item_id.as_ref().map_or(0, |s| s.capacity()))
+        .saturating_add(meta.item.as_ref().map_or(0, estimate_json_bytes))
+}
+
+pub(super) fn estimate_batch_bytes(
+    documents: &[mare_store::search::Document],
+    metas: &[HitMeta],
+    sorted_positions: Option<&[usize]>,
+    fts: Option<&mare_store::search::PreparedSearch>,
+) -> usize {
+    let doc_bytes: usize = documents
+        .iter()
+        .map(|d| {
+            std::mem::size_of::<mare_store::search::Document>()
+                .saturating_add(d.session_id.capacity())
+                .saturating_add(d.text.capacity())
+        })
+        .sum();
+    let meta_bytes: usize = metas.iter().map(estimate_meta_bytes).sum();
+    let sort_bytes = sorted_positions.map_or(0, std::mem::size_of_val);
+    let fts_bytes = fts.map_or(0, mare_store::search::PreparedSearch::memory_bytes);
+    doc_bytes.saturating_add(meta_bytes).saturating_add(sort_bytes).saturating_add(fts_bytes)
+}
 
 use super::corpus::{
     Catalog, EligibleSource, ReadErr, SourceKind, SourceObservation, availability_flags, catalog,
@@ -17,20 +141,20 @@ use super::{
 };
 use crate::session_filters::SessionFilters as Filters;
 
-struct HitMeta {
-    session_id: String,
-    session_digest: String,
-    title: String,
-    archived: bool,
-    is_live: bool,
-    created_at: i64,
-    updated_at: i64,
-    surface: &'static str,
-    event_type: String,
-    timestamp: Value,
-    seq: usize,
-    item_id: Option<String>,
-    item: Option<Value>,
+pub(super) struct HitMeta {
+    pub(super) session_id: String,
+    pub(super) session_digest: String,
+    pub(super) title: String,
+    pub(super) archived: bool,
+    pub(super) is_live: bool,
+    pub(super) created_at: i64,
+    pub(super) updated_at: i64,
+    pub(super) surface: &'static str,
+    pub(super) event_type: String,
+    pub(super) timestamp: Value,
+    pub(super) seq: usize,
+    pub(super) item_id: Option<String>,
+    pub(super) item: Option<Value>,
 }
 
 fn build_seq_item_ids(entries: &[Value]) -> (HashMap<usize, String>, HashSet<String>) {
@@ -601,6 +725,7 @@ pub(super) fn search_sources(
 
     sort_eligible_by_created(&mut eligible, events, validated.order);
 
+    let projection_key = projector.cache_key();
     let stamp_keys: Vec<(&str, bool, &str)> =
         eligible.iter().map(|s| (s.id.as_str(), s.is_live, s.stamp_key.as_str())).collect();
     let generation = digest(&stamp_keys);
@@ -608,6 +733,7 @@ pub(super) fn search_sources(
         events,
         items,
         owner,
+        &projection_key,
         &validated.q,
         &validated.title_filter,
         validated.sort_key_name,
@@ -642,38 +768,96 @@ pub(super) fn search_sources(
     }
 
     // Stream eligible sessions in <= TOTAL_BYTES batches, dropping raw JSON ASTs after extraction.
-    let batch = collect_search_batch(
-        &eligible,
-        headers,
-        incomplete,
-        &validated,
-        BatchRequest { start: batch_start, semantic_items: items },
-        cancel,
-        projector,
-    )?;
-    ensure_stamps_unchanged(disk_sources)?;
+    // Reuse a bounded prepared batch + FTS5 index across consecutive pages with identical
+    // generation (owner/scope/stamps), query/filter identity, and batch_start.
+    let cache_key = (generation.clone(), identity.clone(), batch_start);
+    let cached = {
+        let mut guard = search_batch_cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&cache_key)
+    };
+    let batch = match cached {
+        Some(existing) => {
+            ensure_stamps_unchanged(disk_sources)?;
+            existing
+        }
+        None => {
+            #[cfg(test)]
+            BATCH_COLLECT_COUNT.fetch_add(1, Ordering::Relaxed);
+            let collected = collect_search_batch(
+                &eligible,
+                headers,
+                incomplete,
+                &validated,
+                BatchRequest { start: batch_start, semantic_items: items },
+                cancel,
+                projector,
+            )?;
+            ensure_stamps_unchanged(disk_sources)?;
+            let fts = if validated.has_query {
+                #[cfg(test)]
+                FTS_PREPARE_COUNT.fetch_add(1, Ordering::Relaxed);
+                let token = cancel.clone();
+                let prepared =
+                    mare_store::search::PreparedSearch::prepare(&collected.documents, &|| token.is_cancelled())
+                        .map_err(|_| {
+                            super::query_err(if cancel.is_cancelled() {
+                                "QUERY_CANCELLED: query cancelled"
+                            } else {
+                                "QUERY_INDEX_FAILED: session search index failed"
+                            })
+                        })?;
+                Some(Arc::new(prepared))
+            } else {
+                None
+            };
+            let sorted_positions = if !validated.has_query {
+                let mut positions: Vec<usize> = (0..collected.documents.len()).collect();
+                positions.sort_by(|&a, &b| {
+                    let (a, b) = (&collected.metas[a], &collected.metas[b]);
+                    let cmp = match validated.order {
+                        SortOrder::CreatedAsc => a.created_at.cmp(&b.created_at),
+                        SortOrder::CreatedDesc => b.created_at.cmp(&a.created_at),
+                        SortOrder::UpdatedAsc => a.updated_at.cmp(&b.updated_at),
+                        SortOrder::UpdatedDesc | SortOrder::Relevance => b.updated_at.cmp(&a.updated_at),
+                    };
+                    cmp.then_with(|| a.session_id.cmp(&b.session_id)).then_with(|| b.seq.cmp(&a.seq)).then_with(|| {
+                        a.item
+                            .as_ref()
+                            .and_then(|item| item["item_id"].as_str())
+                            .cmp(&b.item.as_ref().and_then(|item| item["item_id"].as_str()))
+                    })
+                });
+                Some(positions)
+            } else {
+                None
+            };
+            let approx_bytes = estimate_batch_bytes(
+                &collected.documents,
+                &collected.metas,
+                sorted_positions.as_deref(),
+                fts.as_deref(),
+            );
+            let built = Arc::new(CachedSearchBatch {
+                documents: collected.documents,
+                metas: collected.metas,
+                next_batch: collected.next_batch,
+                incomplete: collected.incomplete,
+                fts,
+                sorted_positions,
+                approx_bytes,
+            });
+            search_batch_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, Arc::clone(&built));
+            built
+        }
+    };
+
     if offset > batch.documents.len() {
         return Err(super::coded_err("invalid_arguments", "invalid history cursor"));
     }
 
     let token = cancel.clone();
     let ranked = if !validated.has_query {
-        let mut positions: Vec<usize> = (0..batch.documents.len()).collect();
-        positions.sort_by(|&a, &b| {
-            let (a, b) = (&batch.metas[a], &batch.metas[b]);
-            let cmp = match validated.order {
-                SortOrder::CreatedAsc => a.created_at.cmp(&b.created_at),
-                SortOrder::CreatedDesc => b.created_at.cmp(&a.created_at),
-                SortOrder::UpdatedAsc => a.updated_at.cmp(&b.updated_at),
-                SortOrder::UpdatedDesc | SortOrder::Relevance => b.updated_at.cmp(&a.updated_at),
-            };
-            cmp.then_with(|| a.session_id.cmp(&b.session_id)).then_with(|| b.seq.cmp(&a.seq)).then_with(|| {
-                a.item
-                    .as_ref()
-                    .and_then(|item| item["item_id"].as_str())
-                    .cmp(&b.item.as_ref().and_then(|item| item["item_id"].as_str()))
-            })
-        });
+        let positions = batch.sorted_positions.as_deref().unwrap_or(&[]);
         let end = offset.saturating_add(limit).min(positions.len());
         let hits = positions[offset..end]
             .iter()
@@ -686,22 +870,25 @@ pub(super) fn search_sources(
             .collect();
         mare_store::search::Page { hits, more: end < positions.len() }
     } else {
-        mare_store::search::page_sorted(
-            &batch.documents,
-            &validated.q,
-            !events,
-            validated.order,
-            offset,
-            limit.min(batch.documents.len().max(1)),
-            std::sync::Arc::new(move || token.is_cancelled()),
-        )
-        .map_err(|_| {
-            super::query_err(if cancel.is_cancelled() {
-                "QUERY_CANCELLED: query cancelled"
-            } else {
-                "QUERY_INDEX_FAILED: session search index failed"
-            })
-        })?
+        batch
+            .fts
+            .as_ref()
+            .expect("FTS prepared when has_query is true")
+            .page_sorted(
+                &validated.q,
+                !events,
+                validated.order,
+                offset,
+                limit.min(batch.documents.len().max(1)),
+                Arc::new(move || token.is_cancelled()),
+            )
+            .map_err(|_| {
+                super::query_err(if cancel.is_cancelled() {
+                    "QUERY_CANCELLED: query cancelled"
+                } else {
+                    "QUERY_INDEX_FAILED: session search index failed"
+                })
+            })?
     };
 
     if ranked.hits.is_empty() && offset > 0 {

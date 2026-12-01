@@ -683,6 +683,25 @@ return function(D)
 		)
 	end
 
+	local function drop_prefix_units(units, count, dropped)
+		if count <= 0 then
+			return
+		end
+		local n = #units
+		local take = math.min(count, n)
+		if dropped then
+			for i = 1, take do
+				dropped[#dropped + 1] = units[i]
+			end
+		end
+		for i = 1, n - take do
+			units[i] = units[i + take]
+		end
+		for i = n - take + 1, n do
+			units[i] = nil
+		end
+	end
+
 	local function resolve_preflight_request(
 		model,
 		prefix,
@@ -698,8 +717,9 @@ return function(D)
 		images_stripped,
 		dropped
 	)
-		while true do
-			local req, limit_or_err, need_or_kind, need_val, is_preflight = build_summary_request(
+		local n_units = #units
+		if n_units == 0 then
+			local req, limit_or_err, need_or_kind, _, is_preflight = build_summary_request(
 				model,
 				prefix,
 				units,
@@ -722,23 +742,320 @@ return function(D)
 			if allow_fallback and FALLBACK_KINDS[need_or_kind] then
 				return nil, limit_or_err, need_or_kind, true
 			end
-			local trimmable = false
-			if not trimmed then
-				for _, m in ipairs(flatten(units)) do
-					trimmable = trimmable or trim_result(m) ~= m
+			return nil, limit_or_err, need_or_kind
+		end
+
+		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
+		local instr_tokens = msg_tokens(instr)
+		local prefix_msgs, prefix_tokens = {}, 0
+		local active_calls, active_results = {}, {}
+		local missing_call_ids, missing_id_count = 0, 0
+
+		local function add_call(id)
+			if type(id) ~= "string" or id == "" then
+				missing_id_count = missing_id_count + 1
+				return
+			end
+			local prev = active_calls[id] or 0
+			active_calls[id] = prev + 1
+			if prev == 0 and (active_results[id] or 0) == 0 then
+				missing_call_ids = missing_call_ids + 1
+			end
+		end
+
+		local function remove_call(id)
+			if type(id) ~= "string" or id == "" then
+				missing_id_count = missing_id_count - 1
+				return
+			end
+			local prev = active_calls[id] or 0
+			local next_c = prev - 1
+			active_calls[id] = next_c
+			if next_c == 0 and (active_results[id] or 0) == 0 then
+				missing_call_ids = missing_call_ids - 1
+			end
+		end
+
+		local function add_result(id)
+			if not id then
+				return
+			end
+			local prev = active_results[id] or 0
+			active_results[id] = prev + 1
+			if prev == 0 and (active_calls[id] or 0) > 0 then
+				missing_call_ids = missing_call_ids - 1
+			end
+		end
+
+		local function remove_result(id)
+			if not id then
+				return
+			end
+			local prev = active_results[id] or 0
+			local next_r = prev - 1
+			active_results[id] = next_r
+			if next_r == 0 and (active_calls[id] or 0) > 0 then
+				missing_call_ids = missing_call_ids + 1
+			end
+		end
+
+		for _, m in ipairs(prefix) do
+			local pm = images_stripped and strip_images(m) or m
+			prefix_msgs[#prefix_msgs + 1] = pm
+			prefix_tokens = prefix_tokens + msg_tokens(pm)
+			if pm.role == "assistant" then
+				for _, b in ipairs(pm.content or {}) do
+					if b.type == "tool_call" and not b.hosted then
+						add_call(b.id)
+					end
+				end
+			elseif pm.role == "tool_result" and pm.tool_call_id then
+				add_result(pm.tool_call_id)
+			end
+		end
+
+		-- Single O(N) pass: prepare per-unit entries, token weights, and call->result expiration links.
+		local unit_entries = {}
+		local expire_results = {}
+		local latest_call_unit = {}
+		local active_tokens = 0
+
+		for ui = 1, n_units do
+			local u = units[ui]
+			local non_result_tok = 0
+			local call_ids = nil
+			local result_entries = nil
+			local stripped_map = nil
+			for _, m in ipairs(u) do
+				if m.role == "assistant" then
+					local mb = images_stripped and strip_images(m) or m
+					if mb ~= m then
+						if not stripped_map then
+							stripped_map = {}
+						end
+						stripped_map[m] = mb
+					end
+					local tok = msg_tokens(mb)
+					non_result_tok = non_result_tok + tok
+					for _, b in ipairs(mb.content or {}) do
+						if b.type == "tool_call" and not b.hosted then
+							add_call(b.id)
+							if type(b.id) == "string" and b.id ~= "" then
+								latest_call_unit[b.id] = ui
+							end
+							if not call_ids then
+								call_ids = {}
+							end
+							call_ids[#call_ids + 1] = b.id
+						end
+					end
+				elseif m.role == "tool_result" then
+					local tid = m.tool_call_id or ""
+					local owner_unit = latest_call_unit[tid]
+					if owner_unit then
+						local cur = m
+						if trimmed then
+							cur = trim_result(cur)
+						end
+						if images_stripped then
+							cur = strip_images(cur)
+						end
+						local tok = msg_tokens(cur)
+						active_tokens = active_tokens + tok
+						add_result(m.tool_call_id)
+						local entry = {
+							unit = ui,
+							raw = m,
+							msg = cur,
+							tok = tok,
+							tid = m.tool_call_id,
+						}
+						local exp = expire_results[owner_unit]
+						if not exp then
+							exp = {}
+							expire_results[owner_unit] = exp
+						end
+						exp[#exp + 1] = entry
+						if not result_entries then
+							result_entries = {}
+						end
+						result_entries[#result_entries + 1] = entry
+					end
+				else
+					local mb = images_stripped and strip_images(m) or m
+					if mb ~= m then
+						if not stripped_map then
+							stripped_map = {}
+						end
+						stripped_map[m] = mb
+					end
+					local tok = msg_tokens(mb)
+					non_result_tok = non_result_tok + tok
 				end
 			end
-			if trimmable then
-				trimmed = true
-			elseif #units > 1 then
-				local unit = table.remove(units, 1)
-				if dropped then
-					dropped[#dropped + 1] = unit
+			active_tokens = active_tokens + non_result_tok
+			unit_entries[ui] = {
+				non_result_tok = non_result_tok,
+				call_ids = call_ids,
+				result_entries = result_entries,
+				stripped_map = stripped_map,
+			}
+		end
+
+		local start = 1
+		local function invalid_history_error()
+			local msgs = {}
+			for _, m in ipairs(prefix_msgs) do
+				msgs[#msgs + 1] = m
+			end
+			local calls = {}
+			for ui = start, n_units do
+				for _, m in ipairs(units[ui]) do
+					if m.role == "assistant" then
+						local cur = images_stripped and strip_images(m) or m
+						for _, b in ipairs(cur.content or {}) do
+							if b.type == "tool_call" and not b.hosted and b.id then
+								calls[b.id] = true
+							end
+						end
+						msgs[#msgs + 1] = cur
+					elseif m.role == "tool_result" then
+						if calls[m.tool_call_id or ""] then
+							local cur = m
+							if trimmed then
+								cur = trim_result(cur)
+							end
+							if images_stripped then
+								cur = strip_images(cur)
+							end
+							msgs[#msgs + 1] = cur
+						end
+					else
+						msgs[#msgs + 1] = images_stripped and strip_images(m) or m
+					end
 				end
-			elseif #units == 0 then
-				return nil, limit_or_err, need_or_kind
+			end
+			local missing = missing_result(msgs)
+			return "summary request has a tool call without a result: " .. tostring(missing)
+		end
+
+		local checked_trim = trimmed == true
+		while true do
+			if missing_id_count > 0 or missing_call_ids > 0 then
+				local err = invalid_history_error()
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, err, "invalid_history"
+			end
+			local need = prefix_tokens + active_tokens + instr_tokens + extra
+			if need <= input_budget then
+				local msgs = {}
+				for _, m in ipairs(prefix_msgs) do
+					msgs[#msgs + 1] = m
+				end
+				-- Build flattened messages directly using pre-trimmed/stripped result entries.
+				local calls = {}
+				for ui = start, n_units do
+					local ue = unit_entries[ui]
+					local res_map = nil
+					if ue.result_entries then
+						res_map = {}
+						for _, re in ipairs(ue.result_entries) do
+							res_map[re.raw] = re.msg
+						end
+					end
+					local smap = ue.stripped_map
+					for _, m in ipairs(units[ui]) do
+						if m.role == "assistant" then
+							local mb = (smap and smap[m]) or m
+							for _, b in ipairs(mb.content or {}) do
+								if b.type == "tool_call" and not b.hosted and b.id then
+									calls[b.id] = true
+								end
+							end
+							msgs[#msgs + 1] = mb
+						elseif m.role == "tool_result" then
+							if calls[m.tool_call_id or ""] then
+								local cur = res_map and res_map[m]
+								if not cur then
+									cur = m
+									if trimmed then
+										cur = trim_result(cur)
+									end
+									if images_stripped then
+										cur = strip_images(cur)
+									end
+								end
+								msgs[#msgs + 1] = cur
+							end
+						else
+							msgs[#msgs + 1] = (smap and smap[m]) or m
+						end
+					end
+				end
+				drop_prefix_units(units, start - 1, dropped)
+				msgs[#msgs + 1] = instr
+				local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
+				local req = {
+					model = model,
+					system = system,
+					tools = tools,
+					tool_choice = "none",
+					max_tokens = out_cap,
+					no_fallback = allow_fallback or nil,
+					messages = msgs,
+				}
+				return req, input_limit, need, trimmed
+			end
+
+			if allow_fallback and FALLBACK_KINDS["context_overflow"] then
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, "the summary request is longer than the window", "context_overflow", true
+			end
+
+			local trimmed_any = false
+			if not checked_trim then
+				checked_trim = true
+				for ui = start, n_units do
+					local res_list = unit_entries[ui].result_entries
+					if res_list then
+						for _, re in ipairs(res_list) do
+							local tm = trim_result(re.raw)
+							if tm ~= re.raw then
+								if images_stripped then
+									tm = strip_images(tm)
+								end
+								local ttok = msg_tokens(tm)
+								active_tokens = active_tokens - re.tok + ttok
+								re.msg = tm
+								re.tok = ttok
+								trimmed_any = true
+							end
+						end
+					end
+				end
+			end
+
+			if trimmed_any then
+				trimmed = true
+			elseif start < n_units then
+				local ue = unit_entries[start]
+				active_tokens = active_tokens - ue.non_result_tok
+				if ue.call_ids then
+					for _, cid in ipairs(ue.call_ids) do
+						remove_call(cid)
+					end
+				end
+				local exp = expire_results[start]
+				if exp then
+					for _, re in ipairs(exp) do
+						active_tokens = active_tokens - re.tok
+						remove_result(re.tid)
+					end
+				end
+				start = start + 1
 			else
-				return nil, too_large_message(units, need_val, input_budget), "too_large"
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, too_large_message(units, need, input_budget), "too_large"
 			end
 		end
 	end
@@ -780,7 +1097,7 @@ return function(D)
 				end
 				return nil, input_limit_or_err, need_or_kind
 			end
-			trimmed = flag
+			trimmed = flag == true
 			if S.prepared then
 				S.prepared.last_summary_attempt = {
 					fingerprint = fingerprint_prepared_request(req, model, input_budget),
@@ -829,9 +1146,7 @@ return function(D)
 					live_overflow_step = live_overflow_step + 1
 					local keep = math.max(1, math.floor(#units * LIVE_SHRINK_STEPS[live_overflow_step]))
 					local drop_n = math.max(1, #units - keep)
-					for _ = 1, drop_n do
-						dropped[#dropped + 1] = table.remove(units, 1)
-					end
+					drop_prefix_units(units, drop_n, dropped)
 					live_drop_count = live_drop_count + drop_n
 				elseif is_overflow and #units == 1 then
 					return nil, too_large_message(units, need_or_kind, input_budget), "too_large"
@@ -953,9 +1268,7 @@ return function(D)
 				if #units <= choices.live_drop_count then
 					return nil
 				end
-				for _ = 1, choices.live_drop_count do
-					table.remove(units, 1)
-				end
+				drop_prefix_units(units, choices.live_drop_count, nil)
 			end
 			req = build_summary_request(
 				model,

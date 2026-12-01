@@ -1681,3 +1681,122 @@ async fn conversations_side_partial_flushes_before_render_on_cancel_within_draw_
     })
     .await;
 }
+
+/// #723: Subagent transcript projector (`mare_lib.transcript_projector`) and side conversation
+/// (`conversations.side_loop` + `conversations` widget render) must update newly appended content
+/// incrementally without re-projecting/re-rendering unchanged earlier entries.
+///
+/// Precondition: settled entries in `v.messages` / `side.messages` are append/replace-only (never
+/// mutated in place once settled). Streaming deltas flush `side._partial_chunks` into `side.partial`
+/// via `loop.visible_parts` / `loop.visible` before reading `side.partial`.
+#[tokio::test]
+async fn side_and_subagent_transcripts_render_incrementally_without_rebuilding_prefix() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let stats_json: String = eval(
+            &h,
+            r#"
+            -- 1. Subagent transcript projector incremental caching
+            local projector = require("mare_lib.transcript_projector")
+            local ui_md_calls = 0
+            local orig_md = ui.Markdown
+            local orig_asst = ui.AssistantMessage and ui.AssistantMessage.render
+            if orig_asst then
+                ui.AssistantMessage.render = function(self, txt)
+                    ui_md_calls = ui_md_calls + 1
+                    return orig_asst(self, txt)
+                end
+            else
+                ui.Markdown = function(txt, ...)
+                    ui_md_calls = ui_md_calls + 1
+                    return orig_md(txt, ...)
+                end
+            end
+
+            local msgs = {}
+            for i = 1, 30 do
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "settled message " .. i } } }
+            end
+            local view_cache = {}
+            local snap1 = projector.project_snapshot({
+                messages = msgs,
+                active_items = { { type = "message", text = "streaming-0" } },
+                cache = view_cache,
+            })
+            local initial_proj_renders = ui_md_calls
+
+            ui_md_calls = 0
+            for d = 1, 10 do
+                projector.project_snapshot({
+                    messages = msgs,
+                    active_items = { { type = "message", text = "streaming-" .. d } },
+                    cache = view_cache,
+                })
+            end
+            local delta_proj_renders = ui_md_calls
+
+            ui_md_calls = 0
+            msgs[31] = { role = "assistant", content = { { type = "text", text = "settled message 31" } } }
+            local snap2 = projector.project_snapshot({
+                messages = msgs,
+                active_items = {},
+                cache = view_cache,
+            })
+            local append_proj_renders = ui_md_calls
+            if orig_asst then
+                ui.AssistantMessage.render = orig_asst
+            else
+                ui.Markdown = orig_md
+            end
+            assert(snap1 ~= nil and snap2 ~= nil)
+
+            -- 2. Side conversation incremental visible() formatting
+            local side_loop = require("conversations.side_loop")
+            local encode_calls = 0
+            local orig_encode = mare.json.encode
+            mare.json.encode = function(v)
+                encode_calls = encode_calls + 1
+                return orig_encode(v)
+            end
+            local side = { boundary = 1, messages = { { role = "user", content = { { type = "text", text = "seed" } } } }, partial = "" }
+            for i = 1, 25 do
+                side.messages[#side.messages + 1] = {
+                    role = "assistant",
+                    content = { { type = "tool_call", id = "c" .. i, name = "read", arguments = { path = "f" .. i } } },
+                }
+            end
+            local v0 = side_loop.visible(side)
+            local initial_encodes = encode_calls
+
+            encode_calls = 0
+            local v_last
+            for d = 1, 15 do
+                side.partial = "streaming token " .. d
+                v_last = side_loop.visible(side)
+            end
+            local delta_encodes = encode_calls
+            mare.json.encode = orig_encode
+            assert(v0:find("f25", 1, true) and v_last:find("streaming token 15", 1, true))
+            assert(orig_md ~= nil)
+
+            return mare.json.encode({
+                initial_proj_renders = initial_proj_renders,
+                delta_proj_renders = delta_proj_renders,
+                append_proj_renders = append_proj_renders,
+                initial_encodes = initial_encodes,
+                delta_encodes = delta_encodes,
+            })
+            "#,
+        )
+        .await;
+        eprintln!("[bench #723-lua] {stats_json}");
+        let v: serde_json::Value = serde_json::from_str(&stats_json).unwrap();
+        assert_eq!(v["delta_proj_renders"].as_i64().unwrap(), 10, "each delta must render only the live tail: {stats_json}");
+        assert_eq!(v["append_proj_renders"].as_i64().unwrap(), 1, "appending 1 message must render only 1 message: {stats_json}");
+        assert_eq!(v["delta_encodes"].as_i64().unwrap(), 0, "side_loop.visible must encode 0 settled tool calls on deltas: {stats_json}");
+        h.shutdown().await;
+    })
+    .await;
+}

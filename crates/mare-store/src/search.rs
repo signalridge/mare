@@ -2,7 +2,7 @@
 //! Uses SQLite FTS5 unicode61 tokenization and ranking.
 use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const START: &str = "\u{fdd0}";
 const END: &str = "\u{fdd1}";
@@ -79,6 +79,129 @@ pub fn page(
     page_sorted(docs, query, grouped, SortOrder::Relevance, offset, limit, cancelled)
 }
 
+/// Reusable in-memory FTS5 search index over an authorized batch of documents.
+pub struct PreparedSearch {
+    db: Mutex<Connection>,
+}
+
+impl PreparedSearch {
+    /// Build an in-memory FTS5 index for `docs`, interrupting on `cancelled`.
+    pub fn prepare(docs: &[Document], cancelled: &dyn Fn() -> bool) -> Result<Self> {
+        if cancelled() {
+            bail!("QUERY_CANCELLED: query cancelled");
+        }
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(text, ordinal UNINDEXED, session_id UNINDEXED, seq UNINDEXED, event_time UNINDEXED, codepoint_length UNINDEXED, created_at UNINDEXED, updated_at UNINDEXED, tokenize='unicode61')")?;
+        {
+            let transaction = db.transaction()?;
+            let mut insert = transaction.prepare("INSERT INTO docs VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?;
+            for (ordinal, doc) in docs.iter().enumerate() {
+                if cancelled() {
+                    bail!("QUERY_CANCELLED: query cancelled");
+                }
+                insert.execute(params![
+                    sanitize(&doc.text),
+                    ordinal as i64,
+                    doc.session_id,
+                    doc.seq as i64,
+                    doc.timestamp,
+                    doc.text.chars().count() as i64,
+                    doc.created_at,
+                    doc.updated_at
+                ])?;
+            }
+            drop(insert);
+            transaction.commit()?;
+        }
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    /// Approximate memory footprint of this in-memory SQLite FTS5 database in bytes.
+    pub fn memory_bytes(&self) -> usize {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let page_count: i64 = db.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap_or(0);
+        let page_size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap_or(0);
+        usize::try_from(page_count.max(0))
+            .unwrap_or(usize::MAX)
+            .saturating_mul(usize::try_from(page_size.max(0)).unwrap_or(usize::MAX))
+    }
+
+    /// Execute one sorted FTS5 page against this prepared index.
+    pub fn page_sorted(
+        &self,
+        query: &str,
+        grouped: bool,
+        order: SortOrder,
+        offset: usize,
+        limit: usize,
+        cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Page> {
+        if cancelled() {
+            bail!("QUERY_CANCELLED: query cancelled");
+        }
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let interrupted = Arc::clone(&cancelled);
+        db.progress_handler(1000, Some(move || interrupted()))?;
+        let res = Self::run_query(&db, query, grouped, order, offset, limit, &*cancelled);
+        let _ = db.progress_handler(0, None::<fn() -> bool>);
+        res
+    }
+
+    fn run_query(
+        db: &Connection,
+        query: &str,
+        grouped: bool,
+        order: SortOrder,
+        offset: usize,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Page> {
+        let phrase = format!("\"{}\"", sanitize(query).replace('"', "\"\""));
+        let order_by = match order {
+            SortOrder::Relevance => {
+                "match_count DESC,codepoint_length ASC,event_time DESC,session_id ASC,seq DESC,ordinal ASC"
+            }
+            SortOrder::CreatedDesc => "created_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+            SortOrder::CreatedAsc => "created_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+            SortOrder::UpdatedDesc => "updated_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+            SortOrder::UpdatedAsc => "updated_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
+        };
+        let base = "WITH matched AS (SELECT ordinal,session_id,seq,event_time,codepoint_length,created_at,updated_at,highlight(docs,0,?1,?2) AS marked FROM docs WHERE docs MATCH ?3), scored AS (SELECT *, (length(CAST(marked AS BLOB))-length(CAST(replace(marked,?1,'') AS BLOB)))/length(CAST(?1 AS BLOB)) AS match_count FROM matched)";
+        let select = if grouped {
+            format!(
+                ", ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY session_id ORDER BY match_count DESC,codepoint_length ASC,event_time DESC,seq DESC) AS event_rank FROM scored) SELECT ordinal,marked,match_count FROM ranked WHERE event_rank=1 ORDER BY {order_by} LIMIT ?4 OFFSET ?5"
+            )
+        } else {
+            format!(" SELECT ordinal,marked,match_count FROM scored ORDER BY {order_by} LIMIT ?4 OFFSET ?5")
+        };
+        let mut statement = db.prepare_cached(&(base.to_owned() + &select))?;
+        let mut rows = statement.query(params![
+            START,
+            END,
+            phrase,
+            i64::try_from(limit.saturating_add(1))?,
+            i64::try_from(offset)?
+        ])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            if cancelled() {
+                bail!("QUERY_CANCELLED: query cancelled");
+            }
+            let marked: String = row.get(1)?;
+            let (snippet, text_offset) = excerpt(&marked);
+            hits.push(Hit {
+                document: row.get::<_, i64>(0)? as usize,
+                snippet,
+                text_offset,
+                match_count: row.get::<_, i64>(2)? as usize,
+            });
+        }
+        let more = hits.len() > limit;
+        hits.truncate(limit);
+        Ok(Page { hits, more })
+    }
+}
+
 /// FTS5 search with configurable sort order across sessions/events.
 pub fn page_sorted(
     docs: &[Document],
@@ -89,77 +212,8 @@ pub fn page_sorted(
     limit: usize,
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<Page> {
-    if cancelled() {
-        bail!("QUERY_CANCELLED: query cancelled");
-    }
-    let mut db = Connection::open_in_memory()?;
-    let interrupted = Arc::clone(&cancelled);
-    db.progress_handler(1000, Some(move || interrupted()))?;
-    db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(text, ordinal UNINDEXED, session_id UNINDEXED, seq UNINDEXED, event_time UNINDEXED, codepoint_length UNINDEXED, created_at UNINDEXED, updated_at UNINDEXED, tokenize='unicode61')")?;
-    {
-        let transaction = db.transaction()?;
-        let mut insert = transaction.prepare("INSERT INTO docs VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")?;
-        for (ordinal, doc) in docs.iter().enumerate() {
-            if cancelled() {
-                bail!("QUERY_CANCELLED: query cancelled");
-            }
-            insert.execute(params![
-                sanitize(&doc.text),
-                ordinal as i64,
-                doc.session_id,
-                doc.seq as i64,
-                doc.timestamp,
-                doc.text.chars().count() as i64,
-                doc.created_at,
-                doc.updated_at
-            ])?;
-        }
-        drop(insert);
-        transaction.commit()?;
-    }
-    let phrase = format!("\"{}\"", sanitize(query).replace('"', "\"\""));
-    let order_by = match order {
-        SortOrder::Relevance => {
-            "match_count DESC,codepoint_length ASC,event_time DESC,session_id ASC,seq DESC,ordinal ASC"
-        }
-        SortOrder::CreatedDesc => "created_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
-        SortOrder::CreatedAsc => "created_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
-        SortOrder::UpdatedDesc => "updated_at DESC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
-        SortOrder::UpdatedAsc => "updated_at ASC,match_count DESC,session_id ASC,seq DESC,ordinal ASC",
-    };
-    let base = "WITH matched AS (SELECT ordinal,session_id,seq,event_time,codepoint_length,created_at,updated_at,highlight(docs,0,?1,?2) AS marked FROM docs WHERE docs MATCH ?3), scored AS (SELECT *, (length(CAST(marked AS BLOB))-length(CAST(replace(marked,?1,'') AS BLOB)))/length(CAST(?1 AS BLOB)) AS match_count FROM matched)";
-    let select = if grouped {
-        format!(
-            ", ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY session_id ORDER BY match_count DESC,codepoint_length ASC,event_time DESC,seq DESC) AS event_rank FROM scored) SELECT ordinal,marked,match_count FROM ranked WHERE event_rank=1 ORDER BY {order_by} LIMIT ?4 OFFSET ?5"
-        )
-    } else {
-        format!(" SELECT ordinal,marked,match_count FROM scored ORDER BY {order_by} LIMIT ?4 OFFSET ?5")
-    };
-    let mut statement = db.prepare(&(base.to_owned() + &select))?;
-    let mut rows = statement.query(params![
-        START,
-        END,
-        phrase,
-        i64::try_from(limit.saturating_add(1))?,
-        i64::try_from(offset)?
-    ])?;
-    let mut hits = Vec::new();
-    while let Some(row) = rows.next()? {
-        if cancelled() {
-            bail!("QUERY_CANCELLED: query cancelled");
-        }
-        let marked: String = row.get(1)?;
-        let (snippet, text_offset) = excerpt(&marked);
-        hits.push(Hit {
-            document: row.get::<_, i64>(0)? as usize,
-            snippet,
-            text_offset,
-            match_count: row.get::<_, i64>(2)? as usize,
-        });
-    }
-    let more = hits.len() > limit;
-    hits.truncate(limit);
-    Ok(Page { hits, more })
+    let prepared = PreparedSearch::prepare(docs, &|| cancelled())?;
+    prepared.page_sorted(query, grouped, order, offset, limit, cancelled)
 }
 #[cfg(test)]
 mod tests {

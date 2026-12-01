@@ -222,14 +222,19 @@ def check_release_workflow(root: pathlib.Path) -> list[str]:
             errors.append("release.yaml publish-container must need [validate-tag, release]")
         if "if: always() && needs.release.outputs.release_created == 'true'" not in publish_container:
             errors.append("release.yaml publish-container must run whenever release_created is true")
-        if "needs.release.outputs.docker_tags" not in publish_container:
-            errors.append("release.yaml publish-container must use conditional needs.release.outputs.docker_tags")
+        if "group: release-container-latest" not in publish_container or "cancel-in-progress: false" not in publish_container:
+            errors.append("release.yaml publish-container must serialize :latest promotion with concurrency group release-container-latest")
+        if "--resolve-docker-tags" not in publish_container or "steps.docker-tags.outputs.docker_tags" not in publish_container:
+            errors.append("release.yaml publish-container must revalidate :latest via release_manifests.py --resolve-docker-tags")
         if "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" in publish_container:
             errors.append("release.yaml must not unconditionally push GHCR :latest")
         if "cosign sign" not in publish_container:
             errors.append("release.yaml publish-container must sign the pushed container image with cosign")
         if "published=true" not in publish_container:
             errors.append("release.yaml publish-container must emit published=true output")
+
+    if 'grep -F "mare ${EXPECTED_VERSION}"' in text or '.Contains("mare $env:EXPECTED_VERSION")' in text:
+        errors.append("release.yaml verification steps must require exact installed version line matches, not substring checks")
 
     verify_binary = extract_job_block(text, "verify-binary")
     if not verify_binary:
@@ -1048,6 +1053,27 @@ class ReleasePolicySelfTests(unittest.TestCase):
             )
             errs = check_release_workflow(root)
             self.assertTrue(any("at least 7 days" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("group: release-container-latest", "group: release-${{ github.ref_name }}"),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("release-container-latest" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text.replace("--resolve-docker-tags", "--other-flag"),
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("--resolve-docker-tags" in e for e in errs), errs)
+
+            (wf_dir / "release.yaml").write_text(
+                rel_text + '\n          grep -F "mare ${EXPECTED_VERSION}" version.txt\n',
+                encoding="utf-8",
+            )
+            errs = check_release_workflow(root)
+            self.assertTrue(any("exact installed version" in e for e in errs), errs)
 
             (wf_dir / "release.yaml").write_text(
                 rel_text.replace("--guard-channel-version", "--check-only"),

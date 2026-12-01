@@ -40,6 +40,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/name` | Name this session (/name &lt;title&gt;) | `/rename`, `/title` |
 | `/new` | Start a new session | `/clear` |
 | `/news` | Show the update notes of mare and the enabled plugins again |  |
+| `/notifications` | Show recent notifications (TUI only) |  |
 | `/permission [read-only\|auto\|full-access\|log\|caps]` | Permission preset (read-only / auto / full-access) · /permission log · /permission caps | `/permissions` |
 | `/plugins` | Manage plugins or show the runtime tree |  |
 | `/profile` | Startup timeline and plugin load times |  |

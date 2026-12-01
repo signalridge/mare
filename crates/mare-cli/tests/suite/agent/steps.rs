@@ -862,3 +862,236 @@ async fn agent_wait_during_agent_settled_listener_waits_for_current_turn() {
     })
     .await
 }
+
+/// #732: Tool pipeline must avoid repeated schema projections, encode_strict roundtrips, and
+/// unused approval history copies; model-step preparation must avoid copying full history when
+/// inactive or unchanged across participants.
+#[tokio::test]
+async fn tool_pipeline_and_step_preparation_avoid_redundant_copies() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "seeded" },
+                { "text": "step-idle" },
+                { "text": "step-active" }
+            ]))
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": false }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let stats_json: String = eval(
+            &h,
+            r#"
+            -- 1. Register a tool with an 80-field JSON schema
+            local props = {}
+            for i = 1, 80 do
+                props["field_" .. i] = { type = "string", description = "field description " .. i }
+            end
+            T:register("large_schema_tool", {
+                side_effect = "read",
+                description = "large schema probe",
+                parameters = { type = "object", properties = props },
+                execute = function(args)
+                    return { content = "ok:" .. tostring(args.field_1 or "") }
+                end,
+            })
+
+            -- Seed 40 messages into conversation history
+            A:wait(A:prompt("seed").turn_id)
+            local seed = A:list_messages().data
+            for i = 1, 38 do
+                seed[#seed + 1] = { role = "user", content = { { type = "text", text = "history padding message " .. i } } }
+            end
+            A:set_messages(seed)
+
+            local proj_calls, strict_encodes, list_msg_calls, capture_calls = 0, 0, 0, 0
+            local orig_proj = mare.projection.project
+            mare.projection.project = function(val, opts)
+                if type(val) == "table" and type(val.properties) == "table" and val.properties.field_80 ~= nil then
+                    proj_calls = proj_calls + 1
+                end
+                return orig_proj(val, opts)
+            end
+            local orig_encode_strict = mare.json.encode_strict
+            mare.json.encode_strict = function(val)
+                strict_encodes = strict_encodes + 1
+                return orig_encode_strict(val)
+            end
+            local orig_list_messages = A.list_messages
+            A.list_messages = function(self, ...)
+                list_msg_calls = list_msg_calls + 1
+                return orig_list_messages(self, ...)
+            end
+            local orig_capture = mare.activity.capture
+            mare.activity.capture = function(fn)
+                local res = orig_capture(fn)
+                if type(res) == "table" and #res >= 38 then
+                    capture_calls = capture_calls + 1
+                end
+                return res
+            end
+
+            -- 2. Execute 5 tool calls via tools:execute (schema fingerprint must cache across calls; no encode_strict roundtrips)
+            local prepared_calls = 0
+            for i = 1, 5 do
+                local out = T:execute({ id = "c" .. i, name = "large_schema_tool", arguments = { field_1 = "v" .. i } }, {
+                    on_state = function() return true end,
+                    on_prepared = function() prepared_calls = prepared_calls + 1 end,
+                    on_settled = function() end,
+                })
+                assert(out.content == "ok:v" .. i and not out.is_error, tostring(out.content))
+            end
+            assert(prepared_calls == 5)
+            local tool_proj_calls = proj_calls
+            local tool_strict_encodes = strict_encodes
+
+            -- 3. User-reviewed approval path must not project schema 3x or fetch agent history
+            proj_calls, strict_encodes, list_msg_calls = 0, 0, 0
+            local approvals = C.cordis:get("approvals")
+            local rm_voter = C.cordis:get("policy"):voter("tool/before", function(call)
+                if call.name == "large_schema_tool" then return { decision = "ask", reason = "test review" } end
+            end)
+            local rm_host = C.cordis:get("policy"):voter("tool/approval-host", function(call)
+                assert(call.schema and call.schema.properties and call.schema.properties.field_80, "reviewer must see authoritative schema")
+                return { decision = "deny", reason = "denied by host" }
+            end)
+            local denied = T:execute({ id = "c-guarded", name = "large_schema_tool", arguments = { field_1 = "guarded" } }, {
+                on_state = function() return true end,
+            })
+            assert(denied.is_error)
+            rm_voter()
+            rm_host()
+            local approval_proj_calls = proj_calls
+            local approval_list_msgs = list_msg_calls
+
+            -- 4. Model-step preparation: inactive (0 participants) vs 2 state + 1 tx participants
+            capture_calls = 0
+            A:wait(A:prompt("idle turn").turn_id)
+            local idle_captures = capture_calls
+
+            capture_calls = 0
+            local r1 = A:step_participant("p.s1", function(prev, step)
+                assert(#step.messages >= 40)
+                return { n = (prev and prev.n or 0) + 1 }
+            end)
+            local r2 = A:step_participant("p.s2", function(prev, step)
+                assert(#step.messages >= 40)
+                return { n = (prev and prev.n or 0) + 1 }
+            end)
+            local r3 = A:step_participant("p.tx", function(prev, step)
+                assert(#step.messages >= 40)
+                return { state = { n = (prev and prev.n or 0) + 1 }, disclosures = { { source = "p.tx", text = "ok" } } }
+            end, { output = "transaction" })
+            A:wait(A:prompt("active turn").turn_id)
+            r1() r2() r3()
+            local active_captures = capture_calls
+
+            mare.projection.project = orig_proj
+            mare.json.encode_strict = orig_encode_strict
+            A.list_messages = orig_list_messages
+            mare.activity.capture = orig_capture
+            assert(approvals ~= nil)
+
+            return mare.json.encode({
+                tool_proj_calls = tool_proj_calls,
+                tool_strict_encodes = tool_strict_encodes,
+                approval_proj_calls = approval_proj_calls,
+                approval_list_msgs = approval_list_msgs,
+                idle_captures = idle_captures,
+                active_captures = active_captures,
+            })
+            "#,
+        )
+        .await;
+        eprintln!("[bench #732] {stats_json}");
+        let v: Value = serde_json::from_str(&stats_json).unwrap();
+        assert!(v["tool_proj_calls"].as_i64().unwrap() <= 1, "schema projection must be cached: {stats_json}");
+        assert!(v["tool_strict_encodes"].as_i64().unwrap() <= 35, "encode_strict must not run for access/roundtrips (baseline 80): {stats_json}");
+        assert!(v["approval_proj_calls"].as_i64().unwrap() <= 1, "approval must project declaration at most once: {stats_json}");
+        assert_eq!(v["approval_list_msgs"].as_i64().unwrap(), 0, "user approval must not fetch agent history: {stats_json}");
+        assert_eq!(v["idle_captures"].as_i64().unwrap(), 0, "inactive step must not copy history: {stats_json}");
+        assert!(v["active_captures"].as_i64().unwrap() <= 2, "active step must reuse shared message snapshot across participants: {stats_json}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #732: State participants must stay isolated from each other and from transaction participants,
+/// while an in-place edit to `A:messages()` during `begin` must still be visible in `accept`.
+#[tokio::test]
+async fn step_participants_isolate_state_mutations_and_see_between_stage_edits() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "turn1-ok" }, { "text": "turn2-ok" }])).no_session().build().await;
+        expose(&h);
+        let result_json: String = eval(
+            &h,
+            r#"
+            local phase = 1
+            local seen_s2_first, seen_s2_len
+            local seen_tx_first, seen_tx_len
+
+            local r1 = A:step_participant("p.s1", function(_, step)
+                if phase == 1 then
+                    step.messages[1].content[1].text = "mutated-by-s1"
+                    step.messages[#step.messages + 1] = { role = "user", content = { { type = "text", text = "pushed-by-s1" } } }
+                else
+                    -- In-place edit on live A:messages() between M.begin() and M.accept()
+                    A:messages()[1].content[1].text = "edited-inplace-between-stages"
+                end
+                return { ok = true }
+            end)
+            local r2 = A:step_participant("p.s2", function(_, step)
+                if phase == 1 then
+                    seen_s2_first = step.messages[1].content[1].text
+                    seen_s2_len = #step.messages
+                    step.messages[1].content[1].text = "mutated-by-s2"
+                    step.messages[#step.messages + 1] = { role = "user", content = { { type = "text", text = "pushed-by-s2" } } }
+                end
+                return { ok = true }
+            end)
+            local r3 = A:step_participant("p.tx", function(_, step)
+                seen_tx_first = step.messages[1].content[1].text
+                seen_tx_len = #step.messages
+                return { state = { ok = true }, disclosures = { { source = "p.tx", text = "ok" } } }
+            end, { output = "transaction" })
+
+            A:wait(A:prompt("initial-prompt").turn_id)
+            local t1_s2_first, t1_s2_len = seen_s2_first, seen_s2_len
+            local t1_tx_first, t1_tx_len = seen_tx_first, seen_tx_len
+            local t1_agent_first = A:messages()[1].content[1].text
+
+            phase = 2
+            A:wait(A:prompt("second-prompt").turn_id)
+            local t2_tx_first = seen_tx_first
+            r1() r2() r3()
+
+            return mare.json.encode({
+                t1_s2_first = t1_s2_first,
+                t1_s2_len = t1_s2_len,
+                t1_tx_first = t1_tx_first,
+                t1_tx_len = t1_tx_len,
+                t1_agent_first = t1_agent_first,
+                t2_tx_first = t2_tx_first,
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(v["t1_s2_first"], "initial-prompt", "{v}");
+        assert_eq!(v["t1_s2_len"], 1, "{v}");
+        assert_eq!(v["t1_tx_first"], "initial-prompt", "{v}");
+        assert_eq!(v["t1_tx_len"], 1, "{v}");
+        assert_eq!(v["t1_agent_first"], "initial-prompt", "{v}");
+        assert_eq!(v["t2_tx_first"], "edited-inplace-between-stages", "{v}");
+        h.shutdown().await;
+    })
+    .await
+}

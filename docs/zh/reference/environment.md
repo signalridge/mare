@@ -16,6 +16,10 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `XDG_DATA_HOME` | 数据目录为 `$XDG_DATA_HOME/mare`。默认 `~/.local/share/mare`。 |
 | `XDG_CACHE_HOME` | 缓存目录为 `$XDG_CACHE_HOME/mare`。默认 `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上述默认值以及路径中 `~` 所依据的主目录。`USERPROFILE` 是 Windows 上的后备。 |
+| `XDG_RUNTIME_DIR` | Unix 运行时目录，用于 askpass 套接字和沙箱网络命名空间路径。 |
+| `TMPDIR` | 纳入沙箱可写/允许路径的临时目录根。 |
+| `MARE_INSTALL_DIR` | 覆盖 `mare update` 与安装渠道检测所使用的安装目录。 |
+| `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | 检测安装渠道（Homebrew、Scoop）或 Windows Terminal 配置时检查的目录。 |
 
 空值视为未设置。
 
@@ -34,6 +38,9 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | 覆盖 `web` 插件的 `search_provider` 与 `fetch_provider` 选项。 |
 | `MARE_MCP_CONFIG` | 额外的 MCP 配置文件的路径。其中的服务器只有在批准后才会启动（`--approve-mcps` 无需询问即可批准它们）。 |
 | `MARE_DEV_PLUGINS` | 内置插件源码的目录，从磁盘加载，而不是使用嵌入二进制文件的副本。用于开发 mare 本身。 |
+| `MARE_OFFLINE` | 设为真值（`1`、`true`、`yes`、`on`）时进入离线模式，并禁用后台与 CLI 更新检查。 |
+| `MARE_NO_UPDATE_CHECK` | 设为真值时禁用后台与 CLI 更新检查，而不强制进入离线模式。 |
+| `MARE_UPDATE_URL`、`MARE_UPDATE_DOWNLOAD_URL` | 覆盖 `mare update` 与更新检查所使用的发布查询 API URL 及归档/校验和下载基址 URL。 |
 
 无效的 `MARE_<OPTION>` 值会在启动时报告；`--strict-config` 会把这些警告变成拒绝启动。
 
@@ -87,7 +94,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 | `MARE_NO_TERM_PROBE` | 设置后跳过所有启动时终端查询，包括背景色和能力探测。 |
 | `MARE_NO_OSC11` | 设置后只跳过 OSC 11 背景色查询；其他能力探测仍会执行。 |
 
-mare 还会根据终端设置的变量识别终端，以选择按键、图像和剪贴板行为：`KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`，以及多路复用器标记 `TMUX`、`TMUX_PANE`、`STY` 和 `ZELLIJ`。这些不需要你自己设置。剪贴板复制还会查看 `SSH_TTY`、`SSH_CONNECTION` 和 `WSL_DISTRO_NAME`，以在原生复制和 OSC 52 复制之间选择。
+mare 还会根据终端设置的变量识别终端，以选择按键、图像和剪贴板行为：`KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`ConEmuPID`、`MSYSTEM`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`，以及多路复用器标记 `TMUX`、`TMUX_PANE`、`STY` 和 `ZELLIJ`。这些不需要你自己设置。剪贴板复制还会查看 `SSH_TTY`、`SSH_CONNECTION` 和 `WSL_DISTRO_NAME`，以在原生复制和 OSC 52 复制之间选择。
 
 ## 编辑器、shell 与登录
 
@@ -95,6 +102,9 @@ mare 还会根据终端设置的变量识别终端，以选择按键、图像和
 |---|---|
 | `VISUAL`、`EDITOR` | 外部编辑器，在 `editor` 选项之后按此顺序使用（空值会被跳过）。均未设置时，mare 会按平台依次选择首个可用的默认编辑器（Unix 为 `vi`、`nano`、`vim`；Windows 为 `notepad`、`nano`、`vim`、`nvim`）。值中可以包含参数，例如 `code --wait`。 |
 | `SHELL` | 当 `tools` 插件的 `shell` 选项未设置时，bash 工具所用的 shell：如果 `$SHELL` 是 bash 或 zsh 就用它，否则用 `bash`。 |
+| `COMSPEC` | Windows 命令解释器后备值（未设置时为 `cmd.exe`），用于命令解析和外部 statusline 命令。 |
+| `PATHEXT` | 在 `PATH` 上解析命令时使用的 Windows 可执行文件扩展名列表。 |
+| `BROWSER` | 打开登录或 OAuth URL 时使用的浏览器命令。 |
 | `SSH_CONNECTION`、`SSH_TTY` | 设置了其中任何一个时，`mare login` 会假定没有本地浏览器，并优先提供设备码流程。MCP OAuth 登录会请你粘贴重定向后的地址。 |
 | `DISPLAY`、`WAYLAND_DISPLAY` | 在 Linux 上，当两者都为空时，`mare login` 会假定没有浏览器。 |
 
@@ -110,9 +120,13 @@ mare 还会根据终端设置的变量识别终端，以选择按键、图像和
 | `MARE_SANDBOX_DIR` | Windows：增强沙箱目录。默认 `%ProgramData%\mare\sandbox`。 |
 | `MARE_SANDBOX_HELPER` | Windows：用作沙箱运行器的可执行文件，代替 `mare` 本身。 |
 | `MARE_UPDATE_SNAPSHOTS` | 控制 `mare test` 的快照更新行为（设为 `always` 时直接更新快照文件，等价于 `--update-snapshots`）。 |
+| `CI` | 设为除 `0` 和 `false` 之外的任何非空值时，将 `mare test` 默认快照模式设为 `"no"` 而非 `"new"`。 |
 | `MARE_PROFILE_LUA_EVERY` | 启动性能分析时的 Lua 指令采样间隔；须为正整数，默认 `1000000`。 |
+| `MARE_PROFILE_STARTUP_EXIT` | 设置后，在启动性能分析完成时立即退出。 |
 | `MARE_VALIDATE_RECORDS` | 设为 `1` 时在发布构建中开启存储记录校验。 |
 | `MARE_FAUX_SCRIPT` | 一个文件，内容是为 `faux` 测试 provider 编写脚本的 JSON 数组（仅在 debug 构建或启用 `faux` 特性的构建中可用；正式发布二进制不包含它）。 |
+| `MARE_RECORD_CASSETTE`、`MARE_RECORD_PHASE` | debug/test 构建中用于 HTTP 录制的 cassette 文件路径与阶段标签（正式发布二进制不包含它们）。 |
+| `MARE_LUA_COV_DIR` | 在启用覆盖率支持的构建中写出 Lua 覆盖率文件的目录。 |
 
 ## mare 启动的命令
 
@@ -145,4 +159,4 @@ mare.plugin("tools", {
 
 `status` 插件的命令（见[服务与事件](../extend/services-and-events.md)）还会收到 `MARE_STATE`、`MARE_MESSAGE`、`MARE_SESSION_ID`、`MARE_SESSION_PATH`、`MARE_CWD`、`MARE_SESSION_MODEL` 和 `MARE_PEER_SOCKET`。
 
-TUI 打开期间，mare 还会为命令设置 `SUDO_ASKPASS`、`MARE_ASKPASS_SOCK` 和 `MARE_ASKPASS_TOKEN`，这样 `sudo` 的密码提示会到达 TUI 的掩码输入框，而不会因为没有终端而失败。
+TUI 打开期间，mare 还会为命令设置 `SUDO_ASKPASS`、`MARE_ASKPASS_SOCK` 和 `MARE_ASKPASS_TOKEN`，这样 `sudo` 的密码提示会到达 TUI 的掩码输入框，而不会因为没有终端而失败。当 shell 命令超出平台命令行长度预算时，mare 会通过临时的 `MARE_BASH_COMMAND_*` 或 `MARE_POWERSHELL_COMMAND_*` 变量传递脚本分片，shell 包装脚本会在读取后立即取消设置这些变量。

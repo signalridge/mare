@@ -21,9 +21,11 @@ In each directory the first existing name wins: `AGENTS.override.md` (a local ov
 /repo/services/api/AGENTS.md      loaded when you start in services/api
 ```
 
-Files are separated in the prompt as `<project_instructions path="...">` blocks, with the user file first and then root to working directory. The total is capped at 32 KiB (`project_doc_max_bytes`). When the cap is reached the files farthest from the working directory are dropped first, the file that crosses the cap is cut with a `[truncated]` note, and a note names any omitted files.
+Each individual instruction file read is independently capped at `max(project_doc_max_bytes * 4, 256 KiB)` bytes (256 KiB with the default 32 KiB budget); a file larger than that source-read limit is rejected with a warning and skipped rather than read and truncated.
 
-When the model reads a file below the working directory, the `AGENTS.md` of each directory between the working directory and that file is appended to the read result once, within the same size budget. A monorepo can therefore keep rules next to the code they cover.
+Files within the source-read limit are separated in the prompt as `<project_instructions path="...">` blocks, with the user file first and then root to working directory. Their rendered total is capped at 32 KiB (`project_doc_max_bytes`). When that rendered budget is reached, the files farthest from the working directory are omitted first (named in an `[omitted: ...]` note), and the file that crosses the remaining budget is cut at a UTF-8 boundary with a `[truncated: instruction files exceed the size limit]` note.
+
+When the model reads a file below the working directory, the `AGENTS.md` of each directory between the working directory and that file is appended to the read result once, subject to the same per-file source-read limit and whatever remains of the shared `project_doc_max_bytes` rendered budget. A monorepo can therefore keep rules next to the code they cover.
 
 An `AGENTS.md` from a project you have not trusted is still loaded, because it only instructs the model, but it is labelled as coming from an untrusted project. Project instruction files that resolve outside the project root, or follow symlinks inside an untrusted workspace, are skipped instead of loaded. See [Permissions](permissions.md).
 

@@ -2,6 +2,17 @@
 
 use crate::app::*;
 
+#[cfg(test)]
+static PLUGIN_CHILD_RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn count_plugin_child_renders(n: usize) {
+    PLUGIN_CHILD_RENDERS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(test))]
+fn count_plugin_child_renders(_n: usize) {}
+
 pub(in crate::app) struct TranscriptCache {
     width: usize,
     theme_gen: u64,
@@ -10,6 +21,24 @@ pub(in crate::app) struct TranscriptCache {
     blocks: usize,
     prefix: std::sync::Arc<Vec<Line>>,
     ranges: std::sync::Arc<Vec<(usize, usize, usize)>>,
+}
+
+struct CachedPluginChild {
+    node: Node,
+    animated: bool,
+    lines: Vec<Line>,
+}
+
+pub(in crate::app) struct PluginTranscriptCache {
+    id: String,
+    title: String,
+    help: String,
+    structured: bool,
+    width: usize,
+    theme_gen: u64,
+    theme: Theme,
+    children: Vec<CachedPluginChild>,
+    flat_lines: std::sync::Arc<Vec<Line>>,
 }
 
 /// A stable prefix shared with the cache plus the freshly rendered live suffix.
@@ -115,6 +144,9 @@ pub(in crate::app) struct TranscriptView {
     /// rendered prefix (committed blocks, which can't change) cached while the overlay is open;
     /// only the live suffix is re-rendered per frame
     cache: Option<TranscriptCache>,
+    /// rendered child nodes for `src` (`Node::Lines`), cached per child so unchanged entries
+    /// are not re-rendered across streaming deltas or scrolling
+    plugin_cache: Option<PluginTranscriptCache>,
     /// search: query, whether it's being typed, matching line indexes
     search: Option<TranscriptSearch>,
     /// whether the visible block viewport in regular transcript currently intersects an animated block
@@ -124,6 +156,7 @@ pub(in crate::app) struct TranscriptView {
 impl TranscriptView {
     pub(in crate::app) fn invalidate_cache(&mut self) {
         self.cache = None;
+        self.plugin_cache = None;
         self.visible_anim = None;
         self.invalidate_search();
     }
@@ -263,7 +296,85 @@ impl App {
         let help = self.view_default_help();
         if let Some(s) = &self.transcript.src {
             let _measure = mare_tui::image::measure_only();
-            if self.transcript.has_structured_chrome() {
+            let structured = self.transcript.has_structured_chrome();
+            let header_help = if structured { String::new() } else { self.view_keys_help().unwrap_or(help) };
+            let theme_gen = mare_shared::style::theme_gen();
+
+            if let Node::Lines(children) = &s.node {
+                let meta_matches = self.transcript.plugin_cache.as_ref().is_some_and(|c| {
+                    c.id == s.id
+                        && c.title == s.title
+                        && c.help == header_help
+                        && c.structured == structured
+                        && c.width == w
+                        && c.theme_gen == theme_gen
+                        && c.theme == *theme
+                });
+                if meta_matches
+                    && let Some(cache) = &self.transcript.plugin_cache
+                    && cache.children.len() == children.len()
+                    && cache
+                        .children
+                        .iter()
+                        .zip(children.iter())
+                        .all(|(cached, cur)| !cached.animated && cached.node == *cur)
+                {
+                    return TranscriptLines {
+                        prefix: std::sync::Arc::clone(&cache.flat_lines),
+                        suffix: vec![],
+                        ranges: vec![],
+                        cached_ranges: None,
+                    };
+                }
+
+                let prev_children = if meta_matches {
+                    self.transcript.plugin_cache.take().map(|c| c.children).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let mut prev_iter = prev_children.into_iter();
+                let mut next_children = Vec::with_capacity(children.len());
+                let mut lines = if structured {
+                    Vec::new()
+                } else {
+                    vec![Line::styled(format!(" {} — {header_help}", s.title), theme.fg("dim")), Line::empty()]
+                };
+
+                for child in children {
+                    let prev = prev_iter.next();
+                    let entry = match prev {
+                        Some(p) if !p.animated && p.node == *child => p,
+                        _ => {
+                            count_plugin_child_renders(1);
+                            let rendered: Vec<Line> = render_node(child, w, &theme, frame)
+                                .into_iter()
+                                .map(|l| l.prefixed(vec![Span::raw(" ")]))
+                                .collect();
+                            CachedPluginChild { node: child.clone(), animated: child.has_animation(), lines: rendered }
+                        }
+                    };
+                    lines.extend(entry.lines.iter().cloned());
+                    next_children.push(entry);
+                }
+
+                let flat_lines = std::sync::Arc::new(lines);
+                self.transcript.plugin_cache = Some(PluginTranscriptCache {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    help: header_help,
+                    structured,
+                    width: w,
+                    theme_gen,
+                    theme: (*theme).clone(),
+                    children: next_children,
+                    flat_lines: std::sync::Arc::clone(&flat_lines),
+                });
+                return TranscriptLines { prefix: flat_lines, suffix: vec![], ranges: vec![], cached_ranges: None };
+            }
+
+            self.transcript.plugin_cache = None;
+            count_plugin_child_renders(1);
+            if structured {
                 let lines: Vec<Line> = render_node(&s.node, w, &theme, frame)
                     .into_iter()
                     .map(|l| l.prefixed(vec![Span::raw(" ")]))
@@ -275,8 +386,7 @@ impl App {
                     cached_ranges: None,
                 };
             }
-            let help = self.view_keys_help().unwrap_or(help);
-            let mut lines = vec![Line::styled(format!(" {} — {help}", s.title), theme.fg("dim")), Line::empty()];
+            let mut lines = vec![Line::styled(format!(" {} — {header_help}", s.title), theme.fg("dim")), Line::empty()];
             lines.extend(render_node(&s.node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             return TranscriptLines { prefix: Default::default(), suffix: lines, ranges: vec![], cached_ranges: None };
         }
@@ -1187,5 +1297,86 @@ mod tests {
         assert_eq!(out_img.raw.as_deref(), Some("\x1b_Ga=T,i=99;AAAA\x1b\\"));
         assert_eq!(out_txt.plain(), "matching needle text");
         assert!(out_txt.spans.iter().any(|s| s.text == "needle" && s.style == hl));
+    }
+
+    #[tokio::test]
+    async fn plugin_transcript_caches_unchanged_children_and_preserves_scroll() {
+        let local_set = tokio::task::LocalSet::new();
+        local_set
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let opts = mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Tui,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
+                app.startup.starting = false;
+
+                let mut children: Vec<Node> =
+                    (0..40).map(|i| Node::markdown(format!("**entry {i}** some markdown content"))).collect();
+
+                let r0 = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed);
+                app.show_plugin_transcript(
+                    Some("sub-1".into()),
+                    None,
+                    "Subagent".into(),
+                    None,
+                    None,
+                    Node::Lines(children.clone()),
+                    None,
+                    vec![],
+                );
+                let _ = app.transcript_lines();
+                let initial_renders = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed) - r0;
+
+                // Scrolling up and down 10 times without node changes must re-render 0 children.
+                for _ in 0..5 {
+                    app.view_action("view.up");
+                }
+                let saved_top = app.transcript.top;
+                let r1 = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed);
+                for _ in 0..5 {
+                    app.view_action("view.up");
+                    let _ = app.transcript_lines();
+                    app.view_action("view.down");
+                    let _ = app.transcript_lines();
+                }
+                let scroll_renders = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed) - r1;
+                assert_eq!(app.transcript.top, saved_top, "scroll position must remain intact");
+
+                // Appending 1 new entry while keeping prefix 0..40 intact must render ONLY the new child.
+                children.push(Node::markdown("**entry 40** newly appended"));
+                let r2 = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed);
+                app.show_plugin_transcript(
+                    Some("sub-1".into()),
+                    None,
+                    "Subagent".into(),
+                    None,
+                    None,
+                    Node::Lines(children.clone()),
+                    None,
+                    vec![],
+                );
+                let after = app.transcript_lines();
+                let append_renders = PLUGIN_CHILD_RENDERS.load(std::sync::atomic::Ordering::Relaxed) - r2;
+
+                eprintln!(
+                    "[bench #723-rust] initial_renders={initial_renders} scroll_renders={scroll_renders} append_renders={append_renders}"
+                );
+                assert_eq!(scroll_renders, 0, "scrolling must render 0 unchanged children");
+                assert_eq!(append_renders, 1, "appending 1 child must render only 1 child");
+                assert!(after.iter().any(|l| l.plain().contains("entry 40")));
+                assert_eq!(app.transcript.top, saved_top, "non-tail scroll offset preserved across append");
+                host.shutdown().await;
+            })
+            .await;
     }
 }

@@ -104,19 +104,79 @@ return {
 			if not (mare.ui and lib.callable(mare.ui.set_widget) and lib.callable(mare.ui.Lines)) then
 				return
 			end
-			local visible = loop.visible(side)
-			local text = visible ~= "" and visible or "Ready for a side question"
 			local p = parent.get()
+			local tool_name = side.tool and tostring(side.tool.name or "tool") or nil
+			local tool_output = side.tool_output or ""
+			local parts = loop.visible_parts and loop.visible_parts(side) or nil
+			local partial = side.partial or ""
+			local parts_len = parts and #parts or 0
+			local prev = side._render_cache
+			if
+				prev
+				and prev.parts_len == parts_len
+				and prev.parts_ref == parts
+				and prev.partial == partial
+				and prev.p_state == p.state
+				and prev.p_detail == (p.detail or "")
+				and prev.tool_name == tool_name
+				and prev.tool_output == tool_output
+			then
+				return
+			end
+
+			local body_node
+			if parts then
+				local md_cache = prev and prev.parts_ref == parts and prev.md_nodes or {}
+				if parts_len == 0 and partial == "" then
+					body_node = mare.ui.Markdown("Ready for a side question")
+				else
+					local md_nodes = {}
+					for i = 1, parts_len do
+						local n = md_cache[i]
+						if not n or md_cache[i .. "_txt"] ~= parts[i] then
+							n = mare.ui.Markdown(parts[i])
+							md_cache[i] = n
+							md_cache[i .. "_txt"] = parts[i]
+						end
+						if #md_nodes > 0 then
+							md_nodes[#md_nodes + 1] = mare.ui.Gap(1)
+						end
+						md_nodes[#md_nodes + 1] = n
+					end
+					if partial ~= "" then
+						if #md_nodes > 0 then
+							md_nodes[#md_nodes + 1] = mare.ui.Gap(1)
+						end
+						md_nodes[#md_nodes + 1] = mare.ui.Markdown(partial)
+					end
+					body_node = mare.ui.Lines(md_nodes)
+				end
+				side._render_cache = {
+					parts_ref = parts,
+					parts_len = parts_len,
+					md_nodes = md_cache,
+					partial = partial,
+					p_state = p.state,
+					p_detail = p.detail or "",
+					tool_name = tool_name,
+					tool_output = tool_output,
+				}
+			else
+				local visible = loop.visible(side)
+				local text = visible ~= "" and visible or "Ready for a side question"
+				body_node = mare.ui.Markdown(text)
+			end
+
 			local rows = {
 				mare.ui.Line("SIDE · Esc / /side back to return and discard · /side close to discard"),
 				mare.ui.Line("Parent: " .. p.state .. (p.detail and (" — " .. p.detail) or "")),
-				mare.ui.Clip(mare.ui.Markdown(text), 12),
+				mare.ui.Clip(body_node, 12),
 			}
-			if side.tool then
-				rows[#rows + 1] = mare.ui.Line("Running: " .. tostring(side.tool.name or "tool"))
+			if tool_name then
+				rows[#rows + 1] = mare.ui.Line("Running: " .. tool_name)
 			end
-			if side.tool_output and side.tool_output ~= "" then
-				rows[#rows + 1] = mare.ui.Clip(mare.ui.Markdown(side.tool_output), 3)
+			if tool_output ~= "" then
+				rows[#rows + 1] = mare.ui.Clip(mare.ui.Markdown(tool_output), 3)
 			end
 			pcall(mare.ui.set_widget, widget, "above-editor", mare.ui.Lines(rows), 100)
 		end

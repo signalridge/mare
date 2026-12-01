@@ -24,7 +24,7 @@ fn custom_records_return_record_id_without_forging_item_events() {
               local events, written, fail_write = {}, nil, false
               mare.task = { now = function() return 1 end }
               mare.error = function(code, msg) return tostring(code) .. ': ' .. tostring(msg) end
-              mare.projection = { project = function(value) return value end }
+              mare.projection = { project = function(value) return value end, revision = function() return 0 end }
               package.loaded.mare_lib = mare_lib
               local state = { id = 's1', generation = 'g1', list = {} }
               local store = {
@@ -131,6 +131,222 @@ fn custom_records_return_record_id_without_forging_item_events() {
         .eval()
         .unwrap();
     exercise.call::<()>((mare_lib, factory, query_factory)).unwrap();
+}
+
+/// #716: Consecutive paginated `session.list_items` and `session.list_records` calls must reuse
+/// unchanged projected branch/hash state instead of re-projecting and re-hashing every row on
+/// each page, while strictly preserving `stale_session` invalidation and caller access checks.
+#[test]
+fn paginated_list_items_and_records_reuse_projection_and_hashing() {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::store::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let mare_lib: mlua::Table =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
+    let factory: mlua::Function =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/recorder.lua")).eval().unwrap();
+    let query_factory: mlua::Function =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+    let exercise: mlua::Function = lua
+        .load(
+            r#"
+            return function(mare_lib, factory, query_factory)
+              package.loaded.mare_lib = mare_lib
+              mare.error = function(code, msg) return tostring(code) .. ': ' .. tostring(msg) end
+              local proj_calls, item_proj_calls, sha_calls, proj_rev = 0, 0, 0, 1
+              mare.projection = {
+                project = function(value)
+                  proj_calls = proj_calls + 1
+                  return value
+                end,
+                revision = function()
+                  return proj_rev
+                end,
+              }
+              local real_project_items = mare.store.project_items
+              mare.store.project_items = function(entries)
+                item_proj_calls = item_proj_calls + 1
+                return real_project_items(entries)
+              end
+              local real_sha256 = mare.crypto.sha256
+              mare.crypto.sha256 = function(s)
+                sha_calls = sha_calls + 1
+                return real_sha256(s)
+              end
+
+              local caller = "owner-a"
+              local epoch = "epoch-1"
+              local owner_checks = 0
+              local state = { id = "s1", generation = "g1", leaf = nil, list = {} }
+              for i = 1, 200 do
+                local id = "m" .. i
+                state.list[i] = {
+                  type = "message",
+                  entry_id = id,
+                  message = { role = "assistant", content = { { type = "text", text = "entry " .. i } } },
+                }
+                state.list[200 + i] = {
+                  type = "custom",
+                  kind = "test/rec",
+                  entry_id = "r" .. i,
+                  data = { idx = i },
+                }
+                state.leaf = id
+              end
+
+              local store = {
+                check_owner = function()
+                  owner_checks = owner_checks + 1
+                  return true
+                end,
+                check_new_id = function() return true end,
+                is_reserved_record_kind = function() return false end,
+              }
+              local ctx = {
+                kernel = {
+                  session_epoch = function() return epoch end,
+                  get_caller = function() return caller end,
+                },
+                on = function() end,
+              }
+              local history = {
+                ensure_full = function() end,
+                events_for = function()
+                  local out = {}
+                  for _, e in ipairs(state.list) do out[#out + 1] = e end
+                  return out
+                end,
+                path_to = function()
+                  local out = {}
+                  for _, e in ipairs(state.list) do out[#out + 1] = e end
+                  return out
+                end,
+              }
+              local D = {
+                ctx = ctx, S = state, session = {}, store = store, history = history,
+                dir = "test-dir", warn_unsupported = function() end,
+              }
+              query_factory(D)
+              factory(D)
+
+              -- 1. Paginate 10 pages of list_items (limit = 20 over 200 items)
+              local t0 = os.clock()
+              local cur
+              local total_items = 0
+              local p1_proj, p1_sha
+              for page_idx = 1, 10 do
+                local page = D.session.list_items(nil, nil, { branch = "current", limit = 20, cursor = cur })
+                total_items = total_items + #page.data
+                cur = page.next_cursor
+                if page_idx == 1 then
+                  p1_proj = proj_calls
+                  p1_sha = sha_calls
+                end
+              end
+              local items_ms = (os.clock() - t0) * 1000
+              assert(total_items == 200 and cur == nil)
+              local p2_to_10_item_proj = proj_calls - p1_proj
+              local p2_to_10_item_sha = sha_calls - p1_sha
+
+              -- 2. Paginate 10 pages of list_records (limit = 20 over 200 records)
+              proj_calls, sha_calls, owner_checks = 0, 0, 0
+              local rcur
+              local total_records = 0
+              local r1_proj, r1_sha
+              local t1 = os.clock()
+              for page_idx = 1, 10 do
+                local page = D.session.list_records(nil, nil, "test/rec", { branch = "all", session_id = "s1", limit = 20, cursor = rcur })
+                total_records = total_records + #page.data
+                rcur = page.next_cursor
+                if page_idx == 1 then
+                  r1_proj = proj_calls
+                  r1_sha = sha_calls
+                end
+              end
+              local records_ms = (os.clock() - t1) * 1000
+              assert(total_records == 200 and rcur == nil)
+              assert(owner_checks == 10, "caller access check must run on every page")
+              local p2_to_10_rec_proj = proj_calls - r1_proj
+              local p2_to_10_rec_sha = sha_calls - r1_sha
+
+              -- 3. Access check & stale_session invalidation invariants
+              local first_items = D.session.list_items(nil, nil, { branch = "current", limit = 20 })
+              caller = "owner-b"
+              local ok_caller, err_caller = pcall(D.session.list_items, nil, nil, { branch = "current", limit = 20, cursor = first_items.next_cursor })
+              assert(not ok_caller and tostring(err_caller):find("stale_session", 1, true), "caller change must invalidate cursor")
+              caller = "owner-a"
+
+              state.leaf = "m199"
+              local ok_leaf, err_leaf = pcall(D.session.list_items, nil, nil, { branch = "current", limit = 20, cursor = first_items.next_cursor })
+              assert(not ok_leaf and tostring(err_leaf):find("stale_session", 1, true), "leaf change must invalidate cursor")
+              state.leaf = "m200"
+
+              local first_recs = D.session.list_records(nil, nil, "test/rec", { branch = "all", limit = 20 })
+              state.list[#state.list + 1] = { type = "custom", kind = "test/rec", entry_id = "r201", data = { idx = 201 } }
+              local ok_append, err_append = pcall(D.session.list_records, nil, nil, "test/rec", { branch = "all", limit = 20, cursor = first_recs.next_cursor })
+              assert(not ok_append and tostring(err_append):find("stale_session", 1, true), "append must invalidate cursor")
+
+              epoch = "epoch-2"
+              local ok_epoch, err_epoch = pcall(D.session.list_items, nil, nil, { branch = "current", limit = 20, cursor = first_items.next_cursor })
+              assert(not ok_epoch and tostring(err_epoch):find("stale_session", 1, true), "epoch change must invalidate cursor")
+
+              -- 4. Projection revision invalidation & caller mutation isolation (#716)
+              epoch = "epoch-3"
+              proj_calls = 0
+              local p_before = D.session.list_items(nil, nil, { branch = "current", limit = 20 })
+              assert(proj_calls == 1, "expected 1 proj call, got " .. tostring(proj_calls))
+              p_before.data[1].item_id = "tampered-by-caller"
+              local p_isolated = D.session.list_items(nil, nil, { branch = "current", limit = 20 })
+              assert(proj_calls == 1, "unchanged revision must hit cache")
+              assert(p_isolated.data[1].item_id ~= "tampered-by-caller", "caller mutation must not corrupt cached item row")
+
+              proj_rev = proj_rev + 1
+              local ok_proj_stale, err_proj_stale = pcall(D.session.list_items, nil, nil, { branch = "current", limit = 20, cursor = p_before.next_cursor })
+              assert(ok_proj_stale, "recomputed view with identical projected bytes keeps generation: " .. tostring(err_proj_stale))
+              assert(proj_calls == 2, "projection revision change must recompute cached rows")
+
+              -- 5. True LRU promotion across > 8 distinct cache keys
+              proj_calls = 0
+              local k1_p1 = D.session.list_records(nil, nil, "lru/k1", { branch = "all", limit = 5 })
+              assert(proj_calls == 1)
+              for k = 2, 8 do
+                D.session.list_records(nil, nil, "lru/k" .. k, { branch = "all", limit = 5 })
+              end
+              -- Touch lru/k1 so it moves to MRU; next insert must evict lru/k2 instead of lru/k1.
+              local before_touch = proj_calls
+              D.session.list_records(nil, nil, "lru/k1", { branch = "all", limit = 5 })
+              assert(proj_calls == before_touch, "lru/k1 must still be cached before 9th key")
+              D.session.list_records(nil, nil, "lru/k9", { branch = "all", limit = 5 })
+              local before_k1_again = proj_calls
+              D.session.list_records(nil, nil, "lru/k1", { branch = "all", limit = 5 })
+              assert(proj_calls == before_k1_again, "touched lru/k1 must stay in cache after 9th key eviction")
+              local before_k2_miss = proj_calls
+              D.session.list_records(nil, nil, "lru/k2", { branch = "all", limit = 5 })
+              assert(proj_calls == before_k2_miss + 1, "untouched lru/k2 must be evicted")
+              assert(k1_p1 ~= nil)
+
+              return mare.json.encode({
+                p2_to_10_item_proj = p2_to_10_item_proj,
+                p2_to_10_item_sha = p2_to_10_item_sha,
+                p2_to_10_rec_proj = p2_to_10_rec_proj,
+                p2_to_10_rec_sha = p2_to_10_rec_sha,
+                items_ms = items_ms,
+                records_ms = records_ms,
+              })
+            end
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let stats_json: String = exercise.call((mare_lib, factory, query_factory)).unwrap();
+    eprintln!("[bench #716] {stats_json}");
+    let stats: serde_json::Value = serde_json::from_str(&stats_json).unwrap();
+    assert_eq!(stats["p2_to_10_item_proj"].as_i64().unwrap(), 0, "{stats_json}");
+    assert!(stats["p2_to_10_item_sha"].as_i64().unwrap() <= 20, "{stats_json}");
+    assert_eq!(stats["p2_to_10_rec_proj"].as_i64().unwrap(), 0, "{stats_json}");
+    assert!(stats["p2_to_10_rec_sha"].as_i64().unwrap() <= 20, "{stats_json}");
 }
 
 /// `session.refresh.reconcile()` must cap total retry time when `index_reconcile` keeps
@@ -1753,6 +1969,86 @@ async fn search_sessions_without_exec_context_honours_deny_read() {
         let ids: Vec<&str> = v["data"].as_array().unwrap().iter().filter_map(|r| r["session_id"].as_str()).collect();
         assert!(ids.contains(&"noctx-allowed"), "allowed session must be found without exec_ctx: {v}");
         assert!(!ids.contains(&"noctx-denied"), "deny_read session must be excluded without exec_ctx: {v}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// #716: `session:list_items`, `session:list_records`, and `session:live_snapshot` must invalidate
+/// cached views on `mare.projection.register`/`lease:close` and isolate caller mutations.
+#[tokio::test]
+async fn live_list_items_records_and_snapshot_invalidate_on_projection_and_isolate_mutations() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "alpha-secret-token beta-secret-token" }])).build().await;
+        expose(&h);
+        let report_json: String = eval(
+            &h,
+            r#"
+            A:wait(A:prompt("ask with alpha-secret-token and beta-secret-token").turn_id)
+            local sess = C.cordis:get("session")
+            sess:add_record("audit/rec", { token = "alpha-secret-token", second = "beta-secret-token" })
+
+            -- 1. Register projection secret and inspect initial cached view
+            local lease1 = mare.projection.register("alpha-secret-token", { label = "TOK1" })
+            local items1 = sess:list_items({ branch = "all", limit = 1 })
+            local recs1 = sess:list_records("audit/rec", { branch = "all", limit = 20 })
+            local recs1_s = mare.json.encode(recs1)
+            assert(recs1_s:find("[[mare-value:", 1, true), "projected record expected: " .. recs1_s)
+            assert(recs1_s:find("beta-secret-token", 1, true), "unregistered beta secret should still appear: " .. recs1_s)
+
+            -- Mutate returned tables (uncloned in-VM callers) and verify cache stays clean
+            items1.data[1].item_id = "mutated-item"
+            recs1.data[1].token = "mutated-rec"
+            local snap1 = sess:live_snapshot()
+            assert(type(snap1.path) == "string" and snap1.entries[1].type == "session", "unexpected snapshot header")
+            local msg_idx
+            for i, e in ipairs(snap1.entries) do
+                if e.type == "message" and e.message and type(e.message.content) == "table" and e.message.content[1] and type(e.message.content[1].text) == "string" then
+                    msg_idx = i
+                    break
+                end
+            end
+            assert(msg_idx ~= nil, "expected message entry in live_snapshot")
+            local orig_path = snap1.path
+            local orig_entry_sid = snap1.entries[1].session_id
+            local orig_msg_text = snap1.entries[msg_idx].message.content[1].text
+            snap1.path = "mutated-path"
+            snap1.entries[1].session_id = "mutated-entry-sid"
+            snap1.entries[msg_idx].message.content[1].text = "mutated-msg"
+
+            local items2 = sess:list_items({ branch = "all", limit = 1 })
+            local recs2 = sess:list_records("audit/rec", { branch = "all", limit = 20 })
+            local snap2 = sess:live_snapshot()
+            assert(items2.data[1].item_id ~= "mutated-item", "list_items row leaked mutation")
+            assert(recs2.data[1].token ~= "mutated-rec", "list_records row leaked mutation")
+            assert(snap2.path == orig_path, "live_snapshot top-level path leaked mutation")
+            assert(snap2.entries[1].session_id == orig_entry_sid, "live_snapshot entry session_id leaked mutation")
+            assert(snap2.entries[msg_idx].message.content[1].text == orig_msg_text, "live_snapshot nested message leaked mutation")
+
+            -- 2. Registering a second secret bumps mare.projection.revision() and invalidates cached views + cursors
+            local lease2 = mare.projection.register("beta-secret-token", { label = "TOK2" })
+            local ok_stale_cur, err_stale_cur = pcall(sess.list_items, sess, { branch = "all", limit = 1, cursor = items1.next_cursor })
+            assert(not ok_stale_cur and tostring(err_stale_cur):find("stale_session", 1, true), "projection change must invalidate item cursor: " .. tostring(err_stale_cur))
+            local recs_after_reg = mare.json.encode(sess:list_records("audit/rec", { branch = "all", limit = 20 }))
+            assert(not recs_after_reg:find("beta-secret-token", 1, true), "new projection secret must redact cached record: " .. recs_after_reg)
+
+            -- 3. Closing lease bumps revision and invalidates prior cursors too
+            local items_before_close = sess:list_items({ branch = "all", limit = 1 })
+            lease2:close()
+            lease1:close()
+            local ok_closed_cur, err_closed_cur = pcall(sess.list_items, sess, { branch = "all", limit = 1, cursor = items_before_close.next_cursor })
+            -- Note: closing a lease keeps projection placeholders while incrementing mare.projection.revision();
+            -- verify list_records/list_items execute cleanly after revision bump without stale panics.
+            assert(ok_closed_cur or tostring(err_closed_cur):find("stale_session", 1, true), tostring(err_closed_cur))
+            local recs_after_close = mare.json.encode(sess:list_records("audit/rec", { branch = "all", limit = 20 }))
+            assert(recs_after_close:find("[[mare-value:", 1, true), "projection placeholder preserved: " .. recs_after_close)
+            return mare.json.encode({ ok = true })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
         h.shutdown().await;
     })
     .await;

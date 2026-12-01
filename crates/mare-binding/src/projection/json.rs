@@ -17,6 +17,33 @@ impl JsonProjector {
         Self(Some(r))
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(entries: Vec<(&str, &str, bool)>) -> Self {
+        let mut r = Registry::default();
+        for (value, reference, active) in entries {
+            r.entries.push(super::Entry { value: value.into(), reference: reference.into(), active });
+            r.revision += 1;
+        }
+        Self(if r.entries.is_empty() { None } else { Some(r) })
+    }
+
+    /// Deterministic digest of all active/inactive entries in this projection registry.
+    pub fn cache_key(&self) -> String {
+        let Some(r) = &self.0 else {
+            return String::new();
+        };
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for e in &r.entries {
+            hasher.update((e.value.len() as u64).to_le_bytes());
+            hasher.update(e.value.as_bytes());
+            hasher.update((e.reference.len() as u64).to_le_bytes());
+            hasher.update(e.reference.as_bytes());
+            hasher.update([u8::from(e.active)]);
+        }
+        hex::encode(hasher.finalize())
+    }
+
     pub fn from_lua(lua: &Lua) -> mlua::Result<Self> {
         let Some(state) = lua.app_data_ref::<State>() else {
             return Ok(Self(None));

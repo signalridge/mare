@@ -647,8 +647,12 @@ return function(D)
 			local lib = require("mare_lib")
 			-- The compiled declaration is private to the execution pipeline. Policy observers
 			-- receive their own call.schema copy and cannot rewrite what the reviewer sees.
+			local projected_schema = mare.projection.project(lib.copy_deep(declaration))
+			local orig_schema = call.schema
+			call.schema = nil
 			local review_call = lib.copy_deep(call)
-			review_call.schema = mare.projection.project(lib.copy_deep(declaration))
+			call.schema = orig_schema
+			review_call.schema = projected_schema
 			local review_info = lib.copy_deep(info)
 			local raw_preview, approval_detail = build_approval_detail(review_call, review_info, verdict)
 			if approval_detail ~= nil then
@@ -686,7 +690,7 @@ return function(D)
 					}
 				end
 				-- Forward the authoritative schema through ordinary user/RPC/child answerers too.
-				call.schema = mare.projection.project(lib.copy_deep(declaration))
+				call.schema = lib.copy_deep(projected_schema)
 				if has_host or not custom then
 					return approve_now(
 						lib.copy_deep(call),
@@ -709,8 +713,7 @@ return function(D)
 				call = review_call,
 				info = review_info,
 				verdict = verdict,
-				schema = mare.projection.project(lib.copy_deep(declaration)),
-				history = D.svc.agent and D.svc.agent:list_messages().data or {},
+				schema = lib.copy_deep(projected_schema),
 			}, check_policy, answer, cancel, req_opts)
 		end
 		local ok, a, human_receipt = pcall(run_request)

@@ -78,7 +78,7 @@ Type `/` at the start of the input to open the command list, then pick with the 
 | Context | `/init`, `/memory`, `/context`, `/add-dir` |
 | Safety | `/permission` (`/permissions`), `/yolo`, `/approval` |
 | Inspect | `/status`, `/usage`, `/diff`, `/jobs`, `/mcp`, `/doctor`, `/config`, `/debug` |
-| Interface | `/theme`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning` |
+| Interface | `/theme`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning`, `/notifications` |
 | Other | `/btw`, `/reload`, `/plugins`, `/exit` (`/quit`) |
 
 The command list depends on which plugins are enabled, so use `/help` for the authoritative list in your install. The full reference is in [Slash commands](../reference/slash-commands.md).
@@ -108,7 +108,7 @@ Type `!` on an empty input to enter shell mode, then a command:
 !!cat .env.example    runs the command; the output is shown but not added to the context
 ```
 
-The command uses the same configured shell program and prelude as the agent's `bash` tool, but it is a separate process: it does not share the agent shell's state (working directory, exported variables) and does not get the `bash` tool's `env_include` and `env_exclude` policy. `Esc` or `Ctrl+C` aborts it. Backspace on an empty shell prompt leaves shell mode. If the agent is busy, the output is delivered after the current tool results, like a steering message. The model sees at most 2000 lines or 50 KiB of the output (the middle is cut).
+The command uses the same configured shell program and prelude as the agent's `bash` tool, and inherits the `bash` tool's `env_include` and `env_exclude` filtering policy, though it is a separate process and does not share the agent shell's state (working directory, exported variables). `Esc` or `Ctrl+C` aborts it. Backspace on an empty shell prompt leaves shell mode. If the agent is busy, the output is delivered after the current tool results, like a steering message. The model sees at most 2000 lines or 50 KiB of the output (the middle is cut).
 
 Shell commands you type do not go through the approval prompt; they are your commands. See [Permissions](permissions.md) for what the policy covers.
 

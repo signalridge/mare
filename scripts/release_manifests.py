@@ -147,6 +147,42 @@ def is_highest_stable_version(version: str, existing_tags: list[str]) -> bool:
     return True
 
 
+def parse_published_release_tags(releases_json: str) -> list[str]:
+    """Extract tag names of published, non-draft, non-prerelease GitHub releases."""
+    payload = json.loads(releases_json)
+    items: list[dict] = []
+    if isinstance(payload, list):
+        for entry in payload:
+            if isinstance(entry, list):
+                items.extend(sub for sub in entry if isinstance(sub, dict))
+            elif isinstance(entry, dict):
+                items.append(entry)
+    tags: list[str] = []
+    for rel in items:
+        if rel.get("draft") is True or rel.get("prerelease") is True:
+            continue
+        tag_name = rel.get("tag_name")
+        if isinstance(tag_name, str) and tag_name.strip():
+            tags.append(tag_name.strip())
+    return tags
+
+
+def compute_docker_tags(
+    *,
+    version: str,
+    registry: str = "ghcr.io",
+    image_name: str = "signalridge/mare",
+    existing_tags: list[str] | None = None,
+) -> tuple[list[str], bool]:
+    """Compute container tags, promoting `:latest` only when `version` is the highest stable tag."""
+    latest_ok = is_highest_stable_version(version, existing_tags if existing_tags is not None else [])
+    image_base = f"{registry}/{image_name}"
+    docker_tag_lines = [f"{image_base}:{version}"]
+    if latest_ok:
+        docker_tag_lines.append(f"{image_base}:latest")
+    return docker_tag_lines, latest_ok
+
+
 def extract_channel_version(channel: str, manifest_path: pathlib.Path) -> str | None:
     if not manifest_path.is_file():
         return None
@@ -444,11 +480,12 @@ stdenv.mkDerivation {{
 
     tags = existing_tags if existing_tags is not None else []
     is_prerelease = "-" in version
-    latest_ok = is_highest_stable_version(version, tags)
-    image_base = f"{registry}/{image_name}"
-    docker_tag_lines = [f"{image_base}:{version}"]
-    if latest_ok:
-        docker_tag_lines.append(f"{image_base}:latest")
+    docker_tag_lines, latest_ok = compute_docker_tags(
+        version=version,
+        registry=registry,
+        image_name=image_name,
+        existing_tags=tags,
+    )
 
     return {
         "hashes": hashes_b64,
@@ -738,6 +775,55 @@ class ReleaseManifestsSelfTests(unittest.TestCase):
                     self.assertIn("-> 1.10.0", check_channel_version_monotonic(channel, path, "1.10.0"))
                     self.assertIn("new -> 1.0.0", check_channel_version_monotonic(channel, root / "missing", "1.0.0"))
 
+    def test_push_time_docker_tags_revalidates_against_published_releases(self) -> None:
+        paginated_releases = json.dumps([
+            [
+                {"tag_name": "v1.0.0", "draft": False, "prerelease": False},
+                {"tag_name": "v1.2.0", "draft": False, "prerelease": False},
+                {"tag_name": "v2.0.0-rc.1", "draft": False, "prerelease": True},
+                {"tag_name": "v9.9.9", "draft": True, "prerelease": False},
+            ]
+        ])
+        published = parse_published_release_tags(paginated_releases)
+        self.assertEqual(published, ["v1.0.0", "v1.2.0"])
+
+        # Delayed older release (v1.1.0) pushed after v1.2.0 must NOT promote :latest.
+        tags_old, latest_old = compute_docker_tags(version="1.1.0", existing_tags=published)
+        self.assertFalse(latest_old)
+        self.assertEqual(tags_old, ["ghcr.io/signalridge/mare:1.1.0"])
+
+        # Current highest published stable release (v1.2.0) promotes :latest.
+        tags_cur, latest_cur = compute_docker_tags(version="1.2.0", existing_tags=published)
+        self.assertTrue(latest_cur)
+        self.assertEqual(tags_cur, ["ghcr.io/signalridge/mare:1.2.0", "ghcr.io/signalridge/mare:latest"])
+
+        # CLI --resolve-docker-tags writes docker_tags and make_latest to github output.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rel_json = root / "releases.json"
+            rel_json.write_text(paginated_releases, encoding="utf-8")
+            out_file = root / "github_output"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(pathlib.Path(__file__).resolve()),
+                    "--resolve-docker-tags",
+                    "--version",
+                    "1.1.0",
+                    "--published-releases-json",
+                    str(rel_json),
+                    "--github-output",
+                    str(out_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("ghcr.io/signalridge/mare:1.1.0", proc.stdout)
+            output_text = out_file.read_text(encoding="utf-8")
+            self.assertIn("make_latest=false", output_text)
+            self.assertNotIn(":latest", output_text)
+
 
 def _parse_channel_statuses(items: list[str]) -> dict[str, str]:
     statuses: dict[str, str] = {}
@@ -779,6 +865,16 @@ def main() -> int:
         metavar=("CHANNEL", "PATH"),
         help="Refuse non-stable or older versions against an existing channel manifest",
     )
+    parser.add_argument(
+        "--resolve-docker-tags",
+        action="store_true",
+        help="Resolve container tags at push time from published releases",
+    )
+    parser.add_argument(
+        "--published-releases-json",
+        type=pathlib.Path,
+        help="Path to GitHub Releases API JSON used to revalidate latest promotion",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run internal unit tests")
     args = parser.parse_args()
 
@@ -789,6 +885,29 @@ def main() -> int:
 
     tag = args.tag or os.environ.get("TAG_NAME", "")
     version = args.version or os.environ.get("VERSION", "")
+    if args.resolve_docker_tags:
+        if not version:
+            print("--version (or VERSION env var) is required with --resolve-docker-tags", file=sys.stderr)
+            return 2
+        if args.published_releases_json is not None:
+            existing_tags = parse_published_release_tags(args.published_releases_json.read_text(encoding="utf-8"))
+        else:
+            existing_tags = list_git_tags(pathlib.Path.cwd())
+        docker_tag_lines, latest_ok = compute_docker_tags(
+            version=version,
+            registry=args.registry,
+            image_name=args.image_name,
+            existing_tags=existing_tags,
+        )
+        outputs = {
+            "make_latest": "true" if latest_ok else "false",
+            "docker_tags": "\n".join(docker_tag_lines),
+        }
+        out_path = args.github_output or (pathlib.Path(os.environ["GITHUB_OUTPUT"]) if "GITHUB_OUTPUT" in os.environ else None)
+        if out_path is not None:
+            write_github_outputs(out_path, outputs)
+        print(outputs["docker_tags"])
+        return 0
     if args.guard_channel_version is not None:
         if not version:
             print("--version (or VERSION env var) is required with --guard-channel-version", file=sys.stderr)

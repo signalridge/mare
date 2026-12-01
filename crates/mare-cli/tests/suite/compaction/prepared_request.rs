@@ -1100,3 +1100,298 @@ async fn local_auto_compaction_reuses_prepared_system_and_tools_without_rebuildi
     })
     .await
 }
+
+/// #715: Local compaction preflight must select dropped/trimmed units in linear time O(N)
+/// while preserving identical retained suffix, dropped units, trimming, and tool-pairing checks.
+#[tokio::test]
+async fn summarize_preflight_scales_linearly_with_identical_retained_suffix() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let report_json: String = eval(
+            &h,
+            r###"
+            local lib = require("mare_lib")
+            local function run_case(n_pairs)
+                local msg_token_calls = 0
+                local captured_req
+                local real_msg_tokens = lib.message_tokens
+                local function counted_msg_tokens(m)
+                    msg_token_calls = msg_token_calls + 1
+                    return real_msg_tokens(m)
+                end
+                local function counted_estimate(msgs)
+                    local n = 0
+                    for _, m in ipairs(msgs) do
+                        n = n + counted_msg_tokens(m)
+                    end
+                    return n
+                end
+                local Z = require("compact.stages.summarize")({
+                    ctx = {
+                        bus = {
+                            waterfall = function(_, _, v) return v end,
+                        },
+                        llm = {
+                            current = function() return { ref = "faux/echo", max_output = 100 } end,
+                            complete = function(_, req)
+                                captured_req = req
+                                return {
+                                    stop_reason = "stop",
+                                    content = { { type = "text", text = "## Goal\nCompleted the work cleanly across modules." } },
+                                }
+                            end,
+                            text_of = function(_, res) return res.content[1].text end,
+                        },
+                    },
+                    cfg = { summary_max_tokens = 100 },
+                    S = { svc = {} },
+                    tokens = mare.text.tokens,
+                    msg_tokens = counted_msg_tokens,
+                    estimate = counted_estimate,
+                    budgets = function() return { window = 2600, headroom = 100 } end,
+                    prompts = { SYSTEM = "sys" },
+                })
+                local big_err = string.rep("E", 2600)
+                local units = {}
+                for i = 1, n_pairs do
+                    local cid = "call-" .. i
+                    units[#units + 1] = {
+                        { role = "user", content = { { type = "text", text = "turn " .. i .. " ask" } } },
+                    }
+                    units[#units + 1] = {
+                        {
+                            role = "assistant",
+                            content = {
+                                { type = "tool_call", id = cid, name = "bash", arguments = { command = "echo " .. i } },
+                            },
+                        },
+                        {
+                            role = "tool_result",
+                            tool_call_id = cid,
+                            is_error = true,
+                            content = { { type = "text", text = big_err } },
+                        },
+                    }
+                end
+                local t0 = mare.task.now()
+                local summary, dropped = Z.summarize({}, units, "## Goal\nsummarize")
+                local elapsed_ms = mare.task.now() - t0
+                assert(type(summary) == "string" and summary:find("Completed the work", 1, true), tostring(dropped))
+
+                -- Verify tool pairing and trimming in retained request messages
+                local seen_calls, seen_results, trimmed_count = {}, {}, 0
+                for _, m in ipairs(captured_req.messages) do
+                    if m.role == "assistant" then
+                        for _, b in ipairs(m.content or {}) do
+                            if b.type == "tool_call" then
+                                seen_calls[b.id] = true
+                            end
+                        end
+                    elseif m.role == "tool_result" then
+                        seen_results[m.tool_call_id] = true
+                        for _, b in ipairs(m.content or {}) do
+                            if b.type == "text" and b.text:find("characters omitted", 1, true) then
+                                trimmed_count = trimmed_count + 1
+                            end
+                        end
+                    end
+                end
+                for id in pairs(seen_calls) do
+                    assert(seen_results[id], "missing result for retained call " .. id)
+                end
+                for id in pairs(seen_results) do
+                    assert(seen_calls[id], "orphan result in retained messages " .. id)
+                end
+                assert(trimmed_count > 0, "expected trimmed tool results")
+
+                -- Verify invalid_history still fails immediately without dropping
+                local bad_units = {
+                    { { role = "assistant", content = { { type = "tool_call", id = "orphan", name = "ls", arguments = {} } } } },
+                    { { role = "user", content = { { type = "text", text = string.rep("x", 12000) } } } },
+                }
+                local bad_s, _, bad_kind = Z.summarize({}, bad_units, "## Goal\nsummarize")
+                assert(bad_s == nil and bad_kind == "invalid_history", tostring(bad_kind))
+
+                local total_msgs = n_pairs * 3
+                return {
+                    n_units = #units,
+                    total_msgs = total_msgs,
+                    dropped_units = #dropped,
+                    retained_msgs = #captured_req.messages,
+                    msg_token_calls = msg_token_calls,
+                    calls_per_msg = msg_token_calls / total_msgs,
+                    elapsed_ms = elapsed_ms,
+                }
+            end
+
+            local small = run_case(100) -- 200 units, 300 msgs
+            local large = run_case(800) -- 1600 units, 2400 msgs
+            return mare.json.encode({ small = small, large = large })
+        "###,
+        )
+        .await;
+        eprintln!("[bench #715] {report_json}");
+        let v: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        let small = &v["small"];
+        let large = &v["large"];
+        assert_eq!(small["retained_msgs"], large["retained_msgs"], "same budget retains identical tail: {report_json}");
+        let calls_per_msg = large["calls_per_msg"].as_f64().unwrap();
+        assert!(
+            calls_per_msg <= 12.0,
+            "preflight must scale linearly (<= 12 msg_token calls/msg, got {calls_per_msg:.1}): {report_json}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #715 edge parity: prefix drops (`start > 1`) followed by `invalid_history`,
+/// combined `trim_result` + `strip_images` ordering, and duplicate/cross-unit tool_call IDs.
+#[tokio::test]
+async fn summarize_preflight_handles_prefix_drop_invalid_history_and_image_trim_parity() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        let out_json: String = eval(
+            &h,
+            r###"
+            local lib = require("mare_lib")
+            local function make_summarizer(fail_first_with_image, budget_window)
+                local captured_reqs = {}
+                local captured_err
+                local attempt = 0
+                local Z = require("compact.stages.summarize")({
+                    ctx = {
+                        bus = {
+                            waterfall = function(_, event, v)
+                                if event == "compact/summary-error" and type(v) == "table" then
+                                    captured_err = v
+                                end
+                                return v
+                            end,
+                        },
+                        llm = {
+                            current = function() return { ref = "faux/echo", max_output = 100 } end,
+                            complete = function(_, req)
+                                attempt = attempt + 1
+                                captured_reqs[#captured_reqs + 1] = req
+                                if fail_first_with_image and attempt == 1 then
+                                    return {
+                                        stop_reason = "error",
+                                        error = "image limit exceeded",
+                                        error_kind = "image_limit",
+                                    }
+                                end
+                                return {
+                                    stop_reason = "stop",
+                                    content = { { type = "text", text = "## Goal\nSummary ok." } },
+                                }
+                            end,
+                            text_of = function(_, res) return res.content[1].text end,
+                        },
+                    },
+                    cfg = { summary_max_tokens = 100 },
+                    S = { svc = {} },
+                    tokens = mare.text.tokens,
+                    msg_tokens = lib.message_tokens,
+                    estimate = function(msgs)
+                        local n = 0
+                        for _, m in ipairs(msgs) do n = n + lib.message_tokens(m) end
+                        return n
+                    end,
+                    budgets = function() return { window = budget_window, headroom = 100 } end,
+                    prompts = { SYSTEM = "sys" },
+                })
+                return Z, captured_reqs, function() return captured_err end
+            end
+
+            -- 1. Dropping Unit 1 (start = 2 > 1) makes Unit 2's reused "dup-orphan" tool_call invalid.
+            --    Unit 1 must drop before invalid_history_error() runs (otherwise ipairs(units[2]) gets nil).
+            local Z1, _, get_err1 = make_summarizer(false, 2200)
+            local prefix_units = {
+                {
+                    { role = "assistant", content = { { type = "tool_call", id = "dup-orphan", name = "ls", arguments = { pad = string.rep("A", 12000) } } } },
+                    { role = "tool_result", tool_call_id = "dup-orphan", content = { { type = "text", text = "ok-1" } } },
+                },
+                {
+                    { role = "assistant", content = { { type = "tool_call", id = "dup-orphan", name = "ls", arguments = {} } } },
+                    { role = "user", content = { { type = "text", text = "small-tail" } } },
+                },
+            }
+            local s1, err1, kind1 = Z1.summarize({}, prefix_units, "## Goal\nsummarize")
+            assert(s1 == nil and kind1 == "invalid_history", tostring(kind1))
+            assert(err1 == "summary request has a tool call without a result: dup-orphan", tostring(err1))
+            local ev1 = get_err1()
+            assert(ev1 ~= nil and ev1.kind == "invalid_history" and ev1.error == err1)
+
+            -- 2. tool_result with BOTH image block AND >2000-char text: trim_result runs BEFORE strip_images
+            --    so both "[... N characters omitted ...]" AND "[image omitted during compaction]" are preserved.
+            local Z2, reqs2 = make_summarizer(true, 2600)
+            local img_trim_units = {
+                { { role = "user", content = { { type = "text", text = string.rep("P", 12000) } } } },
+                {
+                    { role = "assistant", content = { { type = "tool_call", id = "c-img", name = "read", arguments = {} } } },
+                    {
+                        role = "tool_result",
+                        tool_call_id = "c-img",
+                        is_error = true,
+                        content = {
+                            { type = "image", media_type = "image/png", data = "AAA=" },
+                            { type = "text", text = string.rep("T", 12000) },
+                        },
+                    },
+                },
+            }
+            local s2, _, err2 = Z2.summarize({}, img_trim_units, "## Goal\nsummarize")
+            assert(type(s2) == "string", tostring(err2))
+            local final_req = reqs2[#reqs2]
+            local saw_omitted_chars, saw_omitted_img = false, false
+            for _, m in ipairs(final_req.messages) do
+                if m.role == "tool_result" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then
+                            if b.text:find("characters omitted", 1, true) then saw_omitted_chars = true end
+                            if b.text:find("[image omitted during compaction]", 1, true) then saw_omitted_img = true end
+                        end
+                    end
+                end
+            end
+            assert(saw_omitted_chars and saw_omitted_img, "expected both trim and stripped image markers")
+
+            -- 3. Duplicate tool_call IDs + cross-unit call->result: dropping unit 1 drops its call/result
+            --    (and expires any later-unit result owned by unit 1) while retaining unit 2's latest pair.
+            local Z3, reqs3 = make_summarizer(false, 2500)
+            local dup_units = {
+                {
+                    { role = "assistant", content = { { type = "tool_call", id = "dup-id", name = "ls", arguments = { p = string.rep("D", 12000) } }, { type = "tool_call", id = "cross-id", name = "ls", arguments = {} } } },
+                    { role = "tool_result", tool_call_id = "dup-id", content = { { type = "text", text = "dropped dup 1" } } },
+                },
+                {
+                    { role = "tool_result", tool_call_id = "cross-id", content = { { type = "text", text = "cross unit result" } } },
+                    { role = "assistant", content = { { type = "tool_call", id = "dup-id", name = "ls", arguments = { p = 2 } } } },
+                    { role = "tool_result", tool_call_id = "dup-id", content = { { type = "text", text = "kept result 2" } } },
+                },
+            }
+            local s3, dropped3 = Z3.summarize({}, dup_units, "## Goal\nsummarize")
+            assert(type(s3) == "string" and #dropped3 >= 1, "expected unit 1 dropped: " .. tostring(#(dropped3 or {})))
+            local kept_results = 0
+            for _, m in ipairs(reqs3[#reqs3].messages) do
+                if m.role == "tool_result" then
+                    kept_results = kept_results + 1
+                    assert(m.content[1].text == "kept result 2", tostring(m.content[1].text))
+                end
+            end
+            assert(kept_results == 1, "expected 1 retained result, got " .. tostring(kept_results))
+
+            return mare.json.encode({ ok = true })
+            "###,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -297,22 +297,35 @@ return function(D)
 		if (current or opts.loaded_only ~= true) and not use_pre_tail then
 			D.history.ensure_full()
 		end
-		local rows = mare.json.array({})
-		local function collect(entries)
-			for _, e in ipairs(entries) do
-				if e.type == "custom" and e.kind == kind then
-					if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
-						rows[#rows + 1] = e.data
+		local eff_branch = branch or "all"
+		local cache_key = table.concat({ "list_records", kind, eff_branch, use_pre_tail and "pt" or "full" }, "|")
+		local function build_records()
+			local rows = mare.json.array({})
+			local function collect(entries)
+				for _, e in ipairs(entries) do
+					if e.type == "custom" and e.kind == kind then
+						if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
+							rows[#rows + 1] = e.data
+						end
 					end
 				end
 			end
+			if use_pre_tail then
+				collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
+			end
+			collect(current and D.history.events_for(S.leaf) or S.list)
+			return mare.projection.project(rows, { preserve_invalid = true })
 		end
-		if use_pre_tail then
-			collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
+		if D.page_view then
+			return D.page_view(
+				"session.list_records",
+				opts,
+				{ kind = kind, branch = eff_branch },
+				cache_key,
+				build_records
+			)
 		end
-		collect(current and D.history.events_for(S.leaf) or S.list)
-		local projected = mare.projection.project(rows, { preserve_invalid = true })
-		return D.page("session.list_records", opts, projected, { kind = kind, branch = branch or "all" })
+		return D.page("session.list_records", opts, build_records(), { kind = kind, branch = eff_branch })
 	end
 	-- persist every agent message on the current branch
 	-- persistence barrier: the agent asks before acting on a message (model

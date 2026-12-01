@@ -171,5 +171,13 @@ class EventCatalogBinaryTests(unittest.TestCase):
                 self.assertTrue(seen["cwd"].is_relative_to(mare_tmp.resolve()), seen["cwd"])
                 self.assertEqual(seen["env"].get("TMPDIR"), seen["env"].get("HOME"))
 
+    def test_tui_only_commands_includes_child_context_notifications_and_lua(self):
+        extra = gen_docs.tui_only_commands(set())
+        by_name = {d["name"]: d for d in extra}
+        self.assertIn("lua", by_name)
+        self.assertIn("notifications", by_name)
+        self.assertIn("Show recent notifications", by_name["notifications"]["description"])
+        self.assertIn("TUI", by_name["notifications"]["description"])
+
 if __name__ == "__main__":
     unittest.main()

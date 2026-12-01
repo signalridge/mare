@@ -278,6 +278,7 @@ return function(ctx, store, svc)
 		end
 		if projector and projector.project_snapshot then
 			local pending = pending_steers_by_view[v.view_id] or {}
+			v._proj_cache = v._proj_cache or {}
 			return projector.project_snapshot({
 				messages = v.messages or {},
 				active_items = v.active_items or {},
@@ -286,6 +287,7 @@ return function(ctx, store, svc)
 				empty_label = v.live and "(starting…)" or "(empty)",
 				width = ui.width(),
 				ctx = ctx,
+				cache = v._proj_cache,
 			})
 		end
 		return ui.Line({ ui.Span("(transcript renderer unavailable)"):hl("MareDim") })

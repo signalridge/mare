@@ -5,6 +5,7 @@ return function(D)
 	local protected_call = pcall
 	local projection = require("tools.projection")
 	local result_codes = require("tools.result_codes")
+	local same_state = require("mare_lib").same_state
 	projection.observe(ctx)
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -168,7 +169,7 @@ return function(D)
 			return registry[call.name] == def
 				and def.access == approved_access
 				and def.command == approved_command
-				and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(current_access)
+				and same_state(frozen.access, current_access)
 				and frozen.id == approved_id
 				and call.id == approved_id
 				and frozen.name == approved_name
@@ -273,7 +274,7 @@ return function(D)
 		-- the host admits a call only once its `started` record is durable in the session
 		-- journal: whatever on_state claimed, it never ran
 		if opts.on_prepared then
-			opts.on_prepared(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+			opts.on_prepared(clone(frozen), table.copy(info))
 		end
 		local program_value
 		local not_durable
@@ -345,7 +346,7 @@ return function(D)
 						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
 				if type(result) == "table" and ectx.denials then
-					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
+					result.sandbox_denials = clone(ectx.denials)
 				end
 				local captured
 				if opts.audience == "program" then
@@ -354,7 +355,7 @@ return function(D)
 						or { content = "Invalid tool program value: " .. tostring(value), is_error = true }
 				end
 				if opts.on_settled then
-					opts.on_settled(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+					opts.on_settled(clone(frozen), table.copy(info))
 				end
 				local route = route_desc and table.copy(route_desc) or nil
 				if route == nil and llm_svc and model then

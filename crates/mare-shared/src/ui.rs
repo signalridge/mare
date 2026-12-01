@@ -36,7 +36,7 @@ impl Mode {
 }
 
 /// Renderable node, already converted from Lua.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Empty,
     /// A node shared by multiple transcript views, so cloning a block view does not clone its

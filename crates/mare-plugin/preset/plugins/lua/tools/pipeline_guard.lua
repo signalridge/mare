@@ -13,6 +13,8 @@ return function(D, projection)
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 	local access = require("tools.access")(D)
 	local command_eval = D.registry.command
+	local same_state = mare_lib.same_state
+	local schema_fp_cache = setmetatable({}, { __mode = "k" })
 	local function rule_signature(rule)
 		local value = clone(rule)
 		value.description = nil
@@ -206,7 +208,15 @@ return function(D, projection)
 				refused = true,
 			}
 		end
-		local schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
+		local proj_rev = mare.projection.revision()
+		local cached_fp = schema_fp_cache[schema]
+		local schema_fingerprint
+		if cached_fp and cached_fp.rev == proj_rev then
+			schema_fingerprint = cached_fp.fp
+		else
+			schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
+			schema_fp_cache[schema] = { rev = proj_rev, fp = schema_fingerprint }
+		end
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
 		local args = call.arguments
 		local pristine = clone(args)
@@ -359,7 +369,7 @@ return function(D, projection)
 						and frozen.snapshot == snap.hash
 						and frozen.approval_key == approval_key
 						and frozen.protected_arguments == protected
-						and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(snap.access)
+						and same_state(frozen.access, snap.access)
 				end
 				local function snapshot_current(amendment, after_decided)
 					local permissions = D.svc.permissions

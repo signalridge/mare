@@ -10,9 +10,26 @@ return function(D)
 		return D.history.ensure_full(...)
 	end
 
-	-- A page token identifies one authorized view, not an authorization grant. Callers must
-	-- assemble and filter the current view before invoking this helper on every request.
-	function D.page(method, opts, rows, identity, extra_generation)
+	local function compute_rows_generation(rows, epoch, extra_generation)
+		local row_hashes = {}
+		for _, row in ipairs(rows) do
+			local ok_enc, encoded = pcall(mare.json.encode_strict, row)
+			if not ok_enc then
+				encoded = mare.json.encode(row)
+			end
+			row_hashes[#row_hashes + 1] = mare.crypto.sha256(encoded)
+		end
+		return mare.crypto.sha256(mare.json.encode_strict({
+			session_id = S.id or false,
+			generation = S.generation or false,
+			epoch = epoch,
+			leaf_entry_id = S.leaf or false,
+			rows = mare.crypto.sha256(table.concat(row_hashes)),
+			extra = extra_generation or false,
+		}))
+	end
+
+	local function page_rows(method, opts, rows, identity, generation, epoch)
 		local lib = require("mare_lib")
 		local limit = opts.limit
 		if limit == nil then
@@ -26,22 +43,6 @@ return function(D)
 			method = method,
 			owner = caller_owner,
 			identity = identity,
-		}))
-		local row_hashes = {}
-		for _, row in ipairs(rows) do
-			local ok_enc, encoded = pcall(mare.json.encode_strict, row)
-			if not ok_enc then
-				encoded = mare.json.encode(row)
-			end
-			row_hashes[#row_hashes + 1] = mare.crypto.sha256(encoded)
-		end
-		local generation = mare.crypto.sha256(mare.json.encode_strict({
-			session_id = S.id or false,
-			generation = S.generation or false,
-			epoch = ctx.kernel:session_epoch(),
-			leaf_entry_id = S.leaf or false,
-			rows = mare.crypto.sha256(table.concat(row_hashes)),
-			extra = extra_generation or false,
 		}))
 		local offset = 0
 		if opts.cursor ~= nil then
@@ -77,7 +78,7 @@ return function(D)
 		local data = mare.json.array({})
 		local last = offset + math.min(limit, #rows - offset)
 		for i = offset + 1, last do
-			data[#data + 1] = rows[i]
+			data[#data + 1] = lib.copy_deep(rows[i])
 		end
 		local result = { data = data }
 		if last < #rows then
@@ -90,6 +91,101 @@ return function(D)
 			}))
 		end
 		return result
+	end
+
+	-- A page token identifies one authorized view, not an authorization grant. Callers must
+	-- assemble and filter the current view before invoking this helper on every request.
+	function D.page(method, opts, rows, identity, extra_generation)
+		local epoch = ctx.kernel:session_epoch()
+		local generation = compute_rows_generation(rows, epoch, extra_generation)
+		return page_rows(method, opts, rows, identity, generation, epoch)
+	end
+
+	local PAGE_CACHE_MAX = 8
+	local page_cache = { entries = {}, order = {} }
+
+	local function state_matches(entry, epoch, proj_rev)
+		local list = S.list
+		local n = #list
+		if
+			entry.session_id ~= (S.id or false)
+			or entry.s_gen ~= (S.generation or false)
+			or entry.epoch ~= epoch
+			or entry.proj_rev ~= proj_rev
+			or entry.leaf ~= (S.leaf or false)
+			or entry.partial ~= (S.partial == true)
+			or entry.pre_tail ~= (S.pre_tail_custom or false)
+			or entry.pre_tail_branch ~= (S.pre_tail_branch_custom or false)
+			or entry.list_ref ~= list
+			or entry.list_len ~= n
+			or entry.list_last ~= (list[n] or false)
+			or entry.rev ~= (S._rev or false)
+		then
+			return false
+		end
+		if S._rev == nil then
+			local refs = entry.list_refs
+			for i = 1, n do
+				if refs[i] ~= list[i] then
+					return false
+				end
+			end
+		end
+		return true
+	end
+
+	function D.page_view(method, opts, identity, cache_key, build_rows, extra_generation)
+		local epoch = ctx.kernel:session_epoch()
+		local proj_rev = (mare.projection and mare.projection.revision and mare.projection.revision()) or 0
+		local cached = page_cache.entries[cache_key]
+		if cached and state_matches(cached, epoch, proj_rev) and cached.extra == (extra_generation or false) then
+			for i = 1, #page_cache.order do
+				if page_cache.order[i] == cache_key then
+					if i < #page_cache.order then
+						table.remove(page_cache.order, i)
+						page_cache.order[#page_cache.order + 1] = cache_key
+					end
+					break
+				end
+			end
+			return page_rows(method, opts, cached.rows, identity, cached.generation, epoch)
+		end
+		local rows = build_rows()
+		local generation = compute_rows_generation(rows, epoch, extra_generation)
+		local list = S.list
+		local list_refs
+		if S._rev == nil then
+			list_refs = {}
+			for i = 1, #list do
+				list_refs[i] = list[i]
+			end
+		end
+		if not page_cache.entries[cache_key] then
+			page_cache.order[#page_cache.order + 1] = cache_key
+			if #page_cache.order > PAGE_CACHE_MAX then
+				local oldest = table.remove(page_cache.order, 1)
+				page_cache.entries[oldest] = nil
+			end
+		end
+		page_cache.entries[cache_key] = {
+			session_id = S.id or false,
+			s_gen = S.generation or false,
+			epoch = epoch,
+			proj_rev = proj_rev,
+			leaf = S.leaf or false,
+			partial = S.partial == true,
+			pre_tail = S.pre_tail_custom or false,
+			pre_tail_branch = S.pre_tail_branch_custom or false,
+			list_ref = list,
+			list_len = #list,
+			list_last = list[#list] or false,
+			list_refs = list_refs,
+			rev = S._rev or false,
+			extra = extra_generation or false,
+			rows = rows,
+			generation = generation,
+		}
+		return page_rows(method, opts, rows, identity, generation, epoch)
 	end
 
 	function session.identity(_, _)
@@ -174,30 +270,41 @@ return function(D)
 			end
 		end
 		ensure_full()
-		local source = branch == "current" and (S.leaf and path_to(S.leaf) or {}) or S.list
-		local entries = mare.projection.project(source, { preserve_invalid = true })
-		local items = mare.store.project_items(mare.json.array(entries))
-		local out = {}
-		local n = #items
-		local start_i, stop_i, step_i = 1, n, 1
-		if direction == "desc" then
-			start_i, stop_i, step_i = n, 1, -1
-		end
-		for i = start_i, stop_i, step_i do
-			local item = items[i]
-			if not types_set or types_set[item.type] then
-				out[#out + 1] = item
-			end
-		end
-		local types = false
+		local types = nil
+		local types_key = ""
 		if types_set then
 			types = mare.json.array({})
 			for kind in pairs(types_set) do
 				types[#types + 1] = kind
 			end
 			table.sort(types)
+			types_key = table.concat(types, "\0")
 		end
-		local res = D.page("session.list_items", opts, out, { branch = branch, types = types, direction = direction })
+		local cache_key = table.concat({ "list_items", branch, direction, types_key }, "|")
+		local res = D.page_view(
+			"session.list_items",
+			opts,
+			{ branch = branch, types = types or false, direction = direction },
+			cache_key,
+			function()
+				local source = branch == "current" and (S.leaf and path_to(S.leaf) or {}) or S.list
+				local entries = mare.projection.project(source, { preserve_invalid = true })
+				local items = mare.store.project_items(mare.json.array(entries))
+				local out = {}
+				local n = #items
+				local start_i, stop_i, step_i = 1, n, 1
+				if direction == "desc" then
+					start_i, stop_i, step_i = n, 1, -1
+				end
+				for i = start_i, stop_i, step_i do
+					local item = items[i]
+					if not types_set or types_set[item.type] then
+						out[#out + 1] = item
+					end
+				end
+				return out
+			end
+		)
 		if type(S.leaf) == "string" and S.leaf ~= "" then
 			res.leaf_entry_id = S.leaf
 		end
@@ -656,10 +763,44 @@ return function(D)
 			unrestricted = unrestricted,
 		}, loaded_snapshot)
 	end
-	function session.live_snapshot(_, _)
+	local live_snap_cache
+	local function build_live_snapshot()
 		local path = (not disabled) and (S.path or S.planned) or nil
 		if not S.id or not path or S.partial then
+			live_snap_cache = nil
 			return nil
+		end
+		local epoch = ctx.kernel:session_epoch()
+		local list = S.list
+		local n = #list
+		local step_boundary = S.step_boundary and (1 + S.step_boundary) or nil
+		if live_snap_cache then
+			local c = live_snap_cache
+			if
+				c.id == S.id
+				and c.gen == S.generation
+				and c.path == path
+				and c.epoch == epoch
+				and c.leaf == S.leaf
+				and c.cwd == (S.cwd or mare.cwd)
+				and c.created_at_ms == S.created_at_ms
+				and c.parent_session_id == S.parent_session_id
+				and c.step_boundary == step_boundary
+				and c.list_ref == list
+				and c.list_len == n
+				and c.list_last == list[n]
+			then
+				local same = true
+				for i = 1, n do
+					if c.list_refs[i] ~= list[i] then
+						same = false
+						break
+					end
+				end
+				if same then
+					return c.snap
+				end
+			end
 		end
 		local entries = {
 			{
@@ -671,15 +812,40 @@ return function(D)
 				parent_session_id = S.parent_session_id,
 			},
 		}
-		for _, e in ipairs(S.list) do
+		local list_refs = {}
+		for i = 1, n do
+			local e = list[i]
+			list_refs[i] = e
 			entries[#entries + 1] = table.copy(e)
 		end
-		return {
+		local snap = {
 			path = path,
 			entries = entries,
-			session_epoch = ctx.kernel:session_epoch(),
-			step_boundary = S.step_boundary and (1 + S.step_boundary) or nil,
+			session_epoch = epoch,
+			step_boundary = step_boundary,
 		}
+		live_snap_cache = {
+			id = S.id,
+			gen = S.generation,
+			path = path,
+			epoch = epoch,
+			leaf = S.leaf,
+			cwd = S.cwd or mare.cwd,
+			created_at_ms = S.created_at_ms,
+			parent_session_id = S.parent_session_id,
+			step_boundary = step_boundary,
+			list_ref = list,
+			list_len = n,
+			list_last = list[n],
+			list_refs = list_refs,
+			snap = snap,
+		}
+		return snap
+	end
+
+	function session.live_snapshot(_, _)
+		local snap = build_live_snapshot()
+		return snap and require("mare_lib").copy_deep(snap) or nil
 	end
 	function session.baseline_cut(_, _)
 		local cut = {
@@ -706,7 +872,7 @@ return function(D)
 	end
 
 	local function run_history(store_fn, args)
-		local snap = session.live_snapshot(session, ctx)
+		local snap = build_live_snapshot()
 		local exec_opts = snap and { live_sessions = { snap } } or nil
 		return store_fn(args, exec_opts)
 	end

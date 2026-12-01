@@ -287,7 +287,11 @@ jobs:
                 export XDG_STATE_HOME="$home_dir/.local/state"
                 out="$(mare --version)"
                 printf "%s (%s): %s\n" "$IMAGE" "$TARGET" "$out"
-                printf "%s\n" "$out" | grep -F "mare ${EXPECTED_VERSION}"
+                actual_line="$(printf "%s\n" "$out" | sed -n "1p" | tr -d "\r")"
+                if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+                  printf "Expected '\''mare %s'\'', got '\''%s'\''\n" "$EXPECTED_VERSION" "$actual_line" >&2
+                  exit 1
+                fi
                 mare --help >/dev/null
                 mare init >/dev/null
                 rt_dir="$(mare runtime)"
@@ -501,6 +505,8 @@ jobs:
           TAG_NAME: ${{ needs.validate-tag.outputs.tag_name }}
           VERSION: ${{ needs.validate-tag.outputs.version }}
         run: |
+          set -euo pipefail
+          git fetch --tags --force origin
           python3 scripts/release_manifests.py \
             --tag "${TAG_NAME}" \
             --version "${VERSION}" \
@@ -578,6 +584,9 @@ jobs:
     needs: [validate-tag, release]
     if: always() && needs.release.outputs.release_created == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-container-latest
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -588,6 +597,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.validate-tag.outputs.commit_oid }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
@@ -597,6 +609,24 @@ jobs:
         with:
           name: rust-notices
           path: licenses
+      - name: Revalidate latest container tag against published releases
+        id: docker-tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          RELEASE_DOCKER_TAGS: ${{ needs.release.outputs.docker_tags }}
+        run: |
+          set -euo pipefail
+          releases_json="${RUNNER_TEMP}/published-releases.json"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$releases_json"
+          python3 scripts/release_manifests.py \
+            --resolve-docker-tags \
+            --version "${VERSION}" \
+            --registry "${REGISTRY}" \
+            --image-name "${IMAGE_NAME}" \
+            --published-releases-json "$releases_json" \
+            --github-output "$GITHUB_OUTPUT"
       - name: Stage multi-arch container build context
         env:
           TAG_NAME: ${{ needs.validate-tag.outputs.tag_name }}
@@ -629,7 +659,7 @@ jobs:
           file: Dockerfile.release
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ needs.release.outputs.docker_tags }}
+          tags: ${{ steps.docker-tags.outputs.docker_tags }}
           labels: |
             org.opencontainers.image.title=mare
             org.opencontainers.image.description=Hyperextensible AI coding agent harness (Rust core, Lua 5.5 plugins)
@@ -812,8 +842,13 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ needs.release.outputs.version }}
         run: |
+          set -euo pipefail
           "${{ matrix.command }}" --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           "${{ matrix.command }}" --help >/dev/null
 
   verify-deb:
@@ -832,8 +867,13 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ needs.release.outputs.version }}
         run: |
+          set -euo pipefail
           mare --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           mare --help >/dev/null
 
   verify-rpm:
@@ -853,8 +893,13 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ needs.release.outputs.version }}
         run: |
+          set -euo pipefail
           mare --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           mare --help >/dev/null
 
   verify-homebrew:
@@ -884,8 +929,13 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ needs.release.outputs.version }}
         run: |
+          set -euo pipefail
           mare --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           mare --help >/dev/null
           brew test mare
       - name: Record verification success
@@ -949,8 +999,9 @@ jobs:
             $binary = Join-Path $env:SCOOP 'apps/mare/current/mare.exe'
             $out = (& $binary --version | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) { throw 'installed mare --version failed' }
-            if (-not $out.Contains("mare $env:EXPECTED_VERSION")) {
-              throw "Installed Scoop version differs: $out"
+            $firstLine = ($out -split "`r?`n")[0].Trim()
+            if ($firstLine -ne "mare $env:EXPECTED_VERSION") {
+              throw "Installed Scoop version differs: expected 'mare $env:EXPECTED_VERSION', got '$firstLine'"
             }
             & $binary --help | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'installed mare --help failed' }
@@ -1061,7 +1112,12 @@ jobs:
             exit 1
           fi
           sudo -u builder bash -lc 'cd /home/builder/mare-bin && makepkg -si --noconfirm --needed'
-          mare --version | grep -F "mare ${EXPECTED_VERSION}"
+          mare --version | tee version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           mare --help >/dev/null
       - name: Mark optional channel verification successful
         id: verify-status
@@ -1150,7 +1206,11 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE"
           docker run --rm "$IMAGE" --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           docker run --rm "$IMAGE" --help >/dev/null
       - name: Verify tini init reaps orphaned descendants
         env:
@@ -1327,7 +1387,11 @@ jobs:
         run: |
           set -euo pipefail
           ./result/bin/mare --version | tee version.txt
-          grep -F "mare ${EXPECTED_VERSION}" version.txt
+          actual_line="$(sed -n '1p' version.txt | tr -d '\r')"
+          if [ "$actual_line" != "mare ${EXPECTED_VERSION}" ]; then
+            echo "Expected 'mare ${EXPECTED_VERSION}', got '$actual_line'" >&2
+            exit 1
+          fi
           ./result/bin/mare --help >/dev/null
       - name: Verify plugin sync with clean PATH (fallback git)
         run: |

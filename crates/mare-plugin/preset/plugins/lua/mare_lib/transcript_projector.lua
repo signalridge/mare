@@ -116,11 +116,50 @@ end
 
 local function project_message_list(messages, opts)
 	local U = ui
-	local nodes = {}
-	local tn = make_tool_nodes(opts)
-	local pending_calls = {}
+	local msg_list = messages or {}
 	local expanded = opts == nil or opts.expanded ~= false
+	local ctx_ref = opts and opts.ctx or false
+	local cache = type(opts) == "table" and type(opts.cache) == "table" and opts.cache or nil
+
+	local nodes = {}
+	local pending_calls = {}
 	local interrupted_shown = false
+	local start_idx = 1
+	local seen_input_ids, seen_client_ids
+
+	if cache and cache.count and cache.count <= #msg_list and cache.expanded == expanded and cache.ctx == ctx_ref then
+		local valid = true
+		for i = 1, cache.count do
+			if cache.msgs[i] ~= msg_list[i] then
+				valid = false
+				break
+			end
+		end
+		if valid then
+			start_idx = cache.count + 1
+			for i = 1, #cache.nodes do
+				nodes[i] = cache.nodes[i]
+			end
+			for k, v in pairs(cache.pending_calls) do
+				pending_calls[k] = v
+			end
+			interrupted_shown = cache.interrupted_shown
+			if cache.seen_input_ids then
+				seen_input_ids = {}
+				for k, v in pairs(cache.seen_input_ids) do
+					seen_input_ids[k] = v
+				end
+			end
+			if cache.seen_client_ids then
+				seen_client_ids = {}
+				for k, v in pairs(cache.seen_client_ids) do
+					seen_client_ids[k] = v
+				end
+			end
+		end
+	end
+
+	local tn = (start_idx <= #msg_list or (opts and opts.need_tn)) and make_tool_nodes(opts) or nil
 
 	local function push_gap()
 		if #nodes > 0 then
@@ -129,6 +168,9 @@ local function project_message_list(messages, opts)
 	end
 
 	local function push_tool_result(call, res)
+		if not tn then
+			tn = make_tool_nodes(opts)
+		end
 		if tn then
 			if call.name == "bash" and tn.bash_node then
 				nodes[#nodes + 1] = tn.bash_node(call, res, expanded)
@@ -150,9 +192,23 @@ local function project_message_list(messages, opts)
 		end
 	end
 
-	for _, m in ipairs(messages or {}) do
+	if cache and not seen_input_ids then
+		seen_input_ids, seen_client_ids = {}, {}
+	end
+
+	for idx = start_idx, #msg_list do
+		local m = msg_list[idx]
 		if type(m) ~= "table" then
 			goto continue
+		end
+		if seen_input_ids then
+			local iid = m.input_id or m._input_id
+			if type(iid) == "string" and iid ~= "" then
+				seen_input_ids[iid] = true
+			end
+			if type(m.client_id) == "string" and m.client_id ~= "" then
+				seen_client_ids[m.client_id] = true
+			end
 		end
 		if m.role == "user" then
 			if m.compaction then
@@ -231,7 +287,39 @@ local function project_message_list(messages, opts)
 		end
 		::continue::
 	end
-	return nodes, push_gap, push_tool_result
+
+	if cache and (start_idx == 1 or start_idx <= #msg_list) then
+		local c_msgs, c_nodes, c_calls = {}, {}, {}
+		for i = 1, #msg_list do
+			c_msgs[i] = msg_list[i]
+		end
+		for i = 1, #nodes do
+			c_nodes[i] = nodes[i]
+		end
+		for k, v in pairs(pending_calls) do
+			c_calls[k] = v
+		end
+		cache.msgs = c_msgs
+		cache.nodes = c_nodes
+		cache.pending_calls = c_calls
+		cache.interrupted_shown = interrupted_shown
+		cache.count = #msg_list
+		cache.expanded = expanded
+		cache.ctx = ctx_ref
+		if seen_input_ids then
+			local s_in, s_cl = {}, {}
+			for k, v in pairs(seen_input_ids) do
+				s_in[k] = v
+			end
+			for k, v in pairs(seen_client_ids) do
+				s_cl[k] = v
+			end
+			cache.seen_input_ids = s_in
+			cache.seen_client_ids = s_cl
+		end
+	end
+
+	return nodes, push_gap, push_tool_result, seen_input_ids, seen_client_ids
 end
 
 function M.project_entries(entries, opts)
@@ -267,8 +355,10 @@ end
 
 function M.project_snapshot(snap)
 	local U = ui
-	local nodes, push_gap, push_tool_result =
-		project_message_list(snap and snap.messages or {}, { expanded = true, ctx = snap and snap.ctx })
+	local nodes, push_gap, push_tool_result, seen_input_ids, seen_client_ids = project_message_list(
+		snap and snap.messages or {},
+		{ expanded = true, ctx = snap and snap.ctx, cache = snap and snap.cache }
+	)
 
 	-- Live active items (streaming assistant text, reasoning, or in-flight tools)
 	for _, item in ipairs(snap and snap.active_items or {}) do
@@ -297,15 +387,17 @@ function M.project_snapshot(snap)
 
 	-- Queued steer/follow-up inputs already accepted into child queues
 	local q = snap and snap.queue or {}
-	local seen_input_ids, seen_client_ids = {}, {}
-	for _, m in ipairs(snap and snap.messages or {}) do
-		if type(m) == "table" then
-			local iid = m.input_id or m._input_id
-			if type(iid) == "string" and iid ~= "" then
-				seen_input_ids[iid] = true
-			end
-			if type(m.client_id) == "string" and m.client_id ~= "" then
-				seen_client_ids[m.client_id] = true
+	if not seen_input_ids then
+		seen_input_ids, seen_client_ids = {}, {}
+		for _, m in ipairs(snap and snap.messages or {}) do
+			if type(m) == "table" then
+				local iid = m.input_id or m._input_id
+				if type(iid) == "string" and iid ~= "" then
+					seen_input_ids[iid] = true
+				end
+				if type(m.client_id) == "string" and m.client_id ~= "" then
+					seen_client_ids[m.client_id] = true
+				end
 			end
 		end
 	end

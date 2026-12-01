@@ -16,6 +16,10 @@ mare uses XDG-style locations on every platform, including Windows and macOS. Se
 | `XDG_DATA_HOME` | Data directory is `$XDG_DATA_HOME/mare`. Default `~/.local/share/mare`. |
 | `XDG_CACHE_HOME` | Cache directory is `$XDG_CACHE_HOME/mare`. Default `~/.cache/mare`. |
 | `HOME`, `USERPROFILE` | The home directory behind the defaults above and behind `~` in paths. `USERPROFILE` is the Windows fallback. |
+| `XDG_RUNTIME_DIR` | Unix runtime directory used for askpass sockets and sandbox network-namespace paths. |
+| `TMPDIR` | Temporary directory root included in sandbox writable/allowed paths. |
+| `MARE_INSTALL_DIR` | Overrides the installation directory checked by `mare update` and install-channel detection. |
+| `HOMEBREW_PREFIX`, `SCOOP`, `SCOOP_GLOBAL`, `LOCALAPPDATA` | Package-manager and terminal-settings directories checked when detecting install channels (Homebrew, Scoop) or Windows Terminal configuration. |
 
 Empty values count as unset.
 
@@ -34,6 +38,9 @@ Config layers apply in this order, later ones winning: option defaults, `state.j
 | `MARE_WEB_SEARCH_PROVIDER`, `MARE_WEB_FETCH_PROVIDER` | Override the `web` plugin's `search_provider` and `fetch_provider` options. |
 | `MARE_MCP_CONFIG` | Path of an extra MCP configuration file. Its servers start only after approval (`--approve-mcps` approves them without asking). |
 | `MARE_DEV_PLUGINS` | A directory of built-in plugin sources to load from disk instead of the copies embedded in the binary. For working on mare itself. |
+| `MARE_OFFLINE` | Truthy (`1`, `true`, `yes`, `on`) runs in offline mode and disables background and CLI update checks. |
+| `MARE_NO_UPDATE_CHECK` | Truthy disables background and CLI update checks without forcing offline mode. |
+| `MARE_UPDATE_URL`, `MARE_UPDATE_DOWNLOAD_URL` | Override the release lookup API URL and archive/checksum download base URL used by `mare update` and update checks. |
 
 Invalid `MARE_<OPTION>` values are reported at startup; `--strict-config` turns those warnings into a refusal to start.
 
@@ -87,7 +94,7 @@ With `transport = "auto"`, OpenAI requests use HTTP instead of a WebSocket when 
 | `MARE_NO_TERM_PROBE` | When set, skips all startup terminal queries, including background color and capability probes. |
 | `MARE_NO_OSC11` | When set, skips only the OSC 11 background-color query; other capability probes still run. |
 
-mare also recognizes a terminal from variables it sets, to pick key, image and clipboard behavior: `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `WEZTERM_EXECUTABLE`, `WEZTERM_PANE`, `ALACRITTY_WINDOW_ID`, `ALACRITTY_SOCKET`, `WT_SESSION`, `KONSOLE_VERSION`, `VTE_VERSION`, `VSCODE_INJECTION`, `ITERM_SESSION_ID`, `WARP_SESSION_ID`, and the multiplexer markers `TMUX`, `TMUX_PANE`, `STY` and `ZELLIJ`. You do not set these yourself. Clipboard copy also looks at `SSH_TTY`, `SSH_CONNECTION` and `WSL_DISTRO_NAME` to choose between native and OSC 52 copy.
+mare also recognizes a terminal from variables it sets, to pick key, image and clipboard behavior: `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `WEZTERM_EXECUTABLE`, `WEZTERM_PANE`, `ALACRITTY_WINDOW_ID`, `ALACRITTY_SOCKET`, `WT_SESSION`, `ConEmuPID`, `MSYSTEM`, `KONSOLE_VERSION`, `VTE_VERSION`, `VSCODE_INJECTION`, `ITERM_SESSION_ID`, `WARP_SESSION_ID`, and the multiplexer markers `TMUX`, `TMUX_PANE`, `STY` and `ZELLIJ`. You do not set these yourself. Clipboard copy also looks at `SSH_TTY`, `SSH_CONNECTION` and `WSL_DISTRO_NAME` to choose between native and OSC 52 copy.
 
 ## Editor, shell and login
 
@@ -95,6 +102,9 @@ mare also recognizes a terminal from variables it sets, to pick key, image and c
 |---|---|
 | `VISUAL`, `EDITOR` | The external editor, used after the `editor` option and in that order (blank values are skipped). When none is set, mare picks the first available platform default (`vi`, `nano`, `vim` on Unix; `notepad`, `nano`, `vim`, `nvim` on Windows). The value may include arguments, such as `code --wait`. |
 | `SHELL` | The shell for the bash tool when the `tools` plugin's `shell` option is not set: `$SHELL` if it is bash or zsh, otherwise `bash`. |
+| `COMSPEC` | Windows command interpreter fallback (`cmd.exe` when unset) for command resolution and external statusline commands. |
+| `PATHEXT` | Windows executable extension list used when resolving commands on `PATH`. |
+| `BROWSER` | Browser command used when opening login or OAuth URLs. |
 | `SSH_CONNECTION`, `SSH_TTY` | When either is set, `mare login` assumes there is no local browser and offers the device-code flow first. MCP OAuth login asks you to paste the redirected address. |
 | `DISPLAY`, `WAYLAND_DISPLAY` | On Linux, when both are empty `mare login` assumes there is no browser. |
 
@@ -110,9 +120,13 @@ mare also recognizes a terminal from variables it sets, to pick key, image and c
 | `MARE_SANDBOX_DIR` | Windows: the enhanced sandbox directory. Default `%ProgramData%\mare\sandbox`. |
 | `MARE_SANDBOX_HELPER` | Windows: the executable that serves as the sandbox runner, instead of `mare` itself. |
 | `MARE_UPDATE_SNAPSHOTS` | Controls snapshot updates for `mare test` (`always` updates snapshot files directly, equivalent to `--update-snapshots`). |
+| `CI` | Any non-empty value other than `0` or `false` defaults `mare test` snapshot mode to `"no"` instead of `"new"`. |
 | `MARE_PROFILE_LUA_EVERY` | Lua instruction sampling interval for startup profiling (`--profile-startup` / `--startuptime`); positive integer, default `1000000`. |
+| `MARE_PROFILE_STARTUP_EXIT` | When set, exits immediately after startup profiling completes. |
 | `MARE_VALIDATE_RECORDS` | `1` enables strict session storage record validation in release builds. |
 | `MARE_FAUX_SCRIPT` | A file holding a JSON array that scripts the `faux` test provider (available only in debug builds or builds compiled with the `faux` feature; release binaries omit it). |
+| `MARE_RECORD_CASSETTE`, `MARE_RECORD_PHASE` | Cassette file path and phase label for HTTP recording in debug/test builds (omitted in release binaries). |
+| `MARE_LUA_COV_DIR` | Directory where Lua coverage files are written when compiled with coverage support. |
 
 ## Commands started by mare
 
@@ -145,4 +159,4 @@ Then mare adds these for tool commands:
 
 The `status` plugin's command (see [Services and events](../extend/services-and-events.md)) also receives `MARE_STATE`, `MARE_MESSAGE`, `MARE_SESSION_ID`, `MARE_SESSION_PATH`, `MARE_CWD`, `MARE_SESSION_MODEL` and `MARE_PEER_SOCKET`.
 
-While the TUI is open, mare also sets `SUDO_ASKPASS`, `MARE_ASKPASS_SOCK` and `MARE_ASKPASS_TOKEN` for commands, so `sudo` password prompts reach the TUI's masked input box instead of failing for lack of a terminal.
+While the TUI is open, mare also sets `SUDO_ASKPASS`, `MARE_ASKPASS_SOCK` and `MARE_ASKPASS_TOKEN` for commands, so `sudo` password prompts reach the TUI's masked input box instead of failing for lack of a terminal. When a shell command exceeds the platform command-line budget, mare passes the script chunks in temporary `MARE_BASH_COMMAND_*` or `MARE_POWERSHELL_COMMAND_*` variables that the shell wrapper reads and unsets immediately.

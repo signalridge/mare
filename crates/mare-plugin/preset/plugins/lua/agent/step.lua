@@ -2,6 +2,7 @@
 -- record commits all participants. Arbitrary callback side effects are not transactional.
 return function(D)
 	local ctx = D.ctx
+	local lib = require("mare_lib")
 	-- (on mare.Ctx `policy` is still typed as the transition layer's method)
 	local policy = ctx.policy --[[@as mare.PolicyService]]
 	local participants = {}
@@ -14,11 +15,40 @@ return function(D)
 			return value
 		end)
 	end
+	local cached_snapshot
 	local function snapshot()
 		local session = D.follow.session()
-		local records = session and require("mare_lib").all_records(session, "agent/step-state") or {}
+		if not session then
+			cached_snapshot = nil
+			return {}
+		end
+		local info = session.info and session:info() or nil
+		if info and cached_snapshot then
+			local key = cached_snapshot
+			if
+				key.session == session
+				and key.session_id == info.session_id
+				and key.session_epoch == info.session_epoch
+				and key.leaf_entry_id == info.leaf_entry_id
+				and key.count == info.count
+			then
+				return key.states
+			end
+		end
+		local records = require("mare_lib").all_records(session, "agent/step-state") or {}
 		local record = records[#records]
-		return record and record.states or {}
+		local states = record and record.states or {}
+		if info then
+			cached_snapshot = {
+				session = session,
+				session_id = info.session_id,
+				session_epoch = info.session_epoch,
+				leaf_entry_id = info.leaf_entry_id,
+				count = info.count,
+				states = states,
+			}
+		end
+		return states
 	end
 	local M = {}
 	function M.register(caller, name, prepare, opts)
@@ -128,26 +158,50 @@ return function(D)
 			end
 		end
 		event.candidates = {}
-		local states, names = snapshot(), {}
+		local names = {}
 		for name, participant in pairs(participants) do
 			if participant.output == "state" then
 				names[#names + 1] = name
 			end
 		end
+		if #names == 0 then
+			reserved = event
+			return event
+		end
+		local states = snapshot()
 		table.sort(names)
-		for _, name in ipairs(names) do
+		local ok_msgs, base_msgs = pcall(copy, D.A.messages)
+		if cancel:is_cancelled() then
+			return nil, "aborted", "cancelled"
+		end
+		if not ok_msgs then
+			for _, name in ipairs(names) do
+				local participant = participants[name]
+				if participant then
+					if participant.failure == "required" then
+						return nil, tostring(base_msgs)
+					end
+					event.candidates[name] = { ok = false, value = base_msgs, participant = participant }
+				end
+			end
+			reserved = event
+			return event
+		end
+		local n_names = #names
+		for idx, name in ipairs(names) do
 			if cancel:is_cancelled() then
 				return nil, "aborted", "cancelled"
 			end
 			local participant = participants[name]
 			if participant then
+				local step_msgs = idx == n_names and base_msgs or lib.copy_deep(base_msgs)
 				local ok, value = pcall(function()
 					return participant.prepare(copy(states[name]), {
 						step_id = event.id,
 						turn_id = turn_id,
 						step = step,
 						cancel = cancel,
-						messages = copy(D.A.messages),
+						messages = step_msgs,
 					})
 				end)
 				if cancel:is_cancelled() then
@@ -174,6 +228,16 @@ return function(D)
 		if cancel:is_cancelled() then
 			return nil, "aborted"
 		end
+		local names, has_tx = {}, false
+		for name, participant in pairs(participants) do
+			names[#names + 1] = name
+			if participant.output ~= "state" then
+				has_tx = true
+			end
+		end
+		if #names == 0 then
+			return true, nil, event.id, {}
+		end
 		local tool_names
 		if requested_tools ~= nil then
 			tool_names = mare.json.array()
@@ -183,12 +247,26 @@ return function(D)
 				end
 			end
 		end
-		local states, names, changed, required = copy(snapshot()), {}, false, false
-		local disclosures = {}
-		for name in pairs(participants) do
-			names[#names + 1] = name
+		local ok_tx_msgs, tx_msgs_base = true, nil
+		if has_tx then
+			ok_tx_msgs, tx_msgs_base = pcall(copy, visible_messages or D.A.messages)
+			if cancel:is_cancelled() then
+				return nil, "aborted"
+			end
 		end
+		local states, changed, required = copy(snapshot()), false, false
+		local disclosures = {}
 		table.sort(names)
+		local tx_count = 0
+		if has_tx then
+			for _, name in ipairs(names) do
+				local p = participants[name]
+				if p and p.output ~= "state" then
+					tx_count = tx_count + 1
+				end
+			end
+		end
+		local tx_idx = 0
 		for _, name in ipairs(names) do
 			if cancel:is_cancelled() then
 				return nil, "aborted"
@@ -208,23 +286,29 @@ return function(D)
 						ok, value = true, nil
 					end
 				else
-					ok, value = pcall(function()
-						return participant.prepare(copy(baseline), {
-							step_id = event.id,
-							turn_id = turn_id,
-							step = step,
-							cancel = cancel,
-							messages = copy(visible_messages or D.A.messages),
-							tools = tool_names and copy(tool_names) or nil,
-						})
-					end)
-					if cancel:is_cancelled() then
-						return nil, "aborted"
-					end
-					if participants[name] ~= participant then
-						ok, value = true, nil
-					elseif ok and value ~= nil then
-						ok, value = pcall(copy, value)
+					tx_idx = tx_idx + 1
+					if not ok_tx_msgs then
+						ok, value = false, tx_msgs_base
+					else
+						local step_msgs = tx_idx == tx_count and tx_msgs_base or lib.copy_deep(tx_msgs_base)
+						ok, value = pcall(function()
+							return participant.prepare(copy(baseline), {
+								step_id = event.id,
+								turn_id = turn_id,
+								step = step,
+								cancel = cancel,
+								messages = step_msgs,
+								tools = tool_names and copy(tool_names) or nil,
+							})
+						end)
+						if cancel:is_cancelled() then
+							return nil, "aborted"
+						end
+						if participants[name] ~= participant then
+							ok, value = true, nil
+						elseif ok and value ~= nil then
+							ok, value = pcall(copy, value)
+						end
 					end
 				end
 				if not ok then

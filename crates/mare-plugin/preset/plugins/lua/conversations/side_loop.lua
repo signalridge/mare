@@ -112,36 +112,78 @@ function M.seed(snapshot_ctx, activity)
 	return messages
 end
 
-function M.visible(side)
-	local parts = {}
-	for i = side.boundary + 1, #side.messages do
-		local message = side.messages[i]
-		local text = {}
-		for _, block in ipairs(message.content or {}) do
-			if block.type == "text" then
-				text[#text + 1] = block.text
-			elseif block.type == "tool_call" then
-				text[#text + 1] = "**Tool request "
-					.. tostring(block.name or "")
-					.. ":**\n```json\n"
-					.. mare.json.encode(block.arguments or {})
-					.. "\n```"
-			end
-		end
-		if #text > 0 then
-			local prefix = message.role == "user" and "**You:**\n"
-				or (message.role == "tool_result" and ("**Tool " .. tostring(message.tool_name or "") .. ":**\n") or "")
-			parts[#parts + 1] = prefix .. table.concat(text, "\n")
+local function format_visible_message(message)
+	local text = {}
+	for _, block in ipairs(message.content or {}) do
+		if block.type == "text" then
+			text[#text + 1] = block.text
+		elseif block.type == "tool_call" then
+			text[#text + 1] = "**Tool request "
+				.. tostring(block.name or "")
+				.. ":**\n```json\n"
+				.. mare.json.encode(block.arguments or {})
+				.. "\n```"
 		end
 	end
+	if #text == 0 then
+		return nil
+	end
+	local prefix = message.role == "user" and "**You:**\n"
+		or (message.role == "tool_result" and ("**Tool " .. tostring(message.tool_name or "") .. ":**\n") or "")
+	return prefix .. table.concat(text, "\n")
+end
+
+local function sync_visible_cache(side)
+	local boundary = side.boundary or 0
+	local msgs = side.messages or {}
+	local cache = side._visible_cache
+	local reset = not cache or cache.boundary ~= boundary or cache.count > #msgs
+	if not reset then
+		for i = boundary + 1, cache.count do
+			if cache.msgs[i] ~= msgs[i] then
+				reset = true
+				break
+			end
+		end
+	end
+	if reset then
+		cache = { boundary = boundary, count = boundary, msgs = {}, parts = {}, joined = "" }
+		side._visible_cache = cache
+	end
+	for i = cache.count + 1, #msgs do
+		local m = msgs[i]
+		cache.msgs[i] = m
+		local formatted = format_visible_message(m)
+		if formatted then
+			cache.parts[#cache.parts + 1] = formatted
+			cache.joined = cache.joined == "" and formatted or (cache.joined .. "\n\n" .. formatted)
+		end
+		cache.count = i
+	end
+	return cache
+end
+
+local function flush_partial(side)
 	if type(side._partial_chunks) == "table" and #side._partial_chunks > 0 then
 		side.partial = table.concat(side._partial_chunks)
 		side._partial_chunks = { side.partial }
 	end
-	if side.partial and side.partial ~= "" then
-		parts[#parts + 1] = side.partial
+	return side.partial
+end
+
+function M.visible_parts(side)
+	flush_partial(side)
+	local cache = sync_visible_cache(side)
+	return cache.parts, cache.joined
+end
+
+function M.visible(side)
+	local cache = sync_visible_cache(side)
+	local partial = flush_partial(side)
+	if partial and partial ~= "" then
+		return cache.joined == "" and partial or (cache.joined .. "\n\n" .. partial)
 	end
-	return table.concat(parts, "\n\n")
+	return cache.joined
 end
 
 ---@return {id: string, name: string, arguments: table}[]
