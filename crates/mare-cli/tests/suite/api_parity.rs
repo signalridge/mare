@@ -2993,8 +2993,66 @@ fn canonical_api_name(raw: &str) -> String {
 }
 
 fn strip_doc_class_name(rest: &str) -> Option<String> {
-    let name = rest.split(|c: char| c.is_whitespace() || c == ':').next()?.trim();
+    let mut s = rest.trim_start();
+    while s.starts_with('(') {
+        let end = s.find(')')?;
+        s = s[end + 1..].trim_start();
+    }
+    let name = s.split(|c: char| c.is_whitespace() || c == ':').next()?.trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+fn split_top_level_union(ty: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0usize;
+    let mut brace = 0usize;
+    let mut bracket = 0usize;
+    let mut angle = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in ty.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '{' => brace += 1,
+            '}' => brace = brace.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '|' if paren == 0 && brace == 0 && bracket == 0 && angle == 0 => {
+                parts.push(ty[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(ty[start..].trim());
+    parts
+}
+
+fn classify_field_callable(ty: &str) -> Option<bool> {
+    let is_async_field = split_top_level_union(ty).into_iter().any(|arm| {
+        let inner = arm.trim_start_matches('(').trim_start();
+        inner.starts_with("async fun(")
+    });
+    if is_async_field {
+        return Some(true);
+    }
+    let is_sync_field = ty.starts_with("fun(") || ty.starts_with("(fun(");
+    is_sync_field.then_some(false)
 }
 
 fn parse_declared_async_surface(files: &[(std::path::PathBuf, String)]) -> DeclaredAsyncSurface {
@@ -3063,9 +3121,7 @@ fn parse_declared_async_surface(files: &[(std::path::PathBuf, String)]) -> Decla
                 if let Some(cls) = &current_class {
                     let field_name = &caps[1];
                     let ty = caps[2].trim();
-                    let is_async_field = ty.contains("async fun(");
-                    let is_sync_field = !is_async_field && (ty.starts_with("fun(") || ty.starts_with("(fun("));
-                    if is_async_field || is_sync_field {
+                    if let Some(is_async_field) = classify_field_callable(ty) {
                         let key = canonical_api_name(&format!("{cls}.{field_name}"));
                         match out.fields.get(&key).copied() {
                             Some(prev) if prev != is_async_field => {
@@ -3650,6 +3706,8 @@ async fn rust_lua_async_parity_holds_bidirectionally() {
         let lua_wrappers: BTreeSet<&str> = BTreeSet::new();
         let lua_fields: BTreeSet<&str> = [
             "mare.HttpResponse.body",
+            "mare.LlmStreamControl.before_retry",
+            "mare.LlmStreamControl.prepare_fallback",
             "mare.PluginDef.apply",
             "mare.Provider.login",
             "mare.Provider.prepare",
@@ -3715,6 +3773,26 @@ function mare.dyn.info() end
         let declared = parse_declared_async_surface(&base_types);
         assert!(declared.stray_async.is_empty(), "{:?}", declared.stray_async);
         assert!(declared.duplicate_decls.is_empty(), "{:?}", declared.duplicate_decls);
+
+        let exact_types = vec![(
+            std::path::PathBuf::from("exact.lua"),
+            r#"---@class (exact) mare.ExactHandle
+---@field on_abort fun(self: mare.ExactHandle, fn: fun(): (async fun()?)) sync callback returning optional async disposer
+---@field stream_hook string | (async fun(): string|nil)
+"#
+            .to_string(),
+        )];
+        let exact_declared = parse_declared_async_surface(&exact_types);
+        assert_eq!(exact_declared.fields.get("mare.ExactHandle.on_abort").copied(), Some(false));
+        assert_eq!(exact_declared.fields.get("mare.ExactHandle.stream_hook").copied(), Some(true));
+
+        let real_declared = parse_declared_async_surface(&non_generated_mare_types());
+        assert_eq!(real_declared.fields.get("mare.RegistrationContext.on_abort").copied(), Some(false));
+        assert_eq!(real_declared.fields.get("mare.RegistrationContext.on_commit").copied(), Some(false));
+        assert_eq!(real_declared.fields.get("mare.LlmStreamControl.prepare_fallback").copied(), Some(true));
+        assert_eq!(real_declared.fields.get("mare.LlmStreamControl.before_retry").copied(), Some(true));
+        assert_eq!(real_declared.fields.get("mare.HttpResponse.body").copied(), Some(true));
+        assert_eq!(real_declared.fields.get("mare.Provider.login").copied(), Some(true));
 
         let mut manifest = BTreeMap::new();
         manifest.insert("mare.Sample:run".to_string(), CallableKind::Async);
