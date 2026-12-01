@@ -1133,6 +1133,12 @@ async fn subagent_approval_forwards_origin_metadata_over_rpc() {
             assert_eq!(origin["run_id"].as_str(), Some("run-42"), "origin: {origin}");
             assert_eq!(origin["phase"].as_str(), Some("verify"), "origin: {origin}");
             assert_eq!(origin["parent_session_id"].as_str(), Some(parent_sid.as_str()), "origin: {origin}");
+            assert!(
+                origin["parent_session_epoch"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(&format!("{parent_sid}#"))),
+                "origin missing valid parent_session_epoch: {origin}"
+            );
 
             rpc_send(
                 &mut cw,
@@ -1147,6 +1153,27 @@ async fn subagent_approval_forwards_origin_metadata_over_rpc() {
             };
             assert_eq!(waited["result"]["status"].as_str(), Some("completed"), "{waited}");
             assert!(dir.path().join("child_ran").exists(), "approved child tool must have run");
+
+            // Normal parent-session approval must keep `origin` absent/null.
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 4, "method": "agent.prompt", "params": { "session_id": parent_sid, "input": "go parent" } }),
+            )
+            .await;
+            let mut saw_parent_null_origin = false;
+            loop {
+                let m = next(&mut cr, "parent approval.request / turn end").await;
+                if m["method"] == "approval.request" {
+                    assert!(m["params"]["origin"].is_null(), "parent approval must not carry subagent origin: {m}");
+                    saw_parent_null_origin = true;
+                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "decision": "allow" } }))
+                        .await;
+                }
+                if is_turn_end(&m) {
+                    break;
+                }
+            }
+            assert!(saw_parent_null_origin, "expected parent approval.request with null origin");
 
             drop((cw, cr));
             server_task.abort();

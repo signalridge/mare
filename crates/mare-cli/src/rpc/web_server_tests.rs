@@ -4636,9 +4636,23 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
             std::fs::create_dir_all(&dist).unwrap();
             let large_js = "export const message = '".to_string() + &"a".repeat(2048) + "';\n";
             let tiny_js = "export const x = 1;\n";
+            let incomp_body = (1u64..4096)
+                .find_map(|seed| {
+                    let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                    let mut s = String::from("//");
+                    while s.len() < mare_host::web_assets::GZIP_MIN_BODY_BYTES {
+                        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let ch = b' ' + ((rng >> 32) % 95) as u8;
+                        s.push(ch as char);
+                    }
+                    mare_host::web_assets::compress_gzip_if_smaller(s.as_bytes()).is_none().then_some(s)
+                })
+                .expect("deterministic 256B incompressible JS fixture");
+            assert!(incomp_body.len() >= mare_host::web_assets::GZIP_MIN_BODY_BYTES);
             let binary_png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a].repeat(128);
             std::fs::write(dist.join("app.js"), large_js.as_bytes()).unwrap();
             std::fs::write(dist.join("tiny.js"), tiny_js.as_bytes()).unwrap();
+            std::fs::write(dist.join("incomp.js"), incomp_body.as_bytes()).unwrap();
             std::fs::write(dist.join("logo.png"), &binary_png).unwrap();
 
             let cfg = rpc.anchor_host().unwrap().config();
@@ -4689,7 +4703,8 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
             assert_eq!(decoded, large_js);
             let gz_etag = header_value(&gz_head, "etag").expect("ETag on gzip response");
 
-            // 2. Conditional If-None-Match with the gzip ETag returns 304 without Content-Encoding or body.
+            // 2. Conditional If-None-Match with the gzip ETag returns 304 without Content-Encoding or body,
+            //    preserving W/ when weak tag matched, and `HEAD` returns strong ETag + raw Content-Length.
             let (cond_head, cond_body) = raw_bytes(format!(
                 "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nIf-None-Match: {gz_etag}\r\nConnection: close\r\n\r\n"
             ))
@@ -4697,12 +4712,29 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
             assert!(cond_head.starts_with("HTTP/1.1 304"), "{cond_head}");
             assert!(cond_body.is_empty());
             assert!(header_value(&cond_head, "content-encoding").is_none(), "{cond_head}");
+            assert_eq!(header_value(&cond_head, "etag").as_deref(), Some(gz_etag.as_str()), "{cond_head}");
             assert!(
                 header_value(&cond_head, "vary").is_some_and(|v| v.to_ascii_lowercase().contains("accept-encoding")),
                 "304 must include Vary: Accept-Encoding: {cond_head}"
             );
+            let (head_head, head_body) = raw_bytes(format!(
+                "HEAD /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(head_head.starts_with("HTTP/1.1 200"), "{head_head}");
+            assert!(head_body.is_empty());
+            assert!(header_value(&head_head, "content-encoding").is_none(), "{head_head}");
+            assert_eq!(
+                header_value(&head_head, "content-length").as_deref(),
+                Some(large_js.len().to_string().as_str()),
+                "{head_head}"
+            );
+            assert!(
+                header_value(&head_head, "etag").is_some_and(|e| !e.starts_with("W/")),
+                "HEAD must emit strong ETag matching uncompressed Content-Length: {head_head}"
+            );
 
-            // 3. `Accept-Encoding: gzip;q=0` serves uncompressed with Vary: Accept-Encoding.
+            // 3. `Accept-Encoding: gzip;q=0` and invalid `gzip;q=2` serve uncompressed; `gzip;q=1, x-gzip;q=0` serves gzip.
             let (id_head, id_body) = raw_bytes(format!(
                 "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip;q=0\r\nConnection: close\r\n\r\n"
             ))
@@ -4711,6 +4743,44 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
             assert!(header_value(&id_head, "content-encoding").is_none(), "{id_head}");
             assert!(header_value(&id_head, "vary").is_some_and(|v| v.to_ascii_lowercase().contains("accept-encoding")));
             assert_eq!(id_body, large_js.as_bytes());
+
+            let (q2_head, q2_body) = raw_bytes(format!(
+                "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip;q=2\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(q2_head.starts_with("HTTP/1.1 200"), "{q2_head}");
+            assert!(header_value(&q2_head, "content-encoding").is_none(), "q>1 must be ignored: {q2_head}");
+            assert_eq!(q2_body, large_js.as_bytes());
+
+            let (maxq_head, _) = raw_bytes(format!(
+                "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip;q=1, x-gzip;q=0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(maxq_head.starts_with("HTTP/1.1 200"), "{maxq_head}");
+            assert_eq!(header_value(&maxq_head, "content-encoding").as_deref(), Some("gzip"), "{maxq_head}");
+
+            // 3b. Incompressible >=256B JS serves identity 200 with strong ETag, and conditional 304 keeps strong ETag.
+            let (incomp_head, incomp_res_body) = raw_bytes(format!(
+                "GET /ui/incomp.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(incomp_head.starts_with("HTTP/1.1 200"), "{incomp_head}");
+            assert!(header_value(&incomp_head, "content-encoding").is_none(), "{incomp_head}");
+            assert_eq!(incomp_res_body, incomp_body.as_bytes());
+            let incomp_etag = header_value(&incomp_head, "etag").expect("strong ETag on incompressible JS");
+            assert!(!incomp_etag.starts_with("W/"), "identity response must keep strong ETag: {incomp_head}");
+
+            let (incomp_304_head, incomp_304_body) = raw_bytes(format!(
+                "GET /ui/incomp.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nIf-None-Match: {incomp_etag}\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(incomp_304_head.starts_with("HTTP/1.1 304"), "{incomp_304_head}");
+            assert!(incomp_304_body.is_empty());
+            assert_eq!(
+                header_value(&incomp_304_head, "etag").as_deref(),
+                Some(incomp_etag.as_str()),
+                "304 on incompressible >=256B JS must keep strong ETag matching 200: {incomp_304_head}"
+            );
 
             // 4. Tiny JS (< 256B) and binary PNG are never gzip-encoded.
             let (tiny_head, tiny_body) = raw_bytes(format!(
@@ -4788,12 +4858,13 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
             .await;
             assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
 
-            // 2. Once `/ui` is mounted, `/ui/` serves the UI and `/` redirects (`303`) to `/ui/`.
+            // 2. Topology 2 (only `/ui` mounted): `/ui/` serves UI and `/` redirects (`303`) to `/ui/`.
             let work = tempfile::tempdir().unwrap();
             let dist = work.path().join("dist");
             std::fs::create_dir_all(&dist).unwrap();
             std::fs::write(dist.join("index.html"), "<html>mounted-ui</html>").unwrap();
-            rpc.manager
+            let ui_reg_id = rpc
+                .manager
                 .web()
                 .register_assets(mare_host::web_registry::RegisterAssetsArgs {
                     prefix: "/ui",
@@ -4802,7 +4873,7 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
                     index: None,
                     fallback: None,
                     host_id: rpc.anchor_host().unwrap().instance_id,
-                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    owner_session_id: Rc::new(RefCell::new(Some(sid.clone()))),
                     plugin: Some("web-ui".into()),
                     declarative: false,
                 })
@@ -4823,6 +4894,94 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
             .await;
             assert!(ui_ok.starts_with("HTTP/1.1 200"), "{ui_ok}");
             assert!(ui_ok.contains("<html>mounted-ui</html>"), "{ui_ok}");
+
+            // 3. Topology 3 (only `/` mounted without fallback): `/ui` & `/ui/` redirect (`303`) to `/`,
+            //    and `?token=` exchange on `/ui/?token=...` chains `/ui/?token=...` -> `303 /ui/` -> `303 /` -> `200 /`.
+            assert!(rpc.manager.web().unregister_asset(&ui_reg_id));
+            let root_dist = work.path().join("root-dist");
+            std::fs::create_dir_all(&root_dist).unwrap();
+            std::fs::write(root_dist.join("index.html"), "<html>root-only-ui</html>").unwrap();
+            let _root_reg_id = rpc
+                .manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/",
+                    dir: &root_dist,
+                    root_guard: None,
+                    index: Some("index.html"),
+                    fallback: None,
+                    host_id: rpc.anchor_host().unwrap().instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid.clone()))),
+                    plugin: Some("custom-root".into()),
+                    declarative: false,
+                })
+                .unwrap();
+            for p in ["/ui", "/ui/"] {
+                let ui_to_root = raw_http(
+                    addr,
+                    &format!("GET {p} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert!(ui_to_root.starts_with("HTTP/1.1 303"), "{p} must redirect to / when only / mounted: {ui_to_root}");
+                assert_eq!(header_value(&ui_to_root, "location").as_deref(), Some("/"), "{ui_to_root}");
+                assert!(ui_to_root.to_ascii_lowercase().contains("cache-control: no-store"), "{ui_to_root}");
+                assert!(ui_to_root.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "{ui_to_root}");
+            }
+            let login_ui = raw_http(
+                addr,
+                &format!("GET /ui/?token={token} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(login_ui.starts_with("HTTP/1.1 303"), "{login_ui}");
+            assert_eq!(header_value(&login_ui, "location").as_deref(), Some("/ui/"), "{login_ui}");
+            let cookie = header_value(&login_ui, "set-cookie")
+                .map(|v| v.split(';').next().unwrap().to_string())
+                .expect("Set-Cookie");
+            let step_ui = raw_http(
+                addr,
+                &format!("GET /ui/ HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(step_ui.starts_with("HTTP/1.1 303"), "{step_ui}");
+            assert_eq!(header_value(&step_ui, "location").as_deref(), Some("/"), "{step_ui}");
+            let step_root = raw_http(
+                addr,
+                &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(step_root.starts_with("HTTP/1.1 200"), "{step_root}");
+            assert!(step_root.contains("<html>root-only-ui</html>"), "{step_root}");
+
+            // 4. Topology 4 (both `/` and `/ui` mounted): `/ui/` serves `/ui` directly without redirecting to `/`.
+            let _ui_reg_id_2 = rpc
+                .manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/ui",
+                    dir: &dist,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: rpc.anchor_host().unwrap().instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    plugin: Some("web-ui".into()),
+                    declarative: false,
+                })
+                .unwrap();
+            let both_ui = raw_http(
+                addr,
+                &format!("GET /ui/ HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(both_ui.starts_with("HTTP/1.1 200"), "explicit /ui mount must win over /: {both_ui}");
+            assert!(both_ui.contains("<html>mounted-ui</html>"), "{both_ui}");
+            let both_root = raw_http(
+                addr,
+                &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(both_root.starts_with("HTTP/1.1 200"), "{both_root}");
+            assert!(both_root.contains("<html>root-only-ui</html>"), "{both_root}");
 
             task.abort();
             let _ = task.await;

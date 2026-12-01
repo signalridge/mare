@@ -843,6 +843,18 @@ impl Host {
 
 const DEFAULT_WEB_UI_PACKAGE: &str = "signalridge/mare-web";
 
+fn manifest_has_shell_ui(m: &mare_plugin_manager::Manifest) -> bool {
+    if m.name.as_deref() == Some("web-ui") {
+        return true;
+    }
+    m.web.as_ref().is_some_and(|w| {
+        w.prefix
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| !p.is_empty() && matches!(p.trim_end_matches('/'), "" | "/ui"))
+    })
+}
+
 fn dir_has_web_plugin(dir: &std::path::Path) -> bool {
     if dir.join("web-ui").exists() || dir.join("web-ui.lua").exists() {
         return true;
@@ -854,7 +866,7 @@ fn dir_has_web_plugin(dir: &std::path::Path) -> bool {
         let p = entry.path();
         if p.is_dir()
             && let Ok(Some(manifest)) = mare_plugin_manager::manifest(&p)
-            && manifest.web.is_some()
+            && manifest_has_shell_ui(&manifest)
         {
             return true;
         }
@@ -878,7 +890,7 @@ fn maybe_inject_default_web_ui(config: &mut serde_json::Value, cwd: &std::path::
             if let Some(dir) = item.get("dir").and_then(|v| v.as_str()) {
                 let p = std::path::Path::new(dir);
                 if dir_has_web_plugin(&p.join("plugins"))
-                    || mare_plugin_manager::manifest(p).ok().flatten().is_some_and(|m| m.web.is_some())
+                    || mare_plugin_manager::manifest(p).ok().flatten().is_some_and(|m| manifest_has_shell_ui(&m))
                 {
                     return;
                 }
@@ -894,7 +906,10 @@ fn maybe_inject_default_web_ui(config: &mut serde_json::Value, cwd: &std::path::
     {
         return;
     }
-    if mare_plugin_manager::installed(config).into_iter().any(|pkg| dir_has_web_plugin(&pkg.dir.join("plugins"))) {
+    if mare_plugin_manager::installed(config).into_iter().any(|pkg| {
+        dir_has_web_plugin(&pkg.dir.join("plugins"))
+            || mare_plugin_manager::manifest(&pkg.dir).ok().flatten().is_some_and(|m| manifest_has_shell_ui(&m))
+    }) {
         return;
     }
     let url_format = config
@@ -917,7 +932,7 @@ fn maybe_inject_default_web_ui(config: &mut serde_json::Value, cwd: &std::path::
     if let Some(obj) = config.as_object_mut() {
         let pkgs = obj.entry("packages").or_insert_with(|| serde_json::Value::Array(Vec::new()));
         if let Some(arr) = pkgs.as_array_mut() {
-            arr.push(serde_json::json!({ "name": DEFAULT_WEB_UI_PACKAGE }));
+            arr.push(serde_json::json!({ "name": DEFAULT_WEB_UI_PACKAGE, "lock_scope": "user" }));
         }
     }
 }

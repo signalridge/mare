@@ -862,8 +862,8 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
         "mare web url must not read static token from config: {static_stdout:?}"
     );
     assert!(
-        static_stderr_text.contains("static"),
-        "mare web url stderr must explain static token source: {static_stderr_text}"
+        static_stderr_text.contains("static") && static_stderr_text.contains("/ui/"),
+        "mare web url stderr must explain static token source with /ui/ path: {static_stderr_text}"
     );
     assert!(
         !static_stderr_text.contains(static_secret),
@@ -1514,5 +1514,48 @@ return {
             "must not install signalridge/mare-web when custom UI exists"
         );
         drop(child_custom);
+    }
+
+    // 4. Trusted repo with `.mare/init.lua` and a non-shell `[web]` side-panel package still bootstraps
+    //    `signalridge/mare-web` and records it in the USER lockfile (`lock_scope = "user"`), never `.mare/mare-lock.json`.
+    {
+        let env_proj = TestEnv::new().await;
+        let mare_dir = env_proj.cwd.join(".mare");
+        let side_panel = mare_dir.join("plugins/side-panel");
+        std::fs::create_dir_all(side_panel.join("dist")).unwrap();
+        std::fs::write(mare_dir.join("init.lua"), "-- trusted project init\n").unwrap();
+        std::fs::write(side_panel.join("mare-plugin.toml"), "name = \"side-panel\"\n[web]\ndir = \"dist\"\n").unwrap();
+        std::fs::write(side_panel.join("init.lua"), "return { name = 'side-panel', apply = function() end }\n")
+            .unwrap();
+        std::fs::write(side_panel.join("dist/panel.html"), "<html>side-panel</html>").unwrap();
+
+        let (child_proj, banner_proj, login_proj) =
+            spawn_web_listener_until_banner(&env_proj, &["--trust", "--set", &url_format_arg], &[]);
+        assert!(
+            banner_proj.contains("/ui/\n") || banner_proj.contains("/ui/\r\n"),
+            "side-panel [web] without / or /ui prefix must not suppress mare-web bootstrap:\n{banner_proj}"
+        );
+        let (addr, host_port, cookie, _) = exchange_login_cookie(&login_proj).await;
+        let ui_resp = raw_http_request(
+            addr,
+            &format!("GET /ui/ HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(ui_resp.starts_with("HTTP/1.1 200"), "{ui_resp}");
+        assert!(ui_resp.contains("<html>bootstrapped-ui-ok</html>"), "{ui_resp}");
+        let proj_lock = mare_dir.join("mare-lock.json");
+        assert!(
+            !proj_lock.exists(),
+            "auto-bootstrapped mare-web must not create project lockfile at {}",
+            proj_lock.display()
+        );
+        let user_lock_raw = std::fs::read_to_string(env_proj.config_dir().join("mare-lock.json"))
+            .expect("user mare-lock.json must exist");
+        let user_lock: Value = serde_json::from_str(&user_lock_raw).unwrap();
+        assert!(
+            user_lock["packages"].get("signalridge/mare-web").is_some(),
+            "signalridge/mare-web must be recorded in user lockfile: {user_lock}"
+        );
+        drop(child_proj);
     }
 }

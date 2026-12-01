@@ -364,7 +364,7 @@ pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
         }
         match rec.token_source {
             WebTokenKind::Static => {
-                static_urls.push(validated.base);
+                static_urls.push(format!("{}/ui/", validated.base));
             }
             WebTokenKind::RuntimeFile => {
                 let Some(token) = runtime_token.as_deref() else { continue };
@@ -674,7 +674,12 @@ pub(crate) async fn start_host_webserver(
     };
 
     eprintln!("mare webserver listening on {url}");
-    if rpc.manager.web().has_ui_mount() {
+    let web_reg = rpc.manager.web();
+    if web_reg.has_ui_path_mount() {
+        eprintln!("  web ui: {url}/ui/");
+    } else if web_reg.has_root_mount() {
+        eprintln!("  web ui: {url}/");
+    } else if web_reg.has_ui_mount() {
         eprintln!("  web ui: {url}/ui/");
     } else {
         eprintln!("  web ui: not installed ({url}/ui/ shows setup instructions)");
@@ -959,21 +964,21 @@ fn recovery_html_response(head_only: bool) -> hyper::Response<ServeBody> {
         .unwrap_or_else(|_| plain_status_response(StatusCode::OK, "mare Web UI is not installed"))
 }
 
-fn redirect_to_ui_response(head_only: bool) -> hyper::Response<ServeBody> {
+fn redirect_to_path_response(location: &'static str, head_only: bool) -> hyper::Response<ServeBody> {
     let _ = head_only;
     hyper::Response::builder()
         .status(StatusCode::SEE_OTHER)
-        .header(http::header::LOCATION, "/ui/")
+        .header(http::header::LOCATION, location)
         .header("x-content-type-options", "nosniff")
         .header(http::header::CACHE_CONTROL, "no-store")
         .body(empty_body())
-        .unwrap_or_else(|_| plain_status_response(StatusCode::SEE_OTHER, "/ui/"))
+        .unwrap_or_else(|_| plain_status_response(StatusCode::SEE_OTHER, location))
 }
 
 /// RFC 9110 §12.5.3 `Accept-Encoding` negotiation for `gzip` (honoring `q=0` exclusions and `*`).
 fn accepts_gzip_encoding(headers: &HeaderMap) -> bool {
-    let mut saw_gzip: Option<bool> = None;
-    let mut saw_wildcard: Option<bool> = None;
+    let mut max_gzip_q: Option<f32> = None;
+    let mut max_wild_q: Option<f32> = None;
     for val in headers.get_all(http::header::ACCEPT_ENCODING) {
         let Ok(raw) = val.to_str() else { continue };
         for token in raw.split(',') {
@@ -982,21 +987,22 @@ fn accepts_gzip_encoding(headers: &HeaderMap) -> bool {
             if coding.is_empty() {
                 continue;
             }
-            let mut q_ok = true;
+            let mut q_val: Option<f32> = Some(1.0);
             for param in parts {
                 let p = param.trim().to_ascii_lowercase();
                 if let Some(q_raw) = p.strip_prefix("q=") {
-                    q_ok = q_raw.trim().parse::<f32>().is_ok_and(|q| q > 0.0);
+                    q_val = q_raw.trim().parse::<f32>().ok().filter(|q| q.is_finite() && (0.0..=1.0).contains(q));
                 }
             }
+            let Some(q) = q_val else { continue };
             match coding.as_str() {
-                "gzip" | "x-gzip" => saw_gzip = Some(q_ok),
-                "*" => saw_wildcard = Some(saw_wildcard.unwrap_or(false) || q_ok),
+                "gzip" | "x-gzip" => max_gzip_q = Some(max_gzip_q.map_or(q, |cur| cur.max(q))),
+                "*" => max_wild_q = Some(max_wild_q.map_or(q, |cur| cur.max(q))),
                 _ => {}
             }
         }
     }
-    saw_gzip.or(saw_wildcard).unwrap_or(false)
+    max_gzip_q.or(max_wild_q).is_some_and(|q| q > 0.0)
 }
 
 /// RFC 9110 §13.1.2: `If-None-Match` uses weak ETag comparison (`W/` ignored).
@@ -1010,17 +1016,27 @@ fn if_none_match_str_matches(raw_values: &[String], etag: &str) -> bool {
     })
 }
 
-/// RFC 9110 §13.1.2: `If-None-Match` uses weak ETag comparison (`W/` ignored).
-fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+/// RFC 9110 §13.1.2: `If-None-Match` weak comparison, returning `Some(true)` if a matched tag was `W/`.
+fn if_none_match_matches_with_weak(headers: &HeaderMap, etag: &str) -> Option<bool> {
     let server_opaque = strip_weak_etag_prefix(etag);
-    headers.get_all(http::header::IF_NONE_MATCH).iter().any(|val| {
-        val.to_str().ok().is_some_and(|raw| {
-            split_etag_header(raw).any(|candidate| {
-                let trimmed = candidate.trim();
-                !trimmed.is_empty() && (trimmed == "*" || strip_weak_etag_prefix(trimmed) == server_opaque)
-            })
-        })
-    })
+    let mut matched = false;
+    let mut matched_weak = false;
+    for val in headers.get_all(http::header::IF_NONE_MATCH) {
+        let Ok(raw) = val.to_str() else { continue };
+        for candidate in split_etag_header(raw) {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "*" || strip_weak_etag_prefix(trimmed) == server_opaque {
+                matched = true;
+                if trimmed.starts_with("W/") {
+                    matched_weak = true;
+                }
+            }
+        }
+    }
+    matched.then_some(matched_weak)
 }
 
 fn apply_panel_entry_headers(builder: http::response::Builder, is_panel_entry: bool) -> http::response::Builder {
@@ -1033,8 +1049,10 @@ fn apply_panel_entry_headers(builder: http::response::Builder, is_panel_entry: b
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn asset_response(
     resolved: AssetResolve,
+    gzip_cached: Option<bool>,
     req_headers: &HeaderMap,
     panel_entries_allowed: bool,
     head_only_req: bool,
@@ -1045,8 +1063,8 @@ fn asset_response(
     match resolved {
         AssetResolve::NotMatched => {
             if is_get_or_head {
-                if req_path == "/" && ctx.rpc.manager.web().has_prefix_mount("/ui") {
-                    return redirect_to_ui_response(head_only_req);
+                if req_path == "/" && ctx.rpc.manager.web().has_ui_path_mount() {
+                    return redirect_to_path_response("/ui/", head_only_req);
                 }
                 if !ctx.rpc.manager.web().has_ui_mount() && (req_path == "/" || req_path == "/ui" || req_path == "/ui/")
                 {
@@ -1084,22 +1102,18 @@ fn asset_response(
             let is_negotiable = mare_host::web_assets::is_compressible_content_type(content_type)
                 && content_length >= mare_host::web_assets::GZIP_MIN_BODY_BYTES as u64;
             let client_accepts_gzip = !head_only && accepts_gzip_encoding(req_headers);
-            let gzip_etag;
-            let selected_etag = if is_negotiable
-                && client_accepts_gzip
-                && (content_encoding == Some("gzip") || if_none_match_matches(req_headers, &etag))
-            {
-                gzip_etag = format!("W/{etag}");
-                gzip_etag.as_str()
-            } else {
-                etag.as_str()
-            };
-            if if_none_match_matches(req_headers, &etag) {
+            if let Some(inm_was_weak) = if_none_match_matches_with_weak(req_headers, &etag) {
+                let use_weak_etag = is_negotiable
+                    && client_accepts_gzip
+                    && match gzip_cached {
+                        Some(compressed) => compressed,
+                        None => inm_was_weak,
+                    };
                 let mut builder = hyper::Response::builder()
                     .status(StatusCode::NOT_MODIFIED)
                     .header("x-content-type-options", "nosniff")
                     .header(http::header::CACHE_CONTROL, cache_control)
-                    .header(http::header::ETAG, selected_etag);
+                    .header(http::header::ETAG, if use_weak_etag { format!("W/{etag}") } else { etag });
                 if is_negotiable {
                     builder = builder.header(http::header::VARY, "Accept-Encoding");
                 }
@@ -1111,6 +1125,13 @@ fn asset_response(
                     no_store_error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error", true)
                 });
             }
+            let gzip_etag;
+            let selected_etag = if is_negotiable && client_accepts_gzip && content_encoding == Some("gzip") {
+                gzip_etag = format!("W/{etag}");
+                gzip_etag.as_str()
+            } else {
+                etag.as_str()
+            };
             let (body, resp_len) = if head_only {
                 (empty_body(), content_length)
             } else if content_encoding.is_some() {
@@ -1158,10 +1179,16 @@ fn take_asset_read_hook() -> Option<Box<dyn FnOnce() + Send>> {
     BEFORE_ASSET_READ.with(|slot| slot.borrow_mut().take())
 }
 
-async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str, req_headers: &HeaderMap) -> AssetResolve {
+async fn resolve_static_asset(
+    ctx: &ServerCtx,
+    method: &str,
+    path: &str,
+    req_headers: &HeaderMap,
+) -> (AssetResolve, Option<bool>) {
     match ctx.rpc.manager.web().prepare_asset_lookup(method, path) {
-        Err(early) => *early,
+        Err(early) => (*early, None),
         Ok(prepared) => {
+            let gzip_cached = prepared.gzip_cached();
             let expected_asset_id = prepared.asset_id().to_string();
             let expected_asset_epoch = prepared.asset_epoch().to_string();
             let expected_dist_digest = prepared.dist_digest().map(str::to_string);
@@ -1199,13 +1226,13 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str, req_hea
                             &expected_panel_entries,
                         ) =>
                     {
-                        res
+                        (res, gzip_cached)
                     }
-                    Ok(_) => AssetResolve::NotMatched,
-                    Err(_) => AssetResolve::NotFound,
+                    Ok(_) => (AssetResolve::NotMatched, None),
+                    Err(_) => (AssetResolve::NotFound, None),
                 }
             } else {
-                AssetResolve::NotFound
+                (AssetResolve::NotFound, None)
             }
         }
     }
@@ -1331,8 +1358,24 @@ async fn handle_http_request(
     let panel_entries_allowed = ctx.is_loopback_bind || ctx.has_tls;
     let head_only_req = req.method() == Method::HEAD;
     let is_get_or_head = head_only_req || req.method() == Method::GET;
-    let resolved = resolve_static_asset(&ctx, &method, &path, req.headers()).await;
-    Ok(asset_response(resolved, req.headers(), panel_entries_allowed, head_only_req, is_get_or_head, &path, &ctx))
+    if is_get_or_head
+        && (path == "/ui" || path == "/ui/")
+        && !ctx.rpc.manager.web().has_ui_path_mount()
+        && ctx.rpc.manager.web().has_root_mount()
+    {
+        return Ok(redirect_to_path_response("/", head_only_req));
+    }
+    let (resolved, gzip_cached) = resolve_static_asset(&ctx, &method, &path, req.headers()).await;
+    Ok(asset_response(
+        resolved,
+        gzip_cached,
+        req.headers(),
+        panel_entries_allowed,
+        head_only_req,
+        is_get_or_head,
+        &path,
+        &ctx,
+    ))
 }
 
 #[cfg(test)]

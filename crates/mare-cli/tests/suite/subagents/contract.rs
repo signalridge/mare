@@ -2495,18 +2495,8 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("subagent").expect("subagent contract exists");
     assert!(contract.owner.is_none(), "subagent contract must be a service contract");
 
-    let expected = [
-        "start",
-        "register_type",
-        "list_types",
-        "drain",
-        "list",
-        "get",
-        "get_transcript",
-        "wait",
-        "steer",
-        "cancel",
-    ];
+    let expected =
+        ["start", "register_type", "list_types", "drain", "list", "get", "get_transcript", "wait", "steer", "cancel"];
     assert_eq!(contract.methods.len(), expected.len(), "unexpected method count: {:?}", contract.methods.keys());
     for name in expected {
         let method = contract.methods.get(name).unwrap_or_else(|| panic!("missing method `{name}`"));

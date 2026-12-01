@@ -1179,9 +1179,12 @@ return {
 					end
 					error(reader_or_err, 0)
 				end
-				local snap = reader_or_err:snapshot()
+				local ok_snap, snap_or_err = pcall(reader_or_err.snapshot, reader_or_err)
 				pcall(reader_or_err.close, reader_or_err)
-				return snap
+				if not ok_snap then
+					error(snap_or_err, 0)
+				end
+				return snap_or_err
 			end,
 			wait = function(_, _, subagent_id, opts)
 				require_runtime()

@@ -439,26 +439,27 @@ impl WebRegistry {
             || self.runtime_panels.borrow().iter().any(|p| p.active)
     }
 
-    /// Whether any active asset mount or route serves the given URL prefix (e.g. `"/ui"`).
-    pub fn has_prefix_mount(&self, prefix: &str) -> bool {
-        let Some(norm) = normalize_asset_prefix(prefix).ok() else { return false };
-        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.prefix == norm)
-            || self.routes.borrow().iter().any(|r| {
-                (r.method == "GET" || r.method == "ANY")
-                    && (r.path == norm || r.path == format!("{norm}/") || prefix_matches(&norm, &r.path))
-            })
+    /// Whether an active non-errored asset mount or `GET`/`ANY` route serves `"/"`.
+    pub fn has_root_mount(&self) -> bool {
+        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.prefix == "/")
+            || self.routes.borrow().iter().any(|r| (r.method == "GET" || r.method == "ANY") && r.path == "/")
+    }
+
+    /// Whether an active non-errored asset mount or `GET`/`ANY` route serves `"/ui"`.
+    pub fn has_ui_path_mount(&self) -> bool {
+        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.prefix == "/ui")
+            || self
+                .routes
+                .borrow()
+                .iter()
+                .any(|r| (r.method == "GET" || r.method == "ANY") && (r.path == "/ui" || r.path == "/ui/"))
     }
 
     /// Whether a web shell UI mount or route (`"/"`, `"/ui"`, or `web-ui` plugin) is active.
     pub fn has_ui_mount(&self) -> bool {
-        self.assets.borrow().iter().any(|a| {
-            a.integrity_error.is_none()
-                && (a.prefix == "/" || a.prefix == "/ui" || a.plugin.as_deref() == Some("web-ui"))
-        }) || self
-            .routes
-            .borrow()
-            .iter()
-            .any(|r| (r.method == "GET" || r.method == "ANY") && (r.path == "/" || r.path == "/ui" || r.path == "/ui/"))
+        self.has_root_mount()
+            || self.has_ui_path_mount()
+            || self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some("web-ui"))
     }
 
     /// Provenance/digest metadata for the active shell UI mount (`/` or `/ui` or `web-ui`), if mounted.
@@ -2097,6 +2098,15 @@ impl PreparedAsset {
     pub fn panel_entries(&self) -> &BTreeSet<String> {
         match self {
             Self::VerifiedSnapshot { panel_entries, .. } | Self::DiskLookup { panel_entries, .. } => panel_entries,
+        }
+    }
+
+    /// For verified snapshots whose gzip cache has already been populated, returns `Some(true)` if
+    /// gzip shrunk the payload, `Some(false)` if incompressible, or `None` when not yet evaluated.
+    pub fn gzip_cached(&self) -> Option<bool> {
+        match self {
+            Self::VerifiedSnapshot { gzip_cache, .. } => gzip_cache.get().map(|opt| opt.is_some()),
+            Self::DiskLookup { .. } => None,
         }
     }
 }
@@ -4719,8 +4729,10 @@ entry = "b.html"
             other => panic!("unexpected resolve: {other:?}"),
         }
 
-        // Conditional GET (304) and HEAD return empty Bytes without touching or copying the snapshot buffer.
+        // Conditional GET (304) and HEAD return empty Bytes without touching or copying the snapshot buffer,
+        // and keep cold `gzip_cache` unpopulated (`gzip_cached() == None`).
         let prep_304 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        assert_eq!(prep_304.gzip_cached(), None);
         match resolve_prepared_asset_with(prep_304, true, |etag| etag == expected_etag, true) {
             AssetResolve::File { bytes, content_encoding, etag, .. } => {
                 assert_eq!(etag, expected_etag);
@@ -4731,6 +4743,7 @@ entry = "b.html"
         }
 
         let prep_head = registry.prepare_asset_lookup("HEAD", "/ui/app.js").unwrap();
+        assert_eq!(prep_head.gzip_cached(), None);
         match resolve_prepared_asset_with(prep_head, false, |_| false, true) {
             AssetResolve::File { bytes, content_encoding, head_only, .. } => {
                 assert!(head_only);
@@ -4740,7 +4753,7 @@ entry = "b.html"
             other => panic!("unexpected resolve: {other:?}"),
         }
 
-        // Gzip GET compresses once and caches shared compressed Bytes pointer across requests.
+        // Gzip GET compresses once and caches shared compressed Bytes pointer across requests (`gzip_cached() == Some(true)`).
         let prep_gz1 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
         let gz_ptr1 = match resolve_prepared_asset_with(prep_gz1, false, |_| false, true) {
             AssetResolve::File { bytes, content_encoding, .. } => {
@@ -4751,6 +4764,7 @@ entry = "b.html"
             other => panic!("unexpected resolve: {other:?}"),
         };
         let prep_gz2 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        assert_eq!(prep_gz2.gzip_cached(), Some(true));
         match resolve_prepared_asset_with(prep_gz2, false, |_| false, true) {
             AssetResolve::File { bytes, content_encoding, .. } => {
                 assert_eq!(content_encoding, Some("gzip"));
