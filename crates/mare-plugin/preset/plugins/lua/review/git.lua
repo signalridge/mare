@@ -10,7 +10,7 @@ local DIFF_OPTS = { "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-pre
 -- C-style quoting git keeps for names with quotes, backslashes or control bytes.
 local DIFF_CONFIG = { "-c", "core.quotePath=false" }
 
-function M.run(args, ok_codes)
+function M.run(args, ok_codes, opts)
 	if args[1] == "diff" or args[1] == "show" then
 		local a2 = {}
 		for _, o in ipairs(DIFF_CONFIG) do
@@ -30,14 +30,48 @@ function M.run(args, ok_codes)
 	local r = mare.proc.run({
 		cmd = "git",
 		args = args,
+		cwd = opts and opts.cwd or nil,
 		sandbox = "current",
 		max_output = 8 * 1024 * 1024,
 		timeout_ms = 10000,
 	})
-	if r.code ~= 0 and not (ok_codes and ok_codes[r.code]) then
-		return nil, (r.stderr ~= "" and r.stderr or r.stdout)
+	if r.timed_out then
+		return nil, "git command timed out"
 	end
-	return r.stdout
+	if r.cancelled then
+		return nil, "git command cancelled"
+	end
+	if r.sandbox_failed then
+		return nil, r.sandbox_marker or r.sandbox_failed
+	end
+	if r.sandbox_denied then
+		return nil, r.sandbox_marker or ("git blocked by sandbox: " .. tostring(r.sandbox_denied))
+	end
+	if r.code == nil then
+		return nil, (r.stderr ~= "" and r.stderr or ("git terminated by signal " .. tostring(r.signal)))
+	end
+	if r.code ~= 0 and not (ok_codes and ok_codes[r.code]) then
+		local err = r.stderr ~= "" and r.stderr
+			or (r.stdout ~= "" and r.stdout or ("git exited with code " .. tostring(r.code)))
+		return nil, err
+	end
+	if r.code ~= 0 and r.stderr ~= "" then
+		return nil, r.stderr
+	end
+	local dropped = (type(r.dropped) == "number" and r.dropped > 0) and r.dropped or nil
+	return r.stdout, nil, { code = r.code, dropped = dropped }
+end
+
+function M.repo_root()
+	local root, err = M.run({ "rev-parse", "--show-toplevel" })
+	if not root then
+		return nil, err
+	end
+	root = root:gsub("[\r\n]+$", "")
+	if root == "" then
+		return nil, "git rev-parse --show-toplevel returned an empty path"
+	end
+	return root
 end
 
 -- C escapes git's quote_c_style emits; bytes it cannot print verbatim come as `\NNN` octal.

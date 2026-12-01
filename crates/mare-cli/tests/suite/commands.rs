@@ -653,6 +653,631 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
     .await
 }
 
+#[tokio::test]
+async fn review_uncommitted_normalizes_repo_root_skips_nested_repos_and_surfaces_failures() {
+    local(async {
+        // 1. Subdirectory cwd: repo-wide tracked & untracked files use uniform repo-root paths,
+        // external untracked files are included, untracked symlinks (file, broken, large-target,
+        // dir-target) are diffed as symlinks rather than skipped, nested git repos are skipped,
+        // `/review base` & `review.viewer` use repo-root scope, and reviewer gets `cwd = repo_root`.
+        let mut env = TestEnv::new().await;
+        let repo = env.cwd.join("repo");
+        let sub = repo.join("sub");
+        let outside = repo.join("outside");
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("root.txt"), "root-v1\n").unwrap();
+        std::fs::write(sub.join("inside.txt"), "inside-v1\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
+        git(&repo, &["branch", "-M", "main"]);
+
+        // Create a feature branch for `/review base main` check later.
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(outside.join("branch.txt"), "branch-change\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "feat change"]);
+
+        // Create a nested git repository untracked by the outer repo.
+        git(&nested, &["init", "-q"]);
+        std::fs::write(nested.join("inner.txt"), "inner\n").unwrap();
+        git(&nested, &["add", "."]);
+        git(&nested, &["commit", "-qm", "nested"]);
+
+        // Only an untracked file outside `sub/` exists first (plus the nested repo).
+        std::fs::write(outside.join("ext.txt"), "external untracked\n").unwrap();
+
+        // Untracked symlinks (to a normal file, a broken path, a huge target > 1MB, and a dir).
+        #[cfg(unix)]
+        let big_target = env.cwd.join("big-outside-target.txt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::write(&big_target, "x".repeat(2 * 1024 * 1024)).unwrap();
+            symlink("ext.txt", outside.join("file_link")).unwrap();
+            symlink("missing-target", outside.join("broken_link")).unwrap();
+            symlink(&big_target, outside.join("big_target_link")).unwrap();
+            symlink("../outside", sub.join("dir_link")).unwrap();
+        }
+
+        // Launch Mare via a symlink path to the subdirectory.
+        #[cfg(unix)]
+        let launch_cwd = {
+            let link_root = env.cwd.join("repo-symlink");
+            std::os::unix::fs::symlink(&repo, &link_root).unwrap();
+            link_root.join("sub")
+        };
+        #[cfg(not(unix))]
+        let launch_cwd = sub.clone();
+
+        env.cwd = launch_cwd;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "R", h.service_table("review").unwrap());
+
+        // Spy on `mare.subagent.start` and `mare.fs.stat` to assert reviewer `cwd` equals repo root
+        // for repo-scoped targets (`uncommitted`, `commit`, `base`), remains nil for `custom`,
+        // and `mare.fs.stat` never dereferences symlinks.
+        exec(
+            &h,
+            r#"
+            REVIEW_CWDS = {}
+            STAT_PATHS = {}
+            local orig_start = mare.subagent.start
+            mare.subagent.start = function(opts)
+                REVIEW_CWDS[#REVIEW_CWDS + 1] = opts.cwd or "<nil>"
+                return orig_start(opts)
+            end
+            local orig_stat = mare.fs.stat
+            mare.fs.stat = function(p, ...)
+                STAT_PATHS[#STAT_PATHS + 1] = tostring(p)
+                return orig_stat(p, ...)
+            end
+            "#,
+        )
+        .await;
+
+        let (text, err_opt): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let text =
+            text.unwrap_or_else(|| panic!("expected diff including external untracked file, got error: {err_opt:?}"));
+        assert!(
+            text.contains("b/outside/ext.txt") && text.contains("+external untracked"),
+            "external untracked file must be included from subdir cwd: {text}"
+        );
+        assert!(!text.contains("inner.txt"), "nested git repo must be skipped: {text}");
+        #[cfg(unix)]
+        {
+            assert!(text.contains("b/outside/file_link"), "untracked file symlink missing: {text}");
+            assert!(text.contains("b/outside/broken_link"), "untracked broken symlink missing: {text}");
+            assert!(
+                text.contains("b/outside/big_target_link"),
+                "untracked symlink to large file must not be skipped as oversize: {text}"
+            );
+            assert!(
+                text.contains("b/sub/dir_link") && text.contains("+../outside"),
+                "untracked symlink to directory must be diffed as symlink: {text}"
+            );
+            let stat_calls: Vec<String> = eval(&h, "return STAT_PATHS").await;
+            assert!(
+                !stat_calls.iter().any(|p| p.contains("_link")),
+                "mare.fs.stat must never be called on symlinks: {stat_calls:?}"
+            );
+            let _ = std::fs::remove_file(outside.join("file_link"));
+            let _ = std::fs::remove_file(outside.join("broken_link"));
+            let _ = std::fs::remove_file(outside.join("big_target_link"));
+            let _ = std::fs::remove_file(sub.join("dir_link"));
+            let _ = std::fs::remove_file(&big_target);
+        }
+
+        // `/review commit` and `/review base main` work uniformly from subdir cwd.
+        let (commit_text, commit_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "commit", sha = "HEAD" }) return t, e"#).await;
+        let commit_text = commit_text.unwrap_or_else(|| panic!("commit review failed: {commit_err:?}"));
+        assert!(commit_text.contains("b/outside/branch.txt"), "commit review must include repo diff: {commit_text}");
+
+        let (base_text, base_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "base", branch = "main" }) return t, e"#).await;
+        let base_text = base_text.unwrap_or_else(|| panic!("base review failed: {base_err:?}"));
+        assert!(base_text.contains("b/outside/branch.txt"), "base review must include repo diff: {base_text}");
+
+        // Custom review must NOT override `cwd` to repo root.
+        let (custom_text, custom_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "custom", text = "check foo" }) return t, e"#).await;
+        assert!(custom_text.is_some(), "custom review failed: {custom_err:?}");
+
+        let (cwds, expected_root): (Vec<String>, String) = eval(
+            &h,
+            r#"
+            local g = require("review.git")
+            return REVIEW_CWDS, g.repo_root()
+            "#,
+        )
+        .await;
+        assert_eq!(cwds.len(), 4, "{cwds:?}");
+        assert_eq!(cwds[0], expected_root, "uncommitted reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[1], expected_root, "commit reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[2], expected_root, "base reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[3], "<nil>", "custom review must keep current working directory semantics: {cwds:?}");
+
+        // Add both an external tracked change and an untracked file inside `sub/`.
+        std::fs::write(repo.join("root.txt"), "root-v2\n").unwrap();
+        std::fs::write(sub.join("local.txt"), "local untracked\n").unwrap();
+        let (text, err_opt): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let text =
+            text.unwrap_or_else(|| panic!("expected diff including external untracked file, got error: {err_opt:?}"));
+        assert!(text.contains("b/root.txt") && text.contains("+root-v2"), "tracked diff uses repo-root path: {text}");
+        assert!(
+            text.contains("b/sub/local.txt") && text.contains("+local untracked"),
+            "subdir untracked file must use repo-root-relative path: {text}"
+        );
+        assert!(
+            text.contains("b/outside/ext.txt") && text.contains("+external untracked"),
+            "external untracked file remains included: {text}"
+        );
+        // `review.viewer` uses repo-root scope for `unstaged` even when launched from `sub/`.
+        let viewer_title: String = eval(
+            &h,
+            r#"
+            local viewer = require("review.viewer")
+            local orig_overlay = mare.ui.overlay
+            local orig_m_select = mare.ui.select
+            local orig_g_select = ui and ui.select
+            local shown = ""
+            local function pick_unstaged(opts)
+                for idx, item in ipairs((opts and opts.items) or {}) do
+                    local label = type(item) == "table" and (item.label or item.title or item.text or "") or tostring(item)
+                    if tostring(label):lower():find("unstaged", 1, true) then
+                        return idx
+                    end
+                end
+                return opts and opts.selected or 1
+            end
+            mare.ui.overlay = function(title) shown = tostring(title) end
+            mare.ui.select = pick_unstaged
+            if ui then ui.select = pick_unstaged end
+            local open = viewer.create(C, { scopes = { "unstaged" }, collapse_lines = 400, collapse_bytes = 65536 }, C.cordis:get("changes"))
+            open()
+            mare.ui.overlay = orig_overlay
+            mare.ui.select = orig_m_select
+            if ui then ui.select = orig_g_select end
+            return shown
+            "#,
+        )
+        .await;
+        assert!(
+            viewer_title.contains("unstaged") && viewer_title.contains("1 file"),
+            "review.viewer unstaged must inspect external root.txt from repo root: {viewer_title}"
+        );
+
+        // Deterministic git runner failure & partial-failure diagnostics even when diff is capped
+        // and even when the reviewer returns non-echoing static text:
+        std::fs::write(repo.join("root.txt"), "line_0123456789\n".repeat(6000)).unwrap();
+        let (partial_text, partial_ev_err): (String, Option<String>) = eval(
+            &h,
+            r#"
+            local completed_err = nil
+            local off = C.cordis:on("review/completed", function(ev) completed_err = ev.error end)
+            local orig_run = mare.proc.run
+            local orig_start = mare.subagent.start
+            mare.proc.run = function(opts)
+                if opts.cmd == "git" and opts.args and opts.args[#opts.args] == "outside/ext.txt" then
+                    return { code = 1, stdout = "partial stdout", stderr = "fatal: injected diff failure", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            mare.subagent.start = function(opts)
+                local copy = {}
+                for k, v in pairs(opts) do copy[k] = v end
+                copy.config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"Findings: none"}]' } } }
+                return orig_start(copy)
+            end
+            local t = assert(R:run({ kind = "uncommitted" }))
+            mare.subagent.start = orig_start
+            mare.proc.run = orig_run
+            off()
+            return t, completed_err
+            "#,
+        )
+        .await;
+        assert!(
+            partial_text.contains("Findings: none") && partial_text.contains("injected diff failure"),
+            "non-echoing reviewer output must independently append partial failure warning: {partial_text}"
+        );
+        assert!(
+            partial_ev_err.as_deref().unwrap_or("").contains("injected diff failure"),
+            "review/completed.error must surface partial failure: {partial_ev_err:?}"
+        );
+
+        // Deterministic timeout / cancelled / sandbox_failed / sandbox_denied / code==nil / dropped /
+        // list error / commit & base underlying git error checks in review.git & runner.
+        let runner_errors_ok: bool = eval(
+            &h,
+            r#"
+            local g = require("review.git")
+            local orig_run = mare.proc.run
+            local orig_list = mare.fs.list
+            local real_root = g.repo_root()
+            -- 1. timed_out / cancelled / sandbox_failed / sandbox_denied / non-timeout code==nil.
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = true, cancelled = false, dropped = 0 } end
+            local d1, e1 = g.run({ "status" })
+            assert(d1 == nil and tostring(e1):find("timed out", 1, true), "timed_out error: " .. tostring(e1))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = true, dropped = 0 } end
+            local dc, ec = g.run({ "status" })
+            assert(dc == nil and tostring(ec):find("cancelled", 1, true), "cancelled error: " .. tostring(ec))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = false, sandbox_failed = "exec failed", sandbox_marker = "SANDBOX_FAIL: no bwrap", dropped = 0 } end
+            local dsf, esf = g.run({ "status" })
+            assert(dsf == nil and tostring(esf):find("SANDBOX_FAIL", 1, true), "sandbox_failed error: " .. tostring(esf))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = false, sandbox_denied = "read", sandbox_marker = "SANDBOX_DENIED: blocked", dropped = 0 } end
+            local dsd, esd = g.run({ "status" })
+            assert(dsd == nil and tostring(esd):find("SANDBOX_DENIED", 1, true), "sandbox_denied error: " .. tostring(esd))
+
+            mare.proc.run = function() return { code = nil, signal = 9, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 } end
+            local dsn, esn = g.run({ "status" })
+            assert(dsn == nil and tostring(esn):find("signal 9", 1, true), "signal nil-code error: " .. tostring(esn))
+
+            -- 2. rev-parse exit 1 without symbolic-ref must NOT fall back to unborn HEAD.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "symbolic-ref" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local t2, e2 = R:run({ kind = "uncommitted" })
+            assert(t2 == nil and e2 ~= nil and not tostring(e2):find("no uncommitted changes", 1, true), "detached/empty exit-1 rev-parse without symbolic-ref must fail: " .. tostring(e2))
+
+            -- 3. commit & base preserve underlying rev-parse / merge-base timeout error.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" or opts.args[1] == "merge-base" then
+                    return { code = nil, stdout = "", stderr = "", timed_out = true, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local tc, ec2 = R:run({ kind = "commit", sha = "HEAD" })
+            assert(tc == nil and tostring(ec2):find("timed out", 1, true), "commit timeout must surface rather than 'no such commit': " .. tostring(ec2))
+            local tb, eb2 = R:run({ kind = "base", branch = "main" })
+            assert(tb == nil and tostring(eb2):find("timed out", 1, true), "base timeout must surface rather than 'no merge base': " .. tostring(eb2))
+
+            -- 4. `dropped > 0` from git capture limit propagates into partial failure warning + review/completed.error.
+            mare.proc.run = function(opts)
+                local res = orig_run(opts)
+                if opts.args[3] == "diff" and opts.args[#opts.args] == "HEAD" then
+                    res.dropped = 1024
+                end
+                return res
+            end
+            local drop_ev_err = nil
+            local off_drop = C.cordis:on("review/completed", function(ev) drop_ev_err = ev.error end)
+            local td = assert(R:run({ kind = "uncommitted" }))
+            off_drop()
+            assert(td:find("dropped", 1, true) or td:find("truncated", 1, true), "dropped git output must warn in final output: " .. td)
+            assert(drop_ev_err and (drop_ev_err:find("dropped", 1, true) or drop_ev_err:find("truncated", 1, true)), "dropped git output must set review/completed.error: " .. tostring(drop_ev_err))
+
+            -- 5. mare.fs.list failure does NOT fall back to dereferencing mare.fs.stat().
+            mare.proc.run = orig_run
+            local stat_on_fail = false
+            local orig_stat2 = mare.fs.stat
+            mare.fs.stat = function(...) stat_on_fail = true; return orig_stat2(...) end
+            mare.fs.list = function() return nil, "injected list failure" end
+            local ev_list_err = nil
+            local off_list = C.cordis:on("review/completed", function(ev) ev_list_err = ev.error end)
+            local tl = assert(R:run({ kind = "uncommitted" }))
+            off_list()
+            mare.fs.list = orig_list
+            mare.fs.stat = orig_stat2
+            assert(not stat_on_fail, "mare.fs.list failure must not fall back to mare.fs.stat")
+            assert(tl:find("injected list failure", 1, true), "list failure must surface: " .. tl)
+            assert(ev_list_err and ev_list_err:find("injected list failure", 1, true), "list failure must set review/completed.error: " .. tostring(ev_list_err))
+
+            -- 6. `kind == "other"` non-regular/Windows-like entries are never silently dropped,
+            -- and `readlink` spawn errors surface in `failed` rather than aborting `/review`.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.cmd == "readlink" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            mare.fs.list = function() return { { name = "win_sym", kind = "other" } } end
+            local tother, eother = R:run({ kind = "uncommitted" })
+            assert(
+                tother == nil and eother ~= nil and not tostring(eother):find("no uncommitted changes", 1, true) and tostring(eother):find("win_sym", 1, true),
+                "kind == other entry must surface failure instead of silent empty diff: t=" .. tostring(tother) .. " e=" .. tostring(eother)
+            )
+
+            -- Simulate Windows `kind == "other"` symlink: fallback diff succeeds when `u ~= ""`
+            -- and fails loudly when `u == ""`.
+            local orig_os = mare.os
+            mare.os = "windows"
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[3] == "diff" and opts.args[8] == "--no-index" then
+                    return { code = 1, stdout = "diff --git a/win_sym b/win_sym\nnew file mode 120000\n--- /dev/null\n+++ b/win_sym\n@@ -0,0 +1 @@\n+target.txt\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            local twin_ok, ewin_ok = R:run({ kind = "uncommitted" })
+            assert(twin_ok and twin_ok:find("b/win_sym", 1, true), "Windows kind == other fallback diff must succeed: " .. tostring(ewin_ok))
+
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[3] == "diff" and opts.args[8] == "--no-index" then
+                    return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            local twin_empty, ewin_empty = R:run({ kind = "uncommitted" })
+            mare.os = orig_os
+            assert(
+                twin_empty == nil and ewin_empty ~= nil and tostring(ewin_empty):find("win_sym", 1, true),
+                "Windows kind == other with empty diff must fail loudly: t=" .. tostring(twin_empty) .. " e=" .. tostring(ewin_empty)
+            )
+
+            -- `readlink` spawn error (e.g. ENOENT) is captured into `failed`/`partial_error` cleanly.
+            -- Simulate POSIX so Windows hosts still exercise `probe_symlink`'s `readlink` branch.
+            mare.os = "linux"
+            mare.fs.list = function()
+                return { { name = "ext.txt", kind = "other" }, { name = "local.txt", kind = "other" } }
+            end
+            mare.proc.run = function(opts)
+                if opts.cmd == "readlink" then
+                    error("spawn ENOENT")
+                end
+                return orig_run(opts)
+            end
+            local ev_rl_err = nil
+            local off_rl = C.cordis:on("review/completed", function(ev) ev_rl_err = ev.error end)
+            local t_rl, e_rl = R:run({ kind = "uncommitted" })
+            off_rl()
+            mare.os = orig_os
+            mare.fs.list = orig_list
+            mare.proc.run = orig_run
+            assert(
+                t_rl ~= nil and e_rl == nil and t_rl:find("Warning: failed to diff untracked files", 1, true) and t_rl:find("spawn ENOENT", 1, true),
+                "readlink spawn error must be captured cleanly into partial warning: t=" .. tostring(t_rl) .. " e=" .. tostring(e_rl)
+            )
+            assert(
+                ev_rl_err and ev_rl_err:find("spawn ENOENT", 1, true),
+                "review/completed.error must surface readlink spawn error: " .. tostring(ev_rl_err)
+            )
+
+            -- 7. `ls-files -z` with `dropped > 0` warns about incomplete untracked enumeration
+            -- without parsing cut omission fragments as filenames.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "cut_a\n...[100 bytes omitted]...\ncut_b\0", stderr = "", timed_out = false, cancelled = false, dropped = 100 }
+                end
+                return orig_run(opts)
+            end
+            local ev_ls_drop = nil
+            local off_ls_drop = C.cordis:on("review/completed", function(ev) ev_ls_drop = ev.error end)
+            local tls_drop = assert(R:run({ kind = "uncommitted" }))
+            off_ls_drop()
+            mare.proc.run = orig_run
+            assert(
+                not tls_drop:find("cut_a", 1, true) and not tls_drop:find("cut_b", 1, true),
+                "truncated ls-files -z fragments must not be parsed as failed file paths: " .. tls_drop
+            )
+            assert(
+                tls_drop:find("untracked", 1, true) and tls_drop:find("100 bytes dropped", 1, true),
+                "truncated ls-files -z must warn about incomplete untracked enumeration: " .. tls_drop
+            )
+            assert(ev_ls_drop and ev_ls_drop:find("100 bytes dropped", 1, true), "review/completed.error must surface ls-files dropped bytes: " .. tostring(ev_ls_drop))
+
+            -- 8. `symbolic-ref` returning a branch whose ref actually exists in `show-ref --verify --quiet`
+            -- (`code == 0` with empty stdout in real git) must fail rather than misclassifying as unborn HEAD.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "symbolic-ref" then
+                    return { code = 0, stdout = "refs/heads/main\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "show-ref" then
+                    return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local tref, eref = R:run({ kind = "uncommitted" })
+            mare.proc.run = orig_run
+            assert(
+                tref == nil and eref ~= nil and not tostring(eref):find("no uncommitted changes", 1, true),
+                "broken existing branch ref must not be misclassified as unborn HEAD: " .. tostring(eref)
+            )
+            return true
+            "#,
+        )
+        .await;
+        assert!(runner_errors_ok);
+
+        // Remove real changes so only the nested git repo remains: must report no uncommitted changes
+        // cleanly without running `git diff --no-index` on the nested repo directory.
+        std::fs::remove_file(outside.join("ext.txt")).unwrap();
+        std::fs::remove_file(sub.join("local.txt")).unwrap();
+        git(&repo, &["checkout", "--", "root.txt"]);
+        let err: String = eval(&h, r#"local _, e = R:run({ kind = "uncommitted" }) return e"#).await;
+        assert!(err.contains("no uncommitted changes"), "nested repo alone must be skipped: {err}");
+
+        h.shutdown().await;
+        drop(env);
+
+        // 2. Linked git worktree (`git worktree add`) started from a subdirectory inside the worktree.
+        let mut wt_env = TestEnv::new().await;
+        let main_repo = wt_env.cwd.join("main-repo");
+        let linked_wt = wt_env.cwd.join("linked-wt");
+        std::fs::create_dir_all(main_repo.join("sub")).unwrap();
+        git(&main_repo, &["init", "-q"]);
+        std::fs::write(main_repo.join("root.txt"), "base\n").unwrap();
+        std::fs::write(main_repo.join("sub/s.txt"), "sub\n").unwrap();
+        git(&main_repo, &["add", "."]);
+        git(&main_repo, &["commit", "-qm", "init"]);
+        git(&main_repo, &["worktree", "add", "-q", "-b", "wt-branch", linked_wt.to_str().unwrap()]);
+        std::fs::write(linked_wt.join("wt-external.txt"), "wt untracked\n").unwrap();
+
+        wt_env.cwd = linked_wt.join("sub");
+        let h_wt = wt_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h_wt);
+        global(&h_wt, "R", h_wt.service_table("review").unwrap());
+        let (wt_text, wt_err): (Option<String>, Option<String>) =
+            eval(&h_wt, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let wt_text = wt_text.unwrap_or_else(|| panic!("worktree review failed: {wt_err:?}"));
+        assert!(
+            wt_text.contains("b/wt-external.txt") && wt_text.contains("+wt untracked"),
+            "linked worktree external untracked file must be included from subdir: {wt_text}"
+        );
+        h_wt.shutdown().await;
+        drop(wt_env);
+
+        // 3. Unborn HEAD repository (no commits yet): staged, unstaged, and untracked changes work.
+        let mut unborn_env = TestEnv::new().await;
+        let u_repo = unborn_env.cwd.join("unborn-repo");
+        std::fs::create_dir_all(u_repo.join("sub")).unwrap();
+        git(&u_repo, &["init", "-q"]);
+        std::fs::write(u_repo.join("staged.txt"), "staged-content\n").unwrap();
+        std::fs::write(u_repo.join("unstaged.txt"), "index-v1\n").unwrap();
+        git(&u_repo, &["add", "staged.txt", "unstaged.txt"]);
+        std::fs::write(u_repo.join("unstaged.txt"), "worktree-v2\n").unwrap();
+        std::fs::write(u_repo.join("untracked.txt"), "unborn-untracked\n").unwrap();
+        // A real untracked file literally named `_err` must diff alongside normal files.
+        std::fs::write(u_repo.join("_err"), "literal _err file\n").unwrap();
+
+        unborn_env.cwd = u_repo.join("sub");
+        let h_u = unborn_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h_u);
+        global(&h_u, "R", h_u.service_table("review").unwrap());
+        let (u_text, u_err): (Option<String>, Option<String>) =
+            eval(&h_u, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let u_text = u_text.unwrap_or_else(|| panic!("unborn HEAD review failed: {u_err:?}"));
+        assert!(
+            u_text.contains("staged.txt")
+                && u_text.contains("+staged-content")
+                && u_text.contains("unstaged.txt")
+                && u_text.contains("+worktree-v2")
+                && u_text.contains("b/_err")
+                && u_text.contains("b/untracked.txt"),
+            "unborn HEAD repo must include staged, unstaged, _err, and untracked changes: {u_text}"
+        );
+        h_u.shutdown().await;
+        drop(unborn_env);
+
+        // 4. Non-git directory must surface real git diagnostic rather than "no uncommitted changes".
+        let non_git_env = TestEnv::new().await;
+        let h2 = non_git_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h2);
+        global(&h2, "R", h2.service_table("review").unwrap());
+        let err: String = eval(&h2, r#"local _, e = R:run({ kind = "uncommitted" }) return e"#).await;
+        let err_lower = err.to_lowercase();
+        assert!(
+            !err.contains("no uncommitted changes") && err_lower.contains("not a git repository"),
+            "non-git failure must surface git diagnostic: {err}"
+        );
+        h2.shutdown().await;
+        drop(non_git_env);
+
+        // 5. Symlink whose own target path exceeds `untracked_file_bytes` is skipped cleanly,
+        // distinct from `big_target_link` (a short symlink pointing to a large target file).
+        #[cfg(unix)]
+        {
+            let mut link_limit_env = TestEnv::new().await;
+            let l_repo = link_limit_env.cwd.join("link-limit-repo");
+            std::fs::create_dir_all(&l_repo).unwrap();
+            git(&l_repo, &["init", "-q"]);
+            std::fs::write(l_repo.join("base.txt"), "base\n").unwrap();
+            git(&l_repo, &["add", "."]);
+            git(&l_repo, &["commit", "-qm", "init"]);
+            std::os::unix::fs::symlink("base.txt", l_repo.join("short_link")).unwrap();
+            std::os::unix::fs::symlink("very_long_symlink_target_name", l_repo.join("long_target_link")).unwrap();
+            link_limit_env.cwd = l_repo;
+            let h_lim = link_limit_env
+                .host()
+                .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+                .faux(json!([]))
+                .config(json!({ "plugins": { "review": { "untracked_file_bytes": 12 } } }))
+                .build()
+                .await;
+            expose(&h_lim);
+            global(&h_lim, "R", h_lim.service_table("review").unwrap());
+            let (lim_text, lim_err): (Option<String>, Option<String>) =
+                eval(&h_lim, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+            let lim_text = lim_text.unwrap_or_else(|| panic!("link limit review failed: {lim_err:?}"));
+            assert!(
+                lim_text.contains("b/short_link") && !lim_text.contains("b/long_target_link"),
+                "symlink with target > untracked_file_bytes must be skipped while short symlink is diffed: {lim_text}"
+            );
+            assert!(
+                lim_text.contains("long_target_link"),
+                "skipped oversize symlink path must be noted: {lim_text}"
+            );
+            h_lim.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// changes:diffs() gives each turn its own change (before → the next turn's backup), not the
 /// file's state now.
 #[tokio::test]

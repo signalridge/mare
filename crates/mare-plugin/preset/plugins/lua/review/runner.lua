@@ -70,47 +70,300 @@ local function cap(cfg, text)
 	return mare.text.cut(text, cfg.prompt_diff_bytes), true
 end
 
---- staged + unstaged (against HEAD) plus every untracked file as an addition
-local function uncommitted_diff(cfg)
-	local d = git.run({ "diff", "--no-color", "HEAD" })
-	if not d then
-		-- no commit yet: the index and the work tree
-		d = (git.run({ "diff", "--no-color", "--cached" }) or "") .. (git.run({ "diff", "--no-color" }) or "")
-	end
-	local list = git.run({ "ls-files", "--others", "--exclude-standard", "-z" }) or ""
-	local parts, n, skipped = { d }, 0, {}
-	for p in string.gmatch(list, "([^\0]+)") do
-		n = n + 1
-		local st = mare.fs.stat(p)
-		if n > cfg.untracked_files or (st and st.size and st.size > cfg.untracked_file_bytes) then
-			skipped[#skipped + 1] = p
+local function list_dir_kinds(dir, cache)
+	if cache[dir] == nil then
+		local entries, lerr = mare.fs.list(dir, { no_follow = true, filter_denied = true })
+		if entries == nil then
+			cache[dir] = { err = tostring(lerr or "failed to list directory") }
 		else
-			-- exit code 1 = "there are differences" for --no-index
-			local u = git.run({ "diff", "--no-color", "--no-index", "--", "/dev/null", p }, { [1] = true })
-			if u and u ~= "" then
-				parts[#parts + 1] = u
+			local kinds = {}
+			for _, e in ipairs(entries) do
+				kinds[e.name] = e.kind
+			end
+			cache[dir] = { kinds = kinds }
+		end
+	end
+	return cache[dir]
+end
+
+local function probe_symlink(p, root)
+	if mare.os == "windows" then
+		return "not_link", nil
+	end
+	local ok_run, r = pcall(mare.proc.run, {
+		cmd = "readlink",
+		args = { p },
+		cwd = root,
+		sandbox = "current",
+		max_output = 64 * 1024,
+		timeout_ms = 5000,
+	})
+	if not ok_run then
+		return "err", tostring(r)
+	end
+	if r.timed_out then
+		return "err", "readlink timed out"
+	end
+	if r.cancelled then
+		return "err", "readlink cancelled"
+	end
+	if r.sandbox_failed then
+		return "err", r.sandbox_marker or r.sandbox_failed
+	end
+	if r.sandbox_denied then
+		return "err", r.sandbox_marker or ("readlink blocked by sandbox: " .. tostring(r.sandbox_denied))
+	end
+	if r.code == nil then
+		return "err", (r.stderr ~= "" and r.stderr or ("readlink terminated by signal " .. tostring(r.signal)))
+	end
+	if r.code == 1 and r.stderr == "" then
+		return "not_link", nil
+	end
+	if r.code ~= 0 then
+		return "err", (r.stderr ~= "" and r.stderr or ("readlink exited with code " .. tostring(r.code)))
+	end
+	local target = r.stdout:gsub("\n$", "")
+	if target == "" then
+		return "err", "empty symlink target for " .. p
+	end
+	return "link", target
+end
+
+local function format_symlink_diff(p, target)
+	return ("diff --git a/%s b/%s\nnew file mode 120000\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n"):format(
+		p,
+		p,
+		p,
+		target
+	)
+end
+
+--- staged + unstaged (against HEAD) plus every untracked file/symlink as an addition
+local function uncommitted_diff(cfg)
+	local root, root_err = git.repo_root()
+	if not root then
+		return nil, root_err
+	end
+	local run_opts = { cwd = root }
+	local dropped_bytes = 0
+	local function track_meta(meta)
+		if type(meta) == "table" and type(meta.dropped) == "number" and meta.dropped > 0 then
+			dropped_bytes = dropped_bytes + meta.dropped
+		end
+	end
+	local d
+	local head_rev, head_err = git.run(
+		{ "rev-parse", "--verify", "--quiet", "HEAD^{commit}" },
+		{ [1] = true },
+		run_opts
+	)
+	if head_rev == nil then
+		return nil, head_err
+	end
+	if head_rev:find("%x+") then
+		local derr, dmeta
+		d, derr, dmeta = git.run({ "diff", "--no-color", "HEAD" }, nil, run_opts)
+		if not d then
+			return nil, derr
+		end
+		track_meta(dmeta)
+	else
+		-- Confirm true unborn HEAD: symbolic-ref points to refs/... AND show-ref confirms that branch
+		-- ref does not exist yet (missing = exit 1, empty output); existing broken refs fail loudly.
+		local sym, sym_err = git.run({ "symbolic-ref", "-q", "HEAD" }, { [1] = true }, run_opts)
+		if sym == nil then
+			return nil, sym_err
+		end
+		local sym_ref = sym:gsub("[\r\n]+$", "")
+		if not sym_ref:match("^refs/") then
+			return nil, "HEAD does not point to a valid commit or unborn branch"
+		end
+		local has_ref, ref_err, ref_meta = git.run(
+			{ "show-ref", "--verify", "--quiet", sym_ref },
+			{ [1] = true },
+			run_opts
+		)
+		if has_ref == nil then
+			return nil, ref_err
+		end
+		-- `show-ref --verify --quiet` prints empty stdout on both code 0 (exists) and code 1 (missing).
+		if not ref_meta or ref_meta.code ~= 1 then
+			return nil, "HEAD ref `" .. sym_ref .. "` is invalid or unreadable"
+		end
+		local cached, cerr, cmeta = git.run({ "diff", "--no-color", "--cached" }, nil, run_opts)
+		if not cached then
+			return nil, cerr
+		end
+		track_meta(cmeta)
+		local work, werr, wmeta = git.run({ "diff", "--no-color" }, nil, run_opts)
+		if not work then
+			return nil, werr
+		end
+		track_meta(wmeta)
+		d = cached .. work
+	end
+	local list, lerr, lmeta = git.run({ "ls-files", "--others", "--exclude-standard", "-z" }, nil, run_opts)
+	if not list then
+		return nil, lerr
+	end
+	track_meta(lmeta)
+	local root_prefix = root:gsub("[/\\]+$", "") .. "/"
+	local dir_cache = {}
+	local parts, n, skipped, failed = { d }, 0, {}, {}
+	local ls_dropped = lmeta and type(lmeta.dropped) == "number" and lmeta.dropped > 0 and lmeta.dropped or 0
+	if ls_dropped > 0 then
+		-- Truncated NUL-delimited ls-files output contains a mid-stream omission marker and split
+		-- path fragments; report incomplete enumeration explicitly without parsing cut fragments.
+		failed[#failed + 1] = ("untracked file list truncated at capture limit (%d bytes dropped)"):format(ls_dropped)
+	else
+		for p in string.gmatch(list, "([^\0]+)") do
+			-- Skip directory entries and nested Git repositories (git emits trailing `/` for
+			-- untracked nested repos, and non-dereferencing `list` catches real directories without
+			-- misclassifying symlinks).
+			local is_dir = p:sub(-1) == "/"
+			if not is_dir then
+				local dir_part, base = p:match("^(.*)/([^/]+)$")
+				local parent_abs = dir_part and (root_prefix .. dir_part) or root
+				local dir_info = list_dir_kinds(parent_abs, dir_cache)
+				if dir_info.err then
+					failed[#failed + 1] = ("%s (%s)"):format(p, dir_info.err)
+				else
+					local kind = dir_info.kinds[base or p]
+					if kind ~= "dir" then
+						n = n + 1
+						if kind == "file" then
+							-- Safe to call `mare.fs.stat` only after `no_follow` list confirms a regular file.
+							local ok_st, st = pcall(mare.fs.stat, root_prefix .. p)
+							local oversize = ok_st and st and st.size and st.size > cfg.untracked_file_bytes
+							if n > cfg.untracked_files or oversize then
+								skipped[#skipped + 1] = p
+							else
+								-- exit code 1 = "there are differences" for --no-index
+								local u, uerr, umeta = git.run(
+									{ "diff", "--no-color", "--no-index", "--", "/dev/null", p },
+									{ [1] = true },
+									run_opts
+								)
+								track_meta(umeta)
+								if u == nil then
+									failed[#failed + 1] = ("%s (%s)"):format(p, tostring(uerr):gsub("%s+$", ""))
+								elseif u ~= "" then
+									parts[#parts + 1] = u
+								end
+							end
+						elseif kind == "other" then
+							-- On Unix, `other` covers symlinks and special files (probe `readlink` first);
+							-- on Windows, symlinks/reparse points are classified as `other` and must never
+							-- be silently dropped.
+							local st_kind, val = probe_symlink(p, root)
+							if st_kind == "err" then
+								failed[#failed + 1] = ("%s (%s)"):format(p, val)
+							elseif st_kind == "link" then
+								if n > cfg.untracked_files or #val > cfg.untracked_file_bytes then
+									skipped[#skipped + 1] = p
+								else
+									parts[#parts + 1] = format_symlink_diff(p, val)
+								end
+							elseif mare.os == "windows" then
+								if n > cfg.untracked_files then
+									skipped[#skipped + 1] = p
+								else
+									local u, uerr, umeta = git.run(
+										{ "diff", "--no-color", "--no-index", "--", "/dev/null", p },
+										{ [1] = true },
+										run_opts
+									)
+									track_meta(umeta)
+									if u == nil then
+										failed[#failed + 1] = ("%s (%s)"):format(p, tostring(uerr):gsub("%s+$", ""))
+									elseif u ~= "" then
+										parts[#parts + 1] = u
+									else
+										failed[#failed + 1] = ("%s (unsupported non-regular/symlink entry)"):format(p)
+									end
+								end
+							else
+								failed[#failed + 1] = ("%s (cannot diff non-regular entry)"):format(p)
+							end
+						else
+							-- `kind == nil` (omitted by `filter_denied`): probe symlink without calling `stat()`.
+							local st_kind, val = probe_symlink(p, root)
+							if st_kind == "err" then
+								failed[#failed + 1] = ("%s (%s)"):format(p, val)
+							elseif st_kind == "link" then
+								if n > cfg.untracked_files or #val > cfg.untracked_file_bytes then
+									skipped[#skipped + 1] = p
+								else
+									parts[#parts + 1] = format_symlink_diff(p, val)
+								end
+							elseif n > cfg.untracked_files then
+								skipped[#skipped + 1] = p
+							else
+								local u, uerr, umeta = git.run(
+									{ "diff", "--no-color", "--no-index", "--", "/dev/null", p },
+									{ [1] = true },
+									run_opts
+								)
+								track_meta(umeta)
+								if u == nil then
+									failed[#failed + 1] = ("%s (%s)"):format(p, tostring(uerr):gsub("%s+$", ""))
+								elseif u ~= "" then
+									parts[#parts + 1] = u
+								end
+							end
+						end
+					end
+				end
 			end
 		end
 	end
 	local text = table.concat(parts, "")
-	if #skipped > 0 then
-		text = text
-			.. ("\n# untracked files not included (too many or too large): %s\n"):format(table.concat(skipped, ", "))
+	if #failed > 0 and not text:find("%S") then
+		return nil, "failed to diff untracked files: " .. table.concat(failed, "; ")
 	end
-	return text
+	return {
+		text = text,
+		root = root,
+		skipped = skipped,
+		failed = failed,
+		dropped_bytes = dropped_bytes,
+	}
 end
 
---- target → {prompt, hint} | nil, err
+--- target → {prompt, hint, cwd?, partial_error?} | nil, err
 local function resolve(cfg, target)
 	if target.kind == "uncommitted" then
-		local d = uncommitted_diff(cfg)
-		if not d:find("%S") then
+		local res, derr = uncommitted_diff(cfg)
+		if not res then
+			return nil, derr
+		end
+		if not res.text:find("%S") then
 			return nil, "no uncommitted changes to review"
 		end
-		local body, cut = cap(cfg, d)
+		local notes, partial_parts = {}, {}
+		if res.dropped_bytes > 0 then
+			local drop_msg = ("git output truncated at capture limit (%d bytes dropped)"):format(res.dropped_bytes)
+			notes[#notes + 1] = "Warning: " .. drop_msg
+			partial_parts[#partial_parts + 1] = drop_msg
+		end
+		if #res.failed > 0 then
+			local fail_msg = "failed to diff untracked files: " .. table.concat(res.failed, "; ")
+			notes[#notes + 1] = "Warning: " .. fail_msg
+			partial_parts[#partial_parts + 1] = fail_msg
+		end
+		if #res.skipped > 0 then
+			notes[#notes + 1] = "Note: untracked files not included (too many or too large): "
+				.. table.concat(res.skipped, ", ")
+		end
+		local body, cut = cap(cfg, res.text)
+		cut = cut or res.dropped_bytes > 0
+		local note_block = #notes > 0 and ("\n\n" .. table.concat(notes, "\n")) or ""
 		return {
 			hint = "uncommitted changes",
+			cwd = res.root,
+			partial_error = #partial_parts > 0 and table.concat(partial_parts, "; ") or nil,
 			prompt = UNCOMMITTED_PROMPT
+				.. note_block
 				.. "\n\nThe diff (staged, unstaged and untracked files)"
 				.. (cut and " — cut at the size limit; run git yourself for the rest" or "")
 				.. ":\n\n```diff\n"
@@ -118,17 +371,39 @@ local function resolve(cfg, target)
 				.. "\n```",
 		}
 	elseif target.kind == "commit" then
-		local sha = git.run({ "rev-parse", "--verify", "--quiet", target.sha .. "^{commit}" })
-		sha = sha and sha:match("%x+")
+		local root, root_err = git.repo_root()
+		if not root then
+			return nil, root_err
+		end
+		local run_opts = { cwd = root }
+		local sha_out, sha_err = git.run(
+			{ "rev-parse", "--verify", "--quiet", target.sha .. "^{commit}" },
+			{ [1] = true },
+			run_opts
+		)
+		if sha_out == nil then
+			return nil, sha_err
+		end
+		local sha = sha_out:match("%x+")
 		if not sha then
 			return nil, "no such commit: " .. target.sha
 		end
-		local title = (git.run({ "log", "-1", "--format=%s", sha }) or ""):gsub("%s+$", "")
-		local d = git.run({ "show", "--no-color", "--format=", sha }) or ""
+		local title = (git.run({ "log", "-1", "--format=%s", sha }, nil, run_opts) or ""):gsub("%s+$", "")
+		local d, derr, dmeta = git.run({ "show", "--no-color", "--format=", sha }, nil, run_opts)
+		if not d then
+			return nil, derr
+		end
+		local dropped = dmeta and dmeta.dropped or 0
 		local body, cut = cap(cfg, d)
+		cut = cut or dropped > 0
+		local partial = dropped > 0 and ("git output truncated at capture limit (%d bytes dropped)"):format(dropped)
+			or nil
 		return {
 			hint = "commit " .. git.short(sha) .. (title ~= "" and (": " .. title) or ""),
+			cwd = root,
+			partial_error = partial,
 			prompt = COMMIT_PROMPT:format(sha, title ~= "" and (' ("' .. title .. '")') or "")
+				.. (partial and ("\n\nWarning: " .. partial) or "")
 				.. "\n\nThe commit's diff"
 				.. (cut and " (cut at the size limit; use `git show` for the rest)" or "")
 				.. ":\n\n```diff\n"
@@ -136,19 +411,37 @@ local function resolve(cfg, target)
 				.. "\n```",
 		}
 	elseif target.kind == "base" then
-		local mb = git.run({ "merge-base", "HEAD", target.branch })
-		mb = mb and mb:match("%x+")
+		local root, root_err = git.repo_root()
+		if not root then
+			return nil, root_err
+		end
+		local run_opts = { cwd = root }
+		local mb_out, mb_err = git.run({ "merge-base", "HEAD", target.branch }, { [1] = true }, run_opts)
+		if mb_out == nil then
+			return nil, mb_err
+		end
+		local mb = mb_out:match("%x+")
 		if not mb then
 			return nil, "no merge base with " .. target.branch
 		end
-		local d = git.run({ "diff", "--no-color", mb }) or ""
+		local d, derr, dmeta = git.run({ "diff", "--no-color", mb }, nil, run_opts)
+		if not d then
+			return nil, derr
+		end
 		if not d:find("%S") then
 			return nil, "no changes against " .. target.branch
 		end
+		local dropped = dmeta and dmeta.dropped or 0
 		local body, cut = cap(cfg, d)
+		cut = cut or dropped > 0
+		local partial = dropped > 0 and ("git output truncated at capture limit (%d bytes dropped)"):format(dropped)
+			or nil
 		return {
 			hint = "changes against '" .. target.branch .. "'",
+			cwd = root,
+			partial_error = partial,
 			prompt = BASE_PROMPT:format(target.branch, mb, mb, target.branch)
+				.. (partial and ("\n\nWarning: " .. partial) or "")
 				.. "\n\nThe diff"
 				.. (cut and " (cut at the size limit)" or "")
 				.. ":\n\n```diff\n"
@@ -268,6 +561,7 @@ function M.create(ctx, cfg, svc)
 			handle = mare.subagent.start({
 				prompt = req.prompt,
 				system = RUBRIC,
+				cwd = req.cwd,
 				model = m.ref,
 				effort = llm:effort(),
 				tools = cfg.tools,
@@ -293,9 +587,16 @@ function M.create(ctx, cfg, svc)
 		end
 		local text = res and res.text or ""
 		local rerr = res and require("mare_lib").error_message(res.error) or (res == nil and "no result" or nil)
-		ctx.bus:emit("review/completed", { target = target, hint = req.hint, text = text, error = rerr })
+		local combined_err = rerr
+		if req.partial_error then
+			combined_err = combined_err and (combined_err .. "; " .. req.partial_error) or req.partial_error
+		end
+		ctx.bus:emit("review/completed", { target = target, hint = req.hint, text = text, error = combined_err })
 		if rerr and not text:find("%S") then
-			return nil, rerr
+			return nil, combined_err
+		end
+		if req.partial_error then
+			text = "Warning: " .. req.partial_error .. (text ~= "" and ("\n\n" .. text) or "")
 		end
 		if ui.connected() then
 			local id = mare.ui.push("info", {

@@ -75,12 +75,16 @@ local function journal_turns(svc)
 end
 
 local function gather(scope)
+	local root, rerr = git.repo_root()
+	if not root then
+		return nil, rerr
+	end
 	local args = ({
 		unstaged = { "diff", "--no-color" },
 		staged = { "diff", "--no-color", "--cached" },
 		committed = { "show", "--no-color", "--format=", "HEAD" },
 	})[scope]
-	local d, err = git.run(args)
+	local d, err = git.run(args, nil, { cwd = root })
 	if not d then
 		return nil, err
 	end
