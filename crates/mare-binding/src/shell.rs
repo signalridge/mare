@@ -424,13 +424,23 @@ pub struct ScriptCommand {
     pub env: Vec<(String, String)>,
 }
 
+fn needs_windows_bash_env_transport(script: &str) -> bool {
+    if script.contains('\\') || script.starts_with('-') {
+        return true;
+    }
+    // Without whitespace or double quotes, Windows CRT leaves the argument unquoted on the
+    // command line, where MSYS2/Cygwin's argv parser interprets single quotes, globs, and `@file`.
+    let unquoted = !script.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '"'));
+    unquoted && (script.contains(['\'', '*', '?', '[']) || script.starts_with('@'))
+}
+
 /// How one one-shot script reaches `kind`'s shell. `argv_limit` (from discovery, Windows only) is
 /// the longest **serialized** Windows command line the shell can take, in UTF-16 code units —
 /// quoting and backslash escapes included, which a raw script length would undercount. A line
-/// over the limit moves the script into numbered environment variables, and only a short runner
-/// stays in argv. So the script is never truncated by `CreateProcessW` or Cygwin's argv parsing,
-/// and stdin, the working directory and the sandbox of the call are untouched (pi #12340;
-/// Codex's environment transport for payloads over argv).
+/// over the limit (or a Windows POSIX-shell script whose backslashes, leading `-`, or unquoted
+/// characters MSYS2/Windows argv parsing would alter) moves into numbered environment variables,
+/// and only a short runner stays in argv. So the script arrives intact, and stdin, the working
+/// directory and the sandbox of the call are untouched.
 pub fn script_command(
     program: &str,
     kind: &str,
@@ -448,9 +458,18 @@ pub fn script_command(
         "bash" | "zsh" | "sh" => BASH_SCRIPT_ENV,
         _ => "",
     };
+    let force_env = prefix == BASH_SCRIPT_ENV && argv_limit.is_some() && needs_windows_bash_env_transport(script);
     let mut line = args.clone();
     line.push(script.to_string());
-    if prefix.is_empty() || argv_limit.is_none_or(|limit| windows_command_line_units(program, &line) <= limit) {
+    if prefix.is_empty()
+        || (!force_env && argv_limit.is_none_or(|limit| windows_command_line_units(program, &line) <= limit))
+    {
+        if prefix == BASH_SCRIPT_ENV
+            && script.starts_with('-')
+            && args.last().is_some_and(|flag| flag == "-c" || flag == "-lc")
+        {
+            args.push("--".to_string());
+        }
         args.push(script.to_string());
         return Ok(ScriptCommand { args, input: None, env: vec![] });
     }
@@ -529,7 +548,7 @@ fn bash_runner(names: &[String]) -> String {
         unset.push(' ');
         unset.push_str(name);
     }
-    format!("__mare_command=\"{join}\"; {unset}; eval \"$__mare_command\"")
+    format!("__mare_command=\"{join}\"; {unset}; eval -- \"$__mare_command\"")
 }
 
 /// `powershell -Command <runner>`: the same over `$env:`; `Invoke-Expression` parses the joined
@@ -1018,7 +1037,7 @@ mod tests {
         assert_eq!(c.args.len(), 2);
         assert_eq!(c.args[0], "-c");
         assert!(c.args[1].starts_with("__mare_command=\""), "{}", c.args[1]);
-        assert!(c.args[1].contains("${MARE_BASH_COMMAND_0?") && c.args[1].ends_with("eval \"$__mare_command\""));
+        assert!(c.args[1].contains("${MARE_BASH_COMMAND_0?") && c.args[1].ends_with("eval -- \"$__mare_command\""));
         assert_eq!(c.env, [("MARE_BASH_COMMAND_0".to_string(), long)]);
         assert_eq!(c.input, None);
         // PowerShell: the same over -Command, into MARE_POWERSHELL_COMMAND_*
@@ -1244,5 +1263,104 @@ mod tests {
         // Ensure find_shell preserves default login (-lc) when login is not disabled.
         let def = find_shell(None, &env).unwrap();
         assert_eq!(def.args, vec!["-lc".to_string()]);
+    }
+
+    #[test]
+    fn windows_bash_short_backslash_and_leading_dash_use_safe_transport() {
+        let program = r"C:\Program Files\Git\bin\bash.exe";
+        let bash = ["-c".to_string()];
+        let budget = WINDOWS_BASH_ARGV_LIMIT;
+
+        for script in
+            [r"printf '%s' 'C:\Users\name\file'", r#"printf '%s' 'a\"b\\c\'"#, r"printf '%s' 'trailing\'", "x='a';echo"]
+        {
+            let bs = script_command(program, "bash", &bash, Transport::Argv, Some(budget), script).unwrap();
+            assert!(!bs.env.is_empty(), "short Windows Git Bash script {script:?} must use env transport: {bs:?}");
+            assert_eq!(bs.env, [("MARE_BASH_COMMAND_0".to_string(), script.to_string())]);
+            assert!(
+                bs.args.last().is_some_and(|a| a.contains("eval -- \"$__mare_command\"")),
+                "bash runner must pass `--` before \"$__mare_command\": {bs:?}"
+            );
+        }
+
+        let dash = script_command(
+            program,
+            "bash",
+            &bash,
+            Transport::Argv,
+            Some(budget),
+            "-x_nonexistent; echo leading-dash-ok",
+        )
+        .unwrap();
+        assert!(
+            dash.args
+                .last()
+                .is_some_and(|a| a.contains("eval -- \"$__mare_command\"") || dash.args.contains(&"--".to_string())),
+            "leading `-` script must guard against option parsing: {dash:?}"
+        );
+
+        // Unix leading-dash script also receives `--` before the script argument.
+        let unix_dash =
+            script_command("/bin/bash", "bash", &bash, Transport::Argv, None, "-x_nonexistent; echo unix-ok").unwrap();
+        assert_eq!(unix_dash.args, ["-c", "--", "-x_nonexistent; echo unix-ok"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leading_dash_and_backslash_scripts_execute_through_bash_runner() {
+        for script in
+            ["-x_nonexistent; printf '%s\\n' 'C:\\Users\\name\\file'", "-x_nonexistent; printf '%s' 'a\\\"b\\\\c\\'"]
+        {
+            let c = script_command(
+                r"C:\Program Files\Git\bin\bash.exe",
+                "bash",
+                &["-c".to_string()],
+                Transport::Argv,
+                Some(WINDOWS_BASH_ARGV_LIMIT),
+                script,
+            )
+            .unwrap();
+            let out = std::process::Command::new("/bin/bash")
+                .args(&c.args)
+                .envs(c.env.iter().map(|(k, v)| (k, v)))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!stderr.contains("eval: -x"), "eval must not parse leading '-' as an option: {stderr:?}");
+            assert!(!stdout.is_empty(), "expected stdout, got stderr={stderr:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn short_windows_git_bash_preserves_backslashes_and_leading_dash() {
+        let env = Env::system();
+        let Ok(bash) = find_shell(None, &env) else {
+            return;
+        };
+        if bash.transport != Transport::Argv {
+            return;
+        }
+        for (script, expected) in [
+            (r"printf '%s' 'C:\Users\name\file'", r"C:\Users\name\file"),
+            (r#"printf '%s' 'a\"b\\c\'"#, r#"a\"b\\c\"#),
+            (r"printf '%s' 'trailing\'", r"trailing\"),
+            (r"-x_nonexistent; printf '%s' 'dash\ok'", r"dash\ok"),
+        ] {
+            let c = script_command(&bash.path, bash.kind, &bash.args, bash.transport, bash.argv_limit, script).unwrap();
+            assert!(!c.env.is_empty(), "{}: expected env transport for {script:?}", bash.path);
+            let out = std::process::Command::new(&bash.path)
+                .args(&c.args)
+                .envs(c.env.iter().map(|(k, v)| (k, v)))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(stdout, expected, "script={script:?} stderr={stderr:?}");
+            assert!(!stderr.contains("eval: -x"), "script={script:?} stderr={stderr:?}");
+        }
     }
 }

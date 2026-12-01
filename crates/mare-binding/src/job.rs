@@ -373,6 +373,7 @@ enum Input {
 
 pub struct Job {
     pid: Option<u32>,
+    tree_id: Option<super::trees::TreeIdentity>,
     started: Instant,
     state: Arc<Mutex<State>>,
     exited: watch::Receiver<bool>,
@@ -389,11 +390,11 @@ impl Drop for Job {
         // a job nobody holds any more can't be read or stopped: end it
         if self.state.lock().unwrap().exit.is_none() {
             match &self.input {
-                Input::Pipe(_) => platform::signal_tree(self.pid, Signal::Kill),
+                Input::Pipe(_) => super::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill),
                 Input::Pty(slot) => {
                     if let Some(pty) = slot.lock().unwrap().take() {
                         let _ = pty.kill();
-                        platform::signal_tree(self.pid, Signal::Kill);
+                        super::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill);
                     }
                 }
             }
@@ -543,35 +544,37 @@ impl UserData for Job {
                 async move { tokio::time::timeout(d, rx.wait_for(|v| *v)).await.is_ok() }
             };
             // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once
-            let _stopping = super::stopping::Guard::new(this.pid);
+            let _stopping = super::stopping::Guard::new(this.tree_id.clone());
             if interrupt {
                 if let Some(pty) = this.pty() {
                     let _ = pty.write(b"\x03");
                 }
-                platform::signal_tree(this.pid, Signal::Int);
-                if wait_exit(super::proc::INTERRUPT_WAIT).await && !crate::platform::tree_alive(this.pid) {
+                super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Int);
+                if wait_exit(super::proc::INTERRUPT_WAIT).await
+                    && !super::trees::tree_alive_identity(this.tree_id.as_ref())
+                {
                     let t = lua.create_table()?;
                     t.set("stopped", true)?;
                     t.set("stop_unconfirmed", false)?;
                     return Ok(t);
                 }
             }
-            platform::signal_tree(this.pid, Signal::Term);
+            super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Term);
             let mut exited = wait_exit(grace).await;
-            if !exited || crate::platform::tree_alive(this.pid) {
+            if !exited || super::trees::tree_alive_identity(this.tree_id.as_ref()) {
                 if let Some(pty) = this.pty() {
                     let _ = pty.kill();
                 }
-                platform::signal_tree(this.pid, Signal::Kill);
+                super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Kill);
             }
             if !exited {
                 exited = wait_exit(super::proc::REAP_TIMEOUT).await;
             }
             let deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
-            while crate::platform::tree_alive(this.pid) && tokio::time::Instant::now() < deadline {
+            while super::trees::tree_alive_identity(this.tree_id.as_ref()) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(REAP_POLL_INTERVAL).await;
             }
-            let confirmed = exited && !crate::platform::tree_alive(this.pid);
+            let confirmed = exited && !super::trees::tree_alive_identity(this.tree_id.as_ref());
             if !confirmed {
                 this.state.lock().unwrap().stop_unconfirmed = true;
             }
@@ -587,7 +590,7 @@ impl UserData for Job {
             {
                 let _ = pty.kill();
             }
-            platform::signal_tree(this.pid, Signal::parse(sig.as_deref().unwrap_or("TERM")));
+            super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
         m.add_async_method("write", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
@@ -690,12 +693,13 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
     };
     let pid = child.id();
-    if let Some(lease) = lease.as_mut() {
-        lease.publish(pid);
-        lease.register(lua);
-    }
     // registered from the start: ends with the host, the runtime (this task) or mare
     let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));
+    let tree_id = tree.identity().cloned();
+    if let Some(lease) = lease.as_mut() {
+        lease.publish(tree_id.clone());
+        lease.register(lua);
+    }
     let _ = super::proc::attach_monitor(monitor, &mut child)?;
     let state = Arc::new(Mutex::new(State {
         ring: Ring::new(cap),
@@ -735,6 +739,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     );
     Ok(Job {
         pid,
+        tree_id,
         started: Instant::now(),
         state,
         exited: rx,
@@ -763,7 +768,7 @@ enum PipeMonitorMode {
 async fn wait_tree_empty(tree: super::trees::Tree) {
     // the leader is gone, but what it started in the background may still be running in its
     // group: keep the group registered (ended with the host / mare) until the tree is empty
-    while crate::platform::tree_alive(tree.pid()) {
+    while tree.is_alive() {
         tokio::time::sleep(TREE_POLL_INTERVAL).await;
     }
     drop(tree);
@@ -915,6 +920,7 @@ pub(crate) fn from_lingering(
         stop_unconfirmed: false,
         background_left: true,
     }));
+    let tree_id = tree.identity().cloned();
     let (tx, rx) = watch::channel(false);
     spawn_pipe_monitor(
         PipeMonitorArgs { state: state.clone(), tx, tree, out, err, od, ed, spill },
@@ -922,6 +928,7 @@ pub(crate) fn from_lingering(
     );
     Job {
         pid,
+        tree_id,
         started: Instant::now(),
         state,
         exited: rx,
@@ -960,7 +967,8 @@ fn start_pty(
         Some(super::trees::Owner::of(lua)),
     )?;
     let pid = pty.pid();
-    lease.publish(pid);
+    let tree_id = tree.identity().cloned();
+    lease.publish(tree_id.clone());
     lease.register(lua);
     if let Some(inp) = input {
         pty.write(&inp.as_bytes())?;
@@ -1016,6 +1024,7 @@ fn start_pty(
     });
     Ok(Job {
         pid,
+        tree_id,
         started: Instant::now(),
         state,
         exited: rx,
@@ -1078,6 +1087,7 @@ mod tests {
         state.lock().unwrap().ring.push(Stream::Out, b"\xe4");
         let job = Job {
             pid: None,
+            tree_id: None,
             started: Instant::now(),
             state: state.clone(),
             exited,
@@ -1202,6 +1212,7 @@ mod tests {
                 }));
                 let job = Job {
                     pid: None,
+                    tree_id: None,
                     started: Instant::now(),
                     state,
                     exited: rx,
@@ -1591,5 +1602,33 @@ mod tests {
         }
 
         drop(retained);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_tree_empty_stops_polling_and_does_not_kill_when_identity_mismatches() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+        let stale =
+            super::super::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+        let tree = super::super::trees::Tree::from_identity(Some(stale), None);
+        tokio::time::timeout(Duration::from_secs(1), wait_tree_empty(tree))
+            .await
+            .expect("wait_tree_empty must not keep polling a recycled PID");
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "wait_tree_empty drop must not signal recycled PID");
     }
 }

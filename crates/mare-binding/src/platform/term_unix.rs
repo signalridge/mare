@@ -13,6 +13,7 @@ pub(crate) type ExitRx =
 pub struct Imp {
     pub(super) master: Option<File>,
     pid: u32,
+    identity: crate::trees::TreeIdentity,
     exit_rx: ExitRx,
     exited: Arc<(Mutex<bool>, Condvar)>,
     wait_thread: Option<std::thread::JoinHandle<()>>,
@@ -189,6 +190,7 @@ impl Imp {
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
         let pid = child.id();
+        let identity = crate::trees::TreeIdentity::capture(pid);
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
         let exited_sig = exited.clone();
@@ -213,13 +215,16 @@ impl Imp {
             }
         };
         Ok((
-            Self { master: Some(master), pid, exit_rx, exited, wait_thread: Some(wait_thread) },
+            Self { master: Some(master), pid, identity, exit_rx, exited, wait_thread: Some(wait_thread) },
             Box::new(reader),
             Box::new(writer),
         ))
     }
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
+        self.identity.clone()
     }
     pub(crate) fn exit_watcher(&self) -> ExitRx {
         self.exit_rx.clone()
@@ -258,6 +263,18 @@ impl Imp {
     }
     pub fn kill(&mut self) -> io::Result<()> {
         if self.exit_rx.borrow().is_some() {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = self.identity.pidfd() {
+            match crate::trees::pidfd_send_signal_raw(fd, libc::SIGKILL) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+                Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        if !self.identity.is_root_present() {
             return Ok(());
         }
         let Ok(pid) = i32::try_from(self.pid) else {

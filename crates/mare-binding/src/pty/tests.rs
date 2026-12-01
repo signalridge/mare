@@ -293,3 +293,38 @@ async fn finished_confined_tty_job_retains_sandbox_report_after_pty_release() {
         .unwrap();
     assert_eq!(level, "read-only");
 }
+
+#[tokio::test]
+async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
+    use std::os::unix::process::CommandExt;
+    let lua = setup();
+    lua.load("p = mare.pty.spawn { cmd = 'sh', args = { '-c', 'exit 0' } }").exec_async().await.unwrap();
+    let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while p_ud.borrow::<Pty>().unwrap().try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < deadline, "pty did not exit");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30").process_group(0);
+    let unrelated = cmd.spawn().unwrap();
+    let pid = unrelated.id();
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guard = KillOnDrop(unrelated);
+
+    let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+    let stale = crate::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+    {
+        let mut pty = p_ud.borrow_mut::<Pty>().unwrap();
+        pty.tree_id = Some(stale);
+        pty.kill().unwrap();
+    }
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "Pty::kill must not signal recycled PID");
+}

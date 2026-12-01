@@ -179,6 +179,16 @@ impl Terminal {
     pub fn pid(&self) -> u32 {
         self.imp.pid()
     }
+    pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
+        #[cfg(unix)]
+        {
+            self.imp.tree_identity()
+        }
+        #[cfg(not(unix))]
+        {
+            crate::trees::TreeIdentity::capture(self.pid())
+        }
+    }
     /// Exit code once the program ended (a signal counts as 1, as portable-pty reported it).
     pub fn exit_status(&mut self) -> io::Result<Option<TerminalExitStatus>> {
         self.imp.exit_status()

@@ -3,7 +3,7 @@ use mare_shared::lua::rt_err;
 use mlua::Lua;
 use std::sync::{Arc, Mutex, Weak};
 
-type ProcessIdentity = Mutex<Option<u32>>;
+type ProcessIdentity = Mutex<Option<crate::trees::TreeIdentity>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PolicyBehavior {
@@ -52,8 +52,8 @@ impl Lease {
         }
         Ok(Self { pid: Arc::new(Mutex::new(None)), generation: crate::ossandbox::generation(lua), policy, behavior })
     }
-    pub(crate) fn publish(&mut self, pid: Option<u32>) {
-        *self.pid.lock().unwrap() = pid;
+    pub(crate) fn publish(&mut self, id: Option<crate::trees::TreeIdentity>) {
+        *self.pid.lock().unwrap() = id;
     }
     pub(crate) fn check(&self, lua: &Lua) -> mlua::Result<()> {
         if self.generation != crate::ossandbox::generation(lua) || self.policy != policy(lua)? {
@@ -81,7 +81,7 @@ pub(crate) fn fence(lua: &Lua) -> mlua::Result<()> {
             .iter()
             .filter(|e| e.behavior == PolicyBehavior::Fence)
             .filter_map(|e| e.pid.upgrade())
-            .any(|p| crate::platform::tree_alive(*p.lock().unwrap()))
+            .any(|p| crate::trees::tree_alive_identity(p.lock().unwrap().as_ref()))
         {
             return Err(rt_err("PTY_POLICY_BUSY: close persistent terminals before changing sandbox policy"));
         }
@@ -92,7 +92,7 @@ pub(crate) fn fence(lua: &Lua) -> mlua::Result<()> {
 /// Immediately terminate any `AutoStop` persistent jobs when `ossandbox::set_current` commits a
 /// new policy, so they never retain a stale sandbox across policy changes.
 pub(crate) fn stop_auto_on_policy_change(lua: &Lua) {
-    let pids: Vec<u32> = {
+    let ids: Vec<crate::trees::TreeIdentity> = {
         let Some(registry) = lua.app_data_ref::<Leases>() else { return };
         let mut entries = registry.0.lock().unwrap();
         entries.retain(|e| e.pid.strong_count() > 0);
@@ -100,10 +100,10 @@ pub(crate) fn stop_auto_on_policy_change(lua: &Lua) {
             .iter()
             .filter(|e| e.behavior == PolicyBehavior::AutoStop)
             .filter_map(|e| e.pid.upgrade())
-            .filter_map(|p| *p.lock().unwrap())
+            .filter_map(|p| p.lock().unwrap().clone())
             .collect()
     };
-    for pid in pids {
-        crate::platform::signal_tree(Some(pid), crate::platform::Signal::Kill);
+    for id in ids {
+        crate::trees::signal_tree_identity(Some(&id), crate::platform::Signal::Kill);
     }
 }

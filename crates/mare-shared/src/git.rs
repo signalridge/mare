@@ -240,14 +240,38 @@ pub const GIT_ENV_OVERRIDES: &[&str] = &[
     "GIT_CONFIG_SYSTEM",
 ];
 
-/// Run a read-only `git --no-optional-locks --git-dir <gitdir> <args...>` query without
-/// consulting inherited Git environment overrides.
-pub fn run_git_head_query(gitdir: &Path, args: &[&str]) -> Option<String> {
+#[cfg_attr(not(windows), allow(dead_code))]
+const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
+
+fn build_git_head_query_command_with(
+    gitdir: &Path,
+    args: &[&str],
+    apply_win_flags: impl FnOnce(&mut std::process::Command, u32),
+) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     for key in GIT_ENV_OVERRIDES {
         cmd.env_remove(key);
     }
-    let out = cmd.arg("--no-optional-locks").arg("--git-dir").arg(gitdir).args(args).output().ok()?;
+    cmd.arg("--no-optional-locks").arg("--git-dir").arg(gitdir).args(args);
+    apply_win_flags(&mut cmd, CREATE_NO_WINDOW_FLAG);
+    cmd
+}
+
+/// Run a read-only `git --no-optional-locks --git-dir <gitdir> <args...>` query without
+/// consulting inherited Git environment overrides.
+pub fn run_git_head_query(gitdir: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = build_git_head_query_command_with(gitdir, args, |cmd, flags| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+            debug_assert_eq!(flags, CREATE_NO_WINDOW);
+            cmd.creation_flags(flags);
+        }
+        #[cfg(not(windows))]
+        let _ = (cmd, flags);
+    });
+    let out = cmd.output().ok()?;
     parse_git_head_output(&out)
 }
 
@@ -462,5 +486,28 @@ mod tests {
             .unwrap();
         assert!(det.status.success(), "{det:?}");
         assert_eq!(git_branch(&wt).as_deref(), Some(short_oid.as_str()));
+    }
+
+    #[test]
+    fn git_head_query_command_sets_create_no_window_and_sanitizes_env() {
+        let mut recorded_flags = None;
+        let cmd = build_git_head_query_command_with(
+            Path::new("/tmp/repo/.git"),
+            &["symbolic-ref", "--quiet", "HEAD"],
+            |_, flags| recorded_flags = Some(flags),
+        );
+        assert_eq!(recorded_flags, Some(0x0800_0000), "Windows CREATE_NO_WINDOW must be applied");
+        assert_eq!(cmd.get_program(), "git");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["--no-optional-locks", "--git-dir", "/tmp/repo/.git", "symbolic-ref", "--quiet", "HEAD"]);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|x| x.to_string_lossy().into_owned())))
+            .collect();
+        for key in GIT_ENV_OVERRIDES {
+            assert_eq!(envs.get(*key), Some(&None), "{key} must be removed from git query env");
+        }
+        #[cfg(windows)]
+        assert_eq!(CREATE_NO_WINDOW_FLAG, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
 }

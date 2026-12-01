@@ -18,11 +18,14 @@ use tokio::{
     sync::mpsc,
 };
 use tokio_util::task::AbortOnDrop;
-struct Worker(Child);
+struct Worker {
+    child: Child,
+    tree_id: Option<crate::trees::TreeIdentity>,
+}
 impl Drop for Worker {
     fn drop(&mut self) {
-        crate::platform::signal_tree(self.0.id(), Signal::Kill);
-        let _ = self.0.start_kill();
+        crate::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill);
+        let _ = self.child.start_kill();
     }
 }
 pub(super) struct Session {
@@ -45,10 +48,11 @@ impl Session {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         <platform::Process as ProcessBackend>::isolate(&mut cmd);
-        let mut worker = Worker(platform::spawn(&mut cmd).map_err(mlua::Error::external)?);
-        let input = worker.0.stdin.take().ok_or_else(|| mlua::Error::runtime("sandbox stdin unavailable"))?;
+        let mut child = platform::spawn(&mut cmd).map_err(mlua::Error::external)?;
+        let tree_id = child.id().map(crate::trees::TreeIdentity::capture);
+        let input = child.stdin.take().ok_or_else(|| mlua::Error::runtime("sandbox stdin unavailable"))?;
         let mut output =
-            BufReader::new(worker.0.stdout.take().ok_or_else(|| mlua::Error::runtime("sandbox stdout unavailable"))?);
+            BufReader::new(child.stdout.take().ok_or_else(|| mlua::Error::runtime("sandbox stdout unavailable"))?);
         let (tx, frames) = mpsc::channel(1);
         let reader = mare_shared::txn_scope::spawn_local(async move {
             let mut buf = wire::ReadBuf::new();
@@ -60,7 +64,8 @@ impl Session {
                 }
             }
         });
-        let mut stderr = worker.0.stderr.take().ok_or_else(|| mlua::Error::runtime("sandbox stderr unavailable"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| mlua::Error::runtime("sandbox stderr unavailable"))?;
+        let worker = Worker { child, tree_id };
         let diagnostics = Arc::new(Mutex::new(String::new()));
         let diagnostic_limit = Arc::new(std::sync::atomic::AtomicUsize::new(1024 * 1024));
         let captured = diagnostics.clone();
@@ -97,14 +102,13 @@ impl Session {
         })
     }
     pub fn pid(&self) -> Option<u32> {
-        self.worker.0.id()
+        self.worker.child.id()
     }
     pub fn diagnostic(&self) -> String {
         self.diagnostics.lock().unwrap().clone()
     }
     pub async fn close(&mut self, grace: std::time::Duration, drain: std::time::Duration) -> (bool, bool) {
-        let pid = self.worker.0.id();
-        let stopped = crate::proc::stop_tree(&mut self.worker.0, pid, grace).await.1;
+        let stopped = crate::proc::stop_tree(&mut self.worker.child, self.worker.tree_id.as_ref(), grace).await.1;
         let drained = if let Some(mut task) = self.stderr_task.take() {
             match tokio::time::timeout(drain, &mut task).await {
                 Ok(Ok(Ok(()))) => true,
@@ -240,8 +244,9 @@ mod tests {
         let (tx, frames) = mpsc::channel(capacity);
         let reader = tokio::spawn(async { std::future::pending::<()>().await });
         let stderr_reader = tokio::spawn(async { std::future::pending::<()>().await });
+        let tree_id = child.id().map(crate::trees::TreeIdentity::capture);
         let session = Session {
-            worker: Worker(child),
+            worker: Worker { child, tree_id },
             input,
             frames,
             _reader: AbortOnDrop::new(reader.abort_handle()),

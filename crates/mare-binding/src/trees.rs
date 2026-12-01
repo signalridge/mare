@@ -13,7 +13,9 @@
 //! - process-wide, trees still running at a normal exit are ended (Unix `atexit`; Windows jobs
 //!   are KILL_ON_JOB_CLOSE), and on macOS they are in the crash registry ([`crate::pgroups`]).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
@@ -22,9 +24,271 @@ use mlua::Lua;
 
 use super::platform::{self, ProcessBackend, Signal};
 
+/// Persistent OS process identity bound to a process-tree root at spawn/registration time so
+/// delayed polling, cleanup, and signaling cannot retarget an unrelated process that recycled the
+/// numeric PID.
+#[derive(Clone, Debug)]
+pub(crate) struct TreeIdentity {
+    pid: u32,
+    #[cfg(unix)]
+    start_time: Option<u64>,
+    #[cfg(target_os = "linux")]
+    pidfd: Option<Arc<OwnedFd>>,
+    #[cfg(unix)]
+    confirmed_dead: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> Option<Arc<OwnedFd>> {
+    let raw_pid = libc::pid_t::try_from(pid).ok()?;
+    if raw_pid <= 0 {
+        return None;
+    }
+    // SAFETY: `SYS_pidfd_open` takes scalar `pid` and `flags=0` and returns a new `O_CLOEXEC` fd.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd >= 0` is a newly created uniquely owned file descriptor.
+    Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) }))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pidfd_send_signal_raw(fd: &OwnedFd, sig: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: `fd` is an open pidfd; null siginfo uses default kernel siginfo.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            0 as libc::c_uint,
+        )
+    };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdentityStatus {
+    /// The originally spawned root process is still present (running or unwaited zombie).
+    RootPresent,
+    /// The root process exited and has been reaped without being replaced; original descendants
+    /// in its group/session may still be running.
+    RootGone,
+    /// The PID now belongs to another process, or the tree has already been confirmed dead.
+    RecycledOrDead,
+}
+
+impl TreeIdentity {
+    pub(crate) fn capture(pid: u32) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let pidfd = open_pidfd(pid);
+            let start_time = super::peers::start_time(pid);
+            Self { pid, start_time, pidfd, confirmed_dead: Arc::new(AtomicBool::new(false)) }
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            let start_time = super::peers::start_time(pid);
+            Self { pid, start_time, confirmed_dead: Arc::new(AtomicBool::new(false)) }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { pid }
+        }
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub(crate) fn matches_identity(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.pid == other.pid && self.start_time == other.start_time
+        }
+        #[cfg(not(unix))]
+        {
+            self.pid == other.pid
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pidfd(&self) -> Option<&OwnedFd> {
+        self.pidfd.as_deref()
+    }
+
+    #[cfg(unix)]
+    fn has_identity_token(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.pidfd.is_some() {
+            return true;
+        }
+        self.start_time.is_some()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn identity_status(&self) -> IdentityStatus {
+        if self.confirmed_dead.load(Ordering::Acquire) {
+            return IdentityStatus::RecycledOrDead;
+        }
+        let Ok(raw_pid) = libc::pid_t::try_from(self.pid) else {
+            return IdentityStatus::RecycledOrDead;
+        };
+        if raw_pid <= 0 {
+            return IdentityStatus::RecycledOrDead;
+        }
+        let pid_exists = || {
+            let rc = unsafe { libc::kill(raw_pid, 0) };
+            rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = self.pidfd.as_deref() {
+            match pidfd_send_signal_raw(fd, 0) {
+                Ok(()) => return IdentityStatus::RootPresent,
+                Err(e) if e.raw_os_error() == Some(libc::EPERM) => return IdentityStatus::RootPresent,
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
+                    if pid_exists() || super::peers::start_time(self.pid).is_some() {
+                        self.confirmed_dead.store(true, Ordering::Release);
+                        return IdentityStatus::RecycledOrDead;
+                    }
+                    return IdentityStatus::RootGone;
+                }
+                Err(_) => {}
+            }
+        }
+        if let Some(expected) = self.start_time {
+            match super::peers::start_time(self.pid) {
+                Some(actual) if actual == expected => IdentityStatus::RootPresent,
+                Some(_) => {
+                    self.confirmed_dead.store(true, Ordering::Release);
+                    IdentityStatus::RecycledOrDead
+                }
+                None => {
+                    // On Unix (e.g. macOS) `proc_pidinfo` fails with EPERM for another user's
+                    // recycled PID while `kill(pid, 0)` reports EPERM; treat an inaccessible live
+                    // PID as recycled rather than our own child.
+                    let rc = unsafe { libc::kill(raw_pid, 0) };
+                    if rc == -1 {
+                        let err = std::io::Error::last_os_error().raw_os_error();
+                        if err == Some(libc::EPERM) {
+                            self.confirmed_dead.store(true, Ordering::Release);
+                            return IdentityStatus::RecycledOrDead;
+                        }
+                        if err == Some(libc::ESRCH) {
+                            return IdentityStatus::RootGone;
+                        }
+                    }
+                    if let Some(actual) = super::peers::start_time(self.pid) {
+                        if actual == expected {
+                            IdentityStatus::RootPresent
+                        } else {
+                            self.confirmed_dead.store(true, Ordering::Release);
+                            IdentityStatus::RecycledOrDead
+                        }
+                    } else {
+                        IdentityStatus::RootGone
+                    }
+                }
+            }
+        } else {
+            IdentityStatus::RootGone
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn is_root_present(&self) -> bool {
+        self.identity_status() == IdentityStatus::RootPresent
+    }
+
+    pub(crate) fn tree_alive(&self) -> bool {
+        #[cfg(unix)]
+        match self.identity_status() {
+            IdentityStatus::RecycledOrDead => false,
+            IdentityStatus::RootPresent => platform::tree_alive(Some(self.pid)),
+            IdentityStatus::RootGone => {
+                let alive = platform::tree_alive(Some(self.pid));
+                if !alive && self.has_identity_token() {
+                    self.confirmed_dead.store(true, Ordering::Release);
+                }
+                alive
+            }
+        }
+        #[cfg(not(unix))]
+        platform::tree_alive(Some(self.pid))
+    }
+
+    pub(crate) fn tree_has_live_member(&self) -> bool {
+        #[cfg(unix)]
+        match self.identity_status() {
+            IdentityStatus::RecycledOrDead => false,
+            IdentityStatus::RootPresent => tree_has_live_member(self.pid),
+            IdentityStatus::RootGone => {
+                let alive = tree_has_live_member(self.pid);
+                if !alive && self.has_identity_token() {
+                    self.confirmed_dead.store(true, Ordering::Release);
+                }
+                alive
+            }
+        }
+        #[cfg(not(unix))]
+        tree_has_live_member(self.pid)
+    }
+
+    pub(crate) fn signal_tree(&self, sig: Signal) {
+        #[cfg(unix)]
+        match self.identity_status() {
+            IdentityStatus::RecycledOrDead => {}
+            IdentityStatus::RootPresent => platform::signal_tree(Some(self.pid), sig),
+            IdentityStatus::RootGone => {
+                if platform::tree_alive(Some(self.pid)) {
+                    if self.identity_status() != IdentityStatus::RecycledOrDead {
+                        platform::signal_tree(Some(self.pid), sig);
+                    }
+                } else if self.has_identity_token() {
+                    self.confirmed_dead.store(true, Ordering::Release);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        platform::signal_tree(Some(self.pid), sig);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_start_time_for_test(pid: u32, start_time: Option<u64>) -> Self {
+        Self {
+            pid,
+            start_time,
+            #[cfg(target_os = "linux")]
+            pidfd: None,
+            confirmed_dead: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn with_parts_for_test(pid: u32, start_time: Option<u64>, pidfd: Option<Arc<OwnedFd>>) -> Self {
+        Self { pid, start_time, pidfd, confirmed_dead: Arc::new(AtomicBool::new(false)) }
+    }
+}
+
+pub(crate) fn tree_alive_identity(id: Option<&TreeIdentity>) -> bool {
+    id.is_some_and(TreeIdentity::tree_alive)
+}
+
+pub(crate) fn signal_tree_identity(id: Option<&TreeIdentity>, sig: Signal) {
+    if let Some(id) = id {
+        id.signal_tree(sig);
+    }
+}
+
+pub(crate) fn tree_has_live_member_identity(id: Option<&TreeIdentity>) -> bool {
+    id.is_some_and(TreeIdentity::tree_has_live_member)
+}
+
 /// The trees one Lua state (one host) started and that may still run.
 #[derive(Clone, Default)]
-pub struct Owner(Arc<Mutex<HashSet<u32>>>);
+pub struct Owner(Arc<Mutex<HashMap<u32, TreeIdentity>>>);
 
 impl Owner {
     /// The owner of everything `lua` starts.
@@ -37,12 +301,21 @@ impl Owner {
         o
     }
 
-    fn set(&self, pid: u32, live: bool) {
+    pub(crate) fn register(&self, id: &TreeIdentity, live: bool) {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if live {
-            g.insert(pid);
+            g.insert(id.pid(), id.clone());
+        } else if g.get(&id.pid()).is_some_and(|existing| existing.matches_identity(id)) {
+            g.remove(&id.pid());
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn set(&self, pid: u32, live: bool) {
+        if live {
+            self.register(&TreeIdentity::capture(pid), true);
         } else {
-            g.remove(&pid);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
         }
     }
 
@@ -56,10 +329,10 @@ impl Owner {
 /// keeps its group in existence, and SIGKILL / TerminateJobObject need no grace.
 pub fn end_all(lua: &Lua) {
     let Some(owner) = lua.app_data_ref::<Owner>().map(|o| o.clone()) else { return };
-    let pids: Vec<u32> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    for pid in pids {
-        if platform::tree_alive(Some(pid)) {
-            platform::signal_tree(Some(pid), Signal::Kill);
+    let entries: Vec<TreeIdentity> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    for id in entries {
+        if id.tree_alive() {
+            id.signal_tree(Signal::Kill);
         }
     }
 }
@@ -171,29 +444,29 @@ pub(crate) fn tree_has_live_member(pid: u32) -> bool {
     platform::tree_alive(Some(pid))
 }
 
-async fn stop_registered_tree(pid: u32) -> Option<u32> {
-    if !tree_has_live_member(pid) {
+async fn stop_registered_tree(id: &TreeIdentity) -> Option<u32> {
+    if !id.tree_has_live_member() {
         return None;
     }
-    platform::signal_tree(Some(pid), Signal::Term);
+    id.signal_tree(Signal::Term);
     let grace_deadline = tokio::time::Instant::now() + super::proc::STOP_GRACE;
-    while tree_has_live_member(pid) && tokio::time::Instant::now() < grace_deadline {
+    while id.tree_has_live_member() && tokio::time::Instant::now() < grace_deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    if tree_has_live_member(pid) {
-        platform::signal_tree(Some(pid), Signal::Kill);
+    if id.tree_has_live_member() {
+        id.signal_tree(Signal::Kill);
         let reap_deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
-        while tree_has_live_member(pid) && tokio::time::Instant::now() < reap_deadline {
-            platform::signal_tree(Some(pid), Signal::Kill);
+        while id.tree_has_live_member() && tokio::time::Instant::now() < reap_deadline {
+            id.signal_tree(Signal::Kill);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
     let confirm_deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
-    while tree_has_live_member(pid) && tokio::time::Instant::now() < confirm_deadline {
-        platform::signal_tree(Some(pid), Signal::Kill);
+    while id.tree_has_live_member() && tokio::time::Instant::now() < confirm_deadline {
+        id.signal_tree(Signal::Kill);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    if tree_has_live_member(pid) { Some(pid) } else { None }
+    if id.tree_has_live_member() { Some(id.pid()) } else { None }
 }
 
 /// Gracefully stop every process tree `lua` started using the `proc/mod.rs` sequence
@@ -205,35 +478,36 @@ pub async fn end_all_graceful(lua: &Lua) -> Vec<u32> {
     let Some(owner) = lua.app_data_ref::<Owner>().map(|o| o.clone()) else {
         return Vec::new();
     };
-    let pids: Vec<u32> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
-    let results = futures_util::future::join_all(
-        pids.into_iter().map(|pid| async move { (pid, stop_registered_tree(pid).await) }),
-    )
+    let entries: Vec<TreeIdentity> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    let results = futures_util::future::join_all(entries.into_iter().map(|id| async move {
+        let still_alive = stop_registered_tree(&id).await;
+        (id, still_alive)
+    }))
     .await;
     let mut unconfirmed = Vec::new();
-    for (pid, still_alive) in results {
+    for (id, still_alive) in results {
         if let Some(pid) = still_alive {
             unconfirmed.push(pid);
         } else {
-            track(pid, false);
-            owner.set(pid, false);
-            super::pgroups::set(pid, false);
+            track_identity(&id, false);
+            owner.register(&id, false);
+            super::pgroups::set(id.pid(), false);
         }
     }
     unconfirmed
 }
 
 // ---- trees still running, ended when mare exits -------------------------------------------
-static LIVE: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+static LIVE: Mutex<Option<HashMap<u32, TreeIdentity>>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static ATEXIT: Once = Once::new();
 
 extern "C" fn end_live_trees() {
     if let Ok(g) = LIVE.lock()
-        && let Some(set) = g.as_ref()
+        && let Some(map) = g.as_ref()
     {
-        for &pid in set {
-            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        for id in map.values() {
+            id.signal_tree(Signal::Kill);
         }
     }
     super::pgroups::clear();
@@ -247,8 +521,8 @@ pub fn force_cleanup() {
     STOPPING.store(true, Ordering::SeqCst);
     let registry = LIVE.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(trees) = registry.as_ref() {
-        for &pid in trees {
-            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        for id in trees.values() {
+            id.signal_tree(Signal::Kill);
         }
     }
 }
@@ -257,7 +531,7 @@ pub fn force_cleanup() {
 /// execute immediately, but the supervisor cannot finish its snapshot until it is registered.
 #[cfg(unix)]
 fn admit_into<T>(
-    live: &Mutex<Option<HashSet<u32>>>,
+    live: &Mutex<Option<HashMap<u32, TreeIdentity>>>,
     stopping: &AtomicBool,
     spawn: impl FnOnce() -> std::io::Result<(T, Option<u32>)>,
 ) -> std::io::Result<T> {
@@ -267,7 +541,7 @@ fn admit_into<T>(
     }
     let (child, pid) = spawn()?;
     if let Some(pid) = pid {
-        registry.get_or_insert_with(HashSet::new).insert(pid);
+        registry.get_or_insert_with(HashMap::new).insert(pid, TreeIdentity::capture(pid));
     }
     Ok(child)
 }
@@ -306,60 +580,82 @@ pub(crate) fn spawn_std_registered(command: &mut std::process::Command) -> std::
 
 #[cfg(all(test, unix))]
 pub(crate) fn live_snapshot() -> Vec<u32> {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().copied().collect()
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|m| m.keys().copied()).collect()
 }
 
-fn track(pid: u32, live: bool) {
+fn track_identity(id: &TreeIdentity, live: bool) {
     ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
     let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let set = g.get_or_insert_with(HashSet::new);
+    let map = g.get_or_insert_with(HashMap::new);
     if live {
-        set.insert(pid);
+        map.insert(id.pid(), id.clone());
         if STOPPING.load(Ordering::SeqCst) {
-            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+            id.signal_tree(Signal::Kill);
         }
-    } else {
-        set.remove(&pid);
+    } else if map.get(&id.pid()).is_some_and(|existing| existing.matches_identity(id)) {
+        map.remove(&id.pid());
     }
 }
 
 /// A process tree mare started (rooted at `pid`), registered for as long as this value lives;
 /// created right after the spawn. Dropped while the tree still runs, it ends the whole tree.
 pub struct Tree {
-    pid: Option<u32>,
+    identity: Option<TreeIdentity>,
     owner: Option<Owner>,
 }
 
 impl Tree {
-    pub fn new(pid: Option<u32>, owner: Option<Owner>) -> Self {
-        if let Some(p) = pid {
-            track(p, true);
+    pub(crate) fn from_identity(identity: Option<TreeIdentity>, owner: Option<Owner>) -> Self {
+        if let Some(id) = &identity {
+            track_identity(id, true);
             if let Some(o) = &owner {
-                o.set(p, true);
+                o.register(id, true);
             }
-            super::pgroups::set(p, true);
+            super::pgroups::set(id.pid(), true);
         }
-        Self { pid, owner }
+        Self { identity, owner }
+    }
+
+    pub fn new(pid: Option<u32>, owner: Option<Owner>) -> Self {
+        let identity = pid.map(|p| {
+            // Reuse an already-admitted identity from `LIVE` when available so `pidfd` / `start_time`
+            // captured atomically at spawn time is preserved even if the child exited quickly.
+            if let Ok(g) = LIVE.lock()
+                && let Some(existing) = g.as_ref().and_then(|m| m.get(&p))
+            {
+                return existing.clone();
+            }
+            TreeIdentity::capture(p)
+        });
+        Self::from_identity(identity, owner)
+    }
+
+    pub(crate) fn identity(&self) -> Option<&TreeIdentity> {
+        self.identity.as_ref()
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.pid
+        self.identity.as_ref().map(TreeIdentity::pid)
     }
 
     pub fn is_alive(&self) -> bool {
-        platform::tree_alive(self.pid)
+        tree_alive_identity(self.identity.as_ref())
+    }
+
+    pub(crate) fn signal(&self, sig: Signal) {
+        signal_tree_identity(self.identity.as_ref(), sig);
     }
 
     /// Keep the tree registered until it is empty, then let it go: what a command left running
     /// in the background (its root already exited) still ends with the host, the runtime or
     /// mare.
     pub fn linger(self) {
-        if !platform::tree_alive(self.pid) {
+        if !self.is_alive() {
             return;
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         rt.spawn(async move {
-            while platform::tree_alive(self.pid) {
+            while self.is_alive() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             drop(self);
@@ -382,20 +678,20 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let Some(p) = self.pid else { return };
-        // the tree check comes first: without a live tree (Windows: its job) a pid may already
-        // name another process
-        if platform::tree_alive(Some(p)) {
-            platform::signal_tree(Some(p), Signal::Kill);
+        let Some(id) = self.identity.take() else { return };
+        // the tree check comes first: without a live tree (Windows: its job, Unix: verified
+        // process identity) a pid may already name another process
+        if id.tree_alive() {
+            id.signal_tree(Signal::Kill);
         }
-        track(p, false);
+        track_identity(&id, false);
         if let Some(o) = &self.owner {
-            o.set(p, false);
+            o.register(&id, false);
         }
         // macOS: a group still dying stays in the crash registry; the next mare ends it if this
         // one is killed first
-        if !platform::tree_alive(Some(p)) {
-            super::pgroups::set(p, false);
+        if !id.tree_alive() {
+            super::pgroups::set(id.pid(), false);
         }
     }
 }
@@ -417,33 +713,36 @@ mod tests {
         let pid = child.id();
         let tree = Tree::new(Some(pid), Some(owner.clone()));
         tree.settle(false);
-        assert!(owner.0.lock().unwrap().contains(&pid), "a live tree whose stop was not confirmed stays registered");
+        assert!(
+            owner.0.lock().unwrap().contains_key(&pid),
+            "a live tree whose stop was not confirmed stays registered"
+        );
         let unconfirmed = end_all_graceful(&lua).await;
         assert!(unconfirmed.is_empty(), "shutdown stopped it: {unconfirmed:?}");
         let _ = child.wait();
         assert!(!platform::tree_alive(Some(pid)), "the lingering tree was ended by shutdown");
         assert!(
-            !owner.0.lock().unwrap().contains(&pid),
+            !owner.0.lock().unwrap().contains_key(&pid),
             "confirmed-stopped tree must be removed from owner registry by end_all_graceful"
         );
         assert!(
-            LIVE.lock().unwrap().as_ref().is_none_or(|set| !set.contains(&pid)),
+            LIVE.lock().unwrap().as_ref().is_none_or(|map| !map.contains_key(&pid)),
             "confirmed-stopped tree must be removed from global LIVE set by end_all_graceful"
         );
     }
 
     #[test]
     fn admission_registers_on_success_and_rejects_after_stopping() {
-        let live: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+        let live: Mutex<Option<HashMap<u32, TreeIdentity>>> = Mutex::new(None);
         let stopping = AtomicBool::new(false);
 
         let admitted = admit_into(&live, &stopping, || Ok(("child", Some(4242)))).unwrap();
         assert_eq!(admitted, "child");
-        assert!(live.lock().unwrap().as_ref().is_some_and(|set| set.contains(&4242)));
+        assert!(live.lock().unwrap().as_ref().is_some_and(|map| map.contains_key(&4242)));
 
         let err = admit_into::<()>(&live, &stopping, || Err(std::io::Error::other("adopt failed"))).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
-        assert_eq!(live.lock().unwrap().as_ref().map(HashSet::len), Some(1));
+        assert_eq!(live.lock().unwrap().as_ref().map(HashMap::len), Some(1));
 
         stopping.store(true, Ordering::SeqCst);
         let stopped = admit_into::<()>(&live, &stopping, || unreachable!("spawn must not run after stop")).unwrap_err();
@@ -455,9 +754,9 @@ mod tests {
         let pid = 999_999_u32;
         {
             let _tree = Tree::new(Some(pid), None);
-            assert!(LIVE.lock().unwrap().as_ref().is_some_and(|set| set.contains(&pid)));
+            assert!(LIVE.lock().unwrap().as_ref().is_some_and(|map| map.contains_key(&pid)));
         }
-        assert!(LIVE.lock().unwrap().as_ref().is_none_or(|set| !set.contains(&pid)));
+        assert!(LIVE.lock().unwrap().as_ref().is_none_or(|map| !map.contains_key(&pid)));
     }
 
     #[cfg(target_os = "linux")]
@@ -549,5 +848,114 @@ mod tests {
         end_all(&lua);
         let _ = child.wait();
         assert!(!platform::tree_alive(Some(pid)));
+    }
+
+    #[tokio::test]
+    async fn mismatched_start_time_does_not_poll_or_signal_unrelated_process() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+        let stale = TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+
+        let lua = Lua::new();
+        let owner = Owner::of(&lua);
+        let tree = Tree::from_identity(Some(stale.clone()), Some(owner.clone()));
+        assert!(!tree.is_alive(), "recycled PID with mismatched start_time must not appear alive");
+        end_all(&lua);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "end_all must not signal unrelated process");
+        let unconfirmed = end_all_graceful(&lua).await;
+        assert!(unconfirmed.is_empty(), "end_all_graceful must treat recycled PID as gone: {unconfirmed:?}");
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "end_all_graceful must not signal unrelated process");
+        drop(tree);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "Tree::drop must not signal unrelated process");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exited_pidfd_with_same_start_time_blocks_recycled_pid_signaling() {
+        use std::os::unix::process::CommandExt;
+        let mut exited_cmd = std::process::Command::new("true");
+        exited_cmd.process_group(0);
+        let mut exited_child = exited_cmd.spawn().unwrap();
+        let exited_pidfd = open_pidfd(exited_child.id()).expect("pidfd_open");
+        let _ = exited_child.wait();
+
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+        let stale = TreeIdentity::with_parts_for_test(pid, Some(actual_start), Some(exited_pidfd));
+        let tree = Tree::from_identity(Some(stale), None);
+        assert!(!tree.is_alive(), "exited pidfd + live PID must be recognized as recycled PID");
+        tree.signal(Signal::Kill);
+        drop(tree);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "exited pidfd must block signaling unrelated process");
+    }
+
+    #[tokio::test]
+    async fn surviving_descendant_remains_pollable_and_killable_after_root_reap() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("descendant.pid");
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(r#"sleep 30 & echo $! > "$1""#).arg("_").arg(&pid_file);
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut leader = cmd.spawn().unwrap();
+        let leader_pid = leader.id();
+        let tree = Tree::new(Some(leader_pid), None);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let child_pid: u32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for descendant pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = leader.wait().unwrap();
+
+        assert!(tree.is_alive(), "surviving original descendant must keep Tree alive after root reap");
+        drop(tree);
+
+        let wait_dead = std::time::Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(child_pid as i32, 0) } == 0 && std::time::Instant::now() < wait_dead {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let still_running = unsafe { libc::kill(child_pid as i32, 0) } == 0;
+        if still_running {
+            unsafe { libc::kill(child_pid as i32, libc::SIGKILL) };
+        }
+        assert!(!still_running, "Tree::drop must clean up surviving original descendants");
     }
 }

@@ -661,7 +661,9 @@ impl ChildProc {
         // Run stop_tree in a detached task so a caller timeout cannot drop `self.tree`
         // mid-sequence (which would SIGKILL + unregister before `end_all_graceful` confirms).
         let handle = tokio::spawn(async move {
-            let (_, confirmed) = crate::proc::stop_tree(&mut self.child, self.tree.pid(), Duration::from_secs(1)).await;
+            let tree_id = self.tree.identity().cloned();
+            let (_, confirmed) =
+                crate::proc::stop_tree(&mut self.child, tree_id.as_ref(), Duration::from_secs(1)).await;
             // unconfirmed: keep it registered so shutdown still stops and reports it
             self.tree.settle(confirmed);
         });

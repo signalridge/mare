@@ -41,23 +41,23 @@ pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 /// resource.
 pub(crate) async fn stop_tree(
     child: &mut Child,
-    pid: Option<u32>,
+    tree_id: Option<&super::trees::TreeIdentity>,
     grace: Duration,
 ) -> (Option<std::process::ExitStatus>, bool) {
-    platform::signal_tree(pid, Signal::Term);
+    super::trees::signal_tree_identity(tree_id, Signal::Term);
     let mut status = tokio::time::timeout(grace, child.wait()).await.ok().and_then(Result::ok);
     // the leader may exit on SIGTERM while others in its group ignore it
-    if status.is_none() || platform::tree_alive(pid) {
-        platform::signal_tree(pid, Signal::Kill);
+    if status.is_none() || super::trees::tree_alive_identity(tree_id) {
+        super::trees::signal_tree_identity(tree_id, Signal::Kill);
     }
     if status.is_none() {
         status = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await.ok().and_then(Result::ok);
     }
     let deadline = tokio::time::Instant::now() + REAP_TIMEOUT;
-    while platform::tree_alive(pid) && tokio::time::Instant::now() < deadline {
+    while super::trees::tree_alive_identity(tree_id) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let confirmed = status.is_some() && !platform::tree_alive(pid);
+    let confirmed = status.is_some() && !super::trees::tree_alive_identity(tree_id);
     (status, confirmed)
 }
 
@@ -178,10 +178,12 @@ impl UserData for Process {
         });
         m.add_async_method("wait", |lua, this, ()| async move {
             let st = this.child.lock().await.wait().await.map_err(rt_err)?;
+            // Check liveness immediately after reaping so an empty tree is sealed against PID reuse.
+            let _ = this._tree.is_alive();
             status_table(&lua, st)
         });
         m.add_method("kill", |_, this, sig: Option<String>| {
-            platform::signal_tree(this.pid, Signal::parse(sig.as_deref().unwrap_or("TERM")));
+            this._tree.signal(Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
     }
@@ -1185,5 +1187,59 @@ mod which_tests {
             let output = child.output().unwrap();
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_wait_seals_identity_and_kill_ignores_mismatched_pid() {
+        use std::os::unix::process::CommandExt;
+
+        let lua = crate::proc::Lua::new();
+        let mare = lua.create_table().unwrap();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        crate::trees::Owner::of(&lua);
+        crate::proc::install(&lua, &mare, cwd).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let exited: bool = lua
+            .load(
+                r#"
+            p = mare.proc.spawn { cmd = 'sh', args = { '-c', 'exit 0' } }
+            local st = p:wait()
+            return st.success == true
+        "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(exited);
+
+        let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+        assert!(
+            !p_ud.borrow::<crate::proc::Process>().unwrap()._tree.is_alive(),
+            "empty reaped process tree must be dead"
+        );
+
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+        let stale = crate::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+        {
+            let mut proc_ref = p_ud.borrow_mut::<crate::proc::Process>().unwrap();
+            proc_ref._tree = crate::trees::Tree::from_identity(Some(stale), None);
+        }
+        lua.load("p:kill('KILL')").exec().unwrap();
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "Process::kill must not signal recycled PID");
     }
 }

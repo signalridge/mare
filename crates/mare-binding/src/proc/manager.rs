@@ -89,7 +89,7 @@ impl LingeringTreeEntry {
 
 enum ProcEntry {
     Piped {
-        pid: Option<u32>,
+        tree_id: Option<trees::TreeIdentity>,
         stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
         kill_tx: Option<oneshot::Sender<()>>,
         task: tokio::task::JoinHandle<()>,
@@ -103,8 +103,8 @@ enum ProcEntry {
 impl ProcEntry {
     fn kill(&mut self) {
         match self {
-            Self::Piped { pid, kill_tx, .. } => {
-                platform::signal_tree(*pid, platform::Signal::Kill);
+            Self::Piped { tree_id, kill_tx, .. } => {
+                trees::signal_tree_identity(tree_id.as_ref(), platform::Signal::Kill);
                 if let Some(tx) = kill_tx.take() {
                     let _ = tx.send(());
                 }
@@ -391,6 +391,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
             Err(e) => return err_tuple(lua, "invalid_arguments", e.to_string()),
         };
         let pid = raw.pid;
+        let tree_id = raw.tree.identity().cloned();
         if let Some(p) = pid {
             LAST_SPAWNED_PID.store(p, Ordering::SeqCst);
         }
@@ -451,7 +452,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         mgr.inner
             .borrow_mut()
             .procs
-            .insert(process_id.clone(), ProcEntry::Piped { pid, stdin, kill_tx: Some(kill_tx), task });
+            .insert(process_id.clone(), ProcEntry::Piped { tree_id, stdin, kill_tx: Some(kill_tx), task });
     }
 
     let res = lua.create_table()?;
@@ -758,7 +759,7 @@ mod tests {
                     mgr.inner.borrow_mut().procs.insert(
                         id.to_string(),
                         ProcEntry::Piped {
-                            pid: None,
+                            tree_id: None,
                             stdin: Arc::new(AsyncMutex::new(None)),
                             kill_tx: Some(kill_tx),
                             task,
@@ -835,5 +836,43 @@ mod tests {
                 let _: () = mgr_ud.call_async_method("close_all", ()).await.unwrap();
             })
             .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn proc_entry_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30").process_group(0);
+        let unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+        let stale = trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+        let (_tx, rx) = oneshot::channel::<()>();
+        let (kill_tx, _kill_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = rx.await;
+        });
+        let mut entry = ProcEntry::Piped {
+            tree_id: Some(stale),
+            stdin: Arc::new(AsyncMutex::new(None)),
+            kill_tx: Some(kill_tx),
+            task,
+        };
+        entry.kill();
+        if let ProcEntry::Piped { task, .. } = entry {
+            task.abort();
+        }
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "ProcEntry::kill must not signal recycled PID");
     }
 }

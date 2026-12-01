@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::headtail::HeadTail;
 use super::super::ossandbox::Prepared;
 use super::super::outdecode::StreamDecoder;
-use super::super::platform::{self, Signal};
+use super::super::platform::Signal;
 use super::super::task::opt_token;
 use super::build::{PROTECTION_CLEANUP_GRACE, SpawnOpts, build, parse_opts, spawn_monitored};
 use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, open_spill, status_table};
@@ -191,25 +191,26 @@ async fn stream_output_loop(
 
 async fn stop_or_wait_child(
     child: &mut Child,
-    pid: Option<u32>,
+    tree_id: Option<&super::super::trees::TreeIdentity>,
     grace: Duration,
     outcome: &RunOutcome,
 ) -> mlua::Result<(Option<ExitStatus>, bool)> {
     let mut stop_unconfirmed = false;
     // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once
-    let _stopping = (outcome.timed_out || outcome.cancelled).then(|| super::super::stopping::Guard::new(pid));
+    let _stopping =
+        (outcome.timed_out || outcome.cancelled).then(|| super::super::stopping::Guard::new(tree_id.cloned()));
     let st = if outcome.timed_out || outcome.cancelled {
         // an interrupt is an interrupt first (deliver SIGINT before the hard stop):
         // send SIGINT to the group and wait a moment for it to exit
         let mut early = None;
         if outcome.cancelled {
-            platform::signal_tree(pid, Signal::Int);
+            super::super::trees::signal_tree_identity(tree_id, Signal::Int);
             early = tokio::time::timeout(INTERRUPT_WAIT, child.wait()).await.ok().and_then(|r| r.ok());
         }
-        if early.is_some() && !platform::tree_alive(pid) {
+        if early.is_some() && !super::super::trees::tree_alive_identity(tree_id) {
             early
         } else {
-            let (st, confirmed) = super::stop_tree(child, pid, grace).await;
+            let (st, confirmed) = super::stop_tree(child, tree_id, grace).await;
             stop_unconfirmed = !confirmed;
             st
         }
@@ -352,7 +353,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
         stream_output_loop(&lua, &ectx, &mut child, &mut streams, ro.on_output.as_ref(), deadline, cancel.as_ref())
             .await?;
     // hard stop: SIGTERM → grace → SIGKILL → bounded reap
-    let (st, stop_unconfirmed) = stop_or_wait_child(&mut child, pid, ro.grace, &outcome).await?;
+    let tree_id = tree.identity().cloned();
+    let (st, stop_unconfirmed) = stop_or_wait_child(&mut child, tree_id.as_ref(), ro.grace, &outcome).await?;
     if outcome.timed_out || outcome.cancelled {
         drain_after_stop(&mut streams).await;
     }
