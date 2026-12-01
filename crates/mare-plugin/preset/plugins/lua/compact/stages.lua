@@ -11,9 +11,12 @@ return function(D)
 	local msg_tokens = D.msg_tokens
 	local estimate = D.estimate
 	local measure = D.measure
-	local measure_with_basis = D.measure_with_basis or function()
-		return measure(), false
-	end
+	---@type fun(msgs?: mare.Message[]|nil, opts?: { include_estimate?: boolean, cached_overhead?: boolean }): number, boolean, number?
+	local measure_with_basis = D.measure_with_basis
+		or function(msgs, _opts)
+			local est = measure(msgs)
+			return est, false, est
+		end
 	local changed = D.changed
 	local budgets = D.budgets
 	local threshold = D.threshold
@@ -311,7 +314,7 @@ return function(D)
 			other_errs = other_errs + 1
 		end
 		local after, after_measured, est_after = measure_with_basis(nil, { include_estimate = true })
-		local budget_after = math.max(after, est_after)
+		local budget_after = math.max(after, est_after or after)
 		local local_after = estimate(messages())
 		local progressed = (did or S.version > version_before) and local_after < local_before
 		local success

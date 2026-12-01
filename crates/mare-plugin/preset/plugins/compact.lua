@@ -245,9 +245,13 @@ return {
 					or (type(cur) == "table" and cur.ref or nil)
 				local msgs = ctx.agent:messages()
 				local idx = #msgs
-				local item_id = ev and ev.item and ev.item.id or nil
+				local entry_id = ev and ev.item and ev.item.entry_id or nil
+				local sess = S.svc.session
 				for i = #msgs, 1, -1 do
-					if msgs[i] == m or (item_id ~= nil and msgs[i].id == item_id) then
+					if
+						msgs[i] == m
+						or (entry_id ~= nil and sess and sess.entry_id and sess:entry_id(msgs[i]) == entry_id)
+					then
 						idx = i
 						break
 					end
@@ -262,8 +266,7 @@ return {
 				and mare_lib.has_usage_counts(ev.usage)
 			then
 				local cur = ctx.llm:current()
-				local model_ref = (type(ev.provider_id) == "string" and type(ev.model_id) == "string")
-						and (ev.provider_id .. "/" .. ev.model_id)
+				local model_ref = (type(ev.model_ref) == "string" and ev.model_ref ~= "" and ev.model_ref)
 					or (type(cur) == "table" and cur.ref or nil)
 				record_provider_usage(model_ref, #ctx.agent:messages())
 			end
