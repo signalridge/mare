@@ -226,6 +226,17 @@ fn repro_251_mixed_cjk_uses_available_columns() {
 }
 
 #[test]
+fn wrap_keeps_ascii_tokens_whole_across_punctuation() {
+    let hyphen_rows = wrap_line(&Line::raw("Plugins catalog unavailable: old-git-fetch-error"), 38);
+    let hyphen_plain: Vec<String> = hyphen_rows.iter().map(Line::plain).collect();
+    assert_eq!(hyphen_plain, vec!["Plugins catalog unavailable:", "old-git-fetch-error"]);
+
+    let cmd_rows = wrap_line(&Line::raw("Optional plugins are available — run /plugins to open Discover."), 38);
+    let cmd_plain: Vec<String> = cmd_rows.iter().map(Line::plain).collect();
+    assert!(cmd_plain.iter().any(|r| r.contains("/plugins")), "slash command token must stay unbroken: {cmd_plain:?}");
+}
+
+#[test]
 fn wrap_words() {
     let l = Line::raw("hello world foo");
     let w = wrap_line(&l, 11);

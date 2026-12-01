@@ -33,7 +33,10 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
         global(&h, "OLD_ID", old_id.clone());
         wait_until(10, "new session after old turn ends", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return S:info().session_id ~= OLD_ID and not A:get().busy").await }
+            async move {
+                eval::<bool>(&h, "return S:info().session_id ~= OLD_ID and not A:get().busy and not S:switching()")
+                    .await
+            }
         })
         .await;
         let res = h.prompt("NEW-REQUEST", json!({})).await.unwrap();
@@ -302,7 +305,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         global(&h, "OLD_ID", old_id);
         wait_until(5, "side request drains and session changes", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return SIDE_DONE and S:info().session_id ~= OLD_ID").await }
+            async move { eval::<bool>(&h, "return SIDE_DONE and S:info().session_id ~= OLD_ID and not S:switching()").await }
         }).await;
         let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals().side_requests").await;
         assert!(cancelled, "the old session's side request must receive cancellation");
@@ -456,7 +459,9 @@ async fn new_cancels_running_compaction_before_switching() {
         exec(&h, r#"CM:run("/new")"#).await;
         wait_until(5, "compaction stops before the session switch", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not K:busy() and S:info().session_id ~= OLD_ID").await }
+            async move {
+                eval::<bool>(&h, "return not K:busy() and S:info().session_id ~= OLD_ID and not S:switching()").await
+            }
         })
         .await;
         let old_log = std::fs::read_to_string(old_path).unwrap();

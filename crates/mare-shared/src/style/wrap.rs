@@ -78,6 +78,18 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
             }
         }
     }
+    // Keep ASCII runs intact across punctuation (`a/b`, `foo-bar`, `/cmd`) and only expose UAX #14
+    // intra-word break opportunities when at least one side of the boundary is non-ASCII.
+    for idx in 0..toks.len().saturating_sub(1) {
+        if toks[idx].break_after
+            && !toks[idx].space
+            && !toks[idx + 1].space
+            && toks[idx].g.is_ascii()
+            && toks[idx + 1].g.is_ascii()
+        {
+            toks[idx].break_after = false;
+        }
+    }
     let mut k = 0;
     while k < toks.len() {
         if toks[k].space {
