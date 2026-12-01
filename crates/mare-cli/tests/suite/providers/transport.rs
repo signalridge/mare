@@ -2059,3 +2059,339 @@ async fn openai_websocket_idle_liveness_evicts_half_open_and_preserves_slow_heal
     })
     .await
 }
+
+/// Regression (#693): OpenAI Responses WebSocket transport cancels a stalled WebSocket connect
+/// handshake promptly when the request cancellation token fires, without waiting for
+/// `websocket_connect_timeout_ms` or falling back to HTTP.
+#[tokio::test]
+async fn openai_websocket_stalled_connect_aborts_promptly_on_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let http_server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let acc_c = accepted.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => {
+                        let Ok((tcp, _)) = res else { break };
+                        acc_c.fetch_add(1, Ordering::SeqCst);
+                        held.push(tcp);
+                    }
+                }
+            }
+        });
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{port}/openai"),
+                        "transport": "websocket",
+                        "websocket_connect_timeout_ms": 5000,
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            STREAM_DONE = false
+            STREAM_RES = nil
+            CANCEL_TOK = mare.task.token()
+            mare.task.spawn(function()
+                local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+                local ok, res = pcall(LLM.stream, LLM, {
+                    model = m,
+                    system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                    cancel = CANCEL_TOK,
+                }, function() end)
+                STREAM_RES = { ok = ok, res = res }
+                STREAM_DONE = true
+            end)
+            "#,
+        )
+        .await;
+        wait_until(5, "stalled WS listener accepted connection", || {
+            let a = accepted.clone();
+            async move { a.load(Ordering::SeqCst) >= 1 }
+        })
+        .await;
+        let started = std::time::Instant::now();
+        exec(&h, "CANCEL_TOK:cancel()").await;
+        wait_until(5, "stalled WS stream finished as aborted", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return STREAM_DONE == true").await }
+        })
+        .await;
+        let elapsed = started.elapsed();
+        let (ok_flag, stop_reason): (bool, String) = eval(
+            &h,
+            "return STREAM_RES.ok == true, tostring(type(STREAM_RES.res) == 'table' and STREAM_RES.res.stop_reason or '')",
+        )
+        .await;
+        assert!(ok_flag, "cancelled stream should return terminal table cleanly");
+        assert_eq!(stop_reason, "aborted");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "stalled WS connect must abort promptly on cancel, elapsed={elapsed:?}"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "cancelled WS dial must open only the initial stalled connection (no HTTP fallback or retry)"
+        );
+        let _ = stop_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#693): retiring the OpenAI WebSocket pool via `llm/logout` aborts an active
+/// stalled WebSocket connect handshake immediately without releasing the handshake or falling
+/// back to HTTP.
+#[tokio::test]
+async fn openai_websocket_stalled_connect_aborts_promptly_on_scope_retire() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let http_server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let acc_c = accepted.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => {
+                        let Ok((tcp, _)) = res else { break };
+                        acc_c.fetch_add(1, Ordering::SeqCst);
+                        held.push(tcp);
+                    }
+                }
+            }
+        });
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{port}/openai"),
+                        "transport": "websocket",
+                        "websocket_connect_timeout_ms": 5000,
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            STREAM_DONE = false
+            STREAM_RES = nil
+            mare.task.spawn(function()
+                local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+                local ok, res = pcall(LLM.stream, LLM, {
+                    model = m,
+                    session_id = "sess-retire-stalled",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                    no_fallback = true,
+                }, function() end)
+                STREAM_RES = { ok = ok, res = res }
+                STREAM_DONE = true
+            end)
+            "#,
+        )
+        .await;
+        wait_until(5, "stalled WS listener accepted connection", || {
+            let a = accepted.clone();
+            async move { a.load(Ordering::SeqCst) >= 1 }
+        })
+        .await;
+        let started = std::time::Instant::now();
+        exec(&h, r#"C.cordis:get("bus"):emit("llm/logout", { provider = "openai" })"#).await;
+        wait_until(5, "stalled WS stream retired as aborted", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return STREAM_DONE == true").await }
+        })
+        .await;
+        let elapsed = started.elapsed();
+        let (ok_flag, stop_reason): (bool, String) = eval(
+            &h,
+            "return STREAM_RES.ok == true, tostring(type(STREAM_RES.res) == 'table' and STREAM_RES.res.stop_reason or '')",
+        )
+        .await;
+        assert!(ok_flag, "scope-retired WS dial must return terminal table cleanly");
+        assert_eq!(stop_reason, "aborted");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "stalled WS connect must abort promptly on scope retire without releasing handshake, elapsed={elapsed:?}"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "scope-retired WS dial must never retry or open an HTTP fallback connection"
+        );
+        let _ = stop_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#724): stream frames must not be decoded multiple times across `is_progress` /
+/// WebSocket `next_event` / non-SSE `body` and the wire parser.
+#[tokio::test]
+async fn provider_stream_frames_are_decoded_once_per_frame() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let anth_sse = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        let google_json = json!([
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"hel"}]}}]},
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"lo"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}
+        ])
+        .to_string();
+        let compat_json = json!({
+            "id": "chatcmpl-single",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1}
+        })
+        .to_string();
+
+        // WebSocket server for OpenAI Responses
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = listener.local_addr().unwrap().port();
+        let ws_srv = tokio::spawn(async move {
+            use futures_util::{SinkExt, StreamExt};
+            use tokio_tungstenite::tungstenite::Message;
+            if let Ok((tcp, _)) = listener.accept().await
+                && let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await
+                && let Some(Ok(Message::Text(_))) = ws.next().await
+            {
+                let frames = [
+                    json!({"type":"response.created","response":{"id":"r1","status":"in_progress"}}),
+                    json!({"type":"response.output_item.added","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[]}}),
+                    json!({"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"ws-hi"}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"ws-hi","annotations":[]}]}}),
+                    json!({"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}),
+                ];
+                for f in frames {
+                    let _ = ws.send(Message::Text(f.to_string().into())).await;
+                }
+            }
+        });
+
+        server.route("/anthropic", vec![Resp::sse(anth_sse), Resp::sse(anth_sse)]);
+        server.route("/google", vec![Resp::status(200, &google_json)]);
+        server.route("/compat", vec![Resp::status(200, &compat_json)]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{ws_port}/openai"),
+                        "transport": "websocket",
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let counts_json: String = eval(
+            &h,
+            r#"
+            local decode_count, encode_strict_count, decode_lossless_count = 0, 0, 0
+            local orig_decode = mare.json.decode
+            local orig_encode_strict = mare.json.encode_strict
+            local orig_decode_lossless = mare.json.decode_lossless
+            mare.json.decode = function(s)
+                decode_count = decode_count + 1
+                return orig_decode(s)
+            end
+            mare.json.encode_strict = function(v)
+                encode_strict_count = encode_strict_count + 1
+                return orig_encode_strict(v)
+            end
+            mare.json.decode_lossless = function(s)
+                decode_lossless_count = decode_lossless_count + 1
+                return orig_decode_lossless(s)
+            end
+            local function run(ref)
+                decode_count, encode_strict_count, decode_lossless_count = 0, 0, 0
+                local m = assert(LLM:resolve(ref))
+                local msg = LLM:stream({
+                    model = m,
+                    system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                }, function() end)
+                assert(msg.stop_reason == "stop", ref .. ": " .. tostring(msg.error))
+                return { dec = decode_count, enc = encode_strict_count, dec_l = decode_lossless_count, text = LLM:text_of(msg) }
+            end
+            -- Warm up Anthropic catalog load so stream frame decode count is isolated.
+            run("anthropic/claude-sonnet-5-5")
+            local res = {
+                anthropic = run("anthropic/claude-sonnet-5-5"),
+                openai_ws = run("openai/gpt-6.1-terra"),
+                google_body = run("google/gemini-2.5-pro"),
+                compat_body = run("compat/chat-model"),
+            }
+            mare.json.decode = orig_decode
+            mare.json.encode_strict = orig_encode_strict
+            mare.json.decode_lossless = orig_decode_lossless
+            return mare.json.encode(res)
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&counts_json).unwrap();
+        // Anthropic: 6 SSE frames -> 6 decode calls (not 12).
+        assert_eq!(v["anthropic"]["dec"], 6, "anthropic must decode once per SSE frame: {v}");
+        assert_eq!(v["anthropic"]["text"], "hi");
+        // OpenAI WS: 5 WS frames -> 5 decode calls (not 10).
+        assert_eq!(v["openai_ws"]["dec"], 5, "openai WS must decode once per frame: {v}");
+        assert_eq!(v["openai_ws"]["text"], "ws-hi");
+        // Google non-SSE JSON body: 1 decode (0 encode_strict, 0 decode_lossless) across 2 chunks.
+        assert_eq!(v["google_body"]["dec"], 1, "google body must decode once: {v}");
+        assert_eq!(v["google_body"]["enc"], 0, "google body must not re-encode chunks: {v}");
+        assert_eq!(v["google_body"]["dec_l"], 0, "google normal array body must not call decode_lossless: {v}");
+        assert_eq!(v["google_body"]["text"], "hello");
+        // OpenAI-compat non-SSE JSON body: 1 decode (not 2).
+        assert_eq!(v["compat_body"]["dec"], 1, "compat body must decode once: {v}");
+        assert_eq!(v["compat_body"]["text"], "ok");
+
+        ws_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}

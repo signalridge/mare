@@ -127,6 +127,10 @@ function M.visible(side)
 			parts[#parts + 1] = prefix .. table.concat(text, "\n")
 		end
 	end
+	if type(side._partial_chunks) == "table" and #side._partial_chunks > 0 then
+		side.partial = table.concat(side._partial_chunks)
+		side._partial_chunks = { side.partial }
+	end
 	if side.partial and side.partial ~= "" then
 		parts[#parts + 1] = side.partial
 	end
@@ -226,6 +230,9 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		-- Streamed deltas are now committed in `side.messages`; clear `side.partial`
 		-- so `M.visible` does not render the assistant reply twice.
 		side.partial = ""
+		if type(side._partial_chunks) == "table" then
+			side._partial_chunks = {}
+		end
 		added[#added + 1] = projected_resp
 		final_message = projected_resp
 		local t = extract_text(projected_resp)

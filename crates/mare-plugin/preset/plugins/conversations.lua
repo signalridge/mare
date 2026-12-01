@@ -228,6 +228,22 @@ return {
 			end
 		end
 
+		local function flush_side_text(side)
+			if side and type(side._text_chunks) == "table" and #side._text_chunks > 0 then
+				side.text = table.concat(side._text_chunks)
+				side._text_chunks = { side.text }
+			end
+			return (side and side.text) or ""
+		end
+
+		local function flush_side_partial(side)
+			if side and type(side._partial_chunks) == "table" and #side._partial_chunks > 0 then
+				side.partial = table.concat(side._partial_chunks)
+				side._partial_chunks = { side.partial }
+			end
+			return (side and side.partial) or ""
+		end
+
 		local function close()
 			local side = current
 			current = nil
@@ -241,7 +257,7 @@ return {
 				end
 				removed = drain_pending_queue(side, "cancelled")
 				if active_turn_id and side_turns_live[active_turn_id] then
-					settle_side_turn(side, active_turn_id, { text = side.text or "", error = "cancelled" })
+					settle_side_turn(side, active_turn_id, { text = flush_side_text(side), error = "cancelled" })
 				end
 				ctx.bus:emit("conversation/closed", { id = side.id, session_id = side.owner })
 			end
@@ -417,6 +433,8 @@ return {
 				side.turn_cancel = turn_cancel
 				side.text = ""
 				side.partial = ""
+				side._text_chunks = {}
+				side._partial_chunks = {}
 				local last_draw = 0
 				local function draw(ev)
 					ctx.bus:emit("conversation/stream", {
@@ -428,8 +446,10 @@ return {
 					if type(ev) == "table" then
 						if ev.type == "text_delta" then
 							local d = project_value(tostring(ev.delta or ""))
-							side.text = side.text .. d
-							side.partial = side.partial .. d
+							if d ~= "" then
+								side._text_chunks[#side._text_chunks + 1] = d
+								side._partial_chunks[#side._partial_chunks + 1] = d
+							end
 						elseif ev.type == "tool_start" then
 							side.tool = ev.call
 							side.tool_output = nil
@@ -447,12 +467,16 @@ return {
 					local now = mare.task.clock()
 					if now - last_draw >= 50 then
 						last_draw = now
+						flush_side_partial(side)
 						render(side)
 					end
 				end
 
 				local ok, result = pcall(loop.run, ctx, side, item.text, item.opts.images, draw, turn_cancel)
-				local res = ok and result or { error = project_value(tostring(result)), text = side.text }
+				local res = ok and result or { error = project_value(tostring(result)), text = flush_side_text(side) }
+				flush_side_partial(side)
+				side._text_chunks = nil
+				side._partial_chunks = nil
 				side.turn_cancel = nil
 				side.turn_id = nil
 				if #side.queue == 0 or side.cancel:is_cancelled() or res.error ~= nil then

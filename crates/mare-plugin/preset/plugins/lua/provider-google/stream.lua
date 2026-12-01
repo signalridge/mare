@@ -78,13 +78,7 @@ return function(D)
 			body = function(text, _headers)
 				-- a 200 with a plain JSON body (alt=sse ignored, e.g. by a proxy or :generateContent):
 				-- the chunks as one array, a single response, or an error object
-				local ok, j = pcall(mare.json.decode_lossless, text)
-				if not ok or type(j) ~= "table" then
-					error({ message = "Google: response is neither SSE nor JSON", kind = "malformed_response" }, 0)
-				end
-				for _, chunk in ipairs(j[1] ~= nil and j or { j }) do
-					P.feed({ event = "message", data = mare.json.encode_strict(chunk) })
-				end
+				P.feed_body(text)
 			end,
 			finish = function()
 				return P.finish_message()

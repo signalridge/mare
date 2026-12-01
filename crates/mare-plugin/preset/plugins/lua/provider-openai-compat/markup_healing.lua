@@ -450,9 +450,10 @@ local function new_dsml_scanner()
 		param_name = "",
 		param_is_str = true,
 		param_parts = {},
-		pending_section = nil,
+		pending_parts = nil,
 		code = { fence = 0, run = 0, newline = false },
 		inline_probe = nil,
+		inline_parts = nil,
 		wait = new_terminator_wait(),
 	}
 
@@ -551,7 +552,7 @@ local function new_dsml_scanner()
 				S.code = { fence = 0, fence_char = 0, run = 0, run_char = 0, newline = false }
 			end
 			if m.token == DSML_OPEN_FW or m.token == DSML_OPEN_ASCII then
-				S.pending_section = m.raw
+				S.pending_parts = { m.raw }
 				S.state = "dsml_section"
 				return
 			elseif m.token == DS_CALLS_BEGIN then
@@ -574,10 +575,12 @@ local function new_dsml_scanner()
 			S.buf = trim_start(S.buf)
 			if starts_with(S.buf, DSML_CLOSE_FW) or starts_with(S.buf, DSML_CLOSE_ASCII) then
 				local close = starts_with(S.buf, DSML_CLOSE_FW) and DSML_CLOSE_FW or DSML_CLOSE_ASCII
-				if S.pending_section ~= nil then
+				if S.pending_parts ~= nil then
 					local consumed_len = #initial - #S.buf
-					emit_text(events, S.pending_section .. initial:sub(1, consumed_len) .. close)
-					S.pending_section = nil
+					S.pending_parts[#S.pending_parts + 1] = initial:sub(1, consumed_len)
+					S.pending_parts[#S.pending_parts + 1] = close
+					emit_text(events, table.concat(S.pending_parts))
+					S.pending_parts = nil
 				end
 				S.buf = S.buf:sub(#close + 1)
 				S.state = "outside"
@@ -585,7 +588,7 @@ local function new_dsml_scanner()
 			end
 			local inv = match_dsml_open("invoke")
 			if inv then
-				S.pending_section = nil
+				S.pending_parts = nil
 				S.name = inv.name
 				S.dsml_args = {}
 				S.state = "dsml_invoke"
@@ -607,9 +610,9 @@ local function new_dsml_scanner()
 			end
 			S.buf = S.buf:sub(2)
 		end
-		if S.pending_section ~= nil then
+		if S.pending_parts ~= nil then
 			local consumed_len = #initial - #S.buf
-			S.pending_section = S.pending_section .. initial:sub(1, consumed_len)
+			S.pending_parts[#S.pending_parts + 1] = initial:sub(1, consumed_len)
 		end
 		return final
 	end
@@ -820,9 +823,10 @@ local function new_dsml_scanner()
 				end
 			end
 		end
-		if final and S.pending_section ~= nil then
-			emit_text(events, S.pending_section .. S.buf)
-			S.pending_section = nil
+		if final and S.pending_parts ~= nil then
+			S.pending_parts[#S.pending_parts + 1] = S.buf
+			emit_text(events, table.concat(S.pending_parts))
+			S.pending_parts = nil
 			S.buf = ""
 			S.state = "outside"
 		end
@@ -834,10 +838,13 @@ local function new_dsml_scanner()
 			return {}
 		end
 		if S.inline_probe then
-			S.buf = S.buf .. chunk
+			S.inline_parts = S.inline_parts or { S.buf }
+			S.inline_parts[#S.inline_parts + 1] = chunk
 			if inline_span_closes(S.inline_probe, chunk, 1, false) == nil then
 				return {}
 			end
+			S.buf = table.concat(S.inline_parts)
+			S.inline_parts = nil
 			S.inline_probe = nil
 		else
 			if S.wait:absorb(chunk) then
@@ -854,6 +861,10 @@ local function new_dsml_scanner()
 
 	function S:flush()
 		S.inline_probe = nil
+		if S.inline_parts then
+			S.buf = table.concat(S.inline_parts)
+			S.inline_parts = nil
+		end
 		S.buf = S.wait:release(S.buf)
 		return consume(true)
 	end

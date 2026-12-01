@@ -1542,3 +1542,142 @@ async fn tool_result_images_store_as_attachments_and_survive_resume_fork_and_off
     })
     .await;
 }
+
+/// Regression (#733): side-conversation streaming accumulates `text_delta` fragments via
+/// table-chunk buffering and preserves exact final text and rendered partial text.
+#[tokio::test]
+async fn conversations_side_streaming_buffers_many_text_deltas_accurately() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut expected = String::new();
+        for i in 0..400 {
+            use std::fmt::Write as _;
+            let _ = write!(expected, "seg-{i:03};");
+        }
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent ok"},
+                {"text": expected, "chunk_size": 8}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("main", json!({})).await.unwrap();
+
+        let (reply_text, visible_text): (String, String) = eval(
+            &h,
+            r#"
+            local conversations = C.cordis:get("conversations")
+            local side_loop = require("conversations.side_loop")
+            assert(conversations:start())
+            local seen_deltas = {}
+            C.cordis:on("conversation/stream", function(ev)
+                if ev and ev.event and ev.event.type == "text_delta" then
+                    seen_deltas[#seen_deltas + 1] = ev.event.delta
+                end
+            end)
+            local started = A:prompt("side")
+            local reply = A:wait(started.turn_id)
+            assert(reply and reply.status == "completed", mare.json.encode(reply))
+            assert(#seen_deltas >= 100, "expected many streamed text_delta fragments, got " .. #seen_deltas)
+            assert(table.concat(seen_deltas) == reply.text, "streamed deltas must match final text")
+            -- Also verify side_loop.visible works with both string and `_partial_chunks` table state.
+            local vis = side_loop.visible({
+                boundary = 0,
+                messages = {},
+                partial = "abc",
+            })
+            local vis_chunks = side_loop.visible({
+                boundary = 0,
+                messages = {},
+                _partial_chunks = { "a", "bc" },
+            })
+            assert(vis_chunks == "abc", "side_loop.visible must join _partial_chunks: " .. tostring(vis_chunks))
+            return reply.text, vis
+            "#,
+        )
+        .await;
+        assert_eq!(reply_text, expected);
+        assert_eq!(visible_text, "abc");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression (#733): aborting/failing a side turn within the 50ms UI draw throttle must flush
+/// `_partial_chunks` before clearing it so `render(side)` preserves streamed partial text.
+#[tokio::test]
+async fn conversations_side_partial_flushes_before_render_on_cancel_within_draw_window() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent ok"},
+                {"text": "alpha-bravo-charlie-delta", "chunk_size": 6}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("main", json!({})).await.unwrap();
+
+        let (reply_status, rendered_last, all_deltas): (String, String, String) = eval(
+            &h,
+            r#"
+            local conversations = C.cordis:get("conversations")
+            local orig_connected = mare.ui.connected
+            local orig_markdown = mare.ui.Markdown
+            local orig_set_widget = mare.ui.set_widget
+            local rendered_markdowns = {}
+            local last_md = ""
+            mare.ui.connected = function() return true end
+            mare.ui.Markdown = function(s)
+                last_md = tostring(s or "")
+                return orig_markdown(s)
+            end
+            mare.ui.set_widget = function(id, slot, node, order)
+                if id == "conversations:side" and node ~= nil then
+                    rendered_markdowns[#rendered_markdowns + 1] = last_md
+                end
+                if orig_set_widget then
+                    return orig_set_widget(id, slot, node, order)
+                end
+            end
+
+            assert(conversations:start())
+            local deltas = {}
+            C.cordis:on("conversation/stream", function(ev)
+                if ev and ev.event and ev.event.type == "text_delta" then
+                    deltas[#deltas + 1] = tostring(ev.event.delta or "")
+                    if #deltas == 3 then
+                        -- Cancel immediately on the 3rd delta (well within the 50ms draw window)
+                        -- while the 2nd delta sits un-flushed in `side._partial_chunks`.
+                        conversations:cancel()
+                    end
+                end
+            end)
+            local started = A:prompt("side cancel mid-stream")
+            local reply = A:wait(started.turn_id)
+
+            mare.ui.connected = orig_connected
+            mare.ui.Markdown = orig_markdown
+            mare.ui.set_widget = orig_set_widget
+
+            return tostring(reply and reply.status or ""), tostring(rendered_markdowns[#rendered_markdowns] or ""), table.concat(deltas)
+            "#,
+        )
+        .await;
+        assert_eq!(reply_status, "cancelled");
+        assert!(
+            all_deltas.len() >= 12,
+            "expected at least 2 six-char deltas before cancel, got {all_deltas:?}"
+        );
+        assert!(
+            rendered_last.contains("alpha-bravo-"),
+            "final render(side) on abort within <50ms must preserve un-flushed partial chunks; rendered={rendered_last:?}, deltas={all_deltas:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
 	local llm = D.auth.llm
+	local lib = require("mare_lib")
 
 	-- Responses over WebSocket (
 	-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
@@ -131,6 +132,9 @@ return function(D)
 		for dial in pairs(pending_dials) do
 			if dial.key == key then
 				dial.cancelled = true
+				if dial.cancel then
+					dial.cancel:cancel()
+				end
 			end
 		end
 		return next_gen
@@ -380,16 +384,21 @@ return function(D)
 			end
 		end
 		if not entry or overflow then
+			local dial_cancel = cancel and cancel:child() or mare.task.token()
 			local dial = {
 				key = key,
 				gen = gen_at_start,
 				session_id = tostring(ev.session_id or ""),
 				provider = prov_name,
 				cancelled = false,
+				cancel = dial_cancel,
 			}
 			pending_dials[dial] = true
-			local _dial_guard <close> = require("mare_lib").guard(function()
+			local _dial_guard <close> = lib.guard(function()
 				pending_dials[dial] = nil
+				if dial.cancel then
+					dial.cancel:cancel()
+				end
 				prune_gen(key)
 			end)
 			local ok, c = pcall(mare.http.websocket, {
@@ -398,6 +407,7 @@ return function(D)
 				timeout_ms = ev.connect_timeout_ms
 					or (type(wire) == "table" and wire.connect_timeout_ms)
 					or cfg.websocket_connect_timeout_ms,
+				cancel = dial_cancel,
 			})
 			pending_dials[dial] = nil
 			_dial_guard:disarm()
@@ -533,7 +543,11 @@ return function(D)
 					end
 				end
 			end
-			return { event = "message", data = msg }
+			local ev_out = { event = "message", data = msg }
+			if type(j) == "table" then
+				lib.cache_event_decoded(ev_out, msg, j)
+			end
+			return ev_out
 		end
 		return resp
 	end

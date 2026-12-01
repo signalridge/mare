@@ -1130,21 +1130,24 @@ return function(D)
 			return nil, mare.text.redact(tostring(text)), "transport"
 		end
 		if not resp.ok then
-			local snippet = mare.text.redact(tostring(text):sub(1, 300))
+			local snippet = mare.text.redact(mare.text.cut(tostring(text), 300))
 			return nil, ("OpenAI compact %d: %s"):format(resp.status, snippet), compact_http_kind(resp.status)
 		end
 		local dok, j = pcall(mare.json.decode, text)
 		local items = dok and type(j) == "table" and type(j.output) == "table" and M.keep_compacted_items(j.output)
 			or {}
 		local usage = dok and type(j) == "table" and type(j.usage) == "table" and M.usage(j.usage) or nil
-		local has_compaction = false
+		local has_compaction, valid_compaction = false, true
 		for _, item in ipairs(items) do
 			if type(item) == "table" and item.type == "compaction" then
 				has_compaction = true
-				break
+				if type(item.encrypted_content) ~= "string" or not item.encrypted_content:find("%S") then
+					valid_compaction = false
+					break
+				end
 			end
 		end
-		if #items == 0 or not has_compaction then
+		if #items == 0 or not has_compaction or not valid_compaction then
 			return nil, "OpenAI compact returned no usable history", "invalid", usage, codex or nil
 		end
 		return {

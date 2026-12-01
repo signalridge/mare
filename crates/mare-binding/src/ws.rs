@@ -52,7 +52,15 @@ fn filter_ws_addrs(
 
 /// Connect: the handshake's HTTP status (when the server answered) is part of the error so the
 /// caller can tell "not supported" (e.g. 404/426) from a network failure.
-async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -> Result<Stream, String> {
+async fn connect(
+    url: &str,
+    headers: Vec<(String, String)>,
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+) -> Result<Stream, String> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err("aborted".to_string());
+    }
     crate::http::check_offline_url(url)?;
     let mut req = url.into_client_request().map_err(|e| redact_str(&format!("websocket: invalid url {url}: {e}")))?;
     for (k, v) in headers {
@@ -84,9 +92,11 @@ async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -
             Ok((s, _resp)) => Ok(s),
         }
     };
-    match tokio::time::timeout(timeout, fut).await {
-        Err(_) => Err(format!("websocket: connect timed out after {} ms", timeout.as_millis())),
-        Ok(res) => res,
+    tokio::select! {
+        biased;
+        _ = mare_shared::cancel::cancel_or_pending(cancel) => Err("aborted".to_string()),
+        _ = tokio::time::sleep(timeout) => Err(format!("websocket: connect timed out after {} ms", timeout.as_millis())),
+        res = fut => res,
     }
 }
 
@@ -268,8 +278,8 @@ impl UserData for Ws {
     }
 }
 
-/// `mare.http.websocket { url, headers?, timeout_ms? }` → connection (raises on failure; the
-/// message carries `HTTP <status>` when the handshake was answered).
+/// `mare.http.websocket { url, headers?, timeout_ms?, cancel? }` → connection (raises on failure;
+/// the message carries `HTTP <status>` when the handshake was answered, or `"aborted"` on cancel).
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
     reg::set_async_fn(lua, http, "mare.http", "websocket", |lua, opts: Table| {
         let barrier = crate::exec_gate::check_unpoisoned(&lua);
@@ -291,6 +301,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
             barrier?;
             let url = entry?;
             let timeout = Duration::from_millis(opts.get::<Option<u64>>("timeout_ms")?.unwrap_or(15_000));
+            let tok: Option<CancellationToken> = opt_token(&Some(opts.clone()));
             let mut headers = vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
             if let Some(h) = opts.get::<Option<Table>>("headers")? {
                 for pair in h.pairs::<String, Value>() {
@@ -302,7 +313,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
                 }
             }
             crate::exec_gate::check_unpoisoned(&lua)?;
-            let s = connect(&url, headers, timeout).await.map_err(|e| rt_err(redact_str(&e)))?;
+            let s = connect(&url, headers, timeout, tok.as_ref()).await.map_err(|e| rt_err(redact_str(&e)))?;
             Ok(Ws { inner: Arc::new(AsyncMutex::new(Some(s))) })
         }
     })
@@ -321,7 +332,7 @@ mod tests {
     async fn ws_connect_enforces_offline_guard_and_allows_loopback() {
         // Non-loopback hostnames and literal IPs must be rejected.
         for bad in ["ws://example.com:8080/ws", "ws://1.1.1.1:8080/ws", "wss://[2001:db8::1]:8080/ws"] {
-            let err = connect(bad, vec![], Duration::from_secs(2)).await.unwrap_err();
+            let err = connect(bad, vec![], Duration::from_secs(2), None).await.unwrap_err();
             assert!(err.contains("offline test guard"), "expected offline guard for {bad}, got: {err}");
         }
 
@@ -342,7 +353,8 @@ mod tests {
                 let _ = ws.send(msg).await;
             }
         });
-        let mut client = connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2)).await.unwrap();
+        let mut client =
+            connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None).await.unwrap();
         client.send(Message::Text("ping".into())).await.unwrap();
         let reply = client.next().await.unwrap().unwrap();
         assert_eq!(reply.into_text().unwrap(), "ping");
@@ -447,6 +459,69 @@ mod tests {
                 );
                 assert!(closed_cancel, "cancelled mid-ping must drop socket");
                 s2.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn ws_connect_honors_cancel_token() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let http = lua.create_table().unwrap();
+                crate::task::install(&lua, &mare).unwrap();
+                install(&lua, &http).unwrap();
+                mare.set("http", http).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                // Listener accepts TCP connection and never responds to HTTP upgrade (stalled handshake).
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = l.local_addr().unwrap().port();
+                let srv = tokio::spawn(async move {
+                    let mut held = Vec::new();
+                    while let Ok((tcp, _)) = l.accept().await {
+                        held.push(tcp);
+                    }
+                });
+
+                let started = std::time::Instant::now();
+                let (ok1, err1, ok2, err2): (bool, String, bool, String) = lua
+                    .load(format!(
+                        r#"
+                        local tok1 = mare.task.token()
+                        tok1:cancel()
+                        local ok1, err1 = pcall(mare.http.websocket, {{
+                            url = "ws://127.0.0.1:{port}/",
+                            timeout_ms = 5000,
+                            cancel = tok1,
+                        }})
+
+                        local tok2 = mare.task.token()
+                        local t = mare.task.spawn(function()
+                            mare.task.sleep(30)
+                            tok2:cancel()
+                        end)
+                        local ok2, err2 = pcall(mare.http.websocket, {{
+                            url = "ws://127.0.0.1:{port}/",
+                            timeout_ms = 5000,
+                            cancel = tok2,
+                        }})
+                        t:wait()
+                        return ok1, tostring(err1), ok2, tostring(err2)
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+                let elapsed = started.elapsed();
+                assert!(!ok1 && err1.contains("aborted"), "pre-cancelled connect must abort immediately: ok={ok1} err={err1}");
+                assert!(!ok2 && err2.contains("aborted"), "mid-handshake cancel must abort: ok={ok2} err={err2}");
+                assert!(
+                    elapsed < Duration::from_millis(1500),
+                    "cancelled ws connect must return promptly instead of waiting for timeout_ms=5000 (elapsed={elapsed:?})"
+                );
+                srv.abort();
             })
             .await;
     }

@@ -944,3 +944,213 @@ async fn compat_usage_reads_alibaba_prompt_tokens_details_cache_creation_input_t
     })
     .await
 }
+
+/// Regression (#692): conflicting streamed Google `partialArgs` path structures (scalar vs nested
+/// field, container vs scalar overwrite, or array vs object mismatch) must classify through the
+/// provider `malformed_response` error path instead of raising an unclassified Lua exception.
+#[tokio::test]
+async fn google_partial_args_conflicting_structures_classify_as_malformed_response() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let make_stream = |chunks: Vec<Value>| -> String {
+            chunks
+                .into_iter()
+                .map(|fc| {
+                    format!(
+                        "data: {}\n\n",
+                        json!({"candidates":[{"content":{"role":"model","parts":[{"functionCall":fc}]}}]})
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("")
+                + &format!(
+                    "data: {}\n\n",
+                    json!({"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}]})
+                )
+        };
+
+        let scalar_then_nested = make_stream(vec![
+            json!({"name":"write","willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a","stringValue":"scalar","willContinue":false}],"willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a.b","stringValue":"nested","willContinue":false}]}),
+        ]);
+        let nested_then_scalar = make_stream(vec![
+            json!({"name":"write","willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a.b","stringValue":"nested","willContinue":false}],"willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a","stringValue":"scalar","willContinue":false}]}),
+        ]);
+        let array_then_object = make_stream(vec![
+            json!({"name":"write","willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a[0]","numberValue":1,"willContinue":false}],"willContinue":true}),
+            json!({"partialArgs":[{"jsonPath":"$.a.b","stringValue":"bad","willContinue":false}]}),
+        ]);
+
+        server.route(
+            "/google",
+            vec![
+                Resp::sse(scalar_then_nested),
+                Resp::sse(nested_then_scalar),
+                Resp::sse(array_then_object),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        for case in ["scalar_then_nested", "nested_then_scalar", "array_then_object"] {
+            let msg = stream(&h, "google/gemini-2.5-pro").await;
+            assert_eq!(msg["stop_reason"], "error", "{case}: {msg}");
+            assert_eq!(
+                msg["error_kind"], "malformed_response",
+                "{case} must classify as malformed_response, not unclassified fatal: {msg}"
+            );
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#702): malformed stream error preview in `provider-openai-compat/wire.lua`
+/// slices via `mare.text.cut` so multi-byte UTF-8 sequences at byte 120 are never split.
+#[tokio::test]
+async fn compat_malformed_stream_event_preview_preserves_utf8_boundaries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        // 118 ASCII bytes + a 4-byte emoji ("😀") -> byte 120 lands inside the UTF-8 sequence.
+        let payload = format!("\"{}😀tail\"", "a".repeat(118));
+        server.route("/compat", vec![Resp::sse(format!("data: {payload}\n\n"))]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(msg["stop_reason"], "error", "{msg}");
+        assert_eq!(msg["error_kind"], "malformed_response", "{msg}");
+        let err = msg["error"].as_str().expect("error string");
+        assert!(
+            !err.contains('\u{FFFD}'),
+            "error preview must not contain U+FFFD replacement artifact from mid-char byte slice: {err:?}"
+        );
+        assert!(err.ends_with(&"a".repeat(118)), "preview should stop cleanly before split 4-byte character: {err:?}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#733): Google `partialArgs` string accumulation and OpenAI-compat `reasoning_details`
+/// accumulation buffer fragments in tables and flush via `table.concat` with exact output.
+#[tokio::test]
+async fn streaming_fragment_buffers_preserve_exact_google_args_and_compat_reasoning_details() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        use std::fmt::Write as _;
+        // 1. Google partialArgs with 400 streamed stringValue fragments for $.content
+        let mut g_chunks = String::new();
+        let _ = write!(
+            g_chunks,
+            "data: {}\n\n",
+            json!({"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"write","willContinue":true}}]}}]})
+        );
+        let mut expected_content = String::new();
+        for i in 0..400 {
+            let piece = format!("chunk-{i:03};");
+            expected_content.push_str(&piece);
+            let _ = write!(
+                g_chunks,
+                "data: {}\n\n",
+                json!({"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.content","stringValue":piece,"willContinue":true}],"willContinue":true}}]}}]})
+            );
+        }
+        let _ = write!(
+            g_chunks,
+            "data: {}\n\n",
+            json!({"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.content","stringValue":"","willContinue":false}]}}]}}]})
+        );
+        let _ = write!(
+            g_chunks,
+            "data: {}\n\n",
+            json!({"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}})
+        );
+
+        // 2. OpenAI-compat reasoning_details streamed across 300 delta chunks
+        let mut c_chunks = String::new();
+        let mut expected_detail = String::new();
+        for i in 0..300 {
+            let piece = format!("step-{i:03} ");
+            expected_detail.push_str(&piece);
+            let _ = write!(
+                c_chunks,
+                "data: {}\n\n",
+                json!({"id":"chatcmpl-rd","choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","id":"r1","format":"x","index":0,"text":piece}]}}]})
+            );
+        }
+        let _ = write!(
+            c_chunks,
+            "data: {}\n\n",
+            json!({"id":"chatcmpl-rd","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})
+        );
+        c_chunks.push_str("data: [DONE]\n\n");
+
+        server.route("/google", vec![Resp::sse(g_chunks)]);
+        server.route("/compat", vec![Resp::sse(c_chunks)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let g_msg = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(g_msg["stop_reason"], "tool_use", "{g_msg}");
+        let g_call = g_msg["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap();
+        assert_eq!(g_call["arguments"]["content"], expected_content);
+
+        let c_msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(c_msg["stop_reason"], "stop", "{c_msg}");
+        let c_reason = c_msg["content"].as_array().unwrap().iter().find(|b| b["type"] == "reasoning").unwrap();
+        assert_eq!(c_reason["text"], expected_detail);
+        assert_eq!(c_reason["native"]["openai-chat"]["reasoning_details"][0]["text"], expected_detail);
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#724): non-SSE Google JSON arrays containing `null` elements (`[null, valid]`,
+/// `[valid_STOP, null]`, `[null]`) must classify as `malformed_response` instead of treating
+/// arrays starting with `null` as objects or stopping early on `ipairs`.
+#[tokio::test]
+async fn google_non_sse_array_with_null_elements_classifies_as_malformed_response() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let valid_chunk = json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": "hello" }] },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": { "promptTokenCount": 4, "candidatesTokenCount": 2 }
+        });
+        let body_leading_null = serde_json::to_string(&json!([Value::Null, valid_chunk.clone()])).unwrap();
+        let body_trailing_null = serde_json::to_string(&json!([valid_chunk, Value::Null])).unwrap();
+        let body_only_null = serde_json::to_string(&json!([Value::Null])).unwrap();
+
+        server.route(
+            "/google",
+            vec![
+                Resp::status(200, &body_leading_null),
+                Resp::status(200, &body_trailing_null),
+                Resp::status(200, &body_only_null),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        for case in ["[null, valid]", "[valid_STOP, null]", "[null]"] {
+            let msg = stream(&h, "google/gemini-2.5-pro").await;
+            assert_eq!(msg["stop_reason"], "error", "case {case} must fail: {msg}");
+            assert_eq!(msg["error_kind"], "malformed_response", "case {case} must be malformed_response: {msg}");
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}

@@ -1777,3 +1777,58 @@ async fn repro_445_trim_result_respects_per_result_budget_and_never_grows_just_o
     })
     .await
 }
+
+/// Regression (#682): OpenAI Responses refusals keep `stop_reason = "stop"` for normal display
+/// (`provider_anomalies`), yet local compaction must still reject them instead of committing
+/// refusal prose as the conversation summary.
+#[tokio::test]
+async fn openai_responses_refusal_is_rejected_by_local_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let raw_chunks = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/providers/openai-responses/refusal.chunks.txt"),
+        )
+        .unwrap();
+        let refusal_sse: String = raw_chunks
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| format!("data: {l}\n\n"))
+            .collect();
+        server.route("/openai", vec![Resp::sse(refusal_sse)]);
+        let h = env
+            .host()
+            .builtins(&["provider-openai", "compact", "usage"])
+            .config(json!({
+                "model": "openai/gpt-6.1-terra",
+                "providers": { "openai": { "base_url": format!("{}/openai", server.base), "api_key": "test-openai" } },
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "compact": { "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0, "stages": ["local"] }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        let (ok, err, encoded): (bool, String, String) = eval(
+            &h,
+            r#"
+            local m = A:list_messages().data
+            m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+            A:set_messages(m)
+            local ok, err = pcall(K.run, K)
+            return ok and type(err) == "table" and err.status == "compacted", tostring(err), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert!(!ok, "OpenAI Responses refusal must not succeed as local compaction summary: err={err}, msgs={encoded}");
+        assert!(err.contains("filtered"), "expected filtered/policy refusal error: {err}");
+        assert!(!encoded.contains("I cannot assist with that."), "refusal prose must not replace conversation history: {encoded}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -260,7 +260,11 @@ local function copy_detail(d)
 	end
 	local out = { type = d.type }
 	for _, k in ipairs(fields) do
-		out[k] = d[k]
+		if (k == "text" or k == "summary") and d._chunks then
+			out[k] = table.concat(d._chunks)
+		else
+			out[k] = d[k]
+		end
 	end
 	for _, k in ipairs(DETAIL_KEPT) do
 		out[k] = d[k]
@@ -300,7 +304,16 @@ local function append_detail(details, raw)
 		return
 	end
 	local text = d.type == "reasoning.text" and "text" or "summary"
-	previous[text] = (previous[text] or "") .. (d[text] or "")
+	local chunk = d[text]
+	if type(chunk) == "string" and chunk ~= "" then
+		if previous._chunks then
+			previous._chunks[#previous._chunks + 1] = chunk
+		elseif type(previous[text]) == "string" and previous[text] ~= "" then
+			previous._chunks = { previous[text], chunk }
+		else
+			previous[text] = chunk
+		end
+	end
 	for _, k in ipairs({ "id", "index" }) do
 		if d[k] ~= nil then
 			previous[k] = d[k]
@@ -769,18 +782,15 @@ function M.new_parser(sink, on_error, opts)
 				stream.stream_append(P, "text", ev.text)
 				sink({ type = "text_delta", delta = ev.text })
 			elseif ev.type == "tool_call" and not has_structured_calls then
-				local id = mint_call_id(ev.name, "healed:" .. tostring(#healed_calls + 1))
-				local rec = {
-					id = id,
+				-- Defer healed tool_call_start/tool_call_delta until finish_message() so
+				-- structured tool calls arriving in later chunks never leave orphan stream events.
+				healed_calls[#healed_calls + 1] = {
 					name = ev.name,
 					args = ev.raw_arguments or mare.json.encode(ev.arguments or {}),
 					healed_arguments = ev.arguments,
-					started = true,
+					started = false,
+					tc_index = "healed:" .. tostring(#healed_calls + 1),
 				}
-				P.by_id[id] = rec
-				healed_calls[#healed_calls + 1] = rec
-				sink({ type = "tool_call_start", tool_call_id = id, name = ev.name })
-				sink({ type = "tool_call_delta", tool_call_id = id, delta = rec.args })
 			end
 		end
 	end
@@ -949,9 +959,9 @@ function M.new_parser(sink, on_error, opts)
 		if not data:match("%S") then
 			return false
 		end
-		local d = mare.json.decode(data)
+		local d = stream.consume_event_data(ev, data)
 		if type(d) ~= "table" then
-			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
+			error({ message = "malformed stream event: " .. mare.text.cut(data, 120), kind = "malformed_response" })
 		end
 		if type(d.id) == "string" and d.id ~= "" and not P.record_id then
 			P.record_id = d.id
@@ -1134,14 +1144,17 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	function P.feed_body(text, _headers)
-		local ok, decoded = pcall(mare.json.decode, text or "")
+		local raw = text or ""
+		local ok, decoded = pcall(mare.json.decode, raw)
 		if not ok or type(decoded) ~= "table" then
 			error({
 				message = "openai-chat: response is neither SSE nor JSON",
 				kind = "malformed_response",
 			}, 0)
 		end
-		P.feed({ event = "message", data = text })
+		local ev = { event = "message", data = raw }
+		stream.cache_event_decoded(ev, raw, decoded)
+		P.feed(ev)
 	end
 
 	function P.finish_message()
@@ -1164,7 +1177,7 @@ function M.new_parser(sink, on_error, opts)
 		end
 		if not P.reasoning_field then
 			for _, detail in ipairs(P.details or {}) do
-				local shown = detail.text or detail.summary
+				local shown = detail._chunks and table.concat(detail._chunks) or detail.text or detail.summary
 				if type(shown) == "string" and shown ~= "" then
 					P.reasoning_field = "reasoning_details"
 					stream.stream_append(P, "thinking", shown)

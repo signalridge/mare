@@ -293,6 +293,32 @@ return function(D)
 		return true
 	end
 
+	local function is_provider_refusal(res)
+		if res.stop_reason == "filtered" then
+			return true
+		end
+		local function native_has_refusal(native)
+			if type(native) ~= "table" then
+				return false
+			end
+			for _, meta in pairs(native) do
+				if type(meta) == "table" and meta.refusal == true then
+					return true
+				end
+			end
+			return false
+		end
+		if native_has_refusal(res.native) then
+			return true
+		end
+		for _, b in ipairs(res.content or {}) do
+			if type(b) == "table" and native_has_refusal(b.native) then
+				return true
+			end
+		end
+		return false
+	end
+
 	--- one summary request; checks the result (empty / truncated / degenerate / longer than its input)
 	local function request(req, input_tokens, instruction)
 		req.model = req.model or summary_model()
@@ -317,8 +343,8 @@ return function(D)
 				"summary hit the token cap and is incomplete — raise compact.summary_max_tokens, choose a summary_model with a larger output limit, or run /compact with a narrower focus",
 				"length"
 		end
-		-- a filtered answer is a refusal, whatever text came with it: never a summary
-		if res.stop_reason == "filtered" then
+		-- a filtered or provider-refused answer is a refusal, whatever text came with it: never a summary
+		if is_provider_refusal(res) then
 			return nil, "the summary was filtered by the provider", "policy"
 		end
 		for _, b in ipairs(res.content or {}) do

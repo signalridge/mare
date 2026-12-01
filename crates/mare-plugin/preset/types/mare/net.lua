@@ -232,7 +232,7 @@ function WebSocket:close() end
 function WebSocket:is_closed() end
 
 ---@async
----@param opts {url: string, headers?: table<string,string>, timeout_ms?: number}
+---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number, cancel?: mare.Token}
 ---@return mare.WebSocket
 function mare.http.websocket(opts) end
 

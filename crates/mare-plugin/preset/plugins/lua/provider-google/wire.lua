@@ -556,8 +556,38 @@ local function parse_json_path(raw_path)
 	return #segments > 0 and segments or nil, is_array_term
 end
 
---- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid.
-local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths)
+local function malformed_partial_args(path, detail)
+	error({
+		message = ("Google: malformed partialArgs at %s: %s"):format(tostring(path or "<missing>"), detail),
+		kind = "malformed_response",
+	}, 0)
+end
+
+local function check_partial_container(tbl, next_seg, path)
+	if type(tbl) ~= "table" then
+		malformed_partial_args(path, "conflicting non-container intermediate value")
+	end
+	local is_arr = mare.json.is_array(tbl)
+	if type(next_seg) == "number" and not is_arr then
+		malformed_partial_args(path, "expected array container")
+	end
+	if type(next_seg) == "string" and is_arr then
+		malformed_partial_args(path, "expected object container")
+	end
+end
+
+local function clear_string_chunk(string_chunks, tbl, key)
+	local by_tbl = string_chunks and string_chunks[tbl]
+	local entry = by_tbl and by_tbl[key]
+	if entry then
+		entry.chunks = nil
+		by_tbl[key] = nil
+	end
+end
+
+--- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid,
+--- or raises `malformed_response` on conflicting intermediate structures.
+local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths, string_chunks)
 	local json_null = mare.json and mare.json.null
 	for i, arg in ipairs(partial_args) do
 		if type(arg) ~= "table" then
@@ -578,30 +608,73 @@ local function apply_partial_args(target, partial_args, lossless_partial_args, i
 		local cur = target
 		for s = 1, #segments - 1 do
 			local seg = segments[s]
+			check_partial_container(cur, seg, arg.jsonPath)
 			local key = type(seg) == "number" and (seg + 1) or seg
 			local next_seg = segments[s + 1]
-			if cur[key] == nil or cur[key] == json_null then
+			local existing_mid = cur[key]
+			if existing_mid == nil or existing_mid == json_null then
+				clear_string_chunk(string_chunks, cur, key)
 				cur[key] = type(next_seg) == "number" and mare.json.array() or {}
+			else
+				check_partial_container(existing_mid, next_seg, arg.jsonPath)
 			end
 			cur = cur[key]
 		end
 		local leaf = segments[#segments]
+		check_partial_container(cur, leaf, arg.jsonPath)
 		local leaf_key = type(leaf) == "number" and (leaf + 1) or leaf
 		local existing = cur[leaf_key]
 		if arg.stringValue ~= nil then
-			if type(existing) == "string" then
-				cur[leaf_key] = existing .. arg.stringValue
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign string into container")
+			end
+			local by_tbl = string_chunks and string_chunks[cur]
+			local entry = by_tbl and by_tbl[leaf_key]
+			if entry and entry.chunks then
+				entry.chunks[#entry.chunks + 1] = arg.stringValue
+			elseif type(existing) == "string" then
+				if string_chunks then
+					if not by_tbl then
+						by_tbl = {}
+						string_chunks[cur] = by_tbl
+					end
+					local rec = { tbl = cur, key = leaf_key, chunks = { existing, arg.stringValue } }
+					by_tbl[leaf_key] = rec
+					string_chunks.pending[#string_chunks.pending + 1] = rec
+				else
+					cur[leaf_key] = existing .. arg.stringValue
+				end
 			else
 				cur[leaf_key] = arg.stringValue
 			end
 		elseif arg.numberValue ~= nil then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign number into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = larg and larg.numberValue or arg.numberValue
 		elseif arg.boolValue ~= nil then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign boolean into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = arg.boolValue
 		elseif arg.nullValue ~= nil or (larg and larg.nullValue ~= nil) then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign null into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = json_null
-		elseif existing == nil and arg.willContinue ~= true then
-			cur[leaf_key] = is_array_term and mare.json.array() or {}
+		else
+			if existing ~= nil and existing ~= json_null and type(existing) ~= "table" then
+				malformed_partial_args(arg.jsonPath, "cannot replace scalar with container")
+			end
+			if type(existing) == "table" and is_array_term ~= mare.json.is_array(existing) then
+				malformed_partial_args(arg.jsonPath, "conflicting container type")
+			end
+			if existing == nil and arg.willContinue ~= true then
+				cur[leaf_key] = is_array_term and mare.json.array() or {}
+			end
 		end
 	end
 	return nil
@@ -623,6 +696,13 @@ function M.new_parser(sink, on_error)
 			return
 		end
 		P.active_tool = nil
+		if tc.string_chunks then
+			for _, entry in ipairs(tc.string_chunks.pending) do
+				if entry.chunks then
+					entry.tbl[entry.key] = table.concat(entry.chunks)
+				end
+			end
+		end
 		local perr = tc.parse_error
 		if not perr and (next(tc.incomplete_paths) ~= nil or (from_end and tc.incomplete_call)) then
 			perr = "incomplete streaming functionCall (willContinue=true)"
@@ -685,12 +765,7 @@ function M.new_parser(sink, on_error)
 		return b
 	end
 
-	function P.feed(ev)
-		local data = ev.data or ""
-		if not data:match("%S") then
-			return
-		end
-		local d = mare.json.decode(data)
+	local function feed_chunk(d, get_lossless)
 		if type(d) ~= "table" then
 			error({ message = "Google: malformed stream event", kind = "malformed_response" })
 		end
@@ -714,7 +789,7 @@ function M.new_parser(sink, on_error)
 					-- Text-only chunks do not need a second parse. Decode only chunks that
 					-- actually carry tool arguments, retaining null and empty containers.
 					if not lossless_parts then
-						local lossless = mare.json.decode_lossless(data)
+						local lossless = get_lossless()
 						local candidate = lossless.candidates[1]
 						lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
 					end
@@ -737,6 +812,7 @@ function M.new_parser(sink, on_error)
 								signature = part.thoughtSignature,
 								incomplete_call = fc.willContinue == true,
 								incomplete_paths = {},
+								string_chunks = { pending = {} },
 							}
 						end
 						if P.active_tool and type(fc.partialArgs) == "table" then
@@ -747,7 +823,8 @@ function M.new_parser(sink, on_error)
 								P.active_tool.args,
 								fc.partialArgs,
 								lfc and lfc.partialArgs,
-								P.active_tool.incomplete_paths
+								P.active_tool.incomplete_paths,
+								P.active_tool.string_chunks
 							)
 							if perr and not P.active_tool.parse_error then
 								P.active_tool.parse_error = perr
@@ -825,7 +902,7 @@ function M.new_parser(sink, on_error)
 						-- preserve the full lossless part payload in a wire-scoped extension block
 						-- so same-model replay retains both the payload and its thoughtSignature.
 						if not lossless_parts then
-							local lossless = mare.json.decode_lossless(data)
+							local lossless = get_lossless()
 							local candidate = lossless.candidates[1]
 							lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
 						end
@@ -865,6 +942,51 @@ function M.new_parser(sink, on_error)
 				cache_write = 0,
 				reasoning = tonumber(u.thoughtsTokenCount),
 			}
+		end
+	end
+
+	function P.feed(ev)
+		local data = ev.data or ""
+		if not data:match("%S") then
+			return
+		end
+		local d = stream.consume_event_data(ev, data)
+		feed_chunk(d, function()
+			return mare.json.decode_lossless(data)
+		end)
+	end
+
+	function P.feed_body(text)
+		local raw = text or ""
+		local ok, j = pcall(mare.json.decode, raw)
+		if not ok or type(j) ~= "table" then
+			error({ message = "Google: response is neither SSE nor JSON", kind = "malformed_response" }, 0)
+		end
+		local is_array = mare.json.is_array(j)
+		local lossless_body
+		local function ensure_lossless()
+			if not lossless_body then
+				lossless_body = mare.json.decode_lossless(raw)
+			end
+			return lossless_body
+		end
+		local function get_lossless(idx)
+			return function()
+				local jl = ensure_lossless()
+				return is_array and jl[idx] or jl
+			end
+		end
+		if is_array and raw:find("null", 1, true) then
+			local jl = ensure_lossless()
+			for idx = 1, #jl do
+				feed_chunk(type(jl[idx]) == "table" and j[idx] or nil, get_lossless(idx))
+			end
+		elseif is_array then
+			for idx, chunk in ipairs(j) do
+				feed_chunk(chunk, get_lossless(idx))
+			end
+		else
+			feed_chunk(j, get_lossless(1))
 		end
 	end
 

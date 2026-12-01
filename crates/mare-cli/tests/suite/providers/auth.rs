@@ -909,3 +909,26 @@ async fn api_key_helper_serializes_concurrent_calls_and_respects_expires_at() {
     })
     .await
 }
+
+/// Regression (#702): OAuth error preview slices in `provider-openai/auth.lua` use
+/// `mare.text.cut` so multi-byte UTF-8 characters near byte 300 are never split.
+#[tokio::test]
+async fn openai_oauth_error_preview_preserves_utf8_boundaries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        // 298 ASCII bytes + a 4-byte emoji ("😀") -> byte 300 splits the UTF-8 sequence.
+        let body = format!("{}😀tail", "x".repeat(298));
+        server.route("/auth/oauth/token", vec![Resp::status(502, &body)]);
+        let h = codex_host(&mut env, &server).await;
+        exec(&h, WRITE_LOGIN).await;
+
+        let err: String = eval(&h, r#"LOGIN("old", "r1", 0, "acct"); return ASK()"#).await;
+        assert!(err.contains("HTTP 502"), "{err}");
+        assert!(!err.contains('\u{FFFD}'), "OAuth error preview must not contain U+FFFD replacement artifact: {err:?}");
+        assert!(err.ends_with(&"x".repeat(298)), "preview must cut cleanly before split emoji: {err:?}");
+
+        h.shutdown().await;
+    })
+    .await
+}

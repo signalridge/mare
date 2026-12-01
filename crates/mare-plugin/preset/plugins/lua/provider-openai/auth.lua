@@ -84,14 +84,14 @@ return function(D)
 				error({
 					message = ("token refresh failed (HTTP %d, temporary — will retry): %s"):format(
 						r.status,
-						text:sub(1, 300)
+						mare.text.cut(text, 300)
 					),
 					kind = kind,
 					status = r.status,
 					retry_after_ms = mare.http.retry_after(r.headers or {}),
 				})
 			end
-			error("token request failed (" .. r.status .. "): " .. text:sub(1, 300))
+			error("token request failed (" .. r.status .. "): " .. mare.text.cut(text, 300))
 		end
 		local claims = decode_jwt(body.access_token) or {}
 		local acct = claims[JWT_CLAIM] and claims[JWT_CLAIM].chatgpt_account_id

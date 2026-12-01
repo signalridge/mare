@@ -375,6 +375,45 @@ function M.stream_materialize(record)
 	return out
 end
 
+-- Weak-keyed cache of decoded JSON tables per raw stream event table, invalidated if `ev.data` changes.
+local event_decode_cache = setmetatable({}, { __mode = "k" })
+
+function M.cache_event_decoded(ev, data, decoded)
+	if type(ev) == "table" and type(data) == "string" and type(decoded) == "table" then
+		event_decode_cache[ev] = { data = data, decoded = decoded }
+	end
+end
+
+function M.decode_event_data(ev, data)
+	if type(ev) == "table" and type(data) == "string" then
+		local cached = event_decode_cache[ev]
+		if cached and cached.data == data then
+			return cached.decoded
+		end
+		local decoded = mare.json.decode(data)
+		if type(decoded) == "table" then
+			event_decode_cache[ev] = { data = data, decoded = decoded }
+		end
+		return decoded
+	end
+	return mare.json.decode(data)
+end
+
+-- Final-stage consumer helper: pops any producer-cached decode without allocating a cache entry
+-- on single-decode HTTP SSE frames where no downstream reader will inspect `ev` again.
+function M.consume_event_data(ev, data)
+	if type(ev) == "table" and type(data) == "string" then
+		local cached = event_decode_cache[ev]
+		if cached then
+			event_decode_cache[ev] = nil
+			if cached.data == data then
+				return cached.decoded
+			end
+		end
+	end
+	return mare.json.decode(data)
+end
+
 --- Tool-call arguments as a table. A parse failure is never silently `{}`: the
 --- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
 function M.parse_args(raw)

@@ -636,7 +636,7 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	function P.feed(ev)
-		local d = mare.json.decode(ev.data)
+		local d = stream.consume_event_data(ev, ev.data)
 		if type(d) ~= "table" then
 			malformed("unparseable event data")
 		end

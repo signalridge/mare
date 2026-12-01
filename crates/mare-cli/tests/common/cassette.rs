@@ -289,7 +289,7 @@ pub fn json_diff(expected: &Value, actual: &Value, limit: usize) -> Vec<String> 
         match key {
             "model" | "messages" | "role" | "content" | "type" | "text" | "input" | "output" | "tools" | "name"
             | "arguments" | "function" | "tool_calls" | "tool_call_id" | "id" | "parameters" | "properties"
-            | "required" | "description" | "system" | "instructions" | "stream" | "temperature" | "top_p"
+            | "required" | "description" | "system" | "instructions" | "stream" | "temperature" | "top_p" | "phase"
             | "api_key" | "access_token" | "refresh_token" => key,
             _ => "<field>",
         }

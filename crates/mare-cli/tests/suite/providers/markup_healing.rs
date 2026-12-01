@@ -350,3 +350,67 @@ async fn deepseek_strips_dsml_tails_from_structured_args_and_replayed_history_on
     })
     .await
 }
+
+/// Regression (#695): when a response emits leaked tool-call markup in an earlier chunk and
+/// structured `delta.tool_calls` in a later chunk, healed `tool_call_start` / `tool_call_delta`
+/// stream events must NOT be emitted for the discarded healed calls.
+#[tokio::test]
+async fn mixed_markup_before_structured_tool_calls_emits_consistent_stream_events() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let mixed_split_sse = concat!(
+            "data: {\"id\":\"chatcmpl-mix-split\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Running.<｜DSML｜tool_calls><｜DSML｜invoke name=\\\"healed_tool\\\"><｜DSML｜parameter name=\\\"x\\\" string=\\\"true\\\">1</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-mix-split\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_real_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-mix-split\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":8}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        server.route("/compat", vec![Resp::sse(mixed_split_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "deepseek": { "wire": "openai-chat", "base_url": format!("{}/compat", server.base) }
+                },
+                "plugins": { "provider-openai": { "enabled": false } }
+            }),
+        )
+        .await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("deepseek/deepseek-flash"))
+            local starts, deltas = {}, {}
+            local msg = LLM:stream({
+                model = m, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function(ev)
+                if ev.type == "tool_call_start" then
+                    starts[#starts + 1] = { id = ev.tool_call_id, name = ev.name }
+                elseif ev.type == "tool_call_delta" then
+                    deltas[#deltas + 1] = { id = ev.tool_call_id, delta = ev.delta }
+                end
+            end)
+            return mare.json.encode({ msg = msg, starts = starts, deltas = deltas })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["msg"]["stop_reason"], "tool_use", "{out}");
+        let starts = out["starts"].as_array().unwrap();
+        let deltas = out["deltas"].as_array().unwrap();
+        assert_eq!(starts.len(), 1, "only settled structured tool call must emit tool_call_start: {out}");
+        assert_eq!(starts[0]["id"], "call_real_1");
+        assert_eq!(starts[0]["name"], "bash");
+        assert!(
+            deltas.iter().all(|d| d["id"] == "call_real_1"),
+            "all tool_call_delta events must match settled structured call id: {out}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

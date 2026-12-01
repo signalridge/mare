@@ -127,6 +127,26 @@ function M.stream_append(record, key, delta, empty_if_nil) end
 ---@return T
 function M.stream_materialize(record) end
 
+--- Cache a decoded JSON table for a stream event table keyed by its raw `data` string.
+---@param ev table
+---@param data string
+---@param decoded table
+function M.cache_event_decoded(ev, data, decoded) end
+
+--- Decode stream event JSON once per raw event frame, reusing the cached table when `ev.data`
+--- matches `data`.
+---@param ev table|nil
+---@param data string
+---@return any
+function M.decode_event_data(ev, data) end
+
+--- Consume a producer-cached decoded table for `ev` if `ev.data` matches `data`, removing the
+--- cache entry, or decode `data` directly without populating the cache on single-decode SSE frames.
+---@param ev table|nil
+---@param data string
+---@return any
+function M.consume_event_data(ev, data) end
+
 --- Capture provider-specific tool/function declarations before request hooks. The returned
 --- guard rejects changes to either the captured values or wire.body and restores the original
 --- declaration objects after validating them, preserving schema property-order metadata.

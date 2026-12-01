@@ -906,3 +906,94 @@ async fn repro_199_responses_compact_respects_body_limit_and_recheck_on_401_retr
     })
     .await
 }
+
+/// Regression (#685): remote compaction responses whose `compaction` item lacks a non-empty
+/// string `encrypted_content` must be rejected at `requests.lua`, `compact/stages/remote.lua`,
+/// and `provider-openai/wire.lua` replay gating.
+#[tokio::test]
+async fn remote_compaction_rejects_missing_or_empty_encrypted_content() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let missing_enc = json!({ "output": [{ "type": "compaction" }] });
+        let empty_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": "" }] });
+        let ws_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": "   \n" }] });
+        let non_str_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": 123 }] });
+        server.route(
+            "/openai/responses/compact",
+            vec![
+                Resp::status(200, missing_enc.to_string()),
+                Resp::status(200, empty_enc.to_string()),
+                Resp::status(200, ws_enc.to_string()),
+                Resp::status(200, non_str_enc.to_string()),
+            ],
+        );
+        server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+        let h = openai_host(&mut env, &server).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+
+        for case in ["missing", "empty", "whitespace", "non_string"] {
+            let (nil_res, kind): (bool, String) = eval(
+                &h,
+                r#"
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(nil_res && kind == "invalid", "{case} encrypted_content must reject as invalid, got kind={kind}");
+        }
+
+        // Direct stage gate: even if a custom/mock provider returns a compaction item without
+        // valid encrypted_content, `compact/stages/remote.lua` must reject it without committing
+        // remote state (falling back to local when configured).
+        let (stage_ok, stage_err, stage_msgs): (bool, String, String) = eval(
+            &h,
+            r#"
+            L.compact_remote = function()
+                return { provider_id = "openai", model_id = "gpt-6.1-terra", items = {
+                    { type = "compaction", encrypted_content = "" },
+                } }
+            end
+            local ok, err = pcall(K.run, K)
+            return ok and type(err) == "table" and err.status == "compacted", mare.json.encode(err), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert!(stage_ok, "remote rejection falls back to local cleanly: {stage_err} | {stage_msgs}");
+        assert!(
+            stage_msgs.contains("\"method\":\"local\"") && !stage_msgs.contains("\"method\":\"remote\""),
+            "must reject empty encrypted_content without committing remote compaction: {stage_msgs}"
+        );
+
+        // Replay gate (`provider-openai/wire.lua` remote_items_valid): persisted compaction message
+        // with empty encrypted_content must fall back to portable text instead of replaying invalid item.
+        exec(
+            &h,
+            r#"
+            A:set_messages({
+                {
+                    role = "user",
+                    compaction = true,
+                    content = { { type = "text", text = "PORTABLE-EMPTY-CIPHERTEXT" } },
+                    remote = {
+                        provider_id = "openai",
+                        model_id = "gpt-6.1-terra",
+                        items = { { type = "compaction", encrypted_content = "" } },
+                    },
+                },
+            })
+            "#,
+        )
+        .await;
+        h.prompt("next", json!({})).await.unwrap();
+        let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").unwrap();
+        assert!(req.body.contains("PORTABLE-EMPTY-CIPHERTEXT"), "empty encrypted_content must fall back to portable text: {}", req.body);
+        assert!(!req.body.contains("\"type\":\"compaction\""), "must not replay empty compaction item: {}", req.body);
+
+        h.shutdown().await;
+    })
+    .await
+}
