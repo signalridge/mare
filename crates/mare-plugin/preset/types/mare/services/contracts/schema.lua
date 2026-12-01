@@ -202,6 +202,23 @@ local rate_limit = object({
 	reached = string,
 	limit_name = string,
 }, { "received_at_ms" }, true)
+local panel_service_requirement = object({
+	service = string,
+	methods = { type = "array", items = string },
+	capabilities = { type = "array", items = string },
+}, { "service" })
+local panel_spec_v1 = object({
+	panel_id = string,
+	title = string,
+	icon = string,
+	slot = string,
+	entry = string,
+	scope = { type = "string", enum = { "session", "host" } },
+	requires_services = { type = "array", items = panel_service_requirement },
+	requires_remote_admin = boolean,
+	order = integer,
+}, { "panel_id", "title", "slot", "entry" })
+panel_spec_v1.title = "mare.PanelSpecV1"
 return {
 	object = object,
 	merged = merged,
@@ -228,4 +245,6 @@ return {
 	provider_status = provider_status,
 	quota_window = quota_window,
 	rate_limit = rate_limit,
+	panel_service_requirement = panel_service_requirement,
+	panel_spec_v1 = panel_spec_v1,
 }

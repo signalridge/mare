@@ -22,6 +22,8 @@ mare-kernel.workspace = true
 mare-plugin.workspace = true
 mare-plugin-manager.workspace = true
 dunce.workspace = true
+bytes.workspace = true
+hex.workspace = true
 lru.workspace = true
 sha2.workspace = true
 mlua.workspace = true
@@ -32,4 +34,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 

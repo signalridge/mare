@@ -4390,6 +4390,9 @@
                   "web": {
                     "additionalProperties": false,
                     "properties": {
+                      "build_manifest": {
+                        "type": "string"
+                      },
                       "dir": {
                         "type": "string"
                       },
@@ -4398,6 +4401,77 @@
                       },
                       "index": {
                         "type": "string"
+                      },
+                      "panels": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "entry": {
+                              "type": "string"
+                            },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "order": {
+                              "type": "integer"
+                            },
+                            "panel_id": {
+                              "type": "string"
+                            },
+                            "requires_remote_admin": {
+                              "type": "boolean"
+                            },
+                            "requires_services": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "capabilities": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "methods": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "service": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "service"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "scope": {
+                              "enum": [
+                                "session",
+                                "host"
+                              ],
+                              "type": "string"
+                            },
+                            "slot": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "panel_id",
+                            "title",
+                            "slot",
+                            "entry"
+                          ],
+                          "title": "mare.PanelSpecV1",
+                          "type": "object"
+                        },
+                        "type": "array"
                       },
                       "prefix": {
                         "type": "string"
@@ -10854,10 +10928,37 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "asset_epoch": {
+                "type": "string"
+              },
               "asset_id": {
                 "type": "string"
               },
+              "branch": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              },
+              "content_hash": {
+                "type": "string"
+              },
+              "content_hash_status": {
+                "enum": [
+                  "matched",
+                  "mismatch",
+                  "skipped",
+                  "absent"
+                ],
+                "type": "string"
+              },
               "dir": {
+                "type": "string"
+              },
+              "dirty": {
+                "type": "boolean"
+              },
+              "dist_digest": {
                 "type": "string"
               },
               "fallback": {
@@ -10866,17 +10967,42 @@
               "index": {
                 "type": "string"
               },
+              "local": {
+                "type": "boolean"
+              },
+              "locked_commit": {
+                "type": "string"
+              },
               "plugin": {
                 "type": "string"
               },
               "prefix": {
                 "type": "string"
+              },
+              "provenance_status": {
+                "enum": [
+                  "release_verified",
+                  "commit_pin",
+                  "local_dev",
+                  "unverified",
+                  "mismatch"
+                ],
+                "type": "string"
+              },
+              "release_tag": {
+                "type": "string"
+              },
+              "source_commit": {
+                "type": "string"
               }
             },
             "required": [
               "asset_id",
+              "asset_epoch",
               "prefix",
-              "dir"
+              "dir",
+              "content_hash_status",
+              "provenance_status"
             ],
             "type": "object"
           },

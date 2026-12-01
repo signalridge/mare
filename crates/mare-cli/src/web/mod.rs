@@ -650,6 +650,7 @@ pub(crate) async fn start_host_webserver(
         host: Some(local_addr.ip().to_string()),
         port: Some(local_addr.port()),
         tls: has_tls,
+        is_loopback: is_loopback_bind,
         trusted_hosts: cfg.raw_trusted_hosts.clone(),
     });
 
@@ -783,6 +784,43 @@ async fn serve_http_conn<S>(
     }
 }
 
+#[cfg(test)]
+pub(crate) async fn serve_test_http_with_transport<S>(
+    stream: S,
+    rpc: Rc<RpcRuntime>,
+    token: &str,
+    bind_addr: SocketAddr,
+    peer_addr: SocketAddr,
+    is_loopback_bind: bool,
+    has_tls: bool,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut auth = AuthState::new(TokenSource::Static(token.to_string())).unwrap();
+    auth.set_cookie_name(next_listener_cookie_name(bind_addr.port()));
+    auth.set_secure_cookie(has_tls);
+    let mut trusted = Vec::new();
+    append_bound_host_trust(&mut trusted, bind_addr, is_loopback_bind, has_tls);
+    let ctx = ServerCtx {
+        rpc,
+        auth: Arc::new(auth),
+        trusted_hosts: Arc::new(trusted),
+        allowed_origins: Arc::new(Vec::new()),
+        is_loopback_bind,
+        has_tls,
+        header_read_timeout: Duration::from_secs(5),
+        ws_opts: ws_rpc::WsTransportOptions {
+            ws_config: WebSocketConfig::default(),
+            ping_interval: Duration::from_secs(15),
+            pong_timeout: Duration::from_secs(10),
+        },
+        shutdown: CancellationToken::new(),
+    };
+    let sem = Arc::new(Semaphore::new(8));
+    let permit = sem.acquire_owned().await.unwrap();
+    serve_http_conn(stream, peer_addr, ctx, Duration::from_secs(5), Arc::new(permit)).await;
+}
+
 type BoxHttpResponse = Box<hyper::Response<ServeBody>>;
 
 fn parse_query_pairs(raw: Option<&str>) -> Vec<(String, String)> {
@@ -843,21 +881,89 @@ async fn read_limited_body(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn asset_response(resolved: AssetResolve) -> hyper::Response<ServeBody> {
+fn no_store_error_response(status: StatusCode, msg: &'static str, head_only: bool) -> hyper::Response<ServeBody> {
+    let body = if head_only { empty_body() } else { full_body(msg) };
+    hyper::Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header("x-content-type-options", "nosniff")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap_or_else(|_| plain_status_response(status, msg))
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers.get_all(http::header::IF_NONE_MATCH).iter().any(|val| {
+        val.to_str().ok().is_some_and(|raw| {
+            raw.split(',').any(|candidate| {
+                let trimmed = candidate.trim();
+                trimmed == "*" || trimmed == etag
+            })
+        })
+    })
+}
+
+fn asset_response(
+    resolved: AssetResolve,
+    req_headers: &HeaderMap,
+    panel_entries_allowed: bool,
+    head_only_req: bool,
+) -> hyper::Response<ServeBody> {
     match resolved {
-        AssetResolve::NotMatched | AssetResolve::NotFound => plain_status_response(StatusCode::NOT_FOUND, "not found"),
-        AssetResolve::MethodNotAllowed => plain_status_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
-        AssetResolve::BadRequest(msg) => plain_status_response(StatusCode::BAD_REQUEST, msg),
-        AssetResolve::TooLarge => plain_status_response(StatusCode::PAYLOAD_TOO_LARGE, "asset too large"),
-        AssetResolve::File { content_type, bytes, head_only } => {
+        AssetResolve::NotMatched | AssetResolve::NotFound => {
+            no_store_error_response(StatusCode::NOT_FOUND, "not found", head_only_req)
+        }
+        AssetResolve::MethodNotAllowed => {
+            no_store_error_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", head_only_req)
+        }
+        AssetResolve::BadRequest(msg) => no_store_error_response(StatusCode::BAD_REQUEST, msg, head_only_req),
+        AssetResolve::TooLarge => {
+            no_store_error_response(StatusCode::PAYLOAD_TOO_LARGE, "asset too large", head_only_req)
+        }
+        AssetResolve::File {
+            content_type,
+            content_length,
+            etag,
+            dist_digest,
+            cache_control,
+            is_panel_entry,
+            bytes,
+            head_only,
+        } => {
+            if is_panel_entry && !panel_entries_allowed {
+                return no_store_error_response(
+                    StatusCode::FORBIDDEN,
+                    "panel entries require TLS on non-loopback listeners",
+                    head_only,
+                );
+            }
+            if if_none_match_matches(req_headers, &etag) {
+                let mut builder = hyper::Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header("x-content-type-options", "nosniff")
+                    .header(http::header::CACHE_CONTROL, cache_control)
+                    .header(http::header::ETAG, &etag);
+                if let Some(dd) = &dist_digest {
+                    builder = builder.header("mare-dist-digest", dd);
+                }
+                return builder.body(empty_body()).unwrap_or_else(|_| {
+                    no_store_error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error", true)
+                });
+            }
             let body = if head_only { empty_body() } else { full_body(Bytes::from(bytes)) };
-            hyper::Response::builder()
+            let mut builder = hyper::Response::builder()
                 .status(StatusCode::OK)
                 .header(http::header::CONTENT_TYPE, content_type)
+                .header(http::header::CONTENT_LENGTH, content_length)
                 .header("x-content-type-options", "nosniff")
-                .header(http::header::CACHE_CONTROL, "no-store")
-                .body(body)
-                .unwrap_or_else(|_| plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "response error"))
+                .header(http::header::CACHE_CONTROL, cache_control)
+                .header(http::header::ETAG, &etag);
+            if let Some(dd) = &dist_digest {
+                builder = builder.header("mare-dist-digest", dd);
+            }
+            builder.body(body).unwrap_or_else(|_| {
+                no_store_error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error", head_only)
+            })
         }
     }
 }
@@ -882,6 +988,8 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> Asse
         Err(early) => early,
         Ok(prepared) => {
             let expected_asset_id = prepared.asset_id().to_string();
+            let expected_asset_epoch = prepared.asset_epoch().to_string();
+            let expected_dist_digest = prepared.dist_digest().map(str::to_string);
             #[cfg(test)]
             let hook = take_asset_read_hook();
             if let Some(host) = ctx.rpc.anchor_host()
@@ -894,7 +1002,16 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> Asse
                 })
             {
                 match handle.await {
-                    Ok(res) if ctx.rpc.manager.web().asset_still_active(path, &expected_asset_id) => res,
+                    Ok(res)
+                        if ctx.rpc.manager.web().asset_still_active(
+                            path,
+                            &expected_asset_id,
+                            &expected_asset_epoch,
+                            expected_dist_digest.as_deref(),
+                        ) =>
+                    {
+                        res
+                    }
                     Ok(_) => AssetResolve::NotMatched,
                     Err(_) => AssetResolve::NotFound,
                 }
@@ -988,7 +1105,9 @@ async fn handle_http_request(
     }
 
     let method = req.method().as_str().to_string();
-    if let Some(handler) = ctx.rpc.manager.web().match_route(&method, &path) {
+    let is_reserved_mare = path == mare_shared::web_panel::MARE_RESERVED_NAMESPACE
+        || path.starts_with(&format!("{}/", mare_shared::web_panel::MARE_RESERVED_NAMESPACE));
+    if !is_reserved_mare && let Some(handler) = ctx.rpc.manager.web().match_route(&method, &path) {
         let headers_map = collect_headers_map(req.headers());
         let query_map: BTreeMap<String, String> = query.into_iter().collect();
         let total_timeout = ctx.header_read_timeout.saturating_mul(4);
@@ -1020,7 +1139,10 @@ async fn handle_http_request(
         };
     }
 
-    Ok(asset_response(resolve_static_asset(&ctx, &method, &path).await))
+    let panel_entries_allowed = ctx.is_loopback_bind || ctx.has_tls;
+    let head_only_req = req.method() == Method::HEAD;
+    let resolved = resolve_static_asset(&ctx, &method, &path).await;
+    Ok(asset_response(resolved, req.headers(), panel_entries_allowed, head_only_req))
 }
 
 #[cfg(test)]

@@ -223,8 +223,8 @@ function Ctx:get(name) end
 ---@field providers? string[]
 --- Declarative CLI flags registered before startup (`mare.flags.get(name)`).
 ---@field flags? table<string, mare.FlagOpts>
---- Declarative static frontend assets (`web = { dir, prefix?, index?, fallback? }`).
----@field web? { dir: string, prefix?: string, index?: string, fallback?: string }
+--- Declarative static frontend assets (`web = { dir, prefix?, index?, fallback?, build_manifest?, panels? }`).
+---@field web? { dir: string, prefix?: string, index?: string, fallback?: string, build_manifest?: string, panels?: mare.PanelSpecV1[] }
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
 --- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
 --- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the

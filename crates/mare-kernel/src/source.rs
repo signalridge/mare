@@ -137,6 +137,8 @@ pub struct WebPluginDef {
     pub prefix: Option<String>,
     pub index: Option<String>,
     pub fallback: Option<String>,
+    pub build_manifest: Option<String>,
+    pub panels: Vec<mare_shared::web_panel::PanelSpecV1>,
 }
 
 /// A loaded (evaluated) plugin definition.

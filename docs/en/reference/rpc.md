@@ -2807,7 +2807,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | yes |  |
+| `data` | `object[]` | yes |  |
 
 #### `webserver.list_routes`
 

@@ -2807,7 +2807,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | 是 |  |
+| `data` | `object[]` | 是 |  |
 
 #### `webserver.list_routes`
 

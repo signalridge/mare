@@ -10,16 +10,76 @@ use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use mlua::{Function, Lua, Table, Value};
+use sha2::{Digest, Sha256};
 
-use mare_kernel::{ErrorValue, Kernel, ServiceCallError};
+use mare_kernel::{ErrorValue, Kernel, Origin, ServiceCallError};
+use mare_plugin_manager::{ContentHashStatus, PackageProvenance, TagVerification};
+use mare_shared::web_panel::{
+    MARE_ASSETS_V1_PREFIX, MARE_RESERVED_NAMESPACE, PanelSpecV1, is_valid_sha256_hex, validate_normalized_relative_path,
+};
+
+use crate::web_assets::{
+    MAX_STATIC_FILE_BYTES, VerifiedAssetIndex, content_type_for, index_dist_dir_unmanifested, stream_file_sha256,
+    strong_etag_from_raw, verify_build_manifest_and_index,
+};
 
 const MAX_ROUTES: usize = 256;
 const MAX_ASSETS: usize = 64;
-const MAX_STATIC_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const RESERVED_PATHS: &[&str] = &["/readyz", "/healthz", "/rpc"];
 const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "ANY"];
+
+/// HTTP cache policy for a resolved static asset representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetCachePolicy {
+    NoStore,
+    PrivateNoCache,
+    PrivateImmutable,
+}
+
+impl AssetCachePolicy {
+    pub fn as_header_value(self) -> &'static str {
+        match self {
+            Self::NoStore => "no-store",
+            Self::PrivateNoCache => "private, no-cache",
+            Self::PrivateImmutable => "private, max-age=31536000, immutable",
+        }
+    }
+}
+
+/// Verified build/checkout provenance status of a registered static asset mount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvenanceStatus {
+    ReleaseVerified,
+    CommitPin,
+    LocalDev,
+    Unverified,
+    Mismatch,
+}
+
+impl ProvenanceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReleaseVerified => "release_verified",
+            Self::CommitPin => "commit_pin",
+            Self::LocalDev => "local_dev",
+            Self::Unverified => "unverified",
+            Self::Mismatch => "mismatch",
+        }
+    }
+}
+
+/// Structured panel declaration conflict diagnostic (`webserver.panel_conflict`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PanelConflictDiagnostic {
+    pub code: String,
+    pub plugin: String,
+    pub panel_id: String,
+    pub message: String,
+}
 
 /// Public listener status snapshot returned by `webserver.get`.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +90,7 @@ pub struct WebListenerInfo {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub tls: bool,
+    pub is_loopback: bool,
     pub trusted_hosts: Vec<String>,
 }
 
@@ -86,6 +147,7 @@ pub struct RegisteredRoute {
 #[derive(Clone, Debug)]
 pub struct RegisteredAsset {
     pub asset_id: String,
+    pub asset_epoch: String,
     pub prefix: String,
     pub canonical_dir: PathBuf,
     pub raw_dir: String,
@@ -95,6 +157,20 @@ pub struct RegisteredAsset {
     pub owner_session_id: Rc<RefCell<Option<String>>>,
     pub plugin: Option<String>,
     pub declarative: bool,
+    pub dist_digest: Option<String>,
+    pub verified_index: Option<Arc<VerifiedAssetIndex>>,
+    pub panels: Vec<PanelSpecV1>,
+    pub content_hash: Option<String>,
+    pub content_hash_status: ContentHashStatus,
+    pub commit: Option<String>,
+    pub locked_commit: Option<String>,
+    pub branch: Option<String>,
+    pub local: Option<bool>,
+    pub dirty: Option<bool>,
+    pub source_commit: Option<String>,
+    pub release_tag: Option<String>,
+    pub provenance_status: ProvenanceStatus,
+    pub integrity_error: Option<String>,
 }
 
 /// Outcome of resolving a static asset request against registered mounts.
@@ -105,7 +181,16 @@ pub enum AssetResolve {
     BadRequest(&'static str),
     NotFound,
     TooLarge,
-    File { content_type: &'static str, bytes: Vec<u8>, head_only: bool },
+    File {
+        content_type: &'static str,
+        content_length: u64,
+        etag: String,
+        dist_digest: Option<String>,
+        cache_control: &'static str,
+        is_panel_entry: bool,
+        bytes: Vec<u8>,
+        head_only: bool,
+    },
 }
 
 /// Parameters for [`WebRegistry::register_assets`].
@@ -126,6 +211,7 @@ pub struct WebRegistry {
     listener: RefCell<WebListenerInfo>,
     routes: RefCell<Vec<RegisteredRoute>>,
     assets: RefCell<Vec<RegisteredAsset>>,
+    panel_conflicts: RefCell<Vec<PanelConflictDiagnostic>>,
     next_seq: Cell<u64>,
 }
 
@@ -141,6 +227,7 @@ impl WebRegistry {
             listener: RefCell::new(WebListenerInfo::default()),
             routes: RefCell::new(Vec::new()),
             assets: RefCell::new(Vec::new()),
+            panel_conflicts: RefCell::new(Vec::new()),
             next_seq: Cell::new(1),
         }
     }
@@ -159,6 +246,22 @@ impl WebRegistry {
     /// Snapshot of current listener status.
     pub fn listener(&self) -> WebListenerInfo {
         self.listener.borrow().clone()
+    }
+
+    /// Whether the active listener allows publishing/opening panel entries (loopback or TLS).
+    pub fn listener_allows_panel_entries(&self) -> bool {
+        let info = self.listener.borrow();
+        !info.running || info.is_loopback || info.tls
+    }
+
+    /// Snapshot of declarative panel conflicts observed during the latest sync.
+    pub fn panel_conflicts(&self) -> Vec<PanelConflictDiagnostic> {
+        self.panel_conflicts.borrow().clone()
+    }
+
+    /// Snapshot of registered asset mounts (for internal host inspection/tests).
+    pub fn assets_snapshot(&self) -> Vec<RegisteredAsset> {
+        self.assets.borrow().clone()
     }
 
     /// Remove all routes and decrement asset ownership for a shutting-down host instance.
@@ -199,15 +302,45 @@ impl WebRegistry {
             .map(|a| {
                 let mut obj = serde_json::json!({
                     "asset_id": a.asset_id,
+                    "asset_epoch": a.asset_epoch,
                     "prefix": a.prefix,
                     "dir": a.raw_dir,
                     "index": a.index,
+                    "content_hash_status": a.content_hash_status.as_str(),
+                    "provenance_status": a.provenance_status.as_str(),
                 });
                 if let Some(fb) = &a.fallback {
                     obj["fallback"] = fb.clone().into();
                 }
                 if let Some(p) = &a.plugin {
                     obj["plugin"] = p.clone().into();
+                }
+                if let Some(dd) = &a.dist_digest {
+                    obj["dist_digest"] = dd.clone().into();
+                }
+                if let Some(ch) = &a.content_hash {
+                    obj["content_hash"] = ch.clone().into();
+                }
+                if let Some(c) = &a.commit {
+                    obj["commit"] = c.clone().into();
+                }
+                if let Some(lc) = &a.locked_commit {
+                    obj["locked_commit"] = lc.clone().into();
+                }
+                if let Some(b) = &a.branch {
+                    obj["branch"] = b.clone().into();
+                }
+                if let Some(local) = a.local {
+                    obj["local"] = local.into();
+                }
+                if let Some(dirty) = a.dirty {
+                    obj["dirty"] = dirty.into();
+                }
+                if let Some(sc) = &a.source_commit {
+                    obj["source_commit"] = sc.clone().into();
+                }
+                if let Some(rt) = &a.release_tag {
+                    obj["release_tag"] = rt.clone().into();
                 }
                 obj
             })
@@ -256,46 +389,99 @@ impl WebRegistry {
     pub fn register_assets(&self, args: RegisterAssetsArgs<'_>) -> Result<String, ServiceCallError> {
         let prefix = normalize_asset_prefix(args.prefix)?;
         let canonical_dir = canonicalize_asset_dir(args.dir, args.root_guard)?;
-        let index = normalize_rel_file(args.index.unwrap_or("index.html"))
+        let (commit, dirty) = mare_plugin_manager::dir_git_provenance(&canonical_dir);
+        let input = PreparedMountRegistration {
+            prefix,
+            canonical_dir,
+            raw_dir: args.dir.display().to_string(),
+            index: args.index,
+            fallback: args.fallback,
+            host_id: args.host_id,
+            owner_session_id: args.owner_session_id,
+            plugin: args.plugin,
+            declarative: args.declarative,
+            verified_index: None,
+            panels: Vec::new(),
+            content_hash: None,
+            content_hash_status: ContentHashStatus::Absent,
+            commit,
+            locked_commit: None,
+            branch: None,
+            local: Some(true),
+            dirty,
+            source_commit: None,
+            release_tag: None,
+            provenance_status: ProvenanceStatus::LocalDev,
+            integrity_error: None,
+        };
+        self.insert_registered_asset(input)
+    }
+
+    fn insert_registered_asset(&self, input: PreparedMountRegistration<'_>) -> Result<String, ServiceCallError> {
+        let index = normalize_rel_file(input.index.unwrap_or("index.html"))
             .ok_or_else(|| service_err("invalid_asset_dir", "invalid index file name"))?;
-        let fallback = match args.fallback {
+        let fallback = match input.fallback {
             Some(fb) => Some(
                 normalize_rel_file(fb).ok_or_else(|| service_err("invalid_asset_dir", "invalid fallback file name"))?,
             ),
             None => None,
         };
+        let dist_digest = input.verified_index.as_ref().map(|idx| idx.dist_digest.clone());
         let mut assets = self.assets.borrow_mut();
-        if args.declarative
+        if input.declarative
             && let Some(existing) = assets.iter_mut().find(|a| {
                 a.declarative
-                    && a.prefix == prefix
-                    && a.canonical_dir == canonical_dir
+                    && a.prefix == input.prefix
+                    && a.canonical_dir == input.canonical_dir
                     && a.index == index
                     && a.fallback == fallback
-                    && a.plugin == args.plugin
+                    && a.plugin == input.plugin
+                    && a.dist_digest == dist_digest
+                    && a.panels == input.panels
+                    && a.provenance_status == input.provenance_status
+                    && a.integrity_error == input.integrity_error
             })
         {
-            existing.owners.insert(args.host_id);
+            existing.owners.insert(input.host_id);
             return Ok(existing.asset_id.clone());
         }
         if assets.len() >= MAX_ASSETS {
             return Err(service_err("invalid_asset_dir", "maximum number of asset mounts reached"));
         }
-        if assets.iter().any(|a| a.prefix == prefix) {
-            return Err(service_err("asset_conflict", format!("asset mount already exists for prefix `{prefix}`")));
+        if assets.iter().any(|a| a.prefix == input.prefix) {
+            return Err(service_err(
+                "asset_conflict",
+                format!("asset mount already exists for prefix `{}`", input.prefix),
+            ));
         }
         let asset_id = self.alloc_id("asset");
+        let asset_epoch = self.alloc_id("epoch");
         assets.push(RegisteredAsset {
             asset_id: asset_id.clone(),
-            prefix,
-            canonical_dir,
-            raw_dir: args.dir.display().to_string(),
+            asset_epoch,
+            prefix: input.prefix,
+            canonical_dir: input.canonical_dir,
+            raw_dir: input.raw_dir,
             index,
             fallback,
-            owners: BTreeSet::from([args.host_id]),
-            owner_session_id: args.owner_session_id,
-            plugin: args.plugin,
-            declarative: args.declarative,
+            owners: BTreeSet::from([input.host_id]),
+            owner_session_id: input.owner_session_id,
+            plugin: input.plugin,
+            declarative: input.declarative,
+            dist_digest,
+            verified_index: input.verified_index,
+            panels: input.panels,
+            content_hash: input.content_hash,
+            content_hash_status: input.content_hash_status,
+            commit: input.commit,
+            locked_commit: input.locked_commit,
+            branch: input.branch,
+            local: input.local,
+            dirty: input.dirty,
+            source_commit: input.source_commit,
+            release_tag: input.release_tag,
+            provenance_status: input.provenance_status,
+            integrity_error: input.integrity_error,
         });
         Ok(asset_id)
     }
@@ -337,14 +523,26 @@ impl WebRegistry {
             }
             assets.retain(|a| !(a.declarative && a.owners.is_empty()));
         }
+        self.panel_conflicts.borrow_mut().clear();
+
+        let defs = kernel.plugin_defs();
         let active: BTreeSet<String> =
             kernel.plugin_tree().unwrap_or_default().into_iter().filter(|r| r.active()).map(|r| r.id).collect();
+        let installed_pkgs = if include_packages { mare_plugin_manager::installed(config) } else { Vec::new() };
+        let canon_pkgs: Vec<(&mare_plugin_manager::InstalledPackage, PathBuf)> =
+            installed_pkgs.iter().filter_map(|p| dunce::canonicalize(&p.dir).ok().map(|canon| (p, canon))).collect();
 
-        for def in kernel.plugin_defs() {
+        let mut candidates: Vec<DeclarativeCandidate> = Vec::new();
+        let mut conflicts: Vec<PanelConflictDiagnostic> = Vec::new();
+        let mut overridden_pkg_names: BTreeSet<String> = BTreeSet::new();
+
+        for def in &defs {
             if !active.contains(&def.name) {
                 continue;
             }
-            let Some(web) = &def.web else { continue };
+            if def.replaced == Some(Origin::Package) {
+                overridden_pkg_names.insert(def.name.clone());
+            }
             let Some(src_path) = def.source.path.as_deref() else { continue };
             let base_dir = if src_path.is_dir() {
                 src_path
@@ -353,66 +551,548 @@ impl WebRegistry {
             } else {
                 continue;
             };
-            let prefix =
-                web.prefix.clone().unwrap_or_else(|| format!("/plugins/{}", sanitize_prefix_segment(&def.name)));
-            let target = base_dir.join(&web.dir);
-            if let Err(err) = self.register_assets(RegisterAssetsArgs {
-                prefix: &prefix,
-                dir: &target,
-                root_guard: Some(base_dir),
-                index: web.index.as_deref(),
-                fallback: web.fallback.as_deref(),
-                host_id,
-                owner_session_id: session_id.clone(),
-                plugin: Some(def.name.clone()),
-                declarative: true,
-            }) {
-                tracing::warn!(plugin = %def.name, error = %err.public_message(), "declarative plugin web mount skipped");
-                kernel.add_problem(format!("plugin `{}` web mount skipped: {}", def.name, err.public_message()));
+            let Ok(canon_base) = dunce::canonicalize(base_dir) else { continue };
+            let owning_pkg = if def.source.origin == Origin::Package {
+                canon_pkgs.iter().find(|(_, pdir)| canon_base.starts_with(pdir)).map(|(pkg, pdir)| (*pkg, pdir.clone()))
+            } else {
+                None
+            };
+            let default_prefix = format!("/plugins/{}", sanitize_prefix_segment(&def.name));
+
+            if let Some(web) = &def.web {
+                let target = base_dir.join(&web.dir);
+                match canonicalize_asset_dir(&target, Some(base_dir)) {
+                    Ok(canonical_dir) => {
+                        let source_root = owning_pkg
+                            .as_ref()
+                            .filter(|(pkg, _)| pkg.name == def.name)
+                            .map(|(_, pdir)| pdir.clone())
+                            .unwrap_or_else(|| canon_base.clone());
+                        candidates.push(DeclarativeCandidate {
+                            source_root,
+                            plugin_root: base_dir.to_path_buf(),
+                            plugin_name: def.name.clone(),
+                            default_prefix: default_prefix.clone(),
+                            prefix: web.prefix.clone(),
+                            raw_dir: target,
+                            canonical_dir,
+                            index: web.index.clone(),
+                            fallback: web.fallback.clone(),
+                            build_manifest: web.build_manifest.clone(),
+                            panels: web.panels.clone(),
+                            package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
+                            from_lua: true,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(plugin = %def.name, error = %err.public_message(), "declarative plugin web mount skipped");
+                        kernel.add_problem(format!(
+                            "plugin `{}` web mount skipped: {}",
+                            def.name,
+                            err.public_message()
+                        ));
+                    }
+                }
+            }
+
+            // Active directory plugin may also carry `mare-plugin.toml` alongside `init.lua`.
+            if owning_pkg.is_none()
+                || canon_base != owning_pkg.as_ref().map(|(_, d)| d.as_path()).unwrap_or(Path::new(""))
+            {
+                match mare_plugin_manager::manifest(base_dir) {
+                    Ok(Some(manifest)) => {
+                        if let Some(web) = manifest.web {
+                            let manifest_plugin = manifest.name.clone().unwrap_or_else(|| def.name.clone());
+                            if manifest_plugin == def.name {
+                                let target = base_dir.join(&web.dir);
+                                match canonicalize_asset_dir(&target, Some(base_dir)) {
+                                    Ok(canonical_dir) => {
+                                        candidates.push(DeclarativeCandidate {
+                                            source_root: canon_base.clone(),
+                                            plugin_root: base_dir.to_path_buf(),
+                                            plugin_name: manifest_plugin,
+                                            default_prefix: default_prefix.clone(),
+                                            prefix: web.prefix,
+                                            raw_dir: target,
+                                            canonical_dir,
+                                            index: web.index,
+                                            fallback: web.fallback,
+                                            build_manifest: web.build_manifest,
+                                            panels: web.panels,
+                                            package_name: None,
+                                            from_lua: false,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(plugin = %def.name, error = %err.public_message(), "declarative plugin manifest web mount skipped");
+                                        kernel.add_problem(format!(
+                                            "plugin `{}` web mount skipped: {}",
+                                            def.name,
+                                            err.public_message()
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(plugin = %def.name, error = %err, "active plugin mare-plugin.toml invalid");
+                        kernel.add_problem(format!("plugin `{}` mare-plugin.toml invalid: {err}", def.name));
+                    }
+                }
             }
         }
 
-        if !include_packages {
-            return;
-        }
-        for pkg in mare_plugin_manager::installed(config) {
+        for pkg in &installed_pkgs {
+            if overridden_pkg_names.contains(&pkg.name) {
+                continue;
+            }
             let Ok(Some(manifest)) = mare_plugin_manager::manifest(&pkg.dir) else { continue };
             let Some(web) = manifest.web else { continue };
-            let prefix =
-                web.prefix.clone().unwrap_or_else(|| format!("/packages/{}", sanitize_prefix_segment(&pkg.name)));
+            let Ok(canon_pkg) = dunce::canonicalize(&pkg.dir) else { continue };
             let target = pkg.dir.join(&web.dir);
-            if let Err(err) = self.register_assets(RegisterAssetsArgs {
-                prefix: &prefix,
-                dir: &target,
-                root_guard: Some(&pkg.dir),
-                index: web.index.as_deref(),
-                fallback: web.fallback.as_deref(),
+            match canonicalize_asset_dir(&target, Some(&pkg.dir)) {
+                Ok(canonical_dir) => {
+                    candidates.push(DeclarativeCandidate {
+                        source_root: canon_pkg,
+                        plugin_root: pkg.dir.clone(),
+                        plugin_name: pkg.name.clone(),
+                        default_prefix: format!("/packages/{}", sanitize_prefix_segment(&pkg.name)),
+                        prefix: web.prefix,
+                        raw_dir: target,
+                        canonical_dir,
+                        index: web.index,
+                        fallback: web.fallback,
+                        build_manifest: web.build_manifest,
+                        panels: web.panels,
+                        package_name: Some(pkg.name.clone()),
+                        from_lua: false,
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(package = %pkg.name, error = %err.public_message(), "declarative package web mount skipped");
+                    kernel.add_problem(format!("package `{}` web mount skipped: {}", pkg.name, err.public_message()));
+                }
+            }
+        }
+
+        // Merge candidates sharing the exact same (source_root, plugin_name, canonical_dir).
+        let mut merged = merge_same_source_candidates(candidates, &mut conflicts);
+
+        // Enforce uniqueness of (plugin, panel_id) across distinct sources or asset roots.
+        enforce_global_panel_uniqueness(&mut merged, &mut conflicts);
+
+        for conflict in &conflicts {
+            tracing::warn!(code = %conflict.code, plugin = %conflict.plugin, panel_id = %conflict.panel_id, "{}", conflict.message);
+            kernel.add_problem(format!("{}: {}", conflict.code, conflict.message));
+        }
+        *self.panel_conflicts.borrow_mut() = conflicts;
+
+        for mount in merged {
+            let prefix = mount.prefix.unwrap_or(mount.default_prefix);
+            let mut integrity_error = mount.build_manifest_conflict;
+            let mut verified_index: Option<Arc<VerifiedAssetIndex>> = None;
+            let mut source_commit: Option<String> = None;
+            let mut manifest_release_tag: Option<String> = None;
+            let mut verified_via_build_manifest = false;
+
+            if integrity_error.is_none() {
+                if let Some(bm_rel) = mount.build_manifest.as_deref() {
+                    match verify_build_manifest_and_index(
+                        &mount.plugin_root,
+                        &mount.canonical_dir,
+                        bm_rel,
+                        &mount.plugin_name,
+                    ) {
+                        Ok((bm, idx)) => {
+                            source_commit = bm.source_commit;
+                            manifest_release_tag = bm.release_tag;
+                            verified_index = Some(Arc::new(idx));
+                            verified_via_build_manifest = true;
+                        }
+                        Err(err) => {
+                            integrity_error = Some(err);
+                        }
+                    }
+                } else if !mount.panels.is_empty() {
+                    match index_dist_dir_unmanifested(&mount.canonical_dir) {
+                        Ok(idx) => {
+                            verified_index = Some(Arc::new(idx));
+                        }
+                        Err(err) => {
+                            integrity_error = Some(err);
+                        }
+                    }
+                }
+            }
+
+            if let Some(err) = &integrity_error {
+                tracing::warn!(plugin = %mount.plugin_name, error = %err, "declarative web build verification failed");
+                kernel.add_problem(format!("plugin `{}` web integrity failed: {err}", mount.plugin_name));
+            }
+
+            let pkg_prov: Option<PackageProvenance> = mount.package_name.as_deref().and_then(|pname| {
+                mare_plugin_manager::package_provenance(config, pname, manifest_release_tag.as_deref())
+            });
+
+            let (content_hash, content_hash_status, commit, locked_commit, branch, local, dirty, release_tag, tag_ver) =
+                if let Some(prov) = pkg_prov {
+                    let rt = if prov.tag_verification == TagVerification::Verified {
+                        manifest_release_tag.clone()
+                    } else {
+                        None
+                    };
+                    (
+                        prov.content_hash,
+                        prov.content_hash_status,
+                        prov.commit,
+                        prov.locked_commit,
+                        prov.branch,
+                        Some(prov.local),
+                        prov.dirty,
+                        rt,
+                        prov.tag_verification,
+                    )
+                } else {
+                    let (commit, dirty) = mare_plugin_manager::dir_git_provenance(&mount.plugin_root);
+                    (
+                        None,
+                        ContentHashStatus::Absent,
+                        commit,
+                        None,
+                        None,
+                        Some(true),
+                        dirty,
+                        None,
+                        TagVerification::NotRequested,
+                    )
+                };
+
+            let provenance_status = compute_provenance_status(
+                integrity_error.is_some(),
+                content_hash_status,
+                commit.as_deref(),
+                locked_commit.as_deref(),
+                local,
+                dirty,
+                verified_via_build_manifest,
+                source_commit.as_deref(),
+                tag_ver,
+            );
+
+            // Check every declared panel entry exists in verified_index when indexed.
+            let mut panels = mount.panels;
+            if integrity_error.is_some() {
+                panels.clear();
+            } else if let Some(idx) = &verified_index {
+                panels.retain(|p| {
+                    if idx.files.contains_key(&p.entry) {
+                        true
+                    } else {
+                        let msg = format!(
+                            "plugin `{}` panel `{}` entry `{}` missing from verified dist",
+                            mount.plugin_name, p.panel_id, p.entry
+                        );
+                        tracing::warn!("{msg}");
+                        kernel.add_problem(msg);
+                        false
+                    }
+                });
+            }
+
+            let Ok(norm_prefix) = normalize_asset_prefix(&prefix) else {
+                kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
+                continue;
+            };
+            if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
+                prefix: norm_prefix,
+                canonical_dir: mount.canonical_dir,
+                raw_dir: mount.raw_dir.display().to_string(),
+                index: mount.index.as_deref(),
+                fallback: mount.fallback.as_deref(),
                 host_id,
                 owner_session_id: session_id.clone(),
-                plugin: Some(pkg.name.clone()),
+                plugin: Some(mount.plugin_name.clone()),
                 declarative: true,
+                verified_index,
+                panels,
+                content_hash,
+                content_hash_status,
+                commit,
+                locked_commit,
+                branch,
+                local,
+                dirty,
+                source_commit,
+                release_tag,
+                provenance_status,
+                integrity_error,
             }) {
-                tracing::warn!(package = %pkg.name, error = %err.public_message(), "declarative package web mount skipped");
+                tracing::warn!(plugin = %mount.plugin_name, error = %err.public_message(), "declarative web mount skipped");
+                kernel.add_problem(format!(
+                    "plugin `{}` web mount skipped: {}",
+                    mount.plugin_name,
+                    err.public_message()
+                ));
             }
         }
     }
 }
 
+struct PreparedMountRegistration<'a> {
+    prefix: String,
+    canonical_dir: PathBuf,
+    raw_dir: String,
+    index: Option<&'a str>,
+    fallback: Option<&'a str>,
+    host_id: u64,
+    owner_session_id: Rc<RefCell<Option<String>>>,
+    plugin: Option<String>,
+    declarative: bool,
+    verified_index: Option<Arc<VerifiedAssetIndex>>,
+    panels: Vec<PanelSpecV1>,
+    content_hash: Option<String>,
+    content_hash_status: ContentHashStatus,
+    commit: Option<String>,
+    locked_commit: Option<String>,
+    branch: Option<String>,
+    local: Option<bool>,
+    dirty: Option<bool>,
+    source_commit: Option<String>,
+    release_tag: Option<String>,
+    provenance_status: ProvenanceStatus,
+    integrity_error: Option<String>,
+}
+
+struct DeclarativeCandidate {
+    source_root: PathBuf,
+    plugin_root: PathBuf,
+    plugin_name: String,
+    default_prefix: String,
+    prefix: Option<String>,
+    raw_dir: PathBuf,
+    canonical_dir: PathBuf,
+    index: Option<String>,
+    fallback: Option<String>,
+    build_manifest: Option<String>,
+    panels: Vec<PanelSpecV1>,
+    package_name: Option<String>,
+    from_lua: bool,
+}
+
+struct MergedMount {
+    plugin_root: PathBuf,
+    plugin_name: String,
+    default_prefix: String,
+    prefix: Option<String>,
+    raw_dir: PathBuf,
+    canonical_dir: PathBuf,
+    index: Option<String>,
+    fallback: Option<String>,
+    build_manifest: Option<String>,
+    build_manifest_conflict: Option<String>,
+    panels: Vec<PanelSpecV1>,
+    package_name: Option<String>,
+}
+
+fn merge_same_source_candidates(
+    candidates: Vec<DeclarativeCandidate>,
+    conflicts: &mut Vec<PanelConflictDiagnostic>,
+) -> Vec<MergedMount> {
+    let mut grouped: BTreeMap<(PathBuf, String, PathBuf), Vec<DeclarativeCandidate>> = BTreeMap::new();
+    for c in candidates {
+        grouped.entry((c.source_root.clone(), c.plugin_name.clone(), c.canonical_dir.clone())).or_default().push(c);
+    }
+    let mut out = Vec::with_capacity(grouped.len());
+    for (_, mut group) in grouped {
+        // Put Lua declaration first when both exist on the same source.
+        group.sort_by_key(|c| !c.from_lua);
+        let first = group.remove(0);
+        let mut merged = MergedMount {
+            plugin_root: first.plugin_root,
+            plugin_name: first.plugin_name,
+            default_prefix: first.default_prefix,
+            prefix: first.prefix,
+            raw_dir: first.raw_dir,
+            canonical_dir: first.canonical_dir,
+            index: first.index,
+            fallback: first.fallback,
+            build_manifest: first.build_manifest,
+            build_manifest_conflict: None,
+            panels: Vec::new(),
+            package_name: first.package_name,
+        };
+        let mut panels_by_id: BTreeMap<String, Option<PanelSpecV1>> = BTreeMap::new();
+        for p in first.panels {
+            panels_by_id.insert(p.panel_id.clone(), Some(p));
+        }
+
+        for other in group {
+            if merged.prefix.is_none() {
+                merged.prefix = other.prefix;
+            }
+            if merged.index.is_none() {
+                merged.index = other.index;
+            }
+            if merged.fallback.is_none() {
+                merged.fallback = other.fallback;
+            }
+            if merged.package_name.is_none() {
+                merged.package_name = other.package_name;
+            }
+            match (&merged.build_manifest, &other.build_manifest) {
+                (None, Some(bm)) => merged.build_manifest = Some(bm.clone()),
+                (Some(a), Some(b)) if a != b => {
+                    merged.build_manifest_conflict =
+                        Some(format!("conflicting build_manifest declarations (`{a}` vs `{b}`)"));
+                }
+                _ => {}
+            }
+            for p in other.panels {
+                match panels_by_id.get(&p.panel_id) {
+                    None => {
+                        panels_by_id.insert(p.panel_id.clone(), Some(p));
+                    }
+                    Some(Some(existing)) if *existing == p => {}
+                    Some(_) => {
+                        panels_by_id.insert(p.panel_id.clone(), None);
+                        conflicts.push(PanelConflictDiagnostic {
+                            code: "webserver.panel_conflict".to_string(),
+                            plugin: merged.plugin_name.clone(),
+                            panel_id: p.panel_id.clone(),
+                            message: format!(
+                                "panel `{}/{}` has conflicting normalized specifications from the same source",
+                                merged.plugin_name, p.panel_id
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        merged.panels = panels_by_id.into_values().flatten().collect();
+        out.push(merged);
+    }
+    out
+}
+
+fn enforce_global_panel_uniqueness(mounts: &mut [MergedMount], conflicts: &mut Vec<PanelConflictDiagnostic>) {
+    let mut counts_by_key: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for mount in mounts.iter() {
+        for p in &mount.panels {
+            *counts_by_key.entry((mount.plugin_name.clone(), p.panel_id.clone())).or_default() += 1;
+        }
+    }
+    let mut poisoned: BTreeSet<(String, String)> = BTreeSet::new();
+    for ((plugin, panel_id), count) in counts_by_key {
+        if count > 1 {
+            poisoned.insert((plugin.clone(), panel_id.clone()));
+            conflicts.push(PanelConflictDiagnostic {
+                code: "webserver.panel_conflict".to_string(),
+                plugin: plugin.clone(),
+                panel_id: panel_id.clone(),
+                message: format!("panel `{plugin}/{panel_id}` is declared by multiple distinct sources or asset roots"),
+            });
+        }
+    }
+    if !poisoned.is_empty() {
+        for mount in mounts.iter_mut() {
+            let pname = &mount.plugin_name;
+            mount.panels.retain(|p| !poisoned.contains(&(pname.clone(), p.panel_id.clone())));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_provenance_status(
+    has_integrity_error: bool,
+    content_hash_status: ContentHashStatus,
+    commit: Option<&str>,
+    locked_commit: Option<&str>,
+    local: Option<bool>,
+    dirty: Option<bool>,
+    verified_via_build_manifest: bool,
+    source_commit: Option<&str>,
+    tag_verification: TagVerification,
+) -> ProvenanceStatus {
+    if has_integrity_error
+        || content_hash_status == ContentHashStatus::Mismatch
+        || tag_verification == TagVerification::Mismatch
+        || (commit.is_some() && locked_commit.is_some() && commit != locked_commit)
+    {
+        return ProvenanceStatus::Mismatch;
+    }
+    if local == Some(true) || dirty == Some(true) {
+        return ProvenanceStatus::LocalDev;
+    }
+    if verified_via_build_manifest
+        && commit.is_some()
+        && commit == locked_commit
+        && dirty == Some(false)
+        && content_hash_status == ContentHashStatus::Matched
+    {
+        if source_commit.is_some() && tag_verification == TagVerification::Verified {
+            return ProvenanceStatus::ReleaseVerified;
+        }
+        return ProvenanceStatus::CommitPin;
+    }
+    if verified_via_build_manifest
+        && commit.is_some()
+        && commit == locked_commit
+        && dirty == Some(false)
+        && content_hash_status == ContentHashStatus::Absent
+    {
+        return ProvenanceStatus::CommitPin;
+    }
+    ProvenanceStatus::Unverified
+}
+
 /// Sendable static asset lookup descriptor captured from the registered mount on the LocalSet.
 #[derive(Debug, Clone)]
-pub struct PreparedAsset {
-    asset_id: String,
-    canonical_dir: PathBuf,
-    index: String,
-    fallback: Option<String>,
-    rel_decoded: String,
-    safe_rel: PathBuf,
-    head_only: bool,
+pub enum PreparedAsset {
+    VerifiedSnapshot {
+        asset_id: String,
+        asset_epoch: String,
+        dist_digest: Option<String>,
+        content_type: &'static str,
+        content_length: u64,
+        etag: String,
+        cache_control: &'static str,
+        is_panel_entry: bool,
+        bytes: bytes::Bytes,
+        head_only: bool,
+    },
+    DiskLookup {
+        asset_id: String,
+        asset_epoch: String,
+        dist_digest: Option<String>,
+        canonical_dir: PathBuf,
+        index: String,
+        fallback: Option<String>,
+        rel_decoded: String,
+        safe_rel: PathBuf,
+        panel_entries: BTreeSet<String>,
+        head_only: bool,
+    },
 }
 
 impl PreparedAsset {
     pub fn asset_id(&self) -> &str {
-        &self.asset_id
+        match self {
+            Self::VerifiedSnapshot { asset_id, .. } | Self::DiskLookup { asset_id, .. } => asset_id,
+        }
+    }
+
+    pub fn asset_epoch(&self) -> &str {
+        match self {
+            Self::VerifiedSnapshot { asset_epoch, .. } | Self::DiskLookup { asset_epoch, .. } => asset_epoch,
+        }
+    }
+
+    pub fn dist_digest(&self) -> Option<&str> {
+        match self {
+            Self::VerifiedSnapshot { dist_digest, .. } | Self::DiskLookup { dist_digest, .. } => dist_digest.as_deref(),
+        }
     }
 }
 
@@ -421,68 +1101,198 @@ impl PreparedAsset {
 pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
     use std::io::Read;
 
-    let mut target = prepared.canonical_dir.join(&prepared.safe_rel);
-    if target.is_dir() {
-        target = target.join(&prepared.index);
-    }
-    let resolved = match dunce::canonicalize(&target) {
-        Ok(canon) if canon.starts_with(&prepared.canonical_dir) && canon.is_file() => Some(canon),
-        _ => None,
-    };
-    let final_path = match resolved {
-        Some(p) => p,
-        None => {
-            let last_seg = prepared.rel_decoded.rsplit('/').next().unwrap_or("");
-            let allow_fallback = prepared.fallback.as_ref().filter(|_| !last_seg.contains('.'));
-            if let Some(fb) = allow_fallback
-                && let Some(fb_rel) = safe_relative_subpath(fb)
-                && let Ok(canon) = dunce::canonicalize(prepared.canonical_dir.join(fb_rel))
-                && canon.starts_with(&prepared.canonical_dir)
-                && canon.is_file()
-            {
-                canon
-            } else {
+    match prepared {
+        PreparedAsset::VerifiedSnapshot {
+            content_type,
+            content_length,
+            etag,
+            dist_digest,
+            cache_control,
+            is_panel_entry,
+            bytes,
+            head_only,
+            ..
+        } => AssetResolve::File {
+            content_type,
+            content_length,
+            etag,
+            dist_digest,
+            cache_control,
+            is_panel_entry,
+            bytes: if head_only { Vec::new() } else { bytes.to_vec() },
+            head_only,
+        },
+        PreparedAsset::DiskLookup {
+            canonical_dir,
+            index,
+            fallback,
+            rel_decoded,
+            safe_rel,
+            panel_entries,
+            head_only,
+            dist_digest,
+            ..
+        } => {
+            let mut target = canonical_dir.join(&safe_rel);
+            if target.is_dir() {
+                target = target.join(&index);
+            }
+            let resolved = match dunce::canonicalize(&target) {
+                Ok(canon) if canon.starts_with(&canonical_dir) && canon.is_file() => Some(canon),
+                _ => None,
+            };
+            let (final_path, used_fallback) = match resolved {
+                Some(p) => (p, false),
+                None => {
+                    let last_seg = rel_decoded.rsplit('/').next().unwrap_or("");
+                    let allow_fallback = fallback.as_ref().filter(|_| !last_seg.contains('.'));
+                    if let Some(fb) = allow_fallback
+                        && let Some(fb_rel) = safe_relative_subpath(fb)
+                        && let Ok(canon) = dunce::canonicalize(canonical_dir.join(fb_rel))
+                        && canon.starts_with(&canonical_dir)
+                        && canon.is_file()
+                    {
+                        (canon, true)
+                    } else {
+                        return AssetResolve::NotFound;
+                    }
+                }
+            };
+            let Ok(mut file) = std::fs::File::open(&final_path) else {
+                return AssetResolve::NotFound;
+            };
+            let Ok(meta) = file.metadata() else {
+                return AssetResolve::NotFound;
+            };
+            if !meta.is_file() {
                 return AssetResolve::NotFound;
             }
+            if meta.len() > MAX_STATIC_FILE_BYTES {
+                return AssetResolve::TooLarge;
+            }
+
+            let content_type = content_type_for(&final_path);
+            let rel_norm = final_path
+                .strip_prefix(&canonical_dir)
+                .ok()
+                .map(|p| {
+                    p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+                })
+                .unwrap_or_default();
+            let is_panel_entry = panel_entries.contains(&rel_norm);
+            let is_html = content_type == "text/html; charset=utf-8";
+            let cache_control = if used_fallback || is_html || is_panel_entry {
+                AssetCachePolicy::NoStore.as_header_value()
+            } else {
+                AssetCachePolicy::PrivateNoCache.as_header_value()
+            };
+
+            if head_only {
+                let Ok((raw_sha, content_length)) = stream_file_sha256(&mut file, MAX_STATIC_FILE_BYTES) else {
+                    return AssetResolve::TooLarge;
+                };
+                let (_, etag) = strong_etag_from_raw(&raw_sha);
+                return AssetResolve::File {
+                    content_type,
+                    content_length,
+                    etag,
+                    dist_digest,
+                    cache_control,
+                    is_panel_entry,
+                    bytes: Vec::new(),
+                    head_only: true,
+                };
+            }
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            if file.take(MAX_STATIC_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
+                return AssetResolve::NotFound;
+            }
+            if bytes.len() as u64 > MAX_STATIC_FILE_BYTES {
+                return AssetResolve::TooLarge;
+            }
+            let raw_sha: [u8; 32] = Sha256::digest(&bytes).into();
+            let (_, etag) = strong_etag_from_raw(&raw_sha);
+            AssetResolve::File {
+                content_type,
+                content_length: bytes.len() as u64,
+                etag,
+                dist_digest,
+                cache_control,
+                is_panel_entry,
+                bytes,
+                head_only: false,
+            }
         }
-    };
-    let Ok(file) = std::fs::File::open(&final_path) else {
-        return AssetResolve::NotFound;
-    };
-    let Ok(meta) = file.metadata() else {
-        return AssetResolve::NotFound;
-    };
-    if !meta.is_file() {
-        return AssetResolve::NotFound;
     }
-    if meta.len() > MAX_STATIC_FILE_BYTES {
-        return AssetResolve::TooLarge;
-    }
-    let content_type = content_type_for(&final_path);
-    if prepared.head_only {
-        return AssetResolve::File { content_type, bytes: Vec::new(), head_only: true };
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    if file.take(MAX_STATIC_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
-        return AssetResolve::NotFound;
-    }
-    if bytes.len() as u64 > MAX_STATIC_FILE_BYTES {
-        return AssetResolve::TooLarge;
-    }
-    AssetResolve::File { content_type, bytes, head_only: false }
 }
 
 impl WebRegistry {
-    /// Validate mount prefix, HTTP method, and decoded relative path without performing disk I/O.
+    /// Validate mount prefix, reserved immutable namespace, HTTP method, and decoded relative path.
     pub fn prepare_asset_lookup(&self, method: &str, req_path: &str) -> Result<PreparedAsset, AssetResolve> {
+        let head_only = method.eq_ignore_ascii_case("HEAD");
+        let is_get_or_head = head_only || method.eq_ignore_ascii_case("GET");
+
+        if req_path == MARE_RESERVED_NAMESPACE || req_path.starts_with(&format!("{MARE_RESERVED_NAMESPACE}/")) {
+            let Some(rest) = req_path.strip_prefix(MARE_ASSETS_V1_PREFIX) else {
+                return Err(AssetResolve::NotMatched);
+            };
+            if !is_get_or_head {
+                return Err(AssetResolve::MethodNotAllowed);
+            }
+            let Some((dist_hex, raw_rel)) = rest.split_once('/') else {
+                return Err(AssetResolve::NotFound);
+            };
+            let decoded_rel = match percent_decode_path(raw_rel) {
+                Ok(s) => s,
+                Err(msg) => return Err(AssetResolve::BadRequest(msg)),
+            };
+            let rel_path = match validate_normalized_relative_path(&decoded_rel) {
+                Ok(p) => p,
+                Err(_) => return Err(AssetResolve::BadRequest("invalid immutable asset path")),
+            };
+            if !is_valid_sha256_hex(dist_hex) {
+                return Err(AssetResolve::NotFound);
+            }
+            let assets = self.assets.borrow();
+            let Some((mount, entry)) = assets.iter().find_map(|a| {
+                a.verified_index
+                    .as_ref()
+                    .filter(|idx| idx.dist_hex == dist_hex)
+                    .and_then(|idx| idx.files.get(&rel_path).map(|e| (a, e)))
+            }) else {
+                return Err(AssetResolve::NotFound);
+            };
+            let is_panel_entry = mount.panels.iter().any(|p| p.entry == rel_path);
+            let is_html = entry.content_type == "text/html; charset=utf-8";
+            let cache_control = if is_html || is_panel_entry {
+                AssetCachePolicy::NoStore.as_header_value()
+            } else {
+                AssetCachePolicy::PrivateImmutable.as_header_value()
+            };
+            return Ok(PreparedAsset::VerifiedSnapshot {
+                asset_id: mount.asset_id.clone(),
+                asset_epoch: mount.asset_epoch.clone(),
+                dist_digest: mount.dist_digest.clone(),
+                content_type: entry.content_type,
+                content_length: entry.size,
+                etag: entry.etag.clone(),
+                cache_control,
+                is_panel_entry,
+                bytes: entry.bytes.clone(),
+                head_only,
+            });
+        }
+
         let mount = {
             let assets = self.assets.borrow();
             assets.iter().filter(|a| prefix_matches(&a.prefix, req_path)).max_by_key(|a| a.prefix.len()).cloned()
         };
         let Some(mount) = mount else { return Err(AssetResolve::NotMatched) };
-        let head_only = method.eq_ignore_ascii_case("HEAD");
-        if !head_only && !method.eq_ignore_ascii_case("GET") {
+        if !is_get_or_head {
             return Err(AssetResolve::MethodNotAllowed);
+        }
+        if mount.integrity_error.is_some() {
+            return Err(AssetResolve::NotFound);
         }
         let rel_raw = strip_mount_prefix(&mount.prefix, req_path);
         let rel_decoded = match percent_decode_path(rel_raw) {
@@ -498,25 +1308,100 @@ impl WebRegistry {
             Some(p) => p,
             None => return Err(AssetResolve::BadRequest("invalid asset path")),
         };
-        Ok(PreparedAsset {
+        let panel_entries: BTreeSet<String> = mount.panels.iter().map(|p| p.entry.clone()).collect();
+
+        if let Some(idx) = &mount.verified_index {
+            let rel_key = safe_rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let dir_index_key = format!("{rel_key}/{}", mount.index);
+            let direct = idx.files.get(&rel_key).or_else(|| idx.files.get(&dir_index_key));
+            let (entry, used_fallback) = match direct {
+                Some(e) => (e, false),
+                None => {
+                    let last_seg = rel_decoded.rsplit('/').next().unwrap_or("");
+                    let allow_fallback = mount.fallback.as_ref().filter(|_| !last_seg.contains('.'));
+                    if let Some(fb) = allow_fallback
+                        && let Some(fb_rel) = safe_relative_subpath(fb)
+                        && let Some(fb_entry) = idx.files.get(
+                            &fb_rel
+                                .components()
+                                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                                .collect::<Vec<_>>()
+                                .join("/"),
+                        )
+                    {
+                        (fb_entry, true)
+                    } else {
+                        return Err(AssetResolve::NotFound);
+                    }
+                }
+            };
+            let is_panel_entry = panel_entries.contains(&entry.path);
+            let is_html = entry.content_type == "text/html; charset=utf-8";
+            let cache_control = if used_fallback || is_html || is_panel_entry {
+                AssetCachePolicy::NoStore.as_header_value()
+            } else {
+                AssetCachePolicy::PrivateNoCache.as_header_value()
+            };
+            return Ok(PreparedAsset::VerifiedSnapshot {
+                asset_id: mount.asset_id,
+                asset_epoch: mount.asset_epoch,
+                dist_digest: mount.dist_digest,
+                content_type: entry.content_type,
+                content_length: entry.size,
+                etag: entry.etag.clone(),
+                cache_control,
+                is_panel_entry,
+                bytes: entry.bytes.clone(),
+                head_only,
+            });
+        }
+
+        Ok(PreparedAsset::DiskLookup {
             asset_id: mount.asset_id,
+            asset_epoch: mount.asset_epoch,
+            dist_digest: mount.dist_digest,
             canonical_dir: mount.canonical_dir,
             index: mount.index,
             fallback: mount.fallback,
             rel_decoded,
             safe_rel,
+            panel_entries,
             head_only,
         })
     }
 
-    /// Verify on the LocalSet that `expected_asset_id` is still the winning mount for `req_path`.
-    pub fn asset_still_active(&self, req_path: &str, expected_asset_id: &str) -> bool {
+    /// Verify on the LocalSet that `(expected_asset_id, expected_asset_epoch, expected_dist_digest)`
+    /// is still the active winning mount for `req_path`.
+    pub fn asset_still_active(
+        &self,
+        req_path: &str,
+        expected_asset_id: &str,
+        expected_asset_epoch: &str,
+        expected_dist_digest: Option<&str>,
+    ) -> bool {
         let assets = self.assets.borrow();
-        assets
-            .iter()
-            .filter(|a| prefix_matches(&a.prefix, req_path))
-            .max_by_key(|a| a.prefix.len())
-            .is_some_and(|a| a.asset_id == expected_asset_id)
+        if let Some(rest) = req_path.strip_prefix(MARE_ASSETS_V1_PREFIX) {
+            let Some((dist_hex, _)) = rest.split_once('/') else {
+                return false;
+            };
+            return assets.iter().any(|a| {
+                a.asset_id == expected_asset_id
+                    && a.asset_epoch == expected_asset_epoch
+                    && a.dist_digest.as_deref() == expected_dist_digest
+                    && a.integrity_error.is_none()
+                    && a.verified_index.as_ref().is_some_and(|idx| idx.dist_hex == dist_hex)
+            });
+        }
+        assets.iter().filter(|a| prefix_matches(&a.prefix, req_path)).max_by_key(|a| a.prefix.len()).is_some_and(|a| {
+            a.asset_id == expected_asset_id
+                && a.asset_epoch == expected_asset_epoch
+                && a.dist_digest.as_deref() == expected_dist_digest
+                && a.integrity_error.is_none()
+        })
     }
 
     /// Resolve a static asset HTTP request against registered mounts (longest prefix wins).
@@ -530,6 +1415,10 @@ impl WebRegistry {
 
 fn service_err(code: &str, message: impl Into<String>) -> ServiceCallError {
     ServiceCallError::Coded(ErrorValue { code: format!("webserver.{code}"), message: message.into(), data: None })
+}
+
+fn is_reserved_namespace(path: &str) -> bool {
+    path == MARE_RESERVED_NAMESPACE || path.starts_with(&format!("{MARE_RESERVED_NAMESPACE}/"))
 }
 
 fn normalize_route_method(raw: &str) -> Result<String, ServiceCallError> {
@@ -546,7 +1435,7 @@ fn normalize_route_path(raw: &str) -> Result<String, ServiceCallError> {
     if !trimmed.starts_with('/') || trimmed.contains(['?', '#', '\\']) || trimmed.contains('\0') {
         return Err(service_err("invalid_route", format!("invalid route path `{raw}`")));
     }
-    if RESERVED_PATHS.contains(&trimmed) {
+    if RESERVED_PATHS.contains(&trimmed) || is_reserved_namespace(trimmed) {
         return Err(service_err("invalid_route", format!("route path `{trimmed}` is reserved")));
     }
     Ok(trimmed.to_string())
@@ -562,7 +1451,7 @@ fn normalize_asset_prefix(raw: &str) -> Result<String, ServiceCallError> {
         return Err(service_err("invalid_asset_dir", format!("invalid asset prefix `{raw}`")));
     }
     let normalized = if trimmed.len() > 1 { trimmed.trim_end_matches('/') } else { "/" };
-    if RESERVED_PATHS.contains(&normalized) {
+    if RESERVED_PATHS.contains(&normalized) || is_reserved_namespace(normalized) {
         return Err(service_err("invalid_asset_dir", format!("asset prefix `{normalized}` is reserved")));
     }
     Ok(normalized.to_string())
@@ -653,25 +1542,6 @@ fn safe_relative_subpath(rel: &str) -> Option<PathBuf> {
         }
     }
     (!out.as_os_str().is_empty()).then_some(out)
-}
-
-fn content_type_for(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "application/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("gif") => "image/gif",
-        Some("ico") => "image/x-icon",
-        Some("wasm") => "application/wasm",
-        Some("txt") => "text/plain; charset=utf-8",
-        Some("map") => "application/json; charset=utf-8",
-        _ => "application/octet-stream",
-    }
 }
 
 /// Install `mare.webserver` primitives onto `mare` for the built-in `webserver` service plugin.

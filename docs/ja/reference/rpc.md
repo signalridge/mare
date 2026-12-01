@@ -2807,7 +2807,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | はい |  |
+| `data` | `object[]` | はい |  |
 
 #### `webserver.list_routes`
 

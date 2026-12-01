@@ -1,0 +1,14 @@
+---@meta _
+-- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `panel_spec_v1`): do not edit.
+-- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
+
+---@class mare.PanelSpecV1
+---@field panel_id string
+---@field title string
+---@field slot string
+---@field entry string
+---@field icon? string
+---@field order? integer
+---@field requires_remote_admin? boolean
+---@field requires_services? {capabilities?: string[], methods?: string[], service: string}[]
+---@field scope? "session"|"host"

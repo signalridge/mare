@@ -10,7 +10,7 @@ function mare.webserver.get() end
 ---@return { route_id: string, method: string, path: string, owner_session_id?: string, plugin?: string }[]
 function mare.webserver.list_routes() end
 
----@return { asset_id: string, prefix: string, dir: string, plugin?: string, index?: string, fallback?: string }[]
+---@return { asset_id: string, asset_epoch: string, prefix: string, dir: string, plugin?: string, index?: string, fallback?: string, dist_digest?: string, content_hash?: string, content_hash_status: "matched"|"mismatch"|"skipped"|"absent", commit?: string, locked_commit?: string, branch?: string, local?: boolean, dirty?: boolean, source_commit?: string, release_tag?: string, provenance_status: "release_verified"|"commit_pin"|"local_dev"|"unverified"|"mismatch" }[]
 function mare.webserver.list_assets() end
 
 ---@param owner_name string|nil

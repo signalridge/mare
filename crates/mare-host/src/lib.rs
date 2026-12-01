@@ -31,6 +31,7 @@ mod startup;
 mod test_utils;
 pub mod ui_shell;
 mod ui_wait;
+pub mod web_assets;
 pub mod web_registry;
 pub mod workspace;
 
@@ -51,7 +52,10 @@ pub use startup::flags::discover_cli_flags;
 pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
-pub use web_registry::{AssetResolve, WebListenerInfo, WebRegistry, WebRouteRequest, WebRouteResponse};
+pub use web_registry::{
+    AssetResolve, PanelConflictDiagnostic, ProvenanceStatus, WebListenerInfo, WebRegistry, WebRouteRequest,
+    WebRouteResponse,
+};
 pub use workspace::{
     WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState, resolve_workspace_trust,
     sync_workspace_trust_args,

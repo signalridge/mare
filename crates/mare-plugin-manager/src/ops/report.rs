@@ -5,6 +5,7 @@ use crate::effective::health::blocked;
 use crate::effective::specs::validate_checkout_constraints;
 use crate::lock::checkout_lock;
 use crate::repo::checkout::{head, new_commits, resolve, short, worktree_status};
+use crate::repo::hash::{HashCheck, verify_hash};
 use crate::*;
 
 /// One row of `mare plugin list` / the `/plugins` panel.
@@ -408,4 +409,156 @@ pub fn check(cfg: &serde_json::Value, names: &[String]) -> Result<Vec<UpdateChec
         out.push(row);
     }
     Ok(out)
+}
+
+/// Content-hash comparison status against the package lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentHashStatus {
+    Matched,
+    Mismatch,
+    Skipped,
+    Absent,
+}
+
+impl ContentHashStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::Mismatch => "mismatch",
+            Self::Skipped => "skipped",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+/// Release tag verification result against checkout HEAD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagVerification {
+    NotRequested,
+    Verified,
+    NotFound,
+    Mismatch,
+}
+
+/// Checkout and lock provenance metadata for an installed package.
+#[derive(Debug, Clone)]
+pub struct PackageProvenance {
+    pub content_hash: Option<String>,
+    pub content_hash_status: ContentHashStatus,
+    pub commit: Option<String>,
+    pub locked_commit: Option<String>,
+    pub branch: Option<String>,
+    pub local: bool,
+    pub dirty: Option<bool>,
+    pub tag_verification: TagVerification,
+}
+
+fn is_valid_tag_ref(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.starts_with('-')
+        && !tag.starts_with('/')
+        && !tag.ends_with('/')
+        && !tag.contains("..")
+        && !tag
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+}
+
+fn verify_tag_against_commit(o: &PkgOptions, dir: &Path, commit: &str, expected_tag: Option<&str>) -> TagVerification {
+    let Some(tag) = expected_tag else { return TagVerification::NotRequested };
+    if !is_valid_tag_ref(tag) {
+        return TagVerification::Mismatch;
+    }
+    let rev = format!("refs/tags/{tag}^{{commit}}");
+    match o.git(Some(dir), &["rev-parse", "--verify", "--end-of-options", &rev]) {
+        Ok(resolved) if resolved.trim() == commit => TagVerification::Verified,
+        Ok(_) => TagVerification::Mismatch,
+        Err(_) => TagVerification::NotFound,
+    }
+}
+
+fn has_git_ancestor(dir: &Path) -> bool {
+    dir.ancestors().any(|a| mare_shared::git::git_dir(a).is_some())
+}
+
+/// Inspect `(head_commit, dirty)` for an arbitrary local plugin directory when inside a git worktree.
+pub fn dir_git_provenance(dir: &Path) -> (Option<String>, Option<bool>) {
+    if !has_git_ancestor(dir) {
+        return (None, None);
+    }
+    let o = PkgOptions::default();
+    let Some(commit) = head(&o, dir) else {
+        return (None, None);
+    };
+    let ws = worktree_status(&o, dir);
+    let dirty = ws.error.is_none().then_some(!ws.is_clean());
+    (Some(commit), dirty)
+}
+
+/// Inspect provenance metadata for a declared package `name` (plus optional `expected_tag` verification).
+pub fn package_provenance(
+    cfg: &serde_json::Value,
+    name: &str,
+    expected_tag: Option<&str>,
+) -> Option<PackageProvenance> {
+    let o = PkgOptions::from_config(cfg);
+    let spec = specs(cfg).into_iter().find(|s| s.name == name)?;
+    if spec.dir.is_some() {
+        let dir = spec.root();
+        let (commit, dirty) = dir_git_provenance(&dir);
+        let tag_verification = match commit.as_deref() {
+            Some(h) => verify_tag_against_commit(&o, &dir, h, expected_tag),
+            None if expected_tag.is_some() => TagVerification::NotFound,
+            None => TagVerification::NotRequested,
+        };
+        return Some(PackageProvenance {
+            content_hash: None,
+            content_hash_status: ContentHashStatus::Absent,
+            commit,
+            locked_commit: None,
+            branch: None,
+            local: true,
+            dirty,
+            tag_verification,
+        });
+    }
+
+    let checkout = checkout_dir(&spec.url);
+    let git_checkout = mare_shared::git::git_dir(&checkout).is_some();
+    let lock = if spec.project_lock { read_lock(cfg).ok() } else { read_lock(&serde_json::json!({})).ok() };
+    let entry = lock.as_ref().and_then(|l| l.packages.get(&spec.name));
+    let commit = if git_checkout { head(&o, &checkout) } else { None };
+    let locked_commit = entry.map(|e| e.commit.clone());
+    let branch = entry.and_then(|e| e.branch.clone());
+    let dirty = if git_checkout {
+        let ws = worktree_status(&o, &checkout);
+        ws.error.is_none().then_some(!ws.is_clean())
+    } else {
+        None
+    };
+    let content_hash = entry.and_then(|e| e.hash.clone());
+    let content_hash_status = match entry {
+        Some(e) if e.hash.is_some() => match verify_hash(&o, &checkout, e) {
+            HashCheck::Ok => ContentHashStatus::Matched,
+            HashCheck::Skipped(_) => ContentHashStatus::Skipped,
+            HashCheck::Mismatch(_) => ContentHashStatus::Mismatch,
+        },
+        _ => ContentHashStatus::Absent,
+    };
+    let tag_verification = match commit.as_deref() {
+        Some(h) => verify_tag_against_commit(&o, &checkout, h, expected_tag),
+        None if expected_tag.is_some() => TagVerification::NotFound,
+        None => TagVerification::NotRequested,
+    };
+    Some(PackageProvenance {
+        content_hash,
+        content_hash_status,
+        commit,
+        locked_commit,
+        branch,
+        local: false,
+        dirty,
+        tag_verification,
+    })
 }

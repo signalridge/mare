@@ -2388,7 +2388,9 @@ name = "mare-host"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "dunce",
+ "hex",
  "lru",
  "mare-binding",
  "mare-config",
@@ -2402,6 +2404,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",

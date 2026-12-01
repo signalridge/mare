@@ -42,7 +42,14 @@ local package_manifest = object({
 	deps = plugin_dependencies,
 	conflicts = string_list,
 	plugins = string_list,
-	web = object({ dir = string, prefix = string, index = string, fallback = string }, { "dir" }),
+	web = object({
+		dir = string,
+		prefix = string,
+		index = string,
+		fallback = string,
+		build_manifest = string,
+		panels = { type = "array", items = S.panel_spec_v1 },
+	}, { "dir" }),
 }, { "dependencies", "skills", "prompts", "themes", "deps", "conflicts", "plugins", "platforms", "keywords", "news" })
 
 local package_status = object({

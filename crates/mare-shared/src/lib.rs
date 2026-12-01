@@ -36,6 +36,7 @@ pub mod time;
 pub mod txn_scope;
 pub mod ui;
 pub mod version;
+pub mod web_panel;
 pub mod wire_projection;
 
 pub mod image_resource;

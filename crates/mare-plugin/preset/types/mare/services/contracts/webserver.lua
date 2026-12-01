@@ -14,12 +14,27 @@ local route_info = object({
 
 local asset_info = object({
 	asset_id = string,
+	asset_epoch = string,
 	prefix = string,
 	dir = string,
 	plugin = string,
 	index = string,
 	fallback = string,
-}, { "asset_id", "prefix", "dir" })
+	dist_digest = string,
+	content_hash = string,
+	content_hash_status = { type = "string", enum = { "matched", "mismatch", "skipped", "absent" } },
+	commit = string,
+	locked_commit = string,
+	branch = string,
+	["local"] = boolean,
+	dirty = boolean,
+	source_commit = string,
+	release_tag = string,
+	provenance_status = {
+		type = "string",
+		enum = { "release_verified", "commit_pin", "local_dev", "unverified", "mismatch" },
+	},
+}, { "asset_id", "asset_epoch", "prefix", "dir", "content_hash_status", "provenance_status" })
 
 local http_method = {
 	type = "string",
@@ -29,6 +44,13 @@ local http_method = {
 return {
 	["webserver"] = {
 		doc = "Host-level HTTP/WebSocket listener, named routes, and static plugin asset mounts.",
+		types = {
+			panel_spec_v1 = {
+				class = "mare.PanelSpecV1",
+				schema = S.panel_spec_v1,
+				required = { "panel_id", "title", "slot", "entry" },
+			},
+		},
 		errors = {
 			unknown_route = { doc = "no route with that route_id" },
 			route_conflict = { doc = "a route for that method and path is already registered" },
@@ -36,6 +58,10 @@ return {
 			route_limit_reached = { doc = "maximum number of registered HTTP routes reached" },
 			asset_conflict = { doc = "an asset mount already uses that URL prefix" },
 			invalid_asset_dir = { doc = "asset directory is missing, not a directory, or escapes its root" },
+			panel_conflict = {
+				doc = "two declarations for the same panel key differ in their normalized specification",
+			},
+			stale_mount = { doc = "the referenced panel mount generation or asset snapshot is no longer active" },
 		},
 		methods = {
 			get = {
