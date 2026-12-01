@@ -106,7 +106,7 @@ return {
     end)
     ctx:on("option/apply", function(ev)
       if ev.name == "plugins.own.num" and refuse_num and not ev.restore then
-        error("own refuses plugins.own.num")
+        error("own refuses plugins.own.num" .. (mare._precommit_echo and (": " .. tostring(mare._precommit_echo)) or ""))
       end
     end)
   end,
@@ -799,6 +799,8 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                 mode = { type = "string", default = "ok", desc = "reloads plugin" },
                 live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
                 opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
+                enum_secret = { type = "enum", choices = { "a", "b" }, sensitive = true, desc = "sensitive enum" },
+                num_secret = { type = "number", sensitive = true, desc = "sensitive num" },
                 default_badge = {
                   type = "string",
                   sensitive = true,
@@ -812,8 +814,12 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                   error(
                     "coldplug rejected boom (opaque="
                       .. tostring(cfg.opaque_handle)
+                      .. ", num="
+                      .. tostring(cfg.num_secret)
                       .. ", badge="
                       .. tostring(cfg.default_badge)
+                      .. ", core="
+                      .. tostring(mare.o and mare.o.core_opaque_test or "")
                       .. ", token=sk-proj-0123456789abcdefABCDEF0123456789)"
                   )
                 end
@@ -878,9 +884,11 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             }
         };
 
-        // 1. Pre-commit refusal raises `invalid_arguments` with no reload_failed data and protects sensitive candidates.
+        // 1. Pre-commit refusal (owner listener AND schema validator) raises `invalid_arguments`
+        //    with no reload_failed data and strips sensitive candidates even when raw errors embed them.
         exec(&h, "C.cordis:emit('own/refuse', true)").await;
         let precommit_secret = "precommit-opaque-sentinel-88";
+        exec(&h, &format!("mare._precommit_echo = {precommit_secret:?}")).await;
         let pre_err = opt_set(json!({
             "values": {
                 "border": "thick",
@@ -889,22 +897,49 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             }
         }))
         .await;
+        exec(&h, "mare._precommit_echo = nil; C.cordis:emit('own/refuse', false)").await;
         assert_eq!(pre_err["ok"], false, "{pre_err}");
         assert_eq!(pre_err["code"], "invalid_arguments", "{pre_err}");
         assert!(pre_err.get("data").is_none() || pre_err["data"].is_null(), "{pre_err}");
         assert!(!pre_err.to_string().contains(precommit_secret), "{pre_err}");
         assert!(!pre_err.to_string().contains("schema-default-badge-99"), "{pre_err}");
-        exec(&h, "C.cordis:emit('own/refuse', false)").await;
+
+        let bad_enum_secret = "bad-enum-sentinel-77";
+        let val_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.enum_secret": bad_enum_secret,
+            }
+        }))
+        .await;
+        assert_eq!(val_err["ok"], false, "{val_err}");
+        assert_eq!(val_err["code"], "invalid_arguments", "{val_err}");
+        assert!(!val_err.to_string().contains(bad_enum_secret), "validator must not leak sensitive invalid value: {val_err}");
 
         // 2. Pure plugin batch post-commit reload failure returns structured `options.reload_failed`,
-        //    even when only a schema-default `sensitive = true` option exists or an opaque handle is passed.
-        exec(&h, "mare._opt_changed = {}").await;
+        //    protecting plugin schema defaults AND `mare.options` sensitive defaults.
+        exec(
+            &h,
+            r#"
+            mare._opt_changed = {}
+            mare.options.core_opaque_test = {
+              type = "string",
+              sensitive = true,
+              default = "core-default-sentinel-55",
+              desc = "core opaque default",
+            }
+            "#,
+        )
+        .await;
         let default_only_err = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
         assert_eq!(default_only_err["ok"], false, "{default_only_err}");
         assert_eq!(default_only_err["code"], "options.reload_failed", "{default_only_err}");
         assert!(
             !default_only_err.to_string().contains("schema-default-badge-99"),
             "schema default sensitive value must not leak: {default_only_err}"
+        );
+        assert!(
+            !default_only_err.to_string().contains("core-default-sentinel-55"),
+            "mare.options default sensitive value must not leak: {default_only_err}"
         );
 
         exec(&h, "mare._opt_changed = {}").await;
@@ -1027,7 +1062,7 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(h.kernel.config().pointer("/plugins/allow_insecure"), Some(&json!(false)));
         assert_eq!(h.kernel.config().pointer("/plugins/concurrency"), None);
 
-        // 6. Short (< 4 byte) sensitive values omit arbitrary plugin reload messages deterministically.
+        // 6. Short (< 4 byte) AND non-string sensitive values omit arbitrary plugin reload messages deterministically.
         let short_secret = "x9";
         let short_err = opt_set(json!({
             "values": {
@@ -1039,6 +1074,21 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(short_err["ok"], false, "{short_err}");
         assert_eq!(short_err["code"], "options.reload_failed", "{short_err}");
         assert!(!short_err["message"].as_str().unwrap_or_default().contains(short_secret), "{short_err}");
+
+        let num_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.mode": "boom",
+                "plugins.coldplug.num_secret": 987654,
+            }
+        }))
+        .await;
+        assert_eq!(num_err["ok"], false, "{num_err}");
+        assert_eq!(num_err["code"], "options.reload_failed", "{num_err}");
+        assert!(!num_err.to_string().contains("987654"), "non-string sensitive value must not leak: {num_err}");
+        assert!(
+            num_err["message"].as_str().unwrap_or_default().contains("sensitive configuration is set"),
+            "expected deterministic safe summary for non-string sensitive value: {num_err}"
+        );
 
         // 7. Fixing the option reloads cleanly and clears pending reload; subsequent same-value write succeeds.
         let fixed = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
@@ -1125,22 +1175,30 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
             }
         };
 
-        // Give BOTH models distinct explicit efforts (`faux/echo` -> `"high"`, `alt/one` -> `"low"`),
-        // plus an active scoped effort on `alt/one` (`review` -> `"medium"`).
+        // Give BOTH models DISTINCT remembered vs session efforts, plus active transient scope and cleared scope:
+        // - `faux/echo`: remembered = "high", session = "medium"
+        // - `alt/one`: remembered = "low", session = "medium", cleared_sc = cleared (over saved "low"),
+        //   transient_sc = "high" (save = false), active_scope = "transient_sc"
         assert_eq!(opt_set(json!({ "values": { "model": "faux/echo", "effort": "high" } })).await["ok"], true);
-        assert_eq!(opt_set(json!({ "values": { "model": "alt/one", "effort": "low" } })).await["ok"], true);
         global(&h, "LLM", h.service_table("llm").unwrap());
+        exec(&h, "LLM:set_effort('medium', { save = false })").await;
+        assert_eq!(opt_set(json!({ "values": { "model": "alt/one", "effort": "low" } })).await["ok"], true);
         exec(
             &h,
             r#"
-            LLM:set_effort("medium", { scope_name = "review" })
-            LLM:set_active_scope("review")
+            LLM:set_effort("medium", { save = false })
+            LLM:set_effort("low", { scope_name = "cleared_sc" })
+            LLM:clear_scope("cleared_sc", "alt/one", { save = false })
+            LLM:set_effort("high", { scope_name = "transient_sc", save = false })
+            LLM:set_active_scope("transient_sc")
             "#,
         )
         .await;
-        assert_eq!(eval::<String>(&h, "return LLM:global_effort('alt/one')").await, "low");
-        assert_eq!(eval::<String>(&h, "return LLM:scoped_effort('review', 'alt/one')").await, "medium");
-        assert_eq!(eval::<String>(&h, "return LLM:global_effort('faux/echo')").await, "high");
+        assert_eq!(eval::<String>(&h, "return LLM:global_effort('alt/one')").await, "medium");
+        assert_eq!(eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await, "high");
+        assert_eq!(eval::<Option<String>>(&h, "return LLM:scoped_effort('cleared_sc', 'alt/one')").await, None);
+        assert_eq!(eval::<String>(&h, "return LLM:active_scope()").await, "transient_sc");
+        assert_eq!(eval::<String>(&h, "return LLM:global_effort('faux/echo')").await, "medium");
 
         let mixed = opt_set(json!({
             "values": {
@@ -1163,24 +1221,46 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
             "{mixed}"
         );
         assert_eq!(opt_get(json!({ "keys": ["model"] })).await["model"], "alt/one");
+        assert_eq!(eval::<String>(&h, "return LLM:active_scope()").await, "transient_sc");
+        assert_eq!(
+            eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
+            "medium",
+            "prior model session effort must remain 'medium'"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
+            "high",
+            "transient scoped effort must not be wiped during rollback"
+        );
+        assert_eq!(
+            eval::<Option<String>>(&h, "return LLM:scoped_effort('cleared_sc', 'alt/one')").await,
+            None,
+            "transiently cleared scope must stay cleared during rollback"
+        );
+        exec(&h, "LLM:reset_session_effort({ model = 'alt/one', keep_scopes = true })").await;
         assert_eq!(
             eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
             "low",
-            "prior model global effort must remain 'low'"
+            "prior model remembered effort 'low' must remain intact on disk/memory after rollback"
         );
         assert_eq!(
-            eval::<String>(&h, "return LLM:scoped_effort('review', 'alt/one')").await,
-            "medium",
-            "scoped effort must not be wiped during rollback"
+            eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
+            "high",
         );
 
-        // Switching to `faux/echo` afterwards must still observe its own explicit `"high"`,
-        // NOT `alt/one`'s `"low"`, the rolled-back `"low"`, or its default `"medium"`.
+        // Switching to `faux/echo` afterwards must preserve its own session `"medium"` AND remembered `"high"`,
+        // NOT `alt/one`'s values or the rolled-back `"low"`.
         assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
         assert_eq!(
             eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
+            "medium",
+            "target model's own session effort 'medium' must remain intact after rollback"
+        );
+        exec(&h, "LLM:reset_session_effort({ model = 'faux/echo', keep_scopes = true })").await;
+        assert_eq!(
+            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
             "high",
-            "target model's own explicit effort 'high' must remain intact after rollback"
+            "target model's own remembered effort 'high' must remain intact after rollback"
         );
 
         h.shutdown().await;

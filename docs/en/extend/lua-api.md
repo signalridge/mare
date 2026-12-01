@@ -332,9 +332,9 @@ Defined in `types/mare/services/llm.gen.lua`.
 | `ctx.llm:register_provider(opts)` | Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect. |
 | `ctx.llm:register_providers(entries)` | Lua-only: register multiple LLM providers in one batch and emit `llm/providers-changed` once; valid entries are registered even if others fail (each invalid entry is reported in the second return value and as a plugin problem); returns a single disposer releasing all registered entries. |
 | `ctx.llm:register_wire(spec_or_name, spec)` | Register a spec-based wire protocol (`register_wire(spec)` or `register_wire(name, spec)`); dropped on dispose. |
-| `ctx.llm:remember_param(ref, name, value)` | Persist a parameter value for model `ref` in `state.json` `model_params`. |
+| `ctx.llm:remember_param(ref, name, value, opts)` | Persist a parameter value for model `ref` in `state.json` `model_params` and in-memory remembered state. |
 | `ctx.llm:request_ready(args)` | Run every registered readiness step's `ready` hook in order; returns the first non-allow vote or nil. |
-| `ctx.llm:reset_session_effort()` | Fallback to the default effort when a session effort cannot be restored. |
+| `ctx.llm:reset_session_effort(opts)` | Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides). |
 | `ctx.llm:reset_session_model()` | Fallback to the default model when a session model cannot be restored. |
 | `ctx.llm:resolve(ref)` | Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil. |
 | `ctx.llm:resolve_params(model, opts)` | Resolve every parameter's effective value, source layer, and notes for `model`. |

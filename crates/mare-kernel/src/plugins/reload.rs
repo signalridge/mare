@@ -12,6 +12,8 @@ use crate::{Kernel, OverrideRefusal, PluginDef};
 /// Outcome of a reload, including failures recovered by restoring an old definition.
 pub struct ReloadReport {
     pub applied: Vec<String>,
+    /// Plugins that transitioned from unapplied/failed/disabled into `ACTIVE` during this reload.
+    pub started: Vec<String>,
     pub failures: Vec<String>,
     /// Plugins structurally identified as failing preparation, startup/apply, or cycle admission.
     pub failed_plugins: Vec<String>,
@@ -310,6 +312,7 @@ impl Kernel {
         let reload: mlua::Function = booted.get("reload")?;
         let report: mlua::Table = mare_shared::lua::call_async(self.lua(), &reload, (name, targets)).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let started = report.get::<Option<Vec<String>>>("started")?.unwrap_or_default();
         let pending = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
         // plugins whose new definition failed and that run on their previous one again
         let restored = report.get::<Option<Vec<String>>>("restored")?.unwrap_or_default();
@@ -361,6 +364,7 @@ impl Kernel {
         self.emit("kernel/reloaded", MultiValue::new()).await;
         Ok(ReloadReport {
             applied,
+            started,
             failures,
             failed_plugins: failed_plugins.into_iter().collect(),
             restored,

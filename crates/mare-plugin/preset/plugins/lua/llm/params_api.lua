@@ -59,27 +59,29 @@ return function(D)
 		return P.apply(req, wire, route, opts)
 	end
 
-	--- remember(ref, name, value): state.json `model_params[ref][name]`; never from a child
-	local function remember(ref, name, value)
-		if mare.mode == "child" then
-			return
-		end
-		local ok, err = pcall(mare.state.update, function(st)
-			st.model_params = type(st.model_params) == "table" and st.model_params or {}
-			st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
-			st.model_params[ref][name] = value
-			return st
-		end)
-		if not ok then
-			mare.log("warn", "state.json: " .. tostring(err))
+	--- remember(ref, name, value, opts?): state.json `model_params[ref][name]`; never from a child
+	local function remember(ref, name, value, opts)
+		if mare.mode ~= "child" and not (type(opts) == "table" and opts.memory_only == true) then
+			local ok, err = pcall(mare.state.update, function(st)
+				st.model_params = type(st.model_params) == "table" and st.model_params or {}
+				st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
+				st.model_params[ref][name] = value
+				return st
+			end)
+			if not ok then
+				if type(opts) == "table" and opts.strict == true then
+					error("state.json: " .. tostring(err), 0)
+				end
+				mare.log("warn", "state.json: " .. tostring(err))
+			end
 		end
 		state.remembered = type(state.remembered) == "table" and state.remembered or {}
 		state.remembered[ref] = state.remembered[ref] or {}
 		state.remembered[ref][name] = value
 	end
-	--- remember_param(ref, name, value) — state.json `model_params` (the /effort command's memory)
-	function llm.remember_param(_, _, ref, name, value)
-		remember(ref, name, value)
+	--- remember_param(ref, name, value, opts?) — state.json `model_params` and in-memory remembered params
+	function llm.remember_param(_, _, ref, name, value, opts)
+		remember(ref, name, value, opts)
 	end
 
 	--- remember_scoped_param(scope, ref, name, value) — state.json `scoped_model_params[scope][ref][name]`

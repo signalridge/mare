@@ -396,21 +396,23 @@ function M:register_providers(entries) end
 ---@return table
 function M:register_wire(spec_or_name, spec) end
 
---- Persist a parameter value for model `ref` in `state.json` `model_params`.
+--- Persist a parameter value for model `ref` in `state.json` `model_params` and in-memory remembered state.
 ---@param ref string
 ---@param name string
 ---@param value? any
+---@param opts? {opts?: {memory_only?: boolean, strict?: boolean}}
 ---@return table
-function M:remember_param(ref, name, value) end
+function M:remember_param(ref, name, value, opts) end
 
 --- Run every registered readiness step's `ready` hook in order; returns the first non-allow vote or nil.
 ---@param args mare.ReadinessArgs
 ---@return table<string, any>|nil
 function M:request_ready(args) end
 
---- Fallback to the default effort when a session effort cannot be restored.
+--- Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides).
+---@param opts? {keep_scopes?: boolean, model?: string}
 ---@return string|table|nil
-function M:reset_session_effort() end
+function M:reset_session_effort(opts) end
 
 --- Fallback to the default model when a session model cannot be restored.
 ---@return mare.Model|nil
@@ -423,12 +425,12 @@ function M:resolve(ref) end
 
 --- Resolve every parameter's effective value, source layer, and notes for `model`.
 ---@param model? mare.Model
----@param opts? {only?: table<string, boolean>, request?: table<string, any>, [string]: any}
+---@param opts? {ignore_scope?: boolean, only?: table<string, boolean>, remembered_only?: boolean, request?: table<string, any>, [string]: any}
 ---@return {params: table<string, any>, sources: table<string, {layer: string, where?: string}>, wanted: table<string, any>, notes: table[], error?: string, route?: string}
 function M:resolve_params(model, opts) end
 
 --- Restore session model and/or effort from history without budget admission or persisting defaults; emits checked change events to preserve the poison barrier.
----@param opts? {effort?: string, model?: string}
+---@param opts? {effort?: string, model?: string, target_model?: string}
 ---@return table
 function M:restore_selection(opts) end
 

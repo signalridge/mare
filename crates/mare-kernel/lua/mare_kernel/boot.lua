@@ -907,6 +907,7 @@ return function(prims)
 			keptSet[id] = true
 		end
 		local applied = {}
+		local started = {}
 		local final = states(dump)
 		for _, row in ipairs(list) do
 			local id = row.id
@@ -914,13 +915,21 @@ return function(prims)
 			-- or never imported) and starts now is not "reloaded"; one that waited for a service
 			-- (PENDING before this reload) and runs now did apply during it
 			local firstStart = old[id] ~= nil and before[id] == nil and pre[id] ~= "PENDING"
-			if
-				not keptSet[id]
-				and not firstStart
-				and (components_of.applies[id] or 0) > (before[id] or 0)
+			local didApply = (components_of.applies[id] or 0) > (before[id] or 0)
+			if not keptSet[id] and not firstStart and didApply and final[id] == "ACTIVE" then
+				applied[#applied + 1] = id
+			elseif not keptSet[id] and firstStart and didApply and final[id] == "ACTIVE" then
+				started[#started + 1] = id
+			elseif
+				targets == nil
+				and not keptSet[id]
+				and old[id] ~= nil
+				and not didApply
+				and not row.disabled
 				and final[id] == "ACTIVE"
 			then
-				applied[#applied + 1] = id
+				kept[#kept + 1] = id
+				keptSet[id] = true
 			end
 		end
 		local failed_plugins = {}
@@ -930,6 +939,7 @@ return function(prims)
 		table.sort(failed_plugins)
 		return {
 			applied = applied,
+			started = started,
 			failures = failures,
 			failed_plugins = failed_plugins,
 			restored = restored,

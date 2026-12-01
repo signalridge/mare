@@ -29,8 +29,8 @@ struct Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReloadItem {
     name: String,
-    committed_rev: u64,
-    attempt: u64,
+    pub(crate) committed_rev: u64,
+    pub(crate) attempt: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +87,12 @@ impl PendingReloads {
     /// Record committed non-live plugin changes (`reload`, advancing `committed_rev`), live-drift
     /// reconciliation for non-live owners (`reconcile`, preserving existing `committed_rev`), and
     /// retries for any touched plugin with an unresolved pending reload.
-    fn record_commit(&mut self, reload: &[String], reconcile: &[String], touched: &[String]) -> Vec<ReloadItem> {
+    pub(crate) fn record_commit(
+        &mut self,
+        reload: &[String],
+        reconcile: &[String],
+        touched: &[String],
+    ) -> Vec<ReloadItem> {
         let mut items = Vec::new();
         let mut scheduled = BTreeSet::new();
         for name in reload {
@@ -175,13 +180,54 @@ impl PendingReloads {
     }
 
     /// Record a reload failure only if it belongs to the latest revision and attempt for `plugin`.
-    fn mark_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
+    pub(crate) fn mark_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
         if let Some(entry) = self.plugins.get_mut(plugin)
             && entry.committed_rev == committed_rev
             && attempt >= entry.latest_attempt
         {
             entry.status = AttemptStatus::Failed(err.to_owned());
             self.notify(plugin);
+        }
+    }
+
+    /// If a notifier batch is dropped or panics while still owning `(committed_rev, attempt)`,
+    /// settle any uncompleted `Pending`/`Running` attempt to `Failed` and wake waiting stale tasks.
+    fn mark_incomplete_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
+        if let Some(entry) = self.plugins.get_mut(plugin)
+            && entry.committed_rev == committed_rev
+            && entry.latest_attempt == attempt
+            && matches!(entry.status, AttemptStatus::Pending | AttemptStatus::Running)
+        {
+            entry.status = AttemptStatus::Failed(err.to_owned());
+            self.notify(plugin);
+        }
+    }
+}
+
+/// Ownership guard created immediately at `record_commit()` so dropping/panicking at any point
+/// (queue drop, `option/changed` yield, mid-batch panic, or reload cancellation) settles every
+/// remaining `Pending`/`Running` attempt in the batch and wakes waiting tasks.
+struct PendingBatchGuard {
+    pending: Rc<RefCell<PendingReloads>>,
+    items: Vec<ReloadItem>,
+}
+
+impl PendingBatchGuard {
+    fn new(pending: Rc<RefCell<PendingReloads>>, items: Vec<ReloadItem>) -> Self {
+        Self { pending, items }
+    }
+}
+
+impl Drop for PendingBatchGuard {
+    fn drop(&mut self) {
+        let mut pending = self.pending.borrow_mut();
+        for item in &self.items {
+            pending.mark_incomplete_failed(
+                &item.name,
+                item.committed_rev,
+                item.attempt,
+                "plugin reload aborted before completion",
+            );
         }
     }
 }
@@ -230,51 +276,34 @@ pub(crate) fn sanitize_config_error(
                 error("mare config redactor unavailable")
             end
             local secrets, seen = {}, {}
-            local unsafe_in_target = false
-            local touched_plugins, touched_roots = {}, {}
-            local plugin_prefix = plugin_name and ("plugins." .. plugin_name .. ".") or nil
-
-            local function path_matches_touched(path)
-                for p in pairs(touched_plugins) do
-                    local pref = "plugins." .. p .. "."
-                    if path:sub(1, #pref) == pref then
-                        return true
-                    end
-                end
-                for root in pairs(touched_roots) do
-                    if path == root or path:sub(1, #root + 1) == root .. "." then
-                        return true
-                    end
-                end
-                return false
-            end
-
-            local function in_target_scope(path)
-                if plugin_prefix then
-                    return path:sub(1, #plugin_prefix) == plugin_prefix
-                end
-                return path_matches_touched(path)
-            end
+            local unsafe_any = false
 
             local function leaf_is_sensitive(path, val, force_sens)
-                if force_sens or is_sens(path) then
+                if force_sens then
                     return true
                 end
                 local _, red = config_redact(path, val)
                 return red == true
             end
 
-            local function record(path, val)
-                if val == nil then return end
-                local scoped = in_target_scope(path)
+            local function table_is_sensitive(path, force_sens)
+                if force_sens or is_sens(path) then
+                    return true
+                end
+                local _, red = config_redact(path, {})
+                return red == true
+            end
+
+            local function record(_path, val)
+                if val == nil or (mare and val == mare.null) then return end
                 if type(val) == "string" then
                     if #val >= 4 then
                         secrets[#secrets + 1] = val
-                    elseif val ~= "" and scoped then
-                        unsafe_in_target = true
+                    elseif val ~= "" then
+                        unsafe_any = true
                     end
-                elseif scoped then
-                    unsafe_in_target = true
+                else
+                    unsafe_any = true
                 end
             end
 
@@ -296,7 +325,7 @@ pub(crate) fn sanitize_config_error(
                 for key, val in pairs(tbl) do
                     local path = prefix ~= "" and (prefix .. "." .. tostring(key)) or tostring(key)
                     if type(val) == "table" then
-                        if force_sens or is_sens(path) then
+                        if table_is_sensitive(path, force_sens) then
                             walk_leaf(path, val)
                         else
                             walk(path, val, false)
@@ -312,7 +341,7 @@ pub(crate) fn sanitize_config_error(
                 local sens = parent_sens or (entry.sensitive == true)
                 if entry.default ~= nil then
                     if type(entry.default) == "table" then
-                        if sens or is_sens(prefix) then
+                        if table_is_sensitive(prefix, sens) then
                             walk_leaf(prefix, entry.default)
                         else
                             walk(prefix, entry.default, false)
@@ -333,24 +362,13 @@ pub(crate) fn sanitize_config_error(
                 end
             end
 
-            local function mark_target_from_path(path)
-                if type(path) ~= "string" then return end
-                local p = path:match("^plugins%.([^%.]+)%.")
-                if p then
-                    touched_plugins[p] = true
-                else
-                    touched_roots[path] = true
-                end
-            end
-
             if type(candidate) == "table" then
                 if type(candidate.ops) == "table" then
                     for _, op in ipairs(candidate.ops) do
                         if type(op) == "table" and type(op.path) == "string" then
-                            mark_target_from_path(op.path)
                             if op.patch ~= nil then
                                 if type(op.patch) == "table" then
-                                    if is_sens(op.path) then
+                                    if table_is_sensitive(op.path, false) then
                                         walk_leaf(op.path, op.patch)
                                     else
                                         walk(op.path, op.patch, false)
@@ -364,10 +382,9 @@ pub(crate) fn sanitize_config_error(
                 else
                     for path, val in pairs(candidate) do
                         if type(path) == "string" then
-                            mark_target_from_path(path)
                             if val ~= nil then
                                 if type(val) == "table" then
-                                    if is_sens(path) then
+                                    if table_is_sensitive(path, false) then
                                         walk_leaf(path, val)
                                     else
                                         walk(path, val, false)
@@ -398,7 +415,7 @@ pub(crate) fn sanitize_config_error(
                 end
             end
 
-            return secrets, unsafe_in_target
+            return secrets, unsafe_any
             "#,
         )
         .set_name("@core/txn_collect_sensitive")
@@ -407,13 +424,12 @@ pub(crate) fn sanitize_config_error(
     let Ok(func) = collect_fn else {
         return fail_closed_summary(plugin);
     };
-    let Ok((mut secrets, unsafe_in_target)) =
-        func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val, plugin))
+    let Ok((mut secrets, unsafe_any)) = func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val))
     else {
         return fail_closed_summary(plugin);
     };
 
-    if unsafe_in_target {
+    if unsafe_any {
         return safe_sensitive_summary(plugin);
     }
 
@@ -431,6 +447,7 @@ pub(crate) fn sanitize_config_error(
 struct Notice {
     notices: Vec<Table>,
     reload: Vec<ReloadItem>,
+    guard: Option<PendingBatchGuard>,
     reply: Option<(Reply, Vec<Value>)>,
 }
 
@@ -448,7 +465,7 @@ pub(super) struct Notifier(mpsc::UnboundedSender<Notice>);
 impl Notifier {
     /// Announce `{ name, value }` (already redacted by the caller) without an answer.
     pub(super) fn announce(&self, notice: Table) {
-        let _ = self.0.send(Notice { notices: vec![notice], reload: vec![], reply: None });
+        let _ = self.0.send(Notice { notices: vec![notice], reload: vec![], guard: None, reply: None });
     }
 }
 
@@ -472,6 +489,7 @@ fn start_notifier(host: Weak<Host>, pending: Rc<RefCell<PendingReloads>>) -> Not
 /// Emit `option/changed`, reload affected plugins, and answer the writer (truthfully returning any
 /// structured reload error without rolling back the committed plugin config).
 async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<PendingReloads>>, n: Notice) {
+    let _batch_guard = n.guard;
     for t in n.notices {
         k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
     }
@@ -506,32 +524,6 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                         break;
                     };
                     pending.borrow_mut().mark_running(name, item.committed_rev, item.attempt);
-                    struct ReloadGuard {
-                        pending: Rc<RefCell<PendingReloads>>,
-                        plugin: String,
-                        rev: u64,
-                        attempt: u64,
-                        settled: bool,
-                    }
-                    impl Drop for ReloadGuard {
-                        fn drop(&mut self) {
-                            if !self.settled {
-                                self.pending.borrow_mut().mark_failed(
-                                    &self.plugin,
-                                    self.rev,
-                                    self.attempt,
-                                    "plugin reload cancelled before completion",
-                                );
-                            }
-                        }
-                    }
-                    let mut guard = ReloadGuard {
-                        pending: pending.clone(),
-                        plugin: name.clone(),
-                        rev: item.committed_rev,
-                        attempt: item.attempt,
-                        settled: false,
-                    };
                     let definitions = k.def_names();
                     let cfg = k.config();
                     let enabled = cfg
@@ -542,8 +534,18 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                         != Some(false);
                     if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
                         let err = match k.reload_report(Some(name)).await {
-                            Ok(report) if report.failures.is_empty() => None,
-                            Ok(report) => Some(report.failures.join("; ")),
+                            Ok(report) => {
+                                if !report.failures.is_empty() {
+                                    Some(report.failures.join("; "))
+                                } else if report.failed_plugins.iter().any(|p| p == name)
+                                    || report.restored.iter().any(|r| r == name)
+                                    || report.kept.iter().any(|k| k == name)
+                                {
+                                    Some(format!("plugin {name} did not reload"))
+                                } else {
+                                    None
+                                }
+                            }
                             Err(e) => Some(e.to_string()),
                         };
                         if let Some(err) = err {
@@ -567,7 +569,6 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                     } else {
                         pending.borrow_mut().mark_succeeded(name, item.committed_rev);
                     }
-                    guard.settled = true;
                     break;
                 }
             }
@@ -711,9 +712,12 @@ fn start_worker(
             if outcome.notices.is_empty() && reload_items.is_empty() {
                 let _ = reply.send(outcome.values);
             } else {
+                let guard =
+                    (!reload_items.is_empty()).then(|| PendingBatchGuard::new(pending.clone(), reload_items.clone()));
                 let _ = notifier.0.send(Notice {
                     notices: outcome.notices,
                     reload: reload_items,
+                    guard,
                     reply: Some((reply, outcome.values)),
                 });
             }
@@ -998,5 +1002,92 @@ mod tests {
         assert!(matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Succeeded));
         pending.mark_failed("coldplug", 1, 1, "late");
         assert!(!pending.plugins.contains_key("coldplug"));
+    }
+
+    #[tokio::test]
+    async fn pending_batch_guard_aborted_pre_lock_wakes_stale_waiters() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let pending = Rc::new(RefCell::new(PendingReloads::default()));
+                let r1 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let _r2_items = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let r2_guard = PendingBatchGuard::new(pending.clone(), _r2_items);
+
+                let waiter = match pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt) {
+                    ExecutionPlan::Wait(w) => w,
+                    _ => panic!("stale r1 must wait while r2 is pending before lock"),
+                };
+                let stale_task = tokio::task::spawn_local({
+                    let pending = pending.clone();
+                    async move {
+                        waiter.notified().await;
+                        pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
+                    }
+                });
+
+                // Simulate successor abort/drop while still Pending before lock/reload ever runs.
+                let successor_task = tokio::task::spawn_local(async move {
+                    let _guard = r2_guard;
+                    std::future::pending::<()>().await;
+                });
+                tokio::task::yield_now().await;
+                successor_task.abort();
+                let _ = successor_task.await;
+
+                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_task)
+                    .await
+                    .expect("stale waiter must wake when successor drops pre-lock")
+                    .unwrap();
+                assert!(
+                    matches!(woke, ExecutionPlan::Failed(ref msg) if msg.contains("aborted")),
+                    "stale waiter must observe failed outcome"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_batch_guard_mid_batch_drop_settles_remaining_items() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let pending = Rc::new(RefCell::new(PendingReloads::default()));
+                let prior_b = pending.borrow_mut().record_commit(&["plug_b".into()], &[], &["plug_b".into()]);
+                let items = pending.borrow_mut().record_commit(
+                    &["plug_a".into(), "plug_b".into()],
+                    &[],
+                    &["plug_a".into(), "plug_b".into()],
+                );
+                let guard = PendingBatchGuard::new(pending.clone(), items.clone());
+
+                let waiter_b =
+                    match pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt) {
+                        ExecutionPlan::Wait(w) => w,
+                        _ => panic!("prior plug_b must wait on multi-plugin batch"),
+                    };
+                let stale_b = tokio::task::spawn_local({
+                    let pending = pending.clone();
+                    async move {
+                        waiter_b.notified().await;
+                        pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt)
+                    }
+                });
+
+                tokio::task::yield_now().await;
+                // First item succeeds, then batch drops/panics before second item `plug_b` even runs.
+                pending.borrow_mut().mark_succeeded(&items[0].name, items[0].committed_rev);
+                drop(guard);
+
+                assert!(!pending.borrow().plugins.contains_key("plug_a"), "already settled plug_a must stay cleared");
+                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_b)
+                    .await
+                    .expect("plug_b waiter must wake on mid-batch guard drop")
+                    .unwrap();
+                assert!(matches!(woke, ExecutionPlan::Failed(_)));
+                assert!(matches!(
+                    pending.borrow().plugins.get("plug_b").map(|e| &e.status),
+                    Some(AttemptStatus::Failed(_))
+                ));
+            })
+            .await;
     }
 }

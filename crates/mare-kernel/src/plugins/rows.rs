@@ -183,6 +183,7 @@ impl Kernel {
         let reload: Function = booted.get("reload")?;
         let report: Table = mare_shared::lua::call_async(self.lua(), &reload, mlua::Value::Nil).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let started = report.get::<Option<Vec<String>>>("started")?.unwrap_or_default();
         let failed_plugins = report.get::<Option<Vec<String>>>("failed_plugins")?.unwrap_or_default();
         let kept = report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default();
         // waiting for a service nobody provides (Cordis PENDING): reported, not a failure
@@ -210,7 +211,7 @@ impl Kernel {
             self.add_problem(msg.clone());
             failures.push(msg);
         }
-        Ok(crate::ReloadReport { applied, failures, failed_plugins, restored, kept, pending })
+        Ok(crate::ReloadReport { applied, started, failures, failed_plugins, restored, kept, pending })
     }
 }
 

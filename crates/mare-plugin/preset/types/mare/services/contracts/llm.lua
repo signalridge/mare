@@ -538,6 +538,7 @@ return {
 				params = object({
 					model = string,
 					effort = string,
+					target_model = string,
 				}),
 				order = { "..." },
 				result = object({}),
@@ -552,10 +553,13 @@ return {
 				lua_result = "mare.Model|nil",
 			},
 			reset_session_effort = {
-				doc = "Fallback to the default effort when a session effort cannot be restored.",
+				doc = "Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides).",
 				lua_unchecked = true,
-				params = object({}),
-				order = {},
+				params = object({
+					model = string,
+					keep_scopes = boolean,
+				}),
+				order = { "..." },
 				result = { type = { "string", "object", "null" } },
 			},
 			effort = {
@@ -610,6 +614,8 @@ return {
 				params = object({
 					request = { type = "object", additionalProperties = true },
 					only = { type = "object", additionalProperties = boolean },
+					ignore_scope = boolean,
+					remembered_only = boolean,
 				}, nil, true),
 				lua = { model = "mare.Model?" },
 				order = { "model", "..." },
@@ -720,10 +726,15 @@ return {
 				result = { type = { "string", "null" } },
 			},
 			remember_param = {
-				doc = "Persist a parameter value for model `ref` in `state.json` `model_params`.",
+				doc = "Persist a parameter value for model `ref` in `state.json` `model_params` and in-memory remembered state.",
 				lua_unchecked = true,
-				params = object({ ref = string, name = string, value = {} }, { "ref", "name" }),
-				order = { "ref", "name", "value" },
+				params = object({
+					ref = string,
+					name = string,
+					value = {},
+					opts = object({ strict = boolean, memory_only = boolean }),
+				}, { "ref", "name" }),
+				order = { "ref", "name", "value", "..." },
 				result = object({}),
 			},
 			note_param = {

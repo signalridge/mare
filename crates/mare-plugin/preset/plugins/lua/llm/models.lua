@@ -1012,7 +1012,8 @@ return function(D)
 	--- select_effort(effort, opts?): internal helper behind set_effort and restore_selection.
 	local function select_effort(self, caller, e, opts)
 		local save = resolve_save(opts, "target", "effort target")
-		local m = self:current(caller)
+		local cur = self:current(caller)
+		local m = (opts and opts.target_model and self:resolve(caller, opts.target_model)) or cur
 		if not m then
 			lib.fail("llm.no_effort", "no model selected")
 		end
@@ -1056,7 +1057,9 @@ return function(D)
 				self:remember_param(caller, m.ref, "effort", e)
 			end
 		end
-		emit_model_changed(self, caller, m, opts, not updates_global, true)
+		if not (opts and opts.target_model) or (cur and cur.ref == m.ref) then
+			emit_model_changed(self, caller, m, opts, not updates_global, true)
+		end
 	end
 
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
@@ -1080,7 +1083,12 @@ return function(D)
 			select_model(self, caller, selection.model, { save = false, restoring = true, checked = true })
 		end
 		if selection.effort ~= nil then
-			select_effort(self, caller, selection.effort, { save = false, restoring = true, checked = true })
+			select_effort(self, caller, selection.effort, {
+				save = false,
+				restoring = true,
+				checked = true,
+				target_model = selection.target_model,
+			})
 		end
 		return {}
 	end

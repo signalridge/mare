@@ -653,6 +653,16 @@ return function(D)
 					best, brank, bspec, bsrc = v, rk, spec, { layer = layer, where = where }
 				end
 			end
+			if opts.remembered_only then
+				mem = mem or remembered(model.ref)
+				offer("user", -1, mem[name], "state.json")
+				if best ~= nil then
+					R.wanted[name] = best
+					R.params[name] = best
+					R.sources[name] = bsrc
+				end
+				goto continue
+			end
 			local dr = d.src.default
 			if dr then
 				offer(dr.layer, dr.spec, d.default, dr.where)
