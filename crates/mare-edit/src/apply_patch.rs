@@ -1453,6 +1453,7 @@ mod tests {
         // Case 1: POSIX casefold no-op on first rename(Readme.txt -> README.txt), followed by
         // two-step temp-name hop succeeding.
         fs::write(&src, "before\n").unwrap();
+        assert!(real_entry_id(&src).unwrap().is_some());
         let r_flag = Rc::new(Cell::new(false));
         let r_flag_id = r_flag.clone();
         let r_flag_rd = r_flag.clone();
@@ -1468,20 +1469,7 @@ mod tests {
                 } else {
                     p.to_path_buf()
                 };
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                        Err(e) => Err(e),
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    Ok(None)
-                }
+                real_entry_id(&target)
             })),
             read_dir: Some(Box::new(move |dir_p| {
                 if dir_p != d_rd {
@@ -1516,6 +1504,7 @@ mod tests {
         });
         let patch = wrap("*** Update File: Readme.txt\n*** Move to: README.txt\n@@\n-before\n+after");
         apply_patch(&patch, &d).unwrap();
+        assert!(r_flag.get(), "POSIX casefold no-op must complete via two-step hop");
         assert_eq!(fs::read_to_string(&dst).unwrap(), "after\n");
         drop(_reset);
 
@@ -1536,20 +1525,7 @@ mod tests {
                 } else {
                     p.to_path_buf()
                 };
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                        Err(e) => Err(e),
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    Ok(None)
-                }
+                real_entry_id(&target)
             })),
             read_dir: Some(Box::new(move |dir_p| {
                 if dir_p != d2_rd {
@@ -1590,20 +1566,7 @@ mod tests {
                 } else {
                     p.to_path_buf()
                 };
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                        Err(e) => Err(e),
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    Ok(None)
-                }
+                real_entry_id(&target)
             })),
             read_dir: Some(Box::new(move |dir_p| {
                 if dir_p == d3_rd {
