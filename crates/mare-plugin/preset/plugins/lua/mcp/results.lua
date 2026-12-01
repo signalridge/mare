@@ -4,6 +4,9 @@ local lib = require("mare_lib")
 
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
 
 	-- ---- results --------------------------------------------------------------------
 
@@ -82,10 +85,13 @@ return function(D)
 					),
 				}
 			elseif c.type == "resource_link" then
+				local label = (c.name and clean_meta(tostring(c.name)))
+					or (c.title and clean_meta(tostring(c.title)))
+					or tostring(c.uri)
 				parts[#parts + 1] = {
 					type = "text",
 					text = ("[resource] %s — %s (read it with read_mcp_resource server=%q uri=%q)"):format(
-						tostring(c.name or c.title or c.uri),
+						label,
 						tostring(c.uri),
 						server,
 						tostring(c.uri)

@@ -13,6 +13,9 @@ return function(D)
 	end
 	local client_of = D.connection.client_of
 	local ctx, has_tier = D.ctx, D.discovery.has_tier
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
 	local resource_defs = {} -- name → tool definition
 
 	-- resources: the widest tier among the
@@ -69,6 +72,9 @@ return function(D)
 				for _, r in ipairs(e.resources or {}) do
 					local x = table.copy(r)
 					x.server = e.name
+					x.name = clean_meta(x.name)
+					x.description = clean_meta(x.description)
+					x.title = clean_meta(x.title)
 					x.icons = nil
 					if not tostring(x.uri or ""):match("^ui://") then
 						out[#out + 1] = x
@@ -102,6 +108,9 @@ return function(D)
 				for _, r in ipairs(e.templates or {}) do
 					local x = table.copy(r)
 					x.server = e.name
+					x.name = clean_meta(x.name)
+					x.description = clean_meta(x.description)
+					x.title = clean_meta(x.title)
 					out[#out + 1] = x
 				end
 			end)

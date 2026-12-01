@@ -7,6 +7,12 @@ return function(D)
 	local agent_notify, pending_cache = D.agent_notify, D.pending_cache
 	local blocked = D.config.blocked
 	local name_tools, tool_tier, filter_tools = D.exposure.name_tools, D.exposure.tool_tier, D.exposure.filter_tools
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
+	local clean_schema = D.clean_schema_descriptions or function(s)
+		return s
+	end
 	-- results, elicitation and prompts load on first use, not while this module registers
 	local function content_of(...)
 		return D.results.content_of(...)
@@ -307,16 +313,20 @@ return function(D)
 		end
 		local tt = tool_tier(e, t.name)
 		local exposure = (opts and opts.exposure) or (tt == "codemode" and "nested" or nil)
+		local raw_desc = type(t.description) == "string" and clean_meta(t.description) or nil
+		if raw_desc == "" and t.description ~= "" then
+			raw_desc = t.name
+		end
 		local ok
 		ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
-			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
-			parameters = t.inputSchema,
+			description = ("[MCP %s] %s"):format(e.name, raw_desc or t.name),
+			parameters = clean_schema(t.inputSchema),
 			external_schema = true,
 			unconfined = true,
 			source = D.approvals and D.approvals.source_id and D.approvals.source_id(e) or nil,
 			exposure = exposure,
 			sort_key = e.name .. "\0" .. tostring(t.name) .. "\0" .. tname,
-			search = { aliases = { t.name }, text = e.name .. " " .. (e.srv.description or "") },
+			search = { aliases = { t.name }, text = e.name .. " " .. clean_meta(e.srv.description or "") },
 			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
 			is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",

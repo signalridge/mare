@@ -1051,7 +1051,7 @@
 | | |
 |---|---|
 | `mare.mcp.connect(spec, cancel)` |  |
-| `mare.mcp.oauth_begin(url, key, opts)` |  |
+| `mare.mcp.oauth_begin(url, key, opts, cancel)` |  |
 | `mare.mcp.logout(key, url)` |  |
 | `mare.mcp.has_credentials(key, url)` |  |
 | `mare.mcp.spill(data, ext)` |  |
@@ -1431,6 +1431,7 @@
 | `mare.text.width(s)` |  |
 | `mare.text.trunc_width(s, w)` |  |
 | `mare.text.sanitize(s)` |  |
+| `mare.text.strip_invisible(s)` | Strip invisible Unicode format characters (bidi controls, zero-width characters, soft hyphens, and Unicode tags) while preserving valid text and whitespace. |
 | `mare.text.fuzzy(query, items, limit)` |  |
 | `mare.text.closest(word, candidates)` | Nearest candidate to `word` within a small optimal-string-alignment edit distance, or nil. `candidates` may be a string list or a table whose string keys are candidate names. |
 | `mare.text.replace(content, old, new, all)` |  |

@@ -28,6 +28,21 @@ return function(D)
 	local function commit(...)
 		return D.file_guard.commit(...)
 	end
+	local function list_dir_checked(dir_path, display_path)
+		local ok, entries, err = pcall(mare.fs.list, dir_path, {
+			strict = true,
+			filter_denied = true,
+		})
+		if not ok or not entries then
+			local reason = ok and err or entries or "unknown error"
+			return nil,
+				{
+					content = ("Cannot list directory %s: %s"):format(display_path, tostring(reason)),
+					is_error = true,
+				}
+		end
+		return entries, nil
+	end
 
 	local function preview_read(path)
 		local policy = mare.proc and mare.proc.sandbox and mare.proc.sandbox.current and mare.proc.sandbox.current()
@@ -153,8 +168,12 @@ return function(D)
 				error("File not found: " .. a.path)
 			end
 			if st.kind == "dir" then
+				local entries, err_res = list_dir_checked(path, a.path)
+				if not entries then
+					return err_res
+				end
 				local names = {}
-				for _, e in ipairs(mare.fs.list(path) or {}) do
+				for _, e in ipairs(entries) do
 					names[#names + 1] = e.name .. (e.kind == "dir" and "/" or "")
 				end
 				return { content = table.concat(names, "\n") }
@@ -480,9 +499,13 @@ return function(D)
 				if st.kind ~= "dir" then
 					return { content = "Not a directory: " .. (a.path or "."), is_error = true }
 				end
+				local entries, err_res = list_dir_checked(dir, a.path or ".")
+				if not entries then
+					return err_res
+				end
 				local limit = a.limit or cfg.ls_limit
 				local out, n = {}, 0
-				for _, e in ipairs(mare.fs.list(dir) or {}) do
+				for _, e in ipairs(entries) do
 					n = n + 1
 					if n <= limit then
 						out[#out + 1] = e.name .. (e.kind == "dir" and "/" or "")

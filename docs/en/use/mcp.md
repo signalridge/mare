@@ -128,7 +128,7 @@ mare mcp login linear         # OAuth login in the browser
 
 `enable` and `disable` are remembered per project in `~/.local/state/mare/mcp-disabled.json`; they never edit your config files.
 
-Inside a session, `/mcp` opens a panel of servers with their state (`connected`, `needs_login`, `needs_approval`, `disabled`, and others) and the actions that fit each one: show tools and schemas, reconnect, log in or out, enable or disable. The same actions work as subcommands: `/mcp login <server>`, `/mcp logout <server>`, `/mcp reconnect <server>`, `/mcp enable <server>`, `/mcp disable <server>` and `/mcp tools <server>`. `mare doctor` also checks MCP servers.
+Inside a session, `/mcp` opens a panel of servers with their state (`connected`, `needs_login`, `needs_approval`, `disabled`, and others) and the actions that fit each one: show tools and schemas, reconnect, log in, cancel login or log out, enable or disable. The same actions work as subcommands: `/mcp login <server>`, `/mcp cancel <server>`, `/mcp logout <server>`, `/mcp reconnect <server>`, `/mcp enable <server>`, `/mcp disable <server>` and `/mcp tools <server>`. `mare doctor` also checks MCP servers.
 
 ## OAuth
 
@@ -138,7 +138,7 @@ Set `oauth = true` (or a table of options) on an HTTP server, then log in once:
 mare mcp login linear
 ```
 
-mare opens a browser, completes the OAuth flow, stores the tokens, and reconnects the server with them. A server that needs a login shows `needs_login` until you do. `/mcp logout <server>` forgets the stored tokens. `login` applies only to HTTP servers configured with `oauth`.
+mare opens a browser, completes the OAuth flow, stores the tokens, and reconnects the server with them. A server that needs a login shows `needs_login` until you do. Re-running `/mcp login <server>` or running `/mcp cancel <server>` cancels an in-progress login and immediately releases its callback listener (for example to restart with a fixed `callback_port`). `/mcp logout <server>` forgets the stored tokens. `login` applies only to HTTP servers configured with `oauth`.
 
 mare finds the authorization server from the server's protected resource metadata, or from authorization server metadata at the server's origin. It refuses a login when that metadata is on another origin, when the server publishes none (set `auth_server_metadata_url` then), when the authorization server does not advertise PKCE `S256`, or when an authorization, token, registration or revocation endpoint is plain `http` on a host other than loopback.
 

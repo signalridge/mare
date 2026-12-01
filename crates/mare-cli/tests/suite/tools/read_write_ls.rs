@@ -198,8 +198,8 @@ async fn read_rejects_non_positive_offset_and_limit() {
     .await
 }
 
-/// Item 9 (应修, self-written): `read` must reject non-positive offset/limit even on
-/// directories and images instead of returning early before validation.
+/// `read` must reject non-positive offset/limit even on directories and images instead of
+/// returning early before validation.
 #[tokio::test]
 async fn read_rejects_non_positive_offset_and_limit_on_dirs_and_images() {
     local(async {
@@ -221,6 +221,67 @@ async fn read_rejects_non_positive_offset_and_limit_on_dirs_and_images() {
             let r = call(&h, "read", args.clone()).await;
             assert!(r["is_error"] == true, "expected error for {args}: {r}");
         }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ls_and_read_surface_unreadable_directory_errors_and_filter_denied_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    struct RestoreMode(std::path::PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    local(async {
+        let env = TestEnv::new().await;
+        let locked = env.cwd.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("hidden.txt"), "secret\n").unwrap();
+
+        let private = env.cwd.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("secret.txt"), "deny\n").unwrap();
+        std::fs::write(env.cwd.join("visible.txt"), "ok\n").unwrap();
+
+        let h = host(&env).await;
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let restore = RestoreMode(locked.clone());
+        let ls_err = call(&h, "ls", json!({ "path": "locked" })).await;
+        let read_err = call(&h, "read", json!({ "path": "locked" })).await;
+        drop(restore);
+
+        assert_eq!(ls_err["is_error"], true, "ls on unreadable dir must error, got: {ls_err}");
+        assert!(
+            !text(&ls_err).contains("(empty directory)"),
+            "ls on unreadable dir must not report empty directory: {ls_err}"
+        );
+        assert_eq!(read_err["is_error"], true, "read on unreadable dir must error, got: {read_err}");
+        assert!(
+            !text(&read_err).is_empty(),
+            "read on unreadable dir must explain the error, got: {read_err}"
+        );
+
+        // Policy-denied child entries must still be filtered without failing ls/read on the parent.
+        exec(
+            &h,
+            r#"mare.proc.sandbox.set_current({ level = "workspace-write", deny_read = { "private" }, accept_partial = { "fs_deny_read" } })"#,
+        )
+        .await;
+        let ls_parent = call(&h, "ls", json!({ "path": "." })).await;
+        assert!(ls_parent["is_error"] != true, "ls with denied child must succeed: {ls_parent}");
+        let ls_text = text(&ls_parent);
+        assert!(ls_text.contains("visible.txt") && !ls_text.contains("private"), "{ls_text}");
+
+        let read_parent = call(&h, "read", json!({ "path": "." })).await;
+        assert!(read_parent["is_error"] != true, "read dir with denied child must succeed: {read_parent}");
+        let read_text = text(&read_parent);
+        assert!(read_text.contains("visible.txt") && !read_text.contains("private"), "{read_text}");
+
         h.shutdown().await;
     })
     .await

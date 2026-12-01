@@ -128,7 +128,7 @@ mare mcp login linear         # OAuth login in the browser
 
 `enable` と `disable` はプロジェクトごとに `~/.local/state/mare/mcp-disabled.json` に記憶され、設定ファイルが編集されることはありません。
 
-セッション内では、`/mcp` がサーバーの一覧パネルを開きます。各サーバーの状態 (`connected`、`needs_login`、`needs_approval`、`disabled` など) と、それぞれに応じた操作が表示されます。操作は、ツールとスキーマの表示、再接続、ログインとログアウト、有効化と無効化です。同じ操作は `/mcp login <server>`、`/mcp logout <server>`、`/mcp reconnect <server>`、`/mcp enable <server>`、`/mcp disable <server>`、`/mcp tools <server>` というサブコマンドでも実行できます。`mare doctor` も MCP サーバーを確認します。
+セッション内では、`/mcp` がサーバーの一覧パネルを開きます。各サーバーの状態 (`connected`、`needs_login`、`needs_approval`、`disabled` など) と、それぞれに応じた操作が表示されます。操作は、ツールとスキーマの表示、再接続、ログイン・ログインの中止・ログアウト、有効化と無効化です。同じ操作は `/mcp login <server>`、`/mcp cancel <server>`、`/mcp logout <server>`、`/mcp reconnect <server>`、`/mcp enable <server>`、`/mcp disable <server>`、`/mcp tools <server>` というサブコマンドでも実行できます。`mare doctor` も MCP サーバーを確認します。
 
 ## OAuth
 
@@ -138,7 +138,7 @@ HTTP サーバーに `oauth = true` (またはオプションのテーブル) �
 mare mcp login linear
 ```
 
-mare はブラウザーを開いて OAuth フローを完了し、トークンを保存して、そのトークンでサーバーに再接続します。ログインが必要なサーバーは、ログインするまで `needs_login` と表示されます。`/mcp logout <server>` は保存済みのトークンを破棄します。`login` は、`oauth` を設定した HTTP サーバーにのみ適用されます。
+mare はブラウザーを開いて OAuth フローを完了し、トークンを保存して、そのトークンでサーバーに再接続します。ログインが必要なサーバーは、ログインするまで `needs_login` と表示されます。進行中のログインは、`/mcp cancel <server>` または `/mcp login <server>` の再実行で中止でき、固定の `callback_port` を含むコールバック待受も即座に解放されてやり直せます。`/mcp logout <server>` は保存済みのトークンを破棄します。`login` は、`oauth` を設定した HTTP サーバーにのみ適用されます。
 
 mare は、サーバーの保護リソースメタデータ、またはサーバーと同じオリジンの認可サーバーメタデータから認可サーバーを見つけます。メタデータが別のオリジンにある場合、サーバーがメタデータを公開していない場合 (そのときは `auth_server_metadata_url` を設定します)、認可サーバーが PKCE `S256` を宣言していない場合、認可・トークン・登録・失効のエンドポイントがループバック以外のホストで平文の `http` を使う場合は、ログインを拒否します。
 

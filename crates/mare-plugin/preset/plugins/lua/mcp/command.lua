@@ -7,6 +7,10 @@ return function(D, args)
 	local actions = D.actions
 	local config_errors = D.config_errors
 	local state_of = D.state_of
+	---@type fun(name?: string): boolean
+	local login_pending = D.login_pending or function(_name)
+		return false
+	end
 	local transport_of = D.transport_of
 	local sorted_entries = D.sorted_entries
 	local summary_line = D.summary_line
@@ -25,6 +29,9 @@ return function(D, args)
 			("transport: %s %s"):format(kind, where),
 			("tier: %s, %d tools%s"):format(e.tier, count, hint and (" — " .. hint) or ""),
 		}
+		if login_pending(e.name) then
+			body[#body + 1] = "login: in progress"
+		end
 		if #(e.missing or {}) > 0 then
 			body[#body + 1] = "missing variables: " .. table.concat(e.missing, ", ")
 		end
@@ -38,6 +45,17 @@ return function(D, args)
 		return body
 	end
 	local function run_action(act, e)
+		if act == "cancel_login" then
+			local ok, cancelled = pcall(actions.cancel_login, e.name)
+			if not ok then
+				mare.ui.notify(("MCP cancel %s: %s"):format(e.name, tostring(cancelled)), "error")
+			elseif cancelled then
+				mare.ui.notify("Cancelled MCP login for " .. e.name, "info")
+			else
+				mare.ui.notify("No MCP login in progress for " .. e.name, "info")
+			end
+			return
+		end
 		local ok, res, err = pcall(function()
 			if act == "login" then
 				return actions.login(e.name, function(url)
@@ -47,6 +65,9 @@ return function(D, args)
 			return actions[act](e.name)
 		end)
 		if not ok then
+			if act == "login" and tostring(res):find("OAuth login cancelled", 1, true) then
+				return
+			end
 			mare.ui.notify(("MCP %s %s: %s"):format(act, e.name, tostring(res)), "error")
 		elseif act == "logout" then
 			mare.ui.notify(res and ("Forgot the MCP tokens for " .. e.name) or ("No stored MCP tokens for " .. e.name))
@@ -64,8 +85,11 @@ return function(D, args)
 			local kind, where = transport_of(e)
 			local count = #(e.tools or {})
 			local hint = zero_tools_hint(e, st)
+			local logging_in = login_pending(e.name)
+			local state_tag = logging_in and (st .. ", logging in") or st
 			items[#items + 1] = {
-				label = hint and ("%s  [%s, %d tools]"):format(e.name, st, count) or ("%s  [%s]"):format(e.name, st),
+				label = hint and ("%s  [%s, %d tools]"):format(e.name, state_tag, count)
+					or ("%s  [%s]"):format(e.name, state_tag),
 				detail = hint and ("%s · %s · %s %s"):format(hint, e.source, kind, where)
 					or ("%s · %s %s · %d tools"):format(e.source, kind, where, count),
 			}
@@ -76,6 +100,7 @@ return function(D, args)
 			return
 		end
 		local st = state_of(e)
+		local logging_in = login_pending(e.name)
 		local acts = {}
 		if st == "connected" then
 			acts = { "tools", "reconnect", e.srv.oauth and "logout" or nil, "disable" }
@@ -88,21 +113,47 @@ return function(D, args)
 		else
 			acts = { "reconnect", e.srv.oauth and "login" or nil, "tools", "disable" }
 		end
-		local labels, keys = {}, {}
+		local seen_act, keys = {}, {}
 		for _, a in pairs(acts) do
-			keys[#keys + 1] = a
+			if not seen_act[a] then
+				seen_act[a] = true
+				keys[#keys + 1] = a
+			end
 		end
-		local rank = { login = 1, enable = 1, tools = 2, reconnect = 3, logout = 4, disable = 5 }
+		if logging_in then
+			if not seen_act.cancel_login then
+				seen_act.cancel_login = true
+				keys[#keys + 1] = "cancel_login"
+			end
+			if e.srv.oauth and not seen_act.login then
+				seen_act.login = true
+				keys[#keys + 1] = "login"
+			end
+		end
+		local labels = {}
+		local rank = { login = 1, cancel_login = 2, enable = 1, tools = 3, reconnect = 4, logout = 5, disable = 6 }
 		table.sort(keys, function(a, b)
 			return rank[a] < rank[b]
 		end)
 		for _, a in ipairs(keys) do
-			labels[#labels + 1] = a == "tools" and "Show tools and schemas" or (a:sub(1, 1):upper() .. a:sub(2))
+			if a == "tools" then
+				labels[#labels + 1] = "Show tools and schemas"
+			elseif a == "cancel_login" then
+				labels[#labels + 1] = "Cancel login"
+			elseif a == "login" and logging_in then
+				labels[#labels + 1] = "Restart login"
+			else
+				labels[#labels + 1] = a:sub(1, 1):upper() .. a:sub(2)
+			end
 		end
 		local j = mare.ui.select({ title = "MCP " .. e.name, body = details(e), items = labels })
 		local act = j and keys[j]
 		if act == "tools" then
 			mare.ui.overlay("MCP " .. e.name .. " tools", tools_lines(e))
+		elseif act == "login" then
+			ctx:spawn(function()
+				run_action("login", e)
+			end)
 		elseif act then
 			run_action(act, e)
 		end
@@ -117,6 +168,12 @@ return function(D, args)
 		ctx:spawn(function()
 			run_action("login", e)
 		end)
+		return
+	elseif sub == "cancel" then
+		if not e then
+			return mare.ui.notify("no MCP server named " .. tostring(name), "error")
+		end
+		run_action("cancel_login", e)
 		return
 	elseif sub == "logout" or sub == "reconnect" or sub == "enable" or sub == "disable" then
 		if not e then

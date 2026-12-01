@@ -24,6 +24,7 @@ use rmcp::transport::auth::{
 };
 use sha2::Digest;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// OAuth options of one server (`oauth = { ... }` in the config).
 #[derive(Debug, Clone, Default)]
@@ -88,9 +89,24 @@ pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::
     }
 }
 
-/// Forget the tokens of `key` at `url`. True when any existed.
-pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
-    logout_in(&mare_shared::paths::state_dir(), key, url)
+/// Forget the tokens of `key` at `url` after waiting for any in-flight credential save on that
+/// path to finish. True when any existed.
+pub(crate) async fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
+    if let Some(u) = url {
+        let path = oauth_file(key, u);
+        let save_lock = in_process_save_lock(&path).await;
+        let guard = save_lock.lock_owned().await;
+        let state_dir = mare_shared::paths::state_dir();
+        let key = key.to_string();
+        let url = u.to_string();
+        return tokio::task::spawn_blocking(move || {
+            let _keep_guard = guard;
+            logout_in(&state_dir, &key, Some(&url))
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+    }
+    Ok(false)
 }
 
 const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +116,20 @@ const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CALLBACK_MAX_HEAD_BYTES: usize = 64 * 1024;
 
 async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
+    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| v.strong_count() > 0);
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+async fn in_process_save_lock(cred_path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
     let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
@@ -250,31 +280,146 @@ impl CredentialStore for ObservedCredentialStore {
     }
 }
 
+struct LoginSaveGate {
+    cancel: CancellationToken,
+    in_flight_save: Arc<Mutex<()>>,
+}
+
+struct LoginCredentialStore {
+    inner: ObservedCredentialStore,
+    gate: LoginSaveGate,
+}
+
+#[async_trait::async_trait]
+impl CredentialStore for LoginCredentialStore {
+    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        self.inner.load().await
+    }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        self.inner.inner.save_with_gate(c, Some(&self.gate)).await
+    }
+    async fn clear(&self) -> Result<(), AuthError> {
+        self.inner.clear().await
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        self.inner.on_refresh_token_rejected(credentials).await
+    }
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        self.inner.acquire_refresh_guard().await
+    }
+}
+
+#[cfg(test)]
+struct TestBlockingPause {
+    entered_tx: tokio::sync::oneshot::Sender<()>,
+    release_rx: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+fn test_blocking_pauses() -> &'static StdMutex<HashMap<(PathBuf, &'static str), TestBlockingPause>> {
+    static PAUSES: OnceLock<StdMutex<HashMap<(PathBuf, &'static str), TestBlockingPause>>> = OnceLock::new();
+    PAUSES.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn install_test_blocking_pause(
+    path: &Path,
+    op: &'static str,
+) -> (tokio::sync::oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    test_blocking_pauses()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((path.to_path_buf(), op), TestBlockingPause { entered_tx, release_rx });
+    (entered_rx, release_tx)
+}
+
+#[cfg(test)]
+fn maybe_pause_for_test(path: &Path, op: &'static str) {
+    let pause = test_blocking_pauses().lock().unwrap_or_else(|e| e.into_inner()).remove(&(path.to_path_buf(), op));
+    if let Some(pause) = pause {
+        let _ = pause.entered_tx.send(());
+        let _ = pause.release_rx.recv();
+    }
+}
+
+impl FileCredentialStore {
+    async fn save_with_gate(&self, c: StoredCredentials, gate: Option<&LoginSaveGate>) -> Result<(), AuthError> {
+        let save_lock = match gate {
+            Some(gate) => gate.in_flight_save.clone(),
+            None => in_process_save_lock(&self.0).await,
+        };
+        let guard = save_lock.lock_owned().await;
+        let cancel = if let Some(gate) = gate {
+            if gate.cancel.is_cancelled() {
+                return Err(AuthError::CredentialStoreError("OAuth login cancelled".into()));
+            }
+            Some(gate.cancel.clone())
+        } else {
+            None
+        };
+        let data = serde_json::to_vec_pretty(&c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let path = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "save");
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(std::io::Error::other("OAuth login cancelled"));
+            }
+            write_private(&path, &data)
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))
+    }
+}
+
 #[async_trait::async_trait]
 impl CredentialStore for FileCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        match tokio::fs::read(&self.0).await {
-            Ok(b) => serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&b))
-                .map(Some)
-                .map_err(|e| AuthError::InternalError(e.to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(AuthError::InternalError(e.to_string())),
-        }
-    }
-    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
-        let data = serde_json::to_vec_pretty(&c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
         let path = self.0.clone();
-        tokio::task::spawn_blocking(move || write_private(&path, &data))
-            .await
-            .map_err(|e| AuthError::InternalError(e.to_string()))?
+        let bytes = tokio::task::spawn_blocking(move || {
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "load");
+            match std::fs::read(&path) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))?;
+        bytes
+            .map(|b| serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&b)))
+            .transpose()
             .map_err(|e| AuthError::InternalError(e.to_string()))
     }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        self.save_with_gate(c, None).await
+    }
     async fn clear(&self) -> Result<(), AuthError> {
-        match tokio::fs::remove_file(&self.0).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(AuthError::InternalError(e.to_string())),
-        }
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
+        let path = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "clear");
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))
     }
     async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
         // rmcp invokes this while holding `acquire_refresh_guard`; never reacquire the guard here.
@@ -1136,6 +1281,7 @@ pub(crate) async fn auth_manager_with_mode(
     auth_manager_with_env(url, key, mode, None, &process_env).await
 }
 
+#[cfg(test)]
 async fn auth_manager_with_env(
     url: &str,
     key: &str,
@@ -1146,6 +1292,7 @@ async fn auth_manager_with_env(
     auth_manager_with_env_and_observer(url, key, mode, ca_bundle, env, Arc::new(RefreshObserver::default())).await
 }
 
+#[cfg(test)]
 async fn auth_manager_with_env_and_observer(
     url: &str,
     key: &str,
@@ -1153,6 +1300,18 @@ async fn auth_manager_with_env_and_observer(
     ca_bundle: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
     observer: Arc<RefreshObserver>,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer_and_gate(url, key, mode, ca_bundle, env, observer, None).await
+}
+
+async fn auth_manager_with_env_and_observer_and_gate(
+    url: &str,
+    key: &str,
+    mode: AuthManagerMode,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    observer: Arc<RefreshObserver>,
+    save_gate: Option<LoginSaveGate>,
 ) -> Result<AuthorizationManager, String> {
     let enforce_offline = match mode {
         AuthManagerMode::Default => crate::http::offline_guard_active(),
@@ -1183,18 +1342,42 @@ async fn auth_manager_with_env_and_observer(
     } else {
         AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
     };
-    m.set_credential_store(ObservedCredentialStore { inner: FileCredentialStore(oauth_file(key, url)), observer });
+    let observed = ObservedCredentialStore { inner: FileCredentialStore(oauth_file(key, url)), observer };
+    if let Some(gate) = save_gate {
+        m.set_credential_store(LoginCredentialStore { inner: observed, gate });
+    } else {
+        m.set_credential_store(observed);
+    }
     Ok(m)
 }
 
 /// The OAuth manager for one server, with its `tls.ca_bundle` applied to discovery, registration
 /// and token requests as well as the transport.
+#[cfg(test)]
 pub(crate) async fn auth_manager_with_ca(
     url: &str,
     key: &str,
     ca_bundle: Option<&str>,
 ) -> Result<AuthorizationManager, String> {
     auth_manager_with_env(url, key, AuthManagerMode::Default, ca_bundle, &process_env).await
+}
+
+async fn auth_manager_for_login(
+    url: &str,
+    key: &str,
+    ca_bundle: Option<&str>,
+    save_gate: LoginSaveGate,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer_and_gate(
+        url,
+        key,
+        AuthManagerMode::Default,
+        ca_bundle,
+        &process_env,
+        Arc::new(RefreshObserver::default()),
+        Some(save_gate),
+    )
+    .await
 }
 
 /// Resolve metadata and build the runtime `AuthorizationManager` + [`RefreshObserver`] for
@@ -1350,14 +1533,31 @@ pub struct OAuthLogin {
     pub(crate) url: String,
     pub(crate) redirect: String,
     cred_path: PathBuf,
-    state: Arc<Mutex<Option<Pending>>>,
+    state: Arc<StdMutex<Option<Pending>>>,
+    cancel: CancellationToken,
+    in_flight_save: Arc<Mutex<()>>,
     paste_tx: mpsc::UnboundedSender<String>,
     paste_rx: Arc<Mutex<mpsc::UnboundedReceiver<String>>>,
 }
 
 /// Start a login: listen on 127.0.0.1 and ::1 (same port; `callback_port` when configured),
 /// discover (or take the configured) authorization server metadata, and build the URL to open.
+#[cfg(test)]
 pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> Result<OAuthLogin, String> {
+    begin_with_cancel(server_url, key, opts, None).await
+}
+
+/// Start a login, cancelling discovery and releasing bound listeners immediately if `cancel` fires.
+pub(crate) async fn begin_with_cancel(
+    server_url: String,
+    key: String,
+    opts: OAuthOpts,
+    cancel: Option<CancellationToken>,
+) -> Result<OAuthLogin, String> {
+    let cancel = cancel.unwrap_or_default();
+    if cancel.is_cancelled() {
+        return Err("OAuth login cancelled".into());
+    }
     crate::http::check_offline_url(&server_url)?;
     let port = opts.callback_port.unwrap_or(0);
     let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
@@ -1370,36 +1570,62 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
     }
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let cred_path = oauth_file(&key, &server_url);
-    let mut manager = auth_manager_with_ca(&server_url, &key, opts.ca_bundle.as_deref()).await?;
-    discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
-    let mut req = AuthorizationRequest::new(redirect.clone())
-        .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
-        .with_initial_scope_selection();
-    if !opts.scopes.is_empty() {
-        req = req.with_scopes(opts.scopes.clone());
-    }
-    if let Some(id) = &opts.client_id {
-        req = req.with_preregistered_client(id.clone());
-    }
-    if let Some(s) = &opts.client_secret {
-        req = req.with_client_secret(s.clone());
-    }
-    let session = AuthorizationSession::new(manager, req)
-        .await
-        .map_err(|(_, e)| mare_shared::redact::redact_str(&e.to_string()))?;
+    let in_flight_save = in_process_save_lock(&cred_path).await;
+    let session = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("OAuth login cancelled".into()),
+        res = async {
+            let mut manager = auth_manager_for_login(
+                &server_url,
+                &key,
+                opts.ca_bundle.as_deref(),
+                LoginSaveGate { cancel: cancel.clone(), in_flight_save: in_flight_save.clone() },
+            )
+            .await?;
+            discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
+            let mut req = AuthorizationRequest::new(redirect.clone())
+                .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
+                .with_initial_scope_selection();
+            if !opts.scopes.is_empty() {
+                req = req.with_scopes(opts.scopes.clone());
+            }
+            if let Some(id) = &opts.client_id {
+                req = req.with_preregistered_client(id.clone());
+            }
+            if let Some(s) = &opts.client_secret {
+                req = req.with_client_secret(s.clone());
+            }
+            AuthorizationSession::new(manager, req)
+                .await
+                .map_err(|(_, e)| mare_shared::redact::redact_str(&e.to_string()))
+        } => res?,
+    };
     let url = session.get_authorization_url().to_string();
     let (paste_tx, paste_rx) = mpsc::unbounded_channel();
     Ok(OAuthLogin {
         url,
         redirect,
         cred_path,
-        state: Arc::new(Mutex::new(Some((session, listeners)))),
+        state: Arc::new(StdMutex::new(Some((session, listeners)))),
+        cancel,
+        in_flight_save,
         paste_tx,
         paste_rx: Arc::new(Mutex::new(paste_rx)),
     })
 }
 
 impl OAuthLogin {
+    /// Abort an in-progress login wait and immediately release any bound callback listeners.
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    /// Wait for any in-flight `spawn_blocking` credential write started by this login to finish.
+    pub(crate) async fn wait_save_idle(&self) {
+        let _ = self.in_flight_save.lock().await;
+    }
+
     /// The redirected URL pasted by the user (browser on another machine, e.g. over SSH).
     pub(crate) fn paste(&self, url: String) {
         let _ = self.paste_tx.send(url);
@@ -1408,7 +1634,11 @@ impl OAuthLogin {
     /// Wait for the browser's redirect (either listener) or a pasted URL; exchange the code and
     /// store the tokens.
     pub(crate) async fn finish(&self, timeout: Duration) -> Result<(), String> {
-        let Some((session, listeners)) = self.state.lock().await.take() else {
+        if self.cancel.is_cancelled() {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return Err("OAuth login cancelled".into());
+        }
+        let Some((session, listeners)) = self.state.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return Err("this login was already finished".into());
         };
         let store = Arc::new(FileCredentialStore(self.cred_path.clone()));
@@ -1416,6 +1646,7 @@ impl OAuthLogin {
         let base = self.redirect.trim_end_matches("/callback").to_string();
         let expected_state = Arc::new(url_state_param(&self.url));
         let mut paste = self.paste_rx.lock().await;
+        let cancel = self.cancel.clone();
         let wait = async {
             loop {
                 let accept = async {
@@ -1436,6 +1667,9 @@ impl OAuthLogin {
                                     .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
                                     .await
                                     .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+                                if cancel.is_cancelled() {
+                                    return Err("OAuth login cancelled".into());
+                                }
                                 let Some(session) = session.lock().await.take() else {
                                     return Err("this login was already finished".into());
                                 };
@@ -1548,7 +1782,23 @@ impl OAuthLogin {
                 }
             }
         };
-        tokio::time::timeout(timeout, wait).await.map_err(|_| "timed out waiting for the browser login".to_string())?
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => {
+                let _ = self.in_flight_save.lock().await;
+                Err("OAuth login cancelled".to_string())
+            }
+            res = tokio::time::timeout(timeout, wait) => {
+                match res {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        self.cancel.cancel();
+                        let _ = self.in_flight_save.lock().await;
+                        Err("timed out waiting for the browser login".to_string())
+                    }
+                }
+            }
+        }
     }
 }
 

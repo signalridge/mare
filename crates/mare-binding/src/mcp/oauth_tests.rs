@@ -1357,7 +1357,7 @@ async fn oauth_begin_and_finish_honor_scopes_client_secret_callback_port_metadat
     // Verify ::1 listener was also bound whenever IPv6 loopback is available on the host, and
     // deliver the callback over ::1 if bound (otherwise 127.0.0.1).
     let ipv6_bound = {
-        let guard = login.state.lock().await;
+        let guard = login.state.lock().unwrap();
         guard.as_ref().map(|(_, ls)| ls.len()).unwrap_or(0) >= 2
     };
     let cb_path = format!("/callback?code=code-42&state={state}");
@@ -2513,4 +2513,182 @@ async fn repro_610_mcp_ca_bundle_accepts_trusted_self_signed_ca_leaf() {
     server.abort();
     let resp = resp.expect("MCP http_client must trust self-signed CA:TRUE leaf via tls.ca_bundle");
     assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn oauth_login_cancel_aborts_finish_and_releases_callback_port_immediately() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cb_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let opts = OAuthOpts {
+        client_id: Some("pre-client".into()),
+        callback_port: Some(cb_port),
+        ca_bundle: Some(ca),
+        ..Default::default()
+    };
+
+    // 1. Cancel before finish(): releases the listener synchronously and finish() reports cancelled.
+    let login1 = begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-pre".into(), opts.clone()).await.unwrap();
+    assert!(std::net::TcpListener::bind(("127.0.0.1", cb_port)).is_err(), "port must be bound while pending");
+    login1.cancel();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", cb_port)).is_ok(),
+        "cancel() before finish() must release callback_port immediately"
+    );
+    let err1 = login1.finish(Duration::from_secs(60)).await.unwrap_err();
+    assert!(err1.contains("cancelled"), "{err1}");
+
+    // 2. Cancel while finish() is awaiting: aborts the wait and frees callback_port for immediate rebind.
+    let login2 =
+        Arc::new(begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-mid".into(), opts.clone()).await.unwrap());
+    let login2_wait = Arc::clone(&login2);
+    let wait_task = tokio::spawn(async move { login2_wait.finish(Duration::from_secs(300)).await });
+    tokio::task::yield_now().await;
+    login2.cancel();
+    let err2 = tokio::time::timeout(Duration::from_secs(2), wait_task)
+        .await
+        .expect("finish() must abort promptly on cancel()")
+        .unwrap()
+        .unwrap_err();
+    assert!(err2.contains("cancelled"), "{err2}");
+    // Idempotent repeat cancel and immediate reuse of the same fixed callback_port.
+    login2.cancel();
+    let login3 = begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-rebind".into(), opts).await.unwrap();
+    login3.cancel();
+    server.abort();
+}
+
+#[tokio::test]
+async fn oauth_login_save_with_gate_respects_cancel_and_waits_for_in_flight_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("creds.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let creds = serde_json::from_value::<StoredCredentials>(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "tok", "token_type": "bearer" }
+    }))
+    .unwrap();
+
+    // 1. Pre-cancelled LoginSaveGate refuses to write credentials to disk.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let gate = LoginSaveGate { cancel, in_flight_save: Arc::new(Mutex::new(())) };
+    let err = store.save_with_gate(creds, Some(&gate)).await.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert!(!cred_path.exists(), "cancelled login save must not create credential file");
+
+    // 2. OAuthLogin::finish awaits in_flight_save before returning cancelled.
+    let (port, server) = https_oauth_fixture().await;
+    let ca = write_test_ca(&dir);
+    let opts = OAuthOpts { client_id: Some("pre-client".into()), ca_bundle: Some(ca), ..Default::default() };
+    let login = Arc::new(begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-save".into(), opts).await.unwrap());
+    let save_guard = login.in_flight_save.clone().lock_owned().await;
+    let login_wait = Arc::clone(&login);
+    let mut wait_task = tokio::spawn(async move { login_wait.finish(Duration::from_secs(60)).await });
+    tokio::task::yield_now().await;
+    login.cancel();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait_task).await.is_err(),
+        "finish() must wait for an in-flight save to settle before returning cancelled"
+    );
+    drop(save_guard);
+    let err2 = tokio::time::timeout(Duration::from_secs(2), wait_task)
+        .await
+        .expect("finish() must return once in-flight save settles")
+        .unwrap()
+        .unwrap_err();
+    assert!(err2.contains("cancelled"), "{err2}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn oauth_login_external_abort_during_save_enforces_settled_boundary() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let server_url = format!("https://127.0.0.1:{port}/mcp");
+    let key = format!("abort-real-save-{port}");
+    let opts = OAuthOpts { client_id: Some("ca-client".into()), ca_bundle: Some(ca), ..Default::default() };
+    let login = Arc::new(begin(server_url, key, opts).await.unwrap());
+    let cred_path = login.cred_path.clone();
+    let _ = std::fs::remove_file(&cred_path);
+
+    // 1. Drive the real `OAuthLogin::finish()` -> production `save_with_gate()` path and
+    //    externally abort `finish()` mid-`spawn_blocking` save.
+    let (save_entered_rx, save_release_tx) = install_test_blocking_pause(&cred_path, "save");
+    let state = url_state_param(&login.url).expect("authorization URL must carry state");
+    login.paste(format!("{}?code=code-ca&state={state}", login.redirect));
+
+    let login_wait = Arc::clone(&login);
+    let wait_task = tokio::spawn(async move { login_wait.finish(Duration::from_secs(10)).await });
+    tokio::time::timeout(Duration::from_secs(5), save_entered_rx)
+        .await
+        .expect("finish() must reach production save_with_gate() spawn_blocking")
+        .unwrap();
+
+    wait_task.abort();
+    let _ = wait_task.await;
+
+    let login_idle = Arc::clone(&login);
+    let mut idle_task = tokio::spawn(async move { login_idle.wait_save_idle().await });
+    let store = FileCredentialStore(cred_path.clone());
+    let mut clear_task = tokio::spawn(async move { store.clear().await });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut idle_task).await.is_err(),
+        "wait_save_idle() must block while aborted finish()'s spawn_blocking write is active"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut clear_task).await.is_err(),
+        "FileCredentialStore::clear() must wait for active spawn_blocking write to settle"
+    );
+
+    save_release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), idle_task).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), clear_task).await.unwrap().unwrap().unwrap();
+    assert!(!cred_path.exists(), "clear() must run after blocking write finishes so no stale file remains");
+
+    // 2. Externally abort `FileCredentialStore::clear()` mid-`spawn_blocking` and verify the path
+    //    lock remains held until `std::fs::remove_file` completes.
+    let store = FileCredentialStore(cred_path.clone());
+    store.save_bearer("tok-clear").await.unwrap();
+    assert!(cred_path.exists());
+
+    let (clear_entered_rx, clear_release_tx) = install_test_blocking_pause(&cred_path, "clear");
+    let store_clear = FileCredentialStore(cred_path.clone());
+    let clear_task2 = tokio::spawn(async move { store_clear.clear().await });
+    tokio::time::timeout(Duration::from_secs(2), clear_entered_rx)
+        .await
+        .expect("clear() must enter spawn_blocking")
+        .unwrap();
+
+    clear_task2.abort();
+    let _ = clear_task2.await;
+
+    let login_idle2 = Arc::clone(&login);
+    let mut idle_task2 = tokio::spawn(async move { login_idle2.wait_save_idle().await });
+    let store_load = FileCredentialStore(cred_path.clone());
+    let mut load_task = tokio::spawn(async move { store_load.load().await });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut idle_task2).await.is_err(),
+        "wait_save_idle() must block until aborted clear()'s spawn_blocking finishes"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut load_task).await.is_err(),
+        "FileCredentialStore::load() must wait for aborted clear()'s spawn_blocking to settle"
+    );
+
+    clear_release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), idle_task2).await.unwrap().unwrap();
+    let loaded = tokio::time::timeout(Duration::from_secs(2), load_task).await.unwrap().unwrap().unwrap();
+    assert!(loaded.is_none(), "load() after aborted clear()'s spawn_blocking settles must see removed file");
+
+    let _ = std::fs::remove_file(&cred_path);
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&cred_path));
+    server.abort();
 }

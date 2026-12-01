@@ -249,14 +249,33 @@ pub fn label(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Bidi controls, zero-width and other invisible format characters (spoofing in labels).
+/// Bidi controls, zero-width, Unicode Tags, and other invisible format characters
+/// (spoofing in labels and metadata smuggling).
 pub fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{200B}'..='\u{200F}' // zero-width space/joiners, LRM, RLM
         | '\u{202A}'..='\u{202E}' // LRE, RLE, PDF, LRO, RLO
         | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
-        | '\u{2066}'..='\u{2069}' // LRI, RLI, FSI, PDI
-        | '\u{FEFF}' | '\u{061C}' | '\u{00AD}' | '\u{180E}')
+        | '\u{2066}'..='\u{206F}' // LRI, RLI, FSI, PDI, deprecated format controls
+        | '\u{FEFF}' | '\u{061C}' | '\u{00AD}' | '\u{180E}'
+        | '\u{FFF9}'..='\u{FFFB}' // interlinear annotation controls
+        | '\u{E0000}'..='\u{E007F}') // Unicode Tags block
+}
+
+fn is_stripped_invisible(c: char) -> bool {
+    // Preserve U+200C (ZWNJ) and U+200D (ZWJ) in descriptive text so compound ZWJ emojis and
+    // Persian/Arabic/Indic orthography remain intact.
+    is_invisible(c) && !matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// Strip invisible Unicode format characters ([`is_invisible`], preserving `U+200C` ZWNJ and
+/// `U+200D` ZWJ joiners) from descriptive text while preserving newlines, spacing, punctuation,
+/// compound emojis, and valid multilingual orthography.
+pub fn strip_invisible(s: &str) -> String {
+    if !s.chars().any(is_stripped_invisible) {
+        return s.to_string();
+    }
+    s.chars().filter(|&c| !is_stripped_invisible(c)).collect()
 }
 
 /// A hyperlink target the UI may emit as OSC 8: http/https only, no control or whitespace
@@ -525,6 +544,29 @@ mod tests {
     fn labels_drop_bidi_and_collapse_whitespace() {
         assert_eq!(label("evil\u{202E}txt.exe  \t name\x1b[31m", 64), "eviltxt.exe name");
         assert_eq!(label("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn unicode_tags_are_invisible_and_stripped_from_labels() {
+        assert!(is_invisible('\u{E0001}'), "U+E0001 language tag must be invisible");
+        assert!(is_invisible('\u{E0041}'), "U+E0041 tag letter must be invisible");
+        assert!(is_invisible('\u{E007F}'), "U+E007F cancel tag must be invisible");
+        let tagged = "srv\u{E0001}\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}\u{E007F} name";
+        assert_eq!(label(tagged, 64), "srv name");
+        assert!(!valid_link("https://example.com/\u{E0041}"));
+        assert_eq!(
+            strip_invisible(
+                "Hello\u{E0001}\u{E0041}\u{200B}\u{202E}\u{2066}\u{FEFF}\u{061C}\u{00AD}\u{FFF9}\n日本語 Café Привет 🚀"
+            ),
+            "Hello\n日本語 Café Привет 🚀"
+        );
+    }
+
+    #[test]
+    fn strip_invisible_preserves_zwj_zwnj_skin_tone_and_variation_selectors() {
+        let legitimate = "👨‍👩‍👧‍👦 🧑‍💻 🏳️‍🌈 👩🏽‍💻 ☀️ ✌️ می‌خواهم";
+        let with_spoof = format!("Hi\u{200B}\u{200E}\u{202E}\u{2066}\u{E0041} {legitimate}\u{FEFF}\u{E007F}");
+        assert_eq!(strip_invisible(&with_spoof), format!("Hi {legitimate}"));
     }
 
     #[test]

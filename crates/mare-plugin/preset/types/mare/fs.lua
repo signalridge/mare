@@ -107,6 +107,7 @@ function mare.fs.rename(a, b) end
 ---@field [integer] {name: string, kind: "file"|"dir"|"other"}
 ---@field truncated? boolean
 
+---@async
 ---@overload fun(p: string): {name: string, kind: "file"|"dir"|"other"}[]
 ---@param p string
 ---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, filter_denied?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list

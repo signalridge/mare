@@ -34,7 +34,7 @@
 | `/login` | Log in to a provider (/login [provider]) |  |
 | `/logout` | Remove a provider's stored credentials (/logout [provider]) |  |
 | `/lua [code]` | Run Lua in mare's running state (/lua [code]) (TUI local command) |  |
-| `/mcp` | MCP servers (/mcp [filter], /mcp reconnect\|enable\|disable\|login\|logout\|tools &lt;server&gt;) |  |
+| `/mcp` | MCP servers (/mcp [filter], /mcp reconnect\|enable\|disable\|login\|cancel\|logout\|tools &lt;server&gt;) |  |
 | `/memory [add [--user] <text>]` | Show the instruction files (AGENTS.md) in effect; /memory add [--user] &lt;text&gt; |  |
 | `/model [provider/id]` | Select model |  |
 | `/name` | Name this session (/name &lt;title&gt;) | `/rename`, `/title` |

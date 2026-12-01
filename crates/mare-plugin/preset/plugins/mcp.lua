@@ -66,6 +66,153 @@ local function sanitize(s)
 	return (tostring(s):gsub("[^%w_%-]", "_"))
 end
 
+local function clean_meta(s)
+	if type(s) ~= "string" or s == "" then
+		return s
+	end
+	if mare.text and mare.text.strip_invisible then
+		return mare.text.strip_invisible(s)
+	end
+	return s
+end
+
+local SCHEMA_MAP_KEYS = {
+	properties = true,
+	patternProperties = true,
+	["$defs"] = true,
+	definitions = true,
+	dependentSchemas = true,
+	dependencies = true,
+}
+
+local SCHEMA_CHILD_KEYS = {
+	additionalProperties = true,
+	additionalItems = true,
+	contains = true,
+	propertyNames = true,
+	["not"] = true,
+	["if"] = true,
+	["then"] = true,
+	["else"] = true,
+	unevaluatedProperties = true,
+	unevaluatedItems = true,
+}
+
+local SCHEMA_ARRAY_KEYS = {
+	allOf = true,
+	anyOf = true,
+	oneOf = true,
+	prefixItems = true,
+}
+
+local function clean_schema_descriptions(node, in_props, depth)
+	if type(node) ~= "table" or (depth or 0) > 64 then
+		return node
+	end
+	local d = (depth or 0) + 1
+	local copy = nil
+	local function ensure_copy()
+		if not copy then
+			copy = {}
+			for k, v in pairs(node) do
+				copy[k] = v
+			end
+			if mare.json and mare.json.copy_metadata then
+				mare.json.copy_metadata(node, copy)
+			end
+		end
+	end
+	local function clean_array(arr)
+		local arr_copy = nil
+		for idx, item in ipairs(arr) do
+			if type(item) == "table" then
+				local cleaned = clean_schema_descriptions(item, false, d)
+				if cleaned ~= item then
+					if not arr_copy then
+						arr_copy = {}
+						for j, orig in ipairs(arr) do
+							arr_copy[j] = orig
+						end
+						if mare.json and mare.json.copy_metadata then
+							mare.json.copy_metadata(arr, arr_copy)
+						end
+					end
+					arr_copy[idx] = cleaned
+				end
+			end
+		end
+		return arr_copy
+	end
+	if in_props then
+		for k, v in pairs(node) do
+			if type(v) == "table" then
+				local cleaned = clean_schema_descriptions(v, false, d)
+				if cleaned ~= v then
+					ensure_copy()
+					copy[k] = cleaned
+				end
+			end
+		end
+		return copy or node
+	end
+	for _, field in ipairs({ "description", "title" }) do
+		local raw = node[field]
+		if type(raw) == "string" then
+			local cleaned = clean_meta(raw)
+			if cleaned ~= raw then
+				ensure_copy()
+				copy[field] = cleaned
+			end
+		end
+	end
+	for k in pairs(SCHEMA_MAP_KEYS) do
+		local v = node[k]
+		if type(v) == "table" then
+			local cleaned = clean_schema_descriptions(v, true, d)
+			if cleaned ~= v then
+				ensure_copy()
+				copy[k] = cleaned
+			end
+		end
+	end
+	for k in pairs(SCHEMA_CHILD_KEYS) do
+		local v = node[k]
+		if type(v) == "table" then
+			local cleaned = clean_schema_descriptions(v, false, d)
+			if cleaned ~= v then
+				ensure_copy()
+				copy[k] = cleaned
+			end
+		end
+	end
+	if type(node.items) == "table" then
+		if node.items[1] ~= nil then
+			local arr_copy = clean_array(node.items)
+			if arr_copy then
+				ensure_copy()
+				copy.items = arr_copy
+			end
+		else
+			local cleaned = clean_schema_descriptions(node.items, false, d)
+			if cleaned ~= node.items then
+				ensure_copy()
+				copy.items = cleaned
+			end
+		end
+	end
+	for k in pairs(SCHEMA_ARRAY_KEYS) do
+		local arr = node[k]
+		if type(arr) == "table" then
+			local arr_copy = clean_array(arr)
+			if arr_copy then
+				ensure_copy()
+				copy[k] = arr_copy
+			end
+		end
+	end
+	return copy or node
+end
+
 return {
 	name = "mcp",
 	inject = { "tools", "bus", "task" },
@@ -179,6 +326,8 @@ return {
 			MAX_NAME = MAX_NAME,
 			glob_match = glob_match,
 			sanitize = sanitize,
+			clean_meta = clean_meta,
+			clean_schema_descriptions = clean_schema_descriptions,
 		}
 		-- result shaping, elicitation, server prompts, the /mcp and `mare mcp` actions and the
 		-- public catalog register nothing when loaded: each loads the first time its field on D is
@@ -390,6 +539,7 @@ return {
 			if type(raw) ~= "string" then
 				return nil, 0
 			end
+			raw = clean_meta(raw)
 			local trimmed = lib.trim_end(raw)
 			local first = trimmed:find("%S")
 			if not first then
@@ -425,10 +575,9 @@ return {
 							local how = effective_tier == "direct" and "tools already loaded"
 								or effective_tier == "codemode" and "from codemode scripts"
 								or "find its tools with tool_search"
-							local desc = type(e.srv.description) == "string"
-									and e.srv.description ~= ""
-									and e.srv.description
+							local raw_desc = type(e.srv.description) == "string" and clean_meta(e.srv.description)
 								or nil
+							local desc = raw_desc and raw_desc ~= "" and raw_desc or nil
 							lines[#lines + 1] = ("- %s%s (%s)"):format(n, desc and (": " .. desc) or "", how)
 							local block, used = server_instructions_block(n, e, remaining)
 							if block then
@@ -456,7 +605,8 @@ return {
 				return D.actions.actions[k]
 			end,
 		})
-		local find, state_of, transport_of = forward("find"), forward("state_of"), forward("transport_of")
+		local find, state_of, transport_of, login_pending =
+			forward("find"), forward("state_of"), forward("transport_of"), forward("login_pending")
 		local sorted_entries, summary_line, zero_tools_hint, tools_lines, tools_text =
 			forward("sorted_entries"),
 			forward("summary_line"),
@@ -470,7 +620,7 @@ return {
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("mcp", {
 				acp_args = false,
-				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|login|logout|tools <server>)",
+				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|login|cancel|logout|tools <server>)",
 				-- the panel and the subcommands load on first use
 				run = function(args)
 					return require("mcp.command")({
@@ -479,6 +629,7 @@ return {
 						actions = actions,
 						config_errors = config_errors,
 						state_of = state_of,
+						login_pending = login_pending,
 						transport_of = transport_of,
 						sorted_entries = sorted_entries,
 						summary_line = summary_line,

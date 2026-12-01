@@ -141,6 +141,11 @@ local OAuthLogin = {}
 function OAuthLogin:finish(timeout_ms) end
 ---@param url string full redirected URL pasted by the user (e.g. over SSH)
 function OAuthLogin:paste(url) end
+---Cancel an in-progress login, aborting `finish()` and releasing the callback listener immediately.
+function OAuthLogin:cancel() end
+---@async
+---Wait for any in-flight credential write started by this login to finish.
+function OAuthLogin:wait_save_idle() end
 
 ---@class mare.mcp
 ---@field log_path string path to the MCP log file
@@ -154,8 +159,10 @@ function mare.mcp.connect(spec, cancel) end
 ---@param url string
 ---@param key string server name / credential key
 ---@param opts? mare.McpOAuthOpts
+---@param cancel? mare.Token
 ---@return mare.McpOAuthLogin
-function mare.mcp.oauth_begin(url, key, opts) end
+function mare.mcp.oauth_begin(url, key, opts, cancel) end
+---@async
 ---@param key string
 ---@param url? string
 ---@return boolean removed

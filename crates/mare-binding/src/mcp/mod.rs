@@ -22,8 +22,8 @@
 //!   answers an elicitation (`{action = "accept"|"decline"|"cancel", content?}`).
 //! - `client:info()`, `client:status()`, `client:stderr()`, `client:reconnect()`,
 //!   `client:close()`.
-//! - `mare.mcp.oauth_begin(url, key, opts?)` → `{url, redirect, finish(timeout_ms),
-//!   paste(url)}`; `mare.mcp.logout(key, url?)`; `mare.mcp.spill(data, ext?)` → path of a private
+//! - `mare.mcp.oauth_begin(url, key, opts?, cancel?)` → `{url, redirect, finish(timeout_ms),
+//!   paste(url), cancel(), wait_save_idle()}`; `mare.mcp.logout(key, url?)`; `mare.mcp.spill(data, ext?)` → path of a private
 //!   file holding a long result; `mare.mcp.log(server, level, msg)`; `mare.mcp.log_path`.
 
 mod conn;
@@ -326,6 +326,14 @@ impl UserData for OAuthLogin {
             this.paste(url);
             Ok(())
         });
+        m.add_method("cancel", |_, this, ()| {
+            this.cancel();
+            Ok(())
+        });
+        m.add_async_method("wait_save_idle", |_, this, ()| async move {
+            this.wait_save_idle().await;
+            Ok(())
+        });
     }
 }
 
@@ -365,17 +373,24 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set("connect", mare_shared::lua_error::wrap_coded(lua, "@mcp/connect_wrap", connect_raw)?)?;
     t.set(
         "oauth_begin",
-        lua.create_async_function(|lua, (url, key, opts): (String, String, Value)| async move {
-            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.oauth_begin")?;
-            let opts = oauth::OAuthOpts::from_json(Some(&lua_to_json(&lua, opts)?));
-            oauth::begin(url, key, opts).await.map_err(rt_err)
-        })?,
+        lua.create_async_function(
+            |lua, (url, key, opts, cancel): (String, String, Value, Option<Value>)| async move {
+                crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.oauth_begin")?;
+                let cancel_tok = match cancel {
+                    Some(Value::UserData(ud)) => Some(ud.borrow::<mare_shared::lua::Token>()?.0.clone()),
+                    Some(Value::Nil) | None => None,
+                    Some(_) => return Err(rt_err("oauth_begin cancel must be a cancel token")),
+                };
+                let opts = oauth::OAuthOpts::from_json(Some(&lua_to_json(&lua, opts)?));
+                oauth::begin_with_cancel(url, key, opts, cancel_tok).await.map_err(rt_err)
+            },
+        )?,
     )?;
     t.set(
         "logout",
-        lua.create_function(|lua, (key, url): (String, Option<String>)| {
-            crate::exec_ctx::refuse_deny_read(lua, "mare.mcp.logout")?;
-            oauth::logout(&key, url.as_deref()).map_err(rt_err)
+        lua.create_async_function(|lua, (key, url): (String, Option<String>)| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.logout")?;
+            oauth::logout(&key, url.as_deref()).await.map_err(rt_err)
         })?,
     )?;
     t.set(

@@ -3,6 +3,9 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local sanitize = D.sanitize
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
 
 	-- client_of lives in mcp.connection, which is built after this module (it needs apply_prompts)
 	local function client_of(name)
@@ -67,11 +70,15 @@ return function(D)
 					for _, a in ipairs(type(p.arguments) == "table" and p.arguments or {}) do
 						args_doc[#args_doc + 1] = a.required and ("<%s>"):format(a.name) or ("[%s]"):format(a.name)
 					end
+					local pdesc = type(p.description) == "string" and clean_meta(p.description) or nil
+					if pdesc == "" then
+						pdesc = nil
+					end
 					e.prompt_cmds[cmd] = commands:register(cmd, {
 						acp_args = false,
 						description = ("[MCP %s prompt] %s%s"):format(
 							e.name,
-							p.description or pname,
+							pdesc or pname,
 							#args_doc > 0 and (" — " .. table.concat(args_doc, " ")) or ""
 						),
 						run = function(line)

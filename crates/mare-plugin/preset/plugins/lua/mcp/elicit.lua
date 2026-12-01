@@ -2,6 +2,16 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply.
 -- ---- elicitation: a form in the UI; headless always declines --
 
+local function clean_meta(s)
+	if type(s) ~= "string" or s == "" then
+		return s
+	end
+	if mare.text and mare.text.strip_invisible then
+		return mare.text.strip_invisible(s)
+	end
+	return s
+end
+
 local function elicit(e, client, ev, ctx, svc)
 	local p = type(ev.params) == "table" and ev.params or {}
 	local function answer(r)
@@ -39,7 +49,7 @@ local function elicit(e, client, ev, ctx, svc)
 		if (scheme ~= "http" and scheme ~= "https") or url:find("[%c%s]") or not (mare.proc and mare.proc.open) then
 			return answer({ action = "decline" })
 		end
-		local msg = type(p.message) == "string" and p.message:match("^%s*(.-)%s*$") or ""
+		local msg = type(p.message) == "string" and clean_meta(p.message):match("^%s*(.-)%s*$") or ""
 		local body = msg ~= "" and (msg .. "\n\nURL: " .. url) or ("URL: " .. url)
 		local i = mare.ui.select({
 			title = ("MCP %s wants to open a URL"):format(e.name),
@@ -59,7 +69,7 @@ local function elicit(e, client, ev, ctx, svc)
 	end
 	local i = mare.ui.select({
 		title = ("MCP %s asks for input"):format(e.name),
-		body = tostring(p.message or ""),
+		body = clean_meta(tostring(p.message or "")),
 		items = { "Answer", "Decline", "Cancel" },
 		background = true,
 	})
@@ -76,7 +86,9 @@ local function elicit(e, client, ev, ctx, svc)
 	local content = {}
 	for _, k in ipairs(names) do
 		local f = props[k]
-		local title = ("%s%s"):format(f.title or k, f.description and (" — " .. f.description) or "")
+		local ftitle = type(f.title) == "string" and clean_meta(f.title) or nil
+		local fdesc = type(f.description) == "string" and clean_meta(f.description) or nil
+		local title = ("%s%s"):format(ftitle or k, fdesc and (" — " .. fdesc) or "")
 		local enum = f.enum or (type(f.items) == "table" and f.items.enum)
 		if f.type == "boolean" then
 			local j = mare.ui.select({ title = title, items = { "yes", "no" }, background = true })

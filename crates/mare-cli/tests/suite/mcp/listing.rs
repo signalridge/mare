@@ -2194,3 +2194,408 @@ return {{
     })
     .await;
 }
+
+/// Issue #616: Descriptive MCP metadata (tool descriptions, parameter descriptions, prompt
+/// descriptions, server instructions/descriptions) must strip invisible Unicode format characters
+/// (including Unicode Tags U+E0000..=U+E007F) without corrupting protocol keys/enums or valid
+/// multilingual text.
+#[tokio::test]
+async fn mcp_metadata_strips_invisible_unicode_format_chars_without_corrupting_protocol_or_multilingual_text() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let inv_tags = "\u{E0001}\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}\u{E007F}";
+        let inv_bidi = "\u{200B}\u{202E}\u{2066}\u{FEFF}\u{061C}\u{00AD}";
+        let multilingual = "日本語の説明 Café résumé Привет 👨‍👩‍👧‍👦 🧑‍💻 🏳️‍🌈 👩🏽‍💻 ☀️ ✌️ می‌خواهم";
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mcp_url = format!("http://127.0.0.1:{port}/mcp");
+        let instructions = format!("Run{inv_tags} safely{inv_bidi}\n{multilingual}");
+        let tool_desc = format!("Tool{inv_tags} desc{inv_bidi} {multilingual}");
+        let param_desc = format!("Mode{inv_tags} help{inv_bidi} {multilingual}");
+        let tuple_desc = format!("Tuple{inv_tags} item{inv_bidi} {multilingual}");
+        let add_items_desc = format!("AddItems{inv_tags} help{inv_bidi} {multilingual}");
+        let uneval_items_desc = format!("UnevalItems{inv_tags} help{inv_bidi} {multilingual}");
+        let prop_names_desc = format!("PropNames{inv_tags} help{inv_bidi} {multilingual}");
+        let dep_schema_desc = format!("DepSchema{inv_tags} help{inv_bidi} {multilingual}");
+        let prompt_desc = format!("Prompt{inv_tags} desc{inv_bidi} {multilingual}");
+        let prompt_title = format!("Prompt{inv_tags} title{inv_bidi} {multilingual}");
+        let prompt_arg_desc = format!("Arg{inv_tags} help{inv_bidi} {multilingual}");
+        let res_name = format!("Res{inv_tags} name{inv_bidi} {multilingual}");
+        let res_title = format!("Res{inv_tags} title{inv_bidi} {multilingual}");
+        let res_desc = format!("Res{inv_tags} desc{inv_bidi} {multilingual}");
+        let link_name = format!("Link{inv_tags} name{inv_bidi} {multilingual}");
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                while let Ok(n) = s.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let first = req.lines().next().unwrap_or("");
+                let method_http = first.split_whitespace().next().unwrap_or("");
+                let body_str =
+                    header_end.map(|end| &buf[end..]).map(|b| String::from_utf8_lossy(b)).unwrap_or_default();
+                let (status, headers, body) = if method_http == "GET" {
+                    ("405 Method Not Allowed", String::new(), String::new())
+                } else {
+                    let rpc: Value = serde_json::from_str(&body_str).unwrap_or_default();
+                    let method = rpc.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    let id = rpc.get("id").cloned().unwrap_or(json!(1));
+                    match method {
+                        "initialize" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\nMCP-Session-Id: sess-meta\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": { "tools": {}, "prompts": {}, "resources": {} },
+                                    "serverInfo": { "name": "unicode-meta", "version": "1.0" },
+                                    "instructions": instructions
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "notifications/initialized" => ("202 Accepted", String::new(), String::new()),
+                        "tools/list" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [
+                                        {
+                                            "name": "probe",
+                                            "description": tool_desc,
+                                            "inputSchema": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "mode\u{200B}": {
+                                                        "type": "string",
+                                                        "description": param_desc,
+                                                        "enum": ["keep\u{200B}raw", "normal"]
+                                                    },
+                                                    "seq": {
+                                                        "type": "array",
+                                                        "prefixItems": [{ "type": "integer" }],
+                                                        "unevaluatedItems": {
+                                                            "type": "string",
+                                                            "description": uneval_items_desc
+                                                        }
+                                                    }
+                                                },
+                                                "unevaluatedProperties": false,
+                                                "propertyNames": { "description": prop_names_desc },
+                                                "dependentSchemas": {
+                                                    "mode\u{200B}": { "description": dep_schema_desc }
+                                                },
+                                                "required": ["mode\u{200B}"]
+                                            }
+                                        },
+                                        {
+                                            "name": "probe_draft7",
+                                            "description": tool_desc,
+                                            "inputSchema": {
+                                                "$schema": "http://json-schema.org/draft-07/schema#",
+                                                "type": "object",
+                                                "properties": {
+                                                    "tuple": {
+                                                        "type": "array",
+                                                        "items": [
+                                                            { "type": "string", "description": tuple_desc }
+                                                        ],
+                                                        "additionalItems": {
+                                                            "type": "string",
+                                                            "description": add_items_desc
+                                                        }
+                                                    },
+                                                    "closed_tuple": {
+                                                        "type": "array",
+                                                        "items": [{ "type": "string" }],
+                                                        "additionalItems": false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "tools/call" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{
+                                        "type": "resource_link",
+                                        "uri": "file:///raw\u{200B}/doc.txt",
+                                        "name": link_name
+                                    }]
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "resources/list" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "resources": [{
+                                        "uri": "file:///raw\u{200B}/doc.txt",
+                                        "name": res_name,
+                                        "title": res_title,
+                                        "description": res_desc
+                                    }]
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "resources/templates/list" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "resourceTemplates": []
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        "prompts/list" => (
+                            "200 OK",
+                            "Content-Type: application/json\r\n".to_string(),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "prompts": [{
+                                        "name": "ask",
+                                        "title": prompt_title,
+                                        "description": prompt_desc,
+                                        "arguments": [{
+                                            "name": "topic",
+                                            "description": prompt_arg_desc
+                                        }]
+                                    }]
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        _ => ("202 Accepted", String::new(), String::new()),
+                    }
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = servers(json!({
+            "meta": {
+                "url": mcp_url,
+                "tier": "direct",
+                "description": format!("Server{inv_tags} summary{inv_bidi} {multilingual}")
+            }
+        }));
+        let h = env.host().builtins(&["mcp", "context"]).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "CTX", h.service_table("context").unwrap());
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "M", h.service_table("mcp").unwrap());
+        wait_until(15, "unicode-meta MCP server connected", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__meta__probe') ~= nil and T:get('mcp__meta__probe_draft7') ~= nil").await }
+        })
+        .await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local t = T:get("mcp__meta__probe")
+            local p = t.parameters
+            local td7 = T:get("mcp__meta__probe_draft7")
+            local p7 = td7 and td7.parameters
+            local prop_key = "mode\u{200B}"
+            local prop = p and p.properties and p.properties[prop_key]
+            local tuple_desc_got = p7 and p7.properties and p7.properties.tuple and p7.properties.tuple.items
+                and p7.properties.tuple.items[1] and p7.properties.tuple.items[1].description or ""
+            local add_items_got = p7 and p7.properties and p7.properties.tuple and p7.properties.tuple.additionalItems
+                and p7.properties.tuple.additionalItems.description or ""
+            local closed_add_items = p7 and p7.properties and p7.properties.closed_tuple
+                and p7.properties.closed_tuple.additionalItems
+            local uneval_items_got = p and p.properties and p.properties.seq and p.properties.seq.unevaluatedItems
+                and p.properties.seq.unevaluatedItems.description or ""
+            local uneval_props_bool = p and p.unevaluatedProperties
+            local listed_tools = M:list_tools({ server = "meta" }).data or {}
+            local listed_add_items = ""
+            for _, lt in ipairs(listed_tools) do
+                if lt.name == "probe_draft7" and lt.input_schema and lt.input_schema.properties
+                    and lt.input_schema.properties.tuple and lt.input_schema.properties.tuple.additionalItems then
+                    listed_add_items = lt.input_schema.properties.tuple.additionalItems.description or ""
+                end
+            end
+            local prop_names_got = p and p.propertyNames and p.propertyNames.description or ""
+            local dep_schema_got = p and p.dependentSchemas and p.dependentSchemas[prop_key]
+                and p.dependentSchemas[prop_key].description or ""
+            local cmd_desc = ""
+            for _, c in ipairs(CM:list().data or {}) do
+                if c.name == "mcp__meta__ask" then cmd_desc = c.description or "" end
+            end
+            local res_list = M:list_resources({ server = "meta" }).data or {}
+            local r0 = res_list[1] or {}
+            local tool_res_out = T:get("list_mcp_resources").execute({ server = "meta" })
+            local prompts_list = M:list_prompts({ server = "meta" }).data or {}
+            local pr0 = prompts_list[1] or {}
+            local call_res = t.execute({})
+            return mare.json.encode({
+                system_prompt = CTX:system_prompt(),
+                tool_description = tostring(t.description or ""),
+                param_description = tostring(prop and prop.description or ""),
+                tuple_description = tuple_desc_got,
+                add_items_description = add_items_got,
+                listed_add_items_description = listed_add_items,
+                closed_add_items_is_false = closed_add_items == false,
+                uneval_items_description = uneval_items_got,
+                uneval_props_is_false = uneval_props_bool == false,
+                prop_names_description = prop_names_got,
+                dep_schema_description = dep_schema_got,
+                enum_val = tostring(prop and prop.enum and prop.enum[1] or ""),
+                prop_exists = prop ~= nil,
+                prompt_command_description = cmd_desc,
+                prompt_title = tostring(pr0.title or ""),
+                prompt_arg_description = tostring(pr0.arguments and pr0.arguments[1] and pr0.arguments[1].description or ""),
+                resource_name = tostring(r0.name or ""),
+                resource_title = tostring(r0.title or ""),
+                resource_description = tostring(r0.description or ""),
+                resource_uri = tostring(r0.uri or ""),
+                tool_resource_json = tostring(tool_res_out and tool_res_out.content or ""),
+                resource_link_text = tostring(type(call_res and call_res.content) == "table"
+                    and call_res.content[1] and call_res.content[1].text or (call_res and call_res.content) or ""),
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        let prompt = out["system_prompt"].as_str().unwrap().to_string();
+        let tool_desc = out["tool_description"].as_str().unwrap().to_string();
+        let param_desc = out["param_description"].as_str().unwrap().to_string();
+        let tuple_desc_got = out["tuple_description"].as_str().unwrap().to_string();
+        let add_items_got = out["add_items_description"].as_str().unwrap().to_string();
+        let listed_add_items_got = out["listed_add_items_description"].as_str().unwrap().to_string();
+        let uneval_items_got = out["uneval_items_description"].as_str().unwrap().to_string();
+        let prop_names_got = out["prop_names_description"].as_str().unwrap().to_string();
+        let dep_schema_got = out["dep_schema_description"].as_str().unwrap().to_string();
+        let prompt_desc = out["prompt_command_description"].as_str().unwrap().to_string();
+        let prompt_title_got = out["prompt_title"].as_str().unwrap().to_string();
+        let prompt_arg_got = out["prompt_arg_description"].as_str().unwrap().to_string();
+        let res_name_got = out["resource_name"].as_str().unwrap().to_string();
+        let res_title_got = out["resource_title"].as_str().unwrap().to_string();
+        let res_desc_got = out["resource_description"].as_str().unwrap().to_string();
+        let link_text_got = out["resource_link_text"].as_str().unwrap().to_string();
+        let enum_val = out["enum_val"].as_str().unwrap().to_string();
+        let prop_exists = out["prop_exists"].as_bool().unwrap();
+
+        let has_disallowed_invisible =
+            |c: char| mare_shared::ansi::is_invisible(c) && !matches!(c, '\u{200C}' | '\u{200D}');
+        for (label, text) in [
+            ("system_prompt", &prompt),
+            ("tool_description", &tool_desc),
+            ("param_description", &param_desc),
+            ("tuple_description", &tuple_desc_got),
+            ("add_items_description", &add_items_got),
+            ("listed_add_items_description", &listed_add_items_got),
+            ("uneval_items_description", &uneval_items_got),
+            ("prop_names_description", &prop_names_got),
+            ("dep_schema_description", &dep_schema_got),
+            ("prompt_description", &prompt_desc),
+            ("prompt_title", &prompt_title_got),
+            ("prompt_arg_description", &prompt_arg_got),
+            ("resource_name", &res_name_got),
+            ("resource_title", &res_title_got),
+            ("resource_description", &res_desc_got),
+        ] {
+            assert!(
+                !text.chars().any(has_disallowed_invisible),
+                "{label} leaked invisible Unicode chars: {text:?}"
+            );
+            assert!(text.contains(multilingual), "{label} corrupted valid multilingual/ZWJ/ZWNJ text: {text:?}");
+        }
+        assert!(prompt.contains("Server summary"), "expected cleaned server description: {prompt}");
+        assert!(prompt.contains("Run safely\n"), "expected cleaned server instructions: {prompt}");
+        assert!(tool_desc.contains("Tool desc"), "expected cleaned tool description: {tool_desc}");
+        assert!(param_desc.contains("Mode help"), "expected cleaned param description: {param_desc}");
+        assert!(tuple_desc_got.contains("Tuple item"), "expected cleaned tuple items description: {tuple_desc_got}");
+        assert!(add_items_got.contains("AddItems help"), "expected cleaned additionalItems description: {add_items_got}");
+        assert!(listed_add_items_got.contains("AddItems help"), "expected cleaned list_tools additionalItems: {listed_add_items_got}");
+        assert!(uneval_items_got.contains("UnevalItems help"), "expected cleaned unevaluatedItems description: {uneval_items_got}");
+        assert_eq!(out["closed_add_items_is_false"].as_bool(), Some(true), "boolean additionalItems must stay false");
+        assert_eq!(out["uneval_props_is_false"].as_bool(), Some(true), "boolean unevaluatedProperties must stay false");
+        assert!(prop_names_got.contains("PropNames help"), "expected cleaned propertyNames description: {prop_names_got}");
+        assert!(dep_schema_got.contains("DepSchema help"), "expected cleaned dependentSchemas description: {dep_schema_got}");
+        assert!(prompt_desc.contains("Prompt desc"), "expected cleaned prompt description: {prompt_desc}");
+        assert!(prompt_title_got.contains("Prompt title"), "expected cleaned prompt title: {prompt_title_got}");
+        assert!(prompt_arg_got.contains("Arg help"), "expected cleaned prompt argument description: {prompt_arg_got}");
+        assert!(res_name_got.contains("Res name"), "expected cleaned resource name: {res_name_got}");
+        assert!(res_title_got.contains("Res title"), "expected cleaned resource title: {res_title_got}");
+        assert!(res_desc_got.contains("Res desc"), "expected cleaned resource description: {res_desc_got}");
+        assert!(
+            link_text_got.contains("Link name") && link_text_got.contains("file:///raw\u{200B}/doc.txt"),
+            "expected cleaned resource_link label with raw URI preserved: {link_text_got:?}"
+        );
+        let link_prefix = link_text_got.split("file:///raw").next().unwrap_or("");
+        assert!(
+            !link_prefix.chars().any(has_disallowed_invisible),
+            "resource_link label leaked invisible chars: {link_prefix:?}"
+        );
+        let tool_res_parsed: Value = serde_json::from_str(out["tool_resource_json"].as_str().unwrap()).unwrap();
+        let tool_r0_name = tool_res_parsed["resources"][0]["name"].as_str().unwrap();
+        assert!(tool_r0_name.contains("Res name") && !tool_r0_name.chars().any(has_disallowed_invisible));
+        assert_eq!(out["resource_uri"].as_str(), Some("file:///raw\u{200B}/doc.txt"));
+        assert!(prop_exists, "protocol property key must not be corrupted");
+        assert_eq!(enum_val, "keep\u{200B}raw", "protocol enum value must not be corrupted");
+
+        srv.abort();
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -82,10 +82,6 @@ function mare.crypto.base64_decode(s) end
 function mare.crypto.base64url_encode(s) end
 function mare.crypto.base64url_decode(s) end
 
----@async
----@async
----@async
----@async
 ---@class mare.text
 mare.text = {}
 --- Redact credential-looking strings and sensitive keys in tables recursively.
@@ -164,6 +160,10 @@ function mare.text.trunc_width(s, w) end
 ---@param s string
 ---@return string
 function mare.text.sanitize(s) end
+--- Strip invisible Unicode format characters (bidi controls, zero-width characters, soft hyphens, and Unicode tags) while preserving valid text and whitespace.
+---@param s string
+---@return string
+function mare.text.strip_invisible(s) end
 ---@param query string
 ---@param items string[]
 ---@param limit? integer

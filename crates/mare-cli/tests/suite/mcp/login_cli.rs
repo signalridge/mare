@@ -2167,3 +2167,741 @@ async fn mcp_non_oauth_static_bearer_401_stays_error_and_keeps_reconnect() {
     })
     .await
 }
+
+/// Issue #609: An in-progress `/mcp login <server>` with a fixed `callback_port` can be
+/// restarted (re-running `/mcp login <server>`) and explicitly cancelled (via `/mcp cancel
+/// <server>` and the `/mcp` UI panel), immediately releasing the callback listener port.
+#[tokio::test]
+async fn mcp_login_can_be_cancelled_and_restarted_on_fixed_callback_port() {
+    use tokio::io::AsyncWriteExt;
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("SSH_CONNECTION", "10.0.0.1 1234 10.0.0.2 22");
+        let as_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let as_port = as_listener.local_addr().unwrap().port();
+        let meta_body = format!(
+            r#"{{"issuer":"http://127.0.0.1:{as_port}","authorization_endpoint":"http://127.0.0.1:{as_port}/authorize","token_endpoint":"http://127.0.0.1:{as_port}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+        );
+        let as_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = as_listener.accept().await else { break };
+                let (req, _) = read_http_request(&mut s).await;
+                let first = req.lines().next().unwrap_or("");
+                let (status, body) = if first.starts_with("GET /meta") {
+                    ("200 OK", meta_body.as_str())
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let cb_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let cfg = servers(json!({
+            "oauth_srv": {
+                "url": format!("http://127.0.0.1:{as_port}/mcp"),
+                "tier": "deferred",
+                "oauth": {
+                    "client_id": "pre-client",
+                    "callback_port": cb_port,
+                    "auth_server_metadata_url": format!("http://127.0.0.1:{as_port}/meta")
+                }
+            }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            local CM = C.cordis:get("commands")
+            local notes, open_urls = {}, {}
+            local input_calls, input_closed = 0, 0
+            mare.ui.connected = function() return true end
+            mare.ui.input = function(opts)
+                input_calls = input_calls + 1
+                assert(opts and opts.cancel, "SSH paste input must pass cancel token")
+                local _on_close <close> = setmetatable({}, {
+                    __close = function()
+                        input_closed = input_closed + 1
+                    end,
+                })
+                while true do
+                    mare.task.sleep(20)
+                end
+            end
+            mare.ui.notify = function(msg, lvl)
+                notes[#notes + 1] = tostring(lvl or "info") .. ":" .. tostring(msg)
+                if tostring(msg):find("Opened the browser to log in to oauth_srv", 1, true) then
+                    open_urls[#open_urls + 1] = tostring(msg)
+                end
+            end
+
+            local function wait_opens(target)
+                local deadline = mare.task.clock() + 5000
+                while #open_urls < target and mare.task.clock() < deadline do
+                    mare.task.sleep(10)
+                end
+                return #open_urls >= target
+            end
+            local function wait_inputs(target)
+                local deadline = mare.task.clock() + 5000
+                while input_calls < target and mare.task.clock() < deadline do
+                    mare.task.sleep(10)
+                end
+                return input_calls >= target
+            end
+
+            -- 1. Start initial login (binds fixed callback_port and spawns SSH paste_task)
+            CM:run("/mcp login oauth_srv")
+            assert(wait_opens(1), "initial /mcp login never opened URL: " .. table.concat(notes, "\n"))
+            assert(wait_inputs(1), "initial /mcp login never started SSH paste task")
+
+            -- 2. Re-running /mcp login oauth_srv must abort prior paste_task, cancel prior login, and rebind fixed port cleanly
+            CM:run("/mcp login oauth_srv")
+            assert(wait_opens(2), "restarted /mcp login failed to reopen URL: " .. table.concat(notes, "\n"))
+            assert(wait_inputs(2), "restarted /mcp login never started second SSH paste task")
+            assert(input_closed >= 1, "restarted /mcp login did not abort first paste_task")
+
+            -- 3. Inspect /mcp panel actions while login is active
+            local step, panel_actions = 0, {}
+            mare.ui.select = function(opts)
+                step = step + 1
+                if step == 1 then
+                    for i, it in ipairs(opts.items or {}) do
+                        if it.label:find("^oauth_srv%s+%[") then return i end
+                    end
+                    return nil
+                else
+                    for _, it in ipairs(opts.items or {}) do
+                        panel_actions[#panel_actions + 1] = type(it) == "table" and it.label or tostring(it)
+                    end
+                    for i, it in ipairs(opts.items or {}) do
+                        if tostring(type(it) == "table" and it.label or it) == "Cancel login" then
+                            return i
+                        end
+                    end
+                    return nil
+                end
+            end
+            CM:run("/mcp")
+
+            -- 4. Restart again and cancel via /mcp cancel oauth_srv (aborts active paste_task too)
+            CM:run("/mcp login oauth_srv")
+            assert(wait_opens(3), "third /mcp login failed after panel cancel: " .. table.concat(notes, "\n"))
+            assert(wait_inputs(3), "third /mcp login never started third SSH paste task")
+            CM:run("/mcp cancel oauth_srv")
+            local deadline = mare.task.clock() + 2000
+            while input_closed < 3 and mare.task.clock() < deadline do
+                mare.task.sleep(10)
+            end
+            assert(input_closed >= 3, "expected all 3 SSH paste tasks aborted, closed=" .. tostring(input_closed))
+
+            -- 5. Disabled server refuses /mcp login via blocked(e) guard
+            CM:run("/mcp disable oauth_srv")
+            CM:run("/mcp login oauth_srv")
+            mare.task.sleep(50)
+
+            return mare.json.encode({
+                opens = #open_urls,
+                notes = notes,
+                panel_actions = panel_actions,
+                input_calls = input_calls,
+                input_closed = input_closed,
+            })
+            "#,
+        )
+        .await;
+
+        let parsed: Value = serde_json::from_str(&result).unwrap();
+        let panel_actions: Vec<String> = parsed["panel_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            panel_actions.iter().any(|a| a == "Cancel login"),
+            "/mcp panel must offer Cancel login while login is pending, got: {panel_actions:?}"
+        );
+        let notes: Vec<String> =
+            parsed["notes"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        let non_disabled_errors: Vec<&String> =
+            notes.iter().filter(|n| n.starts_with("error:") && !n.contains("cannot log in")).collect();
+        assert!(
+            non_disabled_errors.is_empty(),
+            "restarting or cancelling login must not emit unexpected error notifications: {notes:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("cannot log in")),
+            "disabled server must refuse /mcp login: {notes:?}"
+        );
+        assert_eq!(parsed["opens"].as_u64(), Some(3), "disabled server must not open login URL: {notes:?}");
+        // After /mcp cancel, the fixed callback_port must already be free to bind.
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", cb_port));
+        assert!(rebound.is_ok(), "callback_port {cb_port} remained bound after /mcp cancel: {:?}", rebound.err());
+
+        as_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Concurrent `/mcp login` waiters waking together when `mcp-disabled.json` / `mcp-approvals.json`
+/// trigger async `mare.fs.read` yields in `blocked(e)` must not race into overlapping
+/// `oauth_begin` binds or strand entries unreachable from `/mcp cancel`.
+#[tokio::test]
+async fn mcp_concurrent_login_waiters_do_not_race_on_async_unblock_check() {
+    use tokio::io::AsyncWriteExt;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let as_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let as_port = as_listener.local_addr().unwrap().port();
+        let meta_body = format!(
+            r#"{{"issuer":"http://127.0.0.1:{as_port}","authorization_endpoint":"http://127.0.0.1:{as_port}/authorize","token_endpoint":"http://127.0.0.1:{as_port}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+        );
+        let as_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = as_listener.accept().await else { break };
+                let (req, _) = read_http_request(&mut s).await;
+                let first = req.lines().next().unwrap_or("");
+                let (status, body) = if first.starts_with("GET /meta") {
+                    ("200 OK", meta_body.as_str())
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let cb_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let cfg = servers(json!({
+            "oauth_srv": {
+                "url": format!("http://127.0.0.1:{as_port}/mcp"),
+                "tier": "deferred",
+                "oauth": {
+                    "client_id": "pre-client",
+                    "callback_port": cb_port,
+                    "auth_server_metadata_url": format!("http://127.0.0.1:{as_port}/meta")
+                }
+            }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            -- Ensure state files exist so `blocked(e)` exercises async `mare.fs.read` on every login.
+            mare.fs.write(mare.paths.state .. "/mcp-disabled.json", "{}")
+            mare.fs.write(mare.paths.state .. "/mcp-approvals.json", "{}")
+
+            local CM = C.cordis:get("commands")
+            local notes, open_urls = {}, {}
+            local active_begins, max_concurrent_begins, total_begins = 0, 0, 0
+            local orig_begin = mare.mcp.oauth_begin
+            mare.mcp.oauth_begin = function(url, key, opts, cancel)
+                active_begins = active_begins + 1
+                total_begins = total_begins + 1
+                if active_begins > max_concurrent_begins then
+                    max_concurrent_begins = active_begins
+                end
+                local ok, login_or_err = pcall(orig_begin, url, key, opts, cancel)
+                if not ok then
+                    active_begins = active_begins - 1
+                    error(login_or_err, 0)
+                end
+                local login = login_or_err
+                local released = false
+                local function release()
+                    if not released then
+                        released = true
+                        active_begins = active_begins - 1
+                    end
+                end
+                local wrapped = {
+                    url = login.url,
+                    redirect = login.redirect,
+                }
+                function wrapped:paste(u)
+                    return login:paste(u)
+                end
+                function wrapped:cancel()
+                    release()
+                    return login:cancel()
+                end
+                function wrapped:finish(timeout_ms)
+                    local ok_f, res_or_err = pcall(login.finish, login, timeout_ms)
+                    release()
+                    if not ok_f then
+                        error(res_or_err, 0)
+                    end
+                    return res_or_err
+                end
+                return wrapped
+            end
+
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, lvl)
+                notes[#notes + 1] = tostring(lvl or "info") .. ":" .. tostring(msg)
+                if tostring(msg):find("Opened the browser to log in to oauth_srv", 1, true) then
+                    open_urls[#open_urls + 1] = tostring(msg)
+                end
+            end
+
+            local function wait_opens(target)
+                local deadline = mare.task.clock() + 5000
+                while #open_urls < target and mare.task.clock() < deadline do
+                    mare.task.sleep(10)
+                end
+                return #open_urls >= target
+            end
+
+            -- Run several rounds of 1 active login + 2 simultaneous waiters waking together.
+            for round = 1, 5 do
+                local base_opens = #open_urls
+                CM:run("/mcp login oauth_srv")
+                assert(wait_opens(base_opens + 1), "round " .. round .. " initial login did not open")
+
+                -- Fire two concurrent restarts without yielding between them so both queue on waiters.
+                CM:run("/mcp login oauth_srv")
+                CM:run("/mcp login oauth_srv")
+
+                local deadline = mare.task.clock() + 5000
+                while #open_urls < base_opens + 2 and mare.task.clock() < deadline do
+                    mare.task.sleep(10)
+                end
+                mare.task.sleep(30)
+                CM:run("/mcp cancel oauth_srv")
+                assert(active_begins == 0, "round " .. round .. " left stranded active login: " .. tostring(active_begins))
+            end
+
+            return mare.json.encode({
+                max_concurrent_begins = max_concurrent_begins,
+                total_begins = total_begins,
+                active_begins = active_begins,
+                notes = notes,
+            })
+            "#,
+        )
+        .await;
+
+        let parsed: Value = serde_json::from_str(&result).unwrap();
+        let notes: Vec<String> =
+            parsed["notes"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert_eq!(
+            parsed["max_concurrent_begins"].as_u64(),
+            Some(1),
+            "concurrent login waiters overlapped oauth_begin: {parsed:?}"
+        );
+        assert_eq!(parsed["active_begins"].as_u64(), Some(0), "stranded active login after cancel: {parsed:?}");
+        assert!(
+            !notes.iter().any(|n| n.starts_with("error:")),
+            "concurrent login restart/cancel must not emit error notifications: {notes:?}"
+        );
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", cb_port));
+        assert!(rebound.is_ok(), "callback_port {cb_port} remained bound after /mcp cancel: {:?}", rebound.err());
+
+        as_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression tests for #609 lifecycle serialization:
+/// (a) `/mcp cancel` cancels a login while still inside initial async `ensure_login_unblocked`;
+/// (b) overlapping `/mcp disable` + `/mcp login` keeps `disabled` persisted and refuses the login;
+/// (c) externally aborting a login task whose `wait_save_idle()` is settling forces subsequent
+///     `/mcp logout` to wait until the save boundary settles.
+#[tokio::test]
+async fn mcp_cancel_initial_unblock_disable_overlap_and_external_abort_save_boundary() {
+    use tokio::io::AsyncWriteExt;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let as_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let as_port = as_listener.local_addr().unwrap().port();
+        let meta_body = format!(
+            r#"{{"issuer":"http://127.0.0.1:{as_port}","authorization_endpoint":"http://127.0.0.1:{as_port}/authorize","token_endpoint":"http://127.0.0.1:{as_port}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+        );
+        let as_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = as_listener.accept().await else { break };
+                let (req, _) = read_http_request(&mut s).await;
+                let first = req.lines().next().unwrap_or("");
+                let (status, body) = if first.starts_with("GET /meta") {
+                    ("200 OK", meta_body.as_str())
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let cb_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let cfg = servers(json!({
+            "oauth_srv": {
+                "url": format!("http://127.0.0.1:{as_port}/mcp"),
+                "tier": "deferred",
+                "oauth": {
+                    "client_id": "pre-client",
+                    "callback_port": cb_port,
+                    "auth_server_metadata_url": format!("http://127.0.0.1:{as_port}/meta")
+                }
+            }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.state .. "/mcp-disabled.json", "{}")
+            local CM = C.cordis:get("commands")
+            local notes, open_urls = {}, {}
+            local oauth_begin_calls = 0
+            local orig_begin = mare.mcp.oauth_begin
+            local save_unblock_tx = nil
+
+            mare.mcp.oauth_begin = function(url, key, opts, cancel)
+                oauth_begin_calls = oauth_begin_calls + 1
+                local login = orig_begin(url, key, opts, cancel)
+                if not save_unblock_tx then
+                    return login
+                end
+                local tx, rx = mare.task.channel(1)
+                save_unblock_tx = tx
+                local wrapped = { url = login.url, redirect = login.redirect }
+                function wrapped:paste(u) return login:paste(u) end
+                function wrapped:cancel() return login:cancel() end
+                function wrapped:finish(timeout_ms) return login:finish(timeout_ms) end
+                function wrapped:wait_save_idle()
+                    rx:recv()
+                    return login:wait_save_idle()
+                end
+                return wrapped
+            end
+
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, lvl)
+                notes[#notes + 1] = tostring(lvl or "info") .. ":" .. tostring(msg)
+                if tostring(msg):find("Opened the browser to log in to oauth_srv", 1, true) then
+                    open_urls[#open_urls + 1] = tostring(msg)
+                end
+            end
+
+            -- (a) Cancel while login is still inside initial async `ensure_login_unblocked` (`mare.fs.read`)
+            local orig_read = mare.fs.read
+            local read_tx, read_rx = mare.task.channel(1)
+            local read_release_tx, read_release_rx = mare.task.channel(1)
+            local trap_read = true
+            mare.fs.read = function(path, opts)
+                if trap_read and tostring(path):find("mcp-disabled.json", 1, true) then
+                    trap_read = false
+                    read_tx:try_send(true)
+                    read_release_rx:recv()
+                end
+                return orig_read(path, opts)
+            end
+            CM:run("/mcp login oauth_srv")
+            read_rx:recv()
+            local cancel_task = mare.task.spawn(function()
+                CM:run("/mcp cancel oauth_srv")
+            end)
+            mare.task.sleep(20)
+            read_release_tx:try_send(true)
+            cancel_task:wait()
+            mare.fs.read = orig_read
+            assert(oauth_begin_calls == 0, "login cancelled during initial unblock check must not reach oauth_begin, got " .. oauth_begin_calls)
+            local saw_cancel_note = false
+            for _, n in ipairs(notes) do
+                if n:find("Cancelled MCP login for oauth_srv", 1, true) then saw_cancel_note = true end
+            end
+            assert(saw_cancel_note, "expected cancel notification during initial unblock check: " .. table.concat(notes, "\n"))
+
+            -- (b) Overlapping `/mcp disable` + `/mcp login` restart serializes on disabled persistence
+            notes = {}
+            CM:run("/mcp login oauth_srv")
+            local deadline = mare.task.clock() + 5000
+            while #open_urls < 1 and mare.task.clock() < deadline do mare.task.sleep(10) end
+            assert(#open_urls == 1, "initial login never opened")
+
+            local orig_write = mare.fs.write
+            local write_tx, write_rx = mare.task.channel(1)
+            local write_release_tx, write_release_rx = mare.task.channel(1)
+            local trap_write = true
+            mare.fs.write = function(path, content, opts)
+                if trap_write and tostring(path):find("mcp-disabled.json", 1, true) then
+                    trap_write = false
+                    write_tx:try_send(true)
+                    write_release_rx:recv()
+                end
+                return orig_write(path, content, opts)
+            end
+            local disable_task = mare.task.spawn(function()
+                CM:run("/mcp disable oauth_srv")
+            end)
+            write_rx:recv()
+            CM:run("/mcp login oauth_srv")
+            mare.task.sleep(20)
+            write_release_tx:try_send(true)
+            disable_task:wait()
+            mare.task.sleep(40)
+            mare.fs.write = orig_write
+            assert(oauth_begin_calls == 1, "login racing with disable must not call oauth_begin, got " .. oauth_begin_calls)
+            local saw_refused = false
+            for _, n in ipairs(notes) do
+                if n:find("cannot log in", 1, true) then saw_refused = true end
+            end
+            assert(saw_refused, "overlapping login during disable must fail after disable persists: " .. table.concat(notes, "\n"))
+
+            -- Re-enable server for part (c)
+            CM:run("/mcp enable oauth_srv")
+            notes = {}
+
+            -- (c) Externally abort login task while save drain (`wait_save_idle`) is pending;
+            --     subsequent `/mcp logout` must wait for the save boundary to settle.
+            save_unblock_tx = true
+            local captured_task = nil
+            local orig_spawn = mare.task.spawn
+            mare.task.spawn = function(fn)
+                local t = orig_spawn(fn)
+                if not captured_task then captured_task = t end
+                return t
+            end
+            CM:run("/mcp login oauth_srv")
+            mare.task.spawn = orig_spawn
+            deadline = mare.task.clock() + 5000
+            while #open_urls < 2 and mare.task.clock() < deadline do mare.task.sleep(10) end
+            assert(#open_urls == 2 and captured_task, "second login or task capture failed")
+
+            captured_task:abort()
+            pcall(captured_task.wait, captured_task)
+            local logout_done = false
+            local logout_task = mare.task.spawn(function()
+                CM:run("/mcp logout oauth_srv")
+                logout_done = true
+            end)
+            mare.task.sleep(50)
+            assert(not logout_done, "/mcp logout must wait for aborted login's save boundary to settle")
+            save_unblock_tx:try_send(true)
+            logout_task:wait()
+            assert(logout_done, "/mcp logout did not complete after save settled")
+
+            return mare.json.encode({
+                oauth_begin_calls = oauth_begin_calls,
+                notes = notes,
+            })
+            "#,
+        )
+        .await;
+
+        let parsed: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed["oauth_begin_calls"].as_u64(), Some(2));
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", cb_port));
+        assert!(rebound.is_ok(), "callback_port {cb_port} remained bound: {:?}", rebound.err());
+
+        as_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// When a pending-save waiter is externally aborted or `wait_save_idle()` raises an error,
+/// `await_pending_save` must preserve the unsettled state, propagate the error, and hand off
+/// `wait_save_idle()` to the next caller instead of marking the save done.
+#[tokio::test]
+async fn mcp_await_pending_save_hands_off_on_waiter_abort_and_error() {
+    use tokio::io::AsyncWriteExt;
+
+    local(async {
+        let env = TestEnv::new().await;
+        let as_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let as_port = as_listener.local_addr().unwrap().port();
+        let meta_body = format!(
+            r#"{{"issuer":"http://127.0.0.1:{as_port}","authorization_endpoint":"http://127.0.0.1:{as_port}/authorize","token_endpoint":"http://127.0.0.1:{as_port}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+        );
+        let as_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = as_listener.accept().await else { break };
+                let (req, _) = read_http_request(&mut s).await;
+                let first = req.lines().next().unwrap_or("");
+                let (status, body) = if first.starts_with("GET /meta") {
+                    ("200 OK", meta_body.as_str())
+                } else {
+                    ("404 Not Found", "")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let cb_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let cfg = servers(json!({
+            "oauth_srv": {
+                "url": format!("http://127.0.0.1:{as_port}/mcp"),
+                "tier": "deferred",
+                "oauth": {
+                    "client_id": "pre-client",
+                    "callback_port": cb_port,
+                    "auth_server_metadata_url": format!("http://127.0.0.1:{as_port}/meta")
+                }
+            }
+        }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+
+        let result: String = eval(
+            &h,
+            r#"
+            local CM = C.cordis:get("commands")
+            local notes, open_urls = {}, {}
+            local orig_begin = mare.mcp.oauth_begin
+            local wait_mode = "channel" -- "channel" | "error_then_ok"
+            local entered_tx, release_rx
+            local wait_calls = 0
+
+            mare.mcp.oauth_begin = function(url, key, opts, cancel)
+                local login = orig_begin(url, key, opts, cancel)
+                local wrapped = { url = login.url, redirect = login.redirect }
+                function wrapped:paste(u) return login:paste(u) end
+                function wrapped:cancel() return login:cancel() end
+                function wrapped:finish(timeout_ms) return login:finish(timeout_ms) end
+                function wrapped:wait_save_idle()
+                    wait_calls = wait_calls + 1
+                    if wait_mode == "error_then_ok" then
+                        wait_mode = "immediate"
+                        error("simulated wait_save_idle failure", 0)
+                    elseif wait_mode == "channel" then
+                        entered_tx:try_send(wait_calls)
+                        release_rx:recv()
+                    end
+                    return login:wait_save_idle()
+                end
+                return wrapped
+            end
+
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, lvl)
+                notes[#notes + 1] = tostring(lvl or "info") .. ":" .. tostring(msg)
+                if tostring(msg):find("Opened the browser to log in to oauth_srv", 1, true) then
+                    open_urls[#open_urls + 1] = tostring(msg)
+                end
+            end
+
+            local function start_and_abort_login(expected_opens)
+                local captured_task = nil
+                local orig_spawn = mare.task.spawn
+                mare.task.spawn = function(fn)
+                    local t = orig_spawn(fn)
+                    if not captured_task then captured_task = t end
+                    return t
+                end
+                CM:run("/mcp login oauth_srv")
+                mare.task.spawn = orig_spawn
+                local deadline = mare.task.clock() + 5000
+                while #open_urls < expected_opens and mare.task.clock() < deadline do
+                    mare.task.sleep(10)
+                end
+                assert(#open_urls == expected_opens and captured_task, "login did not start")
+                captured_task:abort()
+                pcall(captured_task.wait, captured_task)
+            end
+
+            -- 1. First waiter aborts mid-`wait_save_idle`; second waiter takes over and must still block until settled
+            local entered_rx, release_tx
+            entered_tx, entered_rx = mare.task.channel(4)
+            release_tx, release_rx = mare.task.channel(4)
+            start_and_abort_login(1)
+
+            local waiter1_done, waiter2_done = false, false
+            local waiter1 = mare.task.spawn(function()
+                CM:run("/mcp logout oauth_srv")
+                waiter1_done = true
+            end)
+            assert(entered_rx:recv() == 1, "waiter1 did not enter wait_save_idle")
+
+            local waiter2 = mare.task.spawn(function()
+                CM:run("/mcp cancel oauth_srv")
+                waiter2_done = true
+            end)
+            mare.task.sleep(30)
+            assert(not waiter2_done, "waiter2 must wait behind waiter1")
+
+            -- Abort waiter1 while waiter2 is queued; waiter2 must take over wait_save_idle (call #2)
+            waiter1:abort()
+            pcall(waiter1.wait, waiter1)
+            assert(not waiter1_done)
+            assert(entered_rx:recv() == 2, "waiter2 must take over wait_save_idle after waiter1 abort")
+            mare.task.sleep(30)
+            assert(not waiter2_done, "waiter2 must not return until its own wait_save_idle completes")
+
+            release_tx:try_send(true)
+            waiter2:wait()
+            assert(waiter2_done, "waiter2 did not finish after release")
+
+            -- 2. First waiter hits a `wait_save_idle` error: error must propagate (not swallowed)
+            --    and next waiter still takes over the unsettled pending save cleanly.
+            notes = {}
+            wait_mode = "error_then_ok"
+            start_and_abort_login(2)
+
+            CM:run("/mcp logout oauth_srv")
+            local saw_error = false
+            for _, n in ipairs(notes) do
+                if n:find("simulated wait_save_idle failure", 1, true) then
+                    saw_error = true
+                end
+            end
+            assert(saw_error, "wait_save_idle error must not be swallowed: " .. table.concat(notes, "\n"))
+
+            notes = {}
+            CM:run("/mcp logout oauth_srv")
+            for _, n in ipairs(notes) do
+                assert(not n:find("error:", 1, true), "subsequent waiter must succeed cleanly: " .. n)
+            end
+
+            return mare.json.encode({ wait_calls = wait_calls })
+            "#,
+        )
+        .await;
+
+        let parsed: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(parsed["wait_calls"].as_u64(), Some(4));
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", cb_port));
+        assert!(rebound.is_ok(), "callback_port {cb_port} remained bound: {:?}", rebound.err());
+
+        as_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}

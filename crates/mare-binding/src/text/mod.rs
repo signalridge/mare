@@ -552,6 +552,7 @@ fn register_token_and_style_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         lua.create_function(|_, (s, w): (String, usize)| Ok(mare_shared::style::truncate_str(&s, w, "…")))?,
     )?;
     t.set("sanitize", lua.create_function(|_, s: String| Ok(mare_shared::style::sanitize(&s)))?)?;
+    t.set("strip_invisible", lua.create_function(|_, s: String| Ok(mare_shared::ansi::strip_invisible(&s)))?)?;
     t.set(
         "fuzzy",
         lua.create_function(|_, (q, items, limit): (String, Vec<String>, Option<usize>)| {
