@@ -604,3 +604,54 @@ fn query_path_filter_matches_both_plain_and_compressed_representations() {
     std::fs::write(&bad, "{\"type\":\"session\",\"version\":99,\"session_id\":\"bad\"}\n").unwrap();
     assert!(crate::read_checked_header(&bad).unwrap_err().to_string().contains(crate::UNSUPPORTED_VERSION));
 }
+
+#[test]
+fn list_checked_migrates_shadowed_gz_row_to_plain_preserving_metadata() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let plain = root.join("--w--/2026-01-01T00-00-00_dual.jsonl");
+    let gz = crate::compression::compressed_path(&plain);
+    let other = root.join("--w--/2026-01-01T00-00-01_other.jsonl");
+
+    append(&plain, &[header("dual", "/w"), user("1", "one", 1)]);
+    append(&other, &[header("other", "/w"), user("1", "two", 2)]);
+
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built().unwrap();
+    ix.update(&plain, Some("/writer-override")).unwrap();
+    ix.conn.execute("UPDATE sessions SET git_branch = 'feat/keep' WHERE session_id = 'dual'", []).unwrap();
+    let before = all(&ix).into_iter().find(|r| r.session_id == "dual").unwrap();
+    let saved_seq = before.seq;
+    assert_eq!(before.cwd, "/writer-override");
+    assert_eq!(before.git_branch.as_deref(), Some("feat/keep"));
+
+    // Transition index row from `.jsonl` -> `.jsonl.gz`.
+    std::fs::remove_file(&plain).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, format!("{}\n{}\n", header("dual", "/w"), user("1", "one", 1)).as_bytes())
+            .unwrap();
+        enc.finish().unwrap();
+    }
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (gz_rows, _) = ix.list_checked(&query).unwrap();
+    let gz_row = gz_rows.iter().find(|r| r.session_id == "dual").unwrap();
+    assert_eq!(gz_row.path, norm(&gz));
+    assert_eq!(gz_row.seq, saved_seq);
+
+    // Recreate valid `.jsonl` while `.jsonl.gz` remains on disk (`should_skip_compressed_sibling`).
+    append(&plain, &[header("dual", "/w"), user("1", "one", 1)]);
+
+    let (rows, total) = ix.list_checked(&query).unwrap();
+    assert_eq!(total, 2);
+    let migrated = rows.iter().find(|r| r.session_id == "dual").unwrap();
+    assert_eq!(migrated.path, norm(&plain), "list_checked must migrate shadowed .jsonl.gz row back to .jsonl");
+    assert_eq!(migrated.seq, saved_seq, "seq must be preserved across sibling migration");
+    assert_eq!(migrated.cwd, "/writer-override", "writer cwd must be preserved");
+    assert_eq!(migrated.git_branch.as_deref(), Some("feat/keep"), "git_branch must be preserved");
+
+    let stale_gz_rows: i64 =
+        ix.conn.query_row("SELECT COUNT(*) FROM sessions WHERE path = ?1", [norm(&gz)], |r| r.get(0)).unwrap();
+    assert_eq!(stale_gz_rows, 0, "stale .jsonl.gz row must be deleted after sibling migration");
+}

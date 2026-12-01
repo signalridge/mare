@@ -659,18 +659,26 @@ impl Index {
             let mut preserved_sibling_seq = false;
             if let Some(o) = other {
                 let other_path = Path::new(&o);
-                let other_has_id = match scan::session_id(other_path) {
-                    Ok(other_id) => other_id.as_deref() == Some(row.session_id.as_str()),
-                    Err(e) => {
-                        let detail = format!("{e:#}");
-                        let unavailable_or_invalid = detail.contains(crate::UNSUPPORTED_VERSION)
-                            || detail.contains(crate::CORRUPT)
-                            || e.chain().any(|cause| {
-                                cause
-                                    .downcast_ref::<std::io::Error>()
-                                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                            });
-                        if unavailable_or_invalid { false } else { return Err(e) }
+                let same_logical_session =
+                    norm(&crate::compression::plain_path(other_path)) == norm(&crate::compression::plain_path(path));
+                let same_shadowed_sibling =
+                    same_logical_session && crate::compression::should_skip_compressed_sibling(other_path);
+                let other_has_id = if same_shadowed_sibling {
+                    false
+                } else {
+                    match scan::session_id(other_path) {
+                        Ok(other_id) => other_id.as_deref() == Some(row.session_id.as_str()),
+                        Err(e) => {
+                            let detail = format!("{e:#}");
+                            let unavailable_or_invalid = detail.contains(crate::UNSUPPORTED_VERSION)
+                                || detail.contains(crate::CORRUPT)
+                                || e.chain().any(|cause| {
+                                    cause
+                                        .downcast_ref::<std::io::Error>()
+                                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                                });
+                            if unavailable_or_invalid { false } else { return Err(e) }
+                        }
                     }
                 };
                 if other_has_id {
@@ -689,7 +697,7 @@ impl Index {
                 // Compression or materialization transitions `.jsonl` <-> `.jsonl.gz` for the same
                 // logical session: preserve its `seq` and live metadata so `/resume` does not jump.
                 if old.is_none()
-                    && crate::compression::plain_path(other_path) == crate::compression::plain_path(path)
+                    && same_logical_session
                     && let Some(prev) = by_path(&tx, &o)?
                 {
                     row.seq = prev.seq;
