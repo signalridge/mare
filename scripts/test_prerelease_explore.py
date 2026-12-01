@@ -999,7 +999,7 @@ class TestPrereleaseExplore(unittest.TestCase):
             prompt = pe.write_review_prompt(out, meta, records)
             text = prompt.read_text(encoding="utf-8")
             self.assertIn("docs/prerelease-exploratory-checklist.md", text)
-            self.assertIn("Claude Code, Codex, and Kimi Code", text)
+            self.assertIn("standard terminal coding-agent conventions", text)
             self.assertIn("01_startup.txt", text)
             self.assertIn("FAIL", text)
 

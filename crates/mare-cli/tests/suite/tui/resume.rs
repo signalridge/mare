@@ -46,8 +46,8 @@ async fn resume_picker_headings_are_never_selected() {
 }
 
 /// An unsupported version remains visible in the real /resume picker, with its path and delete
-/// hint; filtering to it cannot select it or close the picker (Codex's action path is session-only,
-/// `codex-rs/tui/src/resume_picker.rs:1139-1165`). Supported sessions still resume as usual.
+/// hint; filtering to it cannot select it or close the picker (the action path is session-only).
+/// Supported sessions still resume as usual.
 #[tokio::test]
 async fn resume_picker_keeps_unsupported_sessions_visible_but_unselectable() {
     local(async {
@@ -198,8 +198,8 @@ async fn replayed_sessions_show_no_internal_markers() {
 }
 
 /// The resumed view is the live view: `Ran cmd` (not `Bash(cmd)`), exploration
-/// grouped under a count header (`Read 1 file`); a failed call has the error style and its exit code (Kimi, Codex); a
-/// long output shows its last lines (Codex).
+/// grouped under a count header (`Read 1 file`); a failed call has the error style and its exit
+/// code; a long output shows its last lines.
 #[tokio::test]
 async fn replayed_tool_calls_look_like_the_live_ones() {
     local(async {
@@ -505,7 +505,7 @@ fn row_and_next(s: &str, text: &str) -> Option<(String, String)> {
 /// `/resume` rows use `SelectItem.lines`: the default is the
 /// title over a dim row of time · short id · directory; Ctrl+L steps to
 /// the one-row dense look, then the three-row card (title · time / id · dir / › last input);
-/// Ctrl+E opens the highlighted session up in place (Codex). The search text is the same.
+/// Ctrl+E opens the highlighted session up in place. The search text is the same.
 #[tokio::test]
 async fn resume_looks_switch_with_ctrl_l_and_ctrl_e_expands_a_row() {
     local(async {

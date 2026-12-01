@@ -1,4 +1,4 @@
-//! Generic deferred tools and their search sources (pi agent-session-mcp.test.ts:889,975).
+//! Generic deferred tools and their search sources.
 
 use super::*;
 use crate::suite::kernel::write_plugin;
@@ -137,8 +137,7 @@ async fn tool_search_description_does_not_name_mcp() {
 }
 
 /// A deferred tool the user turned off is never declared, so tool_search does not report it as
-/// loaded (Kimi Code packages/agent-core-v2/test/agent/toolSelect/toolSelectService.test.ts:1291
-/// reports such names as policy-denied instead of selected).
+/// loaded.
 #[tokio::test]
 async fn tool_search_does_not_load_a_tool_the_user_disabled() {
     local(async {

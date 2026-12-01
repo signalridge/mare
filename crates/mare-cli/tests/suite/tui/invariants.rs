@@ -1,10 +1,7 @@
 //! Global screen invariants checked automatically at the end of every TUI `Term` test
 //! (and explicitly inside the command × session-state matrix).
 //!
-//! Reference patterns:
-//! - Codex `codex-rs/tui/src/test_backend.rs` (`VT100Backend`) and
-//!   `codex-rs/tui/tests/suite/vt100_history.rs` (virtual-terminal cell/wrap assertions)
-//! - pi `packages/tui/test/virtual-terminal.ts` (headless terminal screen capture)
+//! Virtual-terminal cell/wrap assertions and headless terminal screen capture.
 
 use super::*;
 

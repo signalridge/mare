@@ -617,9 +617,8 @@ async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     .await
 }
 
-/// An abort in the middle of a parallel batch (Kimi agent-core-v2
-/// toolExecutor.test.ts:848 "every tool.call.started still has a matching tool.result when aborted
-/// mid-batch", :807 "does not start a queued conflicting tool after abort"): two concurrency-safe
+/// An abort in the middle of a parallel batch: every `tool.call.started` still has a matching
+/// `tool.result`, and a queued conflicting tool is not started after abort. Two concurrency-safe
 /// calls run together, a third (not concurrency-safe) waits behind them. Aborting while both run
 /// gives every call exactly one result: the two running ones cancelled, the queued one never
 /// started and aborted.
@@ -687,7 +686,7 @@ async fn a_paused_turn_continues_without_a_user_message() {
     local(async {
         let env = TestEnv::new().await;
         // Anthropic pause_turn: the paused reply goes back as it is and the server continues; no
-        // user message is added in between (Kimi anthropic.ts:62-91)
+        // user message is added in between.
         let script = json!([{ "text": "searching", "stop": "paused" }, { "text": "found it" }]);
         let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(script).no_session().build().await;
         let res = h.prompt("look it up", json!({})).await.unwrap();
@@ -709,7 +708,7 @@ async fn the_same_tool_call_repeated_gets_a_reminder_but_still_runs() {
         let res = h.prompt("look around", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         let msgs = serde_json::to_string(&res["messages"]).unwrap();
-        // reference implementation: advisory at the 3rd identical call, never a refusal
+        // Repeat guard: advisory at the 3rd identical call, never a refusal
         assert!(msgs.contains("You are repeating the exact same tool call"), "{msgs}");
         let results = res["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").count();
         assert_eq!(results, 3, "every call still ran");
@@ -1379,8 +1378,7 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
     .await
 }
 
-/// agent:abort_turn({turn_id}) (Codex `turn/interrupt { turnId }`, app-server
-/// turn_interrupt.rs: turn_interrupt_aborts_running_turn, turn_interrupt_rejects_completed_turn):
+/// `agent:abort_turn({turn_id})`:
 /// it cancels the active turn only when the id is that turn's — a stale id (another turn, a
 /// finished one, none running) is refused with the reason and changes nothing; queued input stays.
 #[tokio::test]

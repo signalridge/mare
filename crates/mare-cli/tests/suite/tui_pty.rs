@@ -1,6 +1,6 @@
 //! TUI e2e, floor layer: the real `mare` binary in a pseudo-terminal (mare's own
-//! `mare_binding::platform::Terminal`, the one the `pty` primitive runs programs on), after
-//! pi `packages/tui/test/exit-restore.test.ts` — only what needs a real process: the terminal is
+//! `mare_binding::platform::Terminal`, the one the `pty` primitive runs programs on) — only what
+//! needs a real process: the terminal is
 //! restored on exit, a hangup exits with the session on disk, and Ctrl+C's two levels.
 //!
 //! Unix: openpty. Windows: a ConPTY (the same `Terminal`, created by mare itself); closing it is

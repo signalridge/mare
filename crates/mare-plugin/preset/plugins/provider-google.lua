@@ -56,7 +56,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-flash%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	{ pattern = "^gemini%-flash%-lite%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	-- Gemini 4 models always reason; Google GET /models discovery can omit `thinking = true`
-	-- or report `thinking = false` (cf. oh-my-pi `gemini.kdl:83-94`).
+	-- or report `thinking = false`.
 	{ pattern = "^gemini%-4%-argon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-carbon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-neon", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },

@@ -1,11 +1,5 @@
 //! OpenRouter + Claude prompt caching (`cache_control`), session affinity (`x-session-id`),
 //! and `prompt_cache_key` behavior in `provider-openai-compat.lua`.
-//!
-//! References:
-//! - `pi` `packages/ai/src/api/openai-completions.ts:1068-1182` (`getCompatCacheControl`,
-//!   `applyAnthropicCacheControl`), `:1606,1643,1682-1684` (`detectCompat`)
-//! - `pi` `packages/ai/src/api/openai-completions.ts:761-771` (`x-session-id` for OpenRouter),
-//!   `:808-822` (`prompt_cache_key`) & `openai-prompt-cache.ts:1-8` (`clampOpenAIPromptCacheKey`)
 
 use super::*;
 
@@ -270,7 +264,7 @@ async fn openrouter_sends_x_session_id_and_openai_compat_clamps_prompt_cache_key
         let or_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
         assert!(or_body.get("prompt_cache_key").is_none(), "OpenRouter should not send prompt_cache_key: {or_body}");
 
-        // OpenAI-hosted chat-completions endpoint gets clamped 64-char prompt_cache_key (pi openai-prompt-cache.ts:1-8)
+        // OpenAI-hosted chat-completions endpoint gets clamped 64-char prompt_cache_key
         let long_sid = "s".repeat(80);
         let captured_json: String = eval(
             &h,

@@ -67,7 +67,7 @@ Error handling depends on the dispatch mode:
 
 ### Shell-hook packages (`mare-plugins`)
 
-If you want declarative JSON/shell hooks compatible with Claude Code and Codex hook event sets (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, and similar), install a hook package from `signalridge/mare-plugins` via `/plugins` or `mare.plugins.add` rather than reimplementing process runners in `init.lua`.
+If you want declarative JSON/shell hooks for lifecycle events (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, and similar), install a hook package from `signalridge/mare-plugins` via `/plugins` or `mare.plugins.add` rather than reimplementing process runners in `init.lua`.
 
 ## Custom status line (`statusline`)
 

@@ -1,6 +1,5 @@
-//! ScriptedModel port: provider error classification and usage cases ported from `vercel/ai@8ba3940`
-//! and `anomalyco/opencode@367d24b` (recording replays of the same batch live in
-//! `opencode_recordings.rs`).
+//! ScriptedModel provider error classification and usage tests (recording replays of the same
+//! suite live in `opencode_recordings.rs`).
 
 use super::*;
 
@@ -89,7 +88,6 @@ async fn anthropic_stream_not_found_error_is_final() {
     .await
 }
 
-/// Ref: `anomalyco/opencode` `packages/ai/test/provider-error.test.ts:119-129`.
 /// A specific 4xx status wins over retryable-sounding text: a 400 whose message is the retry
 /// phrase "Upstream request failed ..." is `invalid` and is not retried.
 #[tokio::test]

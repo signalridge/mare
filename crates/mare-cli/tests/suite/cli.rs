@@ -1,5 +1,5 @@
-//! Command-line behaviour of the real binary: prompt from piped stdin (after Codex
-//! exec/tests/suite/prompt_stdin.rs), headless output and signals, RPC input limits, config
+//! Command-line behaviour of the real binary: prompt from piped stdin, headless output and
+//! signals, RPC input limits, config
 //! warnings, `--set` validation, `mare doctor` colour / JSON, version and completion.
 
 use std::io::{BufRead, BufReader, Write};
@@ -85,8 +85,7 @@ fn piped_stdin_is_appended_read_with_dash_or_alone_and_empty_input_is_handled() 
     assert!(err.contains("not valid UTF-8"), "{err}");
 }
 
-/// Explicitly piped stdin arriving after >1s is read to EOF and appended as `<stdin>` (Codex
-/// `exec/src/lib.rs:2643-2674`).
+/// Explicitly piped stdin arriving after >1s is read to EOF and appended as `<stdin>`.
 #[test]
 fn delayed_piped_stdin_is_read_to_eof_and_appended_to_prompt() {
     let home = tempfile::tempdir().unwrap();
@@ -1001,7 +1000,6 @@ return {
 /// (:1007, :1009): invalid extension CLI flags (missing string value, value on a
 /// boolean flag, unknown flag) fail with exit code 2, and under `--json` emit a final
 /// `settled` record with `exit_code == 2`.
-/// Ref: Kimi Code `packages/node-sdk/test/config.test.ts:34-59`; Codex `codex-rs/cli/src/exec_args_tests.rs:8`.
 #[test]
 fn extension_cli_flags_reject_missing_values_type_errors_and_emit_settled_on_json() {
     let home = tempfile::tempdir().unwrap();

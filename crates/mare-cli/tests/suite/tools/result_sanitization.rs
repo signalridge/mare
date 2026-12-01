@@ -44,7 +44,7 @@ async fn tool_result_listener_error_does_not_leak_raw_exception_text() {
     .await
 }
 
-// Like reference implementation post-execute around listener: packages/core/agent-loop/tests/interception.spec.ts:761.
+// Verifies post-execute tool-result sanitization hooks.
 #[tokio::test]
 async fn native_user_tool_after_observes_and_rewrites_a_faux_tool_result() {
     local(async {

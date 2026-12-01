@@ -217,7 +217,7 @@ fn acp_lists_and_resumes_fork_sessions_and_hides_archived_sessions() {
 }
 
 /// An in-place session rekey triggered by a plugin during a turn must keep the client-facing ACP
-/// `sessionId` fixed (matching kimi-code), must not abort the in-flight prompt or leak its
+/// `sessionId` fixed, must not abort the in-flight prompt or leak its
 /// `in_flight_prompts` slot, and must keep streaming updates and accepting follow-up prompts and
 /// `session/close` under the original ACP `sessionId`.
 #[test]

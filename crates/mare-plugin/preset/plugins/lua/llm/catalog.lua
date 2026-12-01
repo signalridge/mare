@@ -363,8 +363,8 @@ return function(D)
 		return fallback_name or p.name
 	end
 
-	-- models.dev: local read order (disk cache -> bundled snapshot, adapted from magpie
-	-- catalog.go:678-700) answers offline and hydrates slim built-in seeds; disk reads stay
+	-- models.dev: local read order (disk cache -> bundled snapshot) answers offline and
+	-- hydrates slim built-in seeds; disk reads stay
 	-- off the apply() startup path and run lazily on hydration or catalogue refresh.
 	local mdev_path = catalog_dir .. "/models.dev.json"
 	local mdev_mem
@@ -1493,7 +1493,7 @@ return function(D)
 
 	--- Resolve an explicit `provider/id` reference from the local models.dev catalog (disk cache
 	--- or bundled snapshot) when no live `/models` listing has replaced the provider's seeds.
-	--- Adapted from magpie (`internal/catalog/catalog.go:1433-1488`): keeps `/model` focused on
+	--- Keeps `/model` focused on
 	--- flagship seeds while allowing explicit refs and resumed sessions to resolve any known model.
 	local function resolve_from_models_dev(prov, id)
 		ensure_static_enriched(prov)
@@ -1510,7 +1510,7 @@ return function(D)
 		end
 		local md = D.startup_done and load_local_models_dev() or (mdev_mem or load_bundled_models_dev())
 		local pm = md and md.providers and md.providers[pid] or nil
-		-- Exact provider/id lookup only (pi model-resolver.ts:179-188, opencode model-resolver.ts:536).
+		-- Exact provider/id lookup only.
 		local entry = type(pm) == "table" and pm[id] or nil
 		if type(entry) ~= "table" then
 			return nil

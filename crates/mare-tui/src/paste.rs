@@ -13,11 +13,10 @@ use std::time::{Duration, Instant};
 const MIN_CHARS: u16 = 3;
 /// Window after a burst during which Enter inserts a newline instead of submitting.
 const ENTER_SUPPRESS_WINDOW: Duration = Duration::from_millis(120);
-/// Maximum inter-key interval for detecting the start of a paste burst across all platforms
-/// (Codex `PASTE_BURST_CHAR_INTERVAL`).
+/// Maximum inter-key interval for detecting the start of a paste burst across all platforms.
 const CHAR_INTERVAL: Duration = Duration::from_millis(8);
 /// Maximum idle interval between characters that keeps an already-active paste burst alive
-/// (Codex `PASTE_BURST_ACTIVE_IDLE_TIMEOUT`: Windows delivers unbracketed pastes in slower chunks).
+/// (Windows delivers unbracketed pastes in slower chunks).
 #[cfg(not(windows))]
 const ACTIVE_IDLE_TIMEOUT: Duration = Duration::from_millis(8);
 #[cfg(windows)]

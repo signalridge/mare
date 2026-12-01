@@ -1,7 +1,5 @@
-//! ScriptedModel port: stream interruption & recovery, error classification, backoff/budget,
-//! overflow compaction, and tool-turn integrity ported from deepseek-ai/reference implementation
-//! (`packages/test-support/llm-mock-server/src/index.ts`, `packages/llm/llm-retry/tests/`,
-//! `packages/llm/llm/tests/`, `packages/core/agent-loop/tests/`) onto `ScriptedModel`.
+//! ScriptedModel stream interruption & recovery, error classification, backoff/budget,
+//! overflow compaction, and tool-turn integrity tests.
 //!
 //! Each test exercises a real mare public path (`Host::prompt` -> provider plugin -> `ScriptedModel`)
 //! and asserts outcomes (`text`, `termination_reason`, `error_kind`, `llm/retry`, `turns()`, tool
@@ -66,8 +64,7 @@ fn anthropic_http(status: u16, body: Value) -> Step {
     Step::Raw(Resp::status(status, body.to_string()))
 }
 
-/// reference implementation (`stream_disconnect`) & `transport-recovery.spec.ts:129-164`:
-/// a 200 SSE stream that disconnects before any chunk arrives is retried and recovers.
+/// `stream_disconnect`: a 200 SSE stream that disconnects before any chunk arrives is retried and recovers.
 #[tokio::test]
 async fn stream_disconnect_before_any_chunk_retries_and_recovers() {
     local(async {
@@ -85,8 +82,7 @@ async fn stream_disconnect_before_any_chunk_retries_and_recovers() {
     .await
 }
 
-/// reference implementation (`partialToolFailure`) & `:727-758` &
-/// `transport-recovery.spec.ts:129-164` (`partial_disconnect`): a stream cut after emitting
+/// `partialToolFailure` / `partial_disconnect`: a stream cut after emitting
 /// partial text and a tool call never executes the tool, resets the UI stream, and keeps the
 /// discarded output out of the retried request.
 #[tokio::test]
@@ -135,8 +131,7 @@ async fn partial_disconnect_with_tool_call_discards_attempt_and_never_executes_t
     .await
 }
 
-/// reference implementation (`empty_body`): a 200 SSE response with an empty body
-/// is retried and recovers.
+/// `empty_body`: a 200 SSE response with an empty body is retried and recovers.
 #[tokio::test]
 async fn empty_body_200_stream_is_retried_and_recovers() {
     local(async {
@@ -150,7 +145,7 @@ async fn empty_body_200_stream_is_retried_and_recovers() {
     .await
 }
 
-/// reference implementation (`stream_eof`): a 200 SSE stream that emits only
+/// `stream_eof`: a 200 SSE stream that emits only
 /// `message_start` and closes cleanly without content or `message_stop` is retried.
 #[tokio::test]
 async fn stream_eof_after_message_start_without_content_is_retried() {
@@ -170,8 +165,8 @@ async fn stream_eof_after_message_start_without_content_is_retried() {
     .await
 }
 
-/// reference implementation (`malformed_json`): invalid JSON in an SSE `data:`
-/// line on the OpenAI-compat wire fails with `malformed_response` without retrying.
+/// `malformed_json`: invalid JSON in an SSE `data:` line on the OpenAI-compat wire fails with
+/// `malformed_response` without retrying.
 #[tokio::test]
 async fn compat_malformed_json_in_sse_fails_without_retry() {
     local(async {
@@ -191,8 +186,7 @@ async fn compat_malformed_json_in_sse_fails_without_retry() {
     .await
 }
 
-/// reference implementation (`malformed_event`): an Anthropic SSE event with
-/// `content_block: null` fails without retrying.
+/// `malformed_event`: an Anthropic SSE event with `content_block: null` fails without retrying.
 #[tokio::test]
 async fn anthropic_malformed_event_null_content_block_fails_without_retry() {
     local(async {
@@ -212,8 +206,7 @@ async fn anthropic_malformed_event_null_content_block_fails_without_retry() {
     .await
 }
 
-/// reference implementation (`BlockAssembler.interruptedBlocks`) &
-/// `llm-mock-server/src/index.ts:456`: a stream truncated mid-`tool_call` (incomplete JSON
+/// Interrupted block recovery: a stream truncated mid-`tool_call` (incomplete JSON
 /// arguments, no `content_block_stop`, no `message_stop`) is retried, never executes the tool,
 /// and leaves no partial call in the retried request.
 #[tokio::test]
@@ -264,8 +257,7 @@ async fn truncated_mid_partial_tool_call_never_executes_and_recovers() {
     .await
 }
 
-/// reference implementation (`applies bounded exponential jitter and stops
-/// after the configured budget`) & `transport-recovery.spec.ts:297-320`: retries grow
+/// Applies bounded exponential jitter and stops after the configured budget: retries grow
 /// exponentially with ±10% jitter, stay clamped at `retry_max_ms`, and terminate after `retries`.
 #[tokio::test]
 async fn exponential_backoff_with_cap_and_budget_exhaustion() {
@@ -299,7 +291,7 @@ async fn exponential_backoff_with_cap_and_budget_exhaustion() {
     .await
 }
 
-/// reference implementation (`invalid_request`): an HTTP 400 `invalid_request_error`
+/// `invalid_request`: an HTTP 400 `invalid_request_error`
 /// (non-overflow) is terminal without retry and surfaces the provider's message.
 #[tokio::test]
 async fn invalid_request_400_is_terminal_without_retry() {
@@ -317,8 +309,8 @@ async fn invalid_request_400_is_terminal_without_retry() {
     .await
 }
 
-/// reference implementation (`context_overflow`): an HTTP 400
-/// `context_length_exceeded` triggers compaction and resends the request without consuming a
+/// `context_overflow`: an HTTP 400 `context_length_exceeded` triggers compaction and resends the
+/// request without consuming a
 /// backoff retry.
 #[tokio::test]
 async fn context_overflow_400_triggers_compaction_and_retries() {
@@ -357,7 +349,7 @@ async fn context_overflow_400_triggers_compaction_and_retries() {
     .await
 }
 
-/// reference implementation (`starts a fresh retry budget...`): exhausting
+/// Starts a fresh retry budget per step: exhausting
 /// retry on step 1 still leaves a fresh retry budget for step 2 after a tool call.
 #[tokio::test]
 async fn retry_budget_resets_for_next_step_after_tool_call() {
@@ -393,7 +385,7 @@ async fn retry_budget_resets_for_next_step_after_tool_call() {
     .await
 }
 
-/// reference implementation (`max-tokens does not leak across turns`):
+/// `max_tokens` does not leak across turns:
 /// a turn ending in `max_tokens` (`Finish::Length`) reports `length` (`max_tokens`), and the
 /// following turn ending normally reports `completed` (`stop`).
 #[tokio::test]
@@ -422,8 +414,8 @@ async fn max_tokens_does_not_leak_across_turns() {
     .await
 }
 
-/// reference implementation (`orders pre-execute denials and errors
-/// without dispatching them`): a `tool/before` denial skips execution of the denied call while
+/// Orders pre-execute denials and errors without dispatching them: a `tool/before` denial skips
+/// execution of the denied call while
 /// executing its sibling, and returns both results to the model in model order.
 #[tokio::test]
 async fn pre_execute_tool_denial_skips_execution_and_reports_to_model() {

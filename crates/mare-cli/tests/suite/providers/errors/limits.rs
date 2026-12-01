@@ -1,8 +1,6 @@
 use super::*;
 
-/// PROV-E1 / others #2: Context overflow patterns across ~15+ providers and non-overflow
-/// exclusions (pi `overflow.test.ts:35-161`, opencode `provider-error.test.ts:7-60`,
-/// reference implementation).
+/// Context overflow patterns across ~15+ providers and non-overflow exclusions.
 #[tokio::test]
 async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
     local(async {
@@ -94,7 +92,7 @@ async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
         let m5 = stream(&h, "anthropic/claude-sonnet-5-5").await;
         assert_ne!(m5["stop_reason"], "error", "rate-limit exclusion must override provider overflow: {m5}");
 
-        // Cerebras bodyless 400 through the real compat provider route -> context_overflow (pi overflow.test.ts:133-139)
+        // Cerebras bodyless 400 through the real compat provider route -> context_overflow
         let cerebras_msg = stream(&h, "cerebras/llama-3.3-70b").await;
         assert_eq!(
             cerebras_msg["error_kind"], "context_overflow",
@@ -241,12 +239,12 @@ async fn input_too_long_model_limit_classifies_as_context_overflow() {
 
 /// #557: llama.cpp / local OpenAI-compatible servers return HTTP 400
 /// `{"error":{"message":"Context size has been exceeded.","type":"invalid_request_error"}}`.
-/// Follow oh-my-pi's generic local-server pattern so it classifies as `context_overflow`,
+/// Generic local-server pattern classifies as `context_overflow`,
 /// triggers auto-compaction, and does not misclassify non-overflow context-size parameter errors.
 #[tokio::test]
 async fn repro_557_llamacpp_context_size_exceeded_classifies_and_compacts() {
     local(async {
-        // Part A: LLM:stream classifies llama.cpp and oh-my-pi local-server overflow variants
+        // Part A: LLM:stream classifies llama.cpp and generic local-server overflow variants
         // without retrying, while excluding rate limits and non-overflow parameter errors.
         {
             let mut env = TestEnv::new().await;
@@ -370,8 +368,7 @@ async fn repro_557_llamacpp_context_size_exceeded_classifies_and_compacts() {
 }
 
 /// PROV-E1 / others #2: Silent overflow (z.ai stop with input+cache_read > context_window;
-/// Xiaomi MiMo length stop with output==0 and input >= 99% context_window) triggers compaction
-/// (pi `overflow.ts:159-175`, `overflow.test.ts:192-234`).
+/// Xiaomi MiMo length stop with output==0 and input >= 99% context_window triggers compaction.
 #[tokio::test]
 async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
     local(async {
@@ -626,8 +623,7 @@ async fn chinese_error_wording_and_per_minute_429_classification() {
 }
 
 /// PROV-E1 / others #11: HTTP 413 payload_too_large triggers offload_images downgrade in agent loop
-/// and retries when images are present; fails immediately when no images exist
-/// (Kimi `media-degrade.ts:1-80`).
+/// and retries when images are present; fails immediately when no images exist.
 #[tokio::test]
 async fn payload_too_large_413_offloads_images_and_retries() {
     local(async {
@@ -637,13 +633,13 @@ async fn payload_too_large_413_offloads_images_and_retries() {
         server.route(
             "/compat",
             vec![
-                // 1) request_too_large byte limit 413 -> payload_too_large -> offload_images (Kimi errors.test.ts:433)
+                // 1) request_too_large byte limit 413 -> payload_too_large -> offload_images
                 Resp::status(
                     413,
                     r#"{"error":{"message":"request_too_large: Request exceeds the maximum allowed number of bytes"}}"#,
                 ),
                 Resp::sse(ok_sse.clone()),
-                // 2) 413 with explicit token-overflow wording -> context_overflow -> compact (Kimi errors.test.ts:447)
+                // 2) 413 with explicit token-overflow wording -> context_overflow -> compact
                 Resp::status(413, r#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#),
                 Resp::sse(ok_sse),
                 // 3) 413 with 0 images to offload -> error stands
@@ -1071,7 +1067,7 @@ async fn repro_271_zhipu_five_hour_1308_quota_does_not_retry() {
     .await
 }
 
-/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with generic quota/billing prose (OpenCode #66045),
+/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with generic quota/billing prose,
 /// per-minute `QuotaFailure`, and `RetryInfo.retryDelay = "0.05s"` must classify as `rate_limit`
 /// and honor the server delay.
 #[tokio::test]

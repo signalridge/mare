@@ -202,7 +202,7 @@ impl Snapshot {
 }
 
 /// Join a structured direct `argv` array into a display string without losing argument boundaries,
-/// matching Codex `codex-rs/tui/src/chatwidget/tool_requests.rs:48-56` (`shlex::try_join` first).
+/// Formats a shell/exec command for display (`shlex::try_join` first).
 pub fn format_argv(argv: &[String]) -> Option<String> {
     if argv.is_empty() {
         return None;

@@ -504,7 +504,7 @@ async fn fork_rejects_a_completion_marker_owned_by_another_session() {
     .await;
 }
 
-// Codex session/handlers.rs:522 and session/tests.rs:3793: reconstruction must
+// Session history reconstruction must
 // affect the next request, including after multiple compactions and a restart.
 #[tokio::test]
 async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and_reload() {

@@ -94,8 +94,8 @@ return function(deps)
 	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
 	--- here; a file path; otherwise an exact id, the session's name
 	--- (case-insensitive) or an id prefix — several matches are an error, never "the newest"
-	--- . `interactive` (the TUI's `-r <arg>`, Claude
-	--- Code): only a full id, `-N` or a file resumes at once; anything else comes back as
+	--- . `interactive` (the TUI's `-r <arg>`):
+	--- only a full id, `-N` or a file resumes at once; anything else comes back as
 	--- nil, nil, true — "search": the caller opens the picker with `arg` as the search text.
 	local function resolve_resume(arg, all, interactive)
 		if arg == nil or arg == "" then

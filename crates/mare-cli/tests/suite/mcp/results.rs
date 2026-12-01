@@ -130,7 +130,6 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
 
 /// Real `notifications/progress` from an MCP server reaches both `client:call(..., { progress })`
 /// (matching the LuaLS `mare.McpCallOpts.progress` contract) and `t_ctx.update` on tool execution.
-/// Scenario ref: reference implementation.
 #[tokio::test]
 async fn mcp_progress_notification_forwards_through_progress_option_and_tool_update() {
     local(async {

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Usage per provider: OpenRouter cache writes + reasoning, Kimi's top-level cached_tokens, input
-/// clamped at 0 (pi parseChunkUsage); Anthropic message_delta cache fields override only when
+/// clamped at 0 (`parseChunkUsage`); Anthropic message_delta cache fields override only when
 /// present; Responses cache writes.
 #[tokio::test]
 async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
@@ -67,7 +67,7 @@ async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
 
 /// Anthropic 1h cache writes (`cache_creation.ephemeral_1h_input_tokens`) are recorded in
 /// `usage.cache_write_1h` (subset of `cache_write`) and priced at 2x base input while the
-/// remaining 5m writes use `cost.cache_write` (pi `test/anthropic-cache-write-1h-cost.test.ts:61-124`).
+/// remaining 5m writes use `cost.cache_write`.
 #[tokio::test]
 async fn anthropic_1h_cache_write_usage_and_cost() {
     local(async {
@@ -148,8 +148,7 @@ async fn anthropic_1h_cache_write_usage_and_cost() {
 }
 
 /// OpenRouter `usage.cost` (including BYOK `cost_details`) populates `usage.cost` on the parsed
-/// assistant message and overrides catalog estimation in the `usage` service
-/// (pi `test/openrouter-cost.test.ts:24-78`, `openai-completions-provider-stream-event.test.ts:126,153`).
+/// assistant message and overrides catalog estimation in the `usage` service.
 #[tokio::test]
 async fn openrouter_reported_cost_overrides_catalog_estimate() {
     local(async {
@@ -518,7 +517,7 @@ async fn idle_and_header_timeouts_scale_with_the_reasoning_effort() {
 
 /// opencode Go's DeepSeek V4.1 Flash declares DeepSeek's own levels (low|high|max): the session
 /// effort is clamped to them and sent as Responses `reasoning.effort`; max stays max (never
-/// collapsed to high, a pi bug), xhigh is as near to high as to max and takes the lower (the
+/// collapsed to high), xhigh is as near to high as to max and takes the lower (the
 /// clamp's tie rule), off is "none".
 #[tokio::test]
 async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {

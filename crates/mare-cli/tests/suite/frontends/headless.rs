@@ -65,8 +65,8 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(!names.contains(&"turn.failed"));
 }
 
-/// `--json` is item level (Codex `exec --json`): no per-chunk `agent/stream` events — the
-/// finished message carries the text; `--stream-deltas` adds them back.
+/// `--json` is item level: no per-chunk `agent/stream` events — the finished message carries the
+/// text; `--stream-deltas` adds them back.
 #[test]
 fn headless_json_streams_deltas_only_when_asked() {
     let home = tempfile::tempdir().unwrap();
@@ -181,8 +181,7 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
 }
 
-/// Headless denials (Codex `exec/src/lib.rs:1795-1797`, pi `print-mode.ts:146-169`, reference implementation
-/// `headless/README.md:96`): calls denied because nobody could answer are listed on stderr, and a
+/// Headless denials: calls denied because nobody could answer are listed on stderr, and a
 /// turn that completes after them still exits 0 with no `settled.error`.
 #[test]
 fn headless_denied_calls_are_listed_on_stderr_and_the_completed_turn_exits_0() {
@@ -395,8 +394,6 @@ fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
 /// On exit, headless prints `Resume this session with: mare -r <id>` on stderr only when a
 /// session was persisted — never on stdout (to keep `-p` text and `--json` JSONL clean) and
 /// never under `--no-session`.
-/// Reference: `reference implementation/apps/reference implementation/src/cli/prompt-render.ts:390-410` and
-/// `reference implementation/apps/reference implementation/test/cli/run-prompt.test.ts:18-37`.
 #[test]
 fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
     let home = tempfile::tempdir().unwrap();

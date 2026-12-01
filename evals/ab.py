@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`just eval-ab <scenario>` — interleaved same-scenario A/B runs, negative probes, and offline re-scoring.
 
-Builds on Mare's Harbor runner (`evals/run.py`) and follows Dim's `xtask scenario-eval`
+Builds on Mare's Harbor runner (`evals/run.py`) with paired A/B evaluation
 methodology:
   - Interleaved execution: baseline and candidate run alternately on the same scenario
     and setup (`baseline[0], candidate[0], baseline[1], candidate[1], ...`), so provider
@@ -244,7 +244,7 @@ def _find_trial_folder(job_dir: Path, task_name: str) -> Path | None:
 
 
 def interleaved_schedule(scenarios: list[dict[str, Any]], runs: int) -> list[tuple[int, dict[str, Any], str]]:
-    """Build Dim-style interleaved schedule: baseline immediately before candidate per (run, scenario)."""
+    """Build interleaved schedule: baseline immediately before candidate per (run, scenario)."""
     schedule: list[tuple[int, dict[str, Any], str]] = []
     for run_index in range(runs):
         for scenario in scenarios:

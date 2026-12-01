@@ -877,8 +877,7 @@ return mt.reasoning == true, mt.reasoning_summary == false,
     })
     .await
 }
-/// Ref: reference implementation/Codex/Kimi Code 三家均无同类测试.
-/// Self-authored: Google `supportedGenerationMethods` must validate on the
+/// Google `supportedGenerationMethods` must validate on the
 /// lossless JSON shape so `{}` (empty object) and `[null]` are rejected as invalid responses
 /// rather than treated as empty arrays, preserving both in-memory and disk caches.
 #[tokio::test]

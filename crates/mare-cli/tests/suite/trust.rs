@@ -86,8 +86,8 @@ async fn trust_instructions_cross_empty_git_directory_to_real_project_root() {
     .await
 }
 
-// reference implementation "treats a .git file as a project root marker and does not
-// search above it": a worktree whose gitfile names a missing directory (its main repository moved)
+// Treats a .git file as a project root marker and does not search above it: a worktree whose
+// gitfile names a missing directory (its main repository moved)
 // is where the walk ends — the outer repository's AGENTS.md is not loaded (Git: not a repository)
 #[tokio::test]
 async fn trust_instructions_stop_at_an_invalid_gitfile() {

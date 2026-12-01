@@ -1,7 +1,6 @@
 use super::*;
 
-/// PROV-E1 / others #15: HTTP errors extract and surface server request-id / trace-id headers
-/// (Kimi `errors.test.ts:200-297`, `openai-quota-error.ts`).
+/// HTTP errors extract and surface server request-id / trace-id headers.
 #[tokio::test]
 async fn http_errors_preserve_server_request_id() {
     local(async {
@@ -379,7 +378,6 @@ async fn openai_responses_model_not_found_preserves_code_and_kind() {
 /// table-driven error classification across every built-in provider, `errors.map` /
 /// `errors.codes` overrides, generic fallback, and removal of `provider-openai` `M.classify` and
 /// hardcoded vendor rules from `llm/errors.lua`.
-/// Reference: pi `packages/ai/test/error-body.test.ts:23-99`; Codex `core/src/client_tests.rs:1872`.
 #[tokio::test]
 async fn provider_errors_classify_through_one_table() {
     local(async {

@@ -10,9 +10,7 @@ fn write_rules(env: &TestEnv, rules: Value) -> String {
     original
 }
 
-// A denied path must not cause any write, as in reference implementation
-// packages/fs/fs-sandbox/tests/fs-sandbox.spec.ts:78 and
-// packages/fs/tool-fs/tests/patch/preflight.spec.ts:1-28.
+// A denied path must not cause any write.
 #[tokio::test]
 async fn path_allow_does_not_cover_sibling() {
     local(async {

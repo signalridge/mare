@@ -746,8 +746,7 @@ fn decode_stdin_bytes(bytes: Vec<u8>) -> Result<String, String> {
 }
 
 /// Read the prompt from stdin to EOF (UTF-8, at most [`MAX_STDIN_PROMPT`]), bounded by `deadline`
-/// when `--timeout` is set.
-/// Reference: Codex `codex-rs/exec/src/lib.rs:2643-2674` (`read_to_end` without a first-byte cutoff).
+/// when `--timeout` is set (`read_to_end` without a first-byte cutoff).
 async fn read_stdin_prompt(deadline: Option<std::time::Instant>) -> Result<String, StdinError> {
     let bytes = match deadline {
         None => read_stdin_bytes().map_err(StdinError::Usage)?,

@@ -2,9 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
-    // 参考测试：reference implementation/packages/web/web-fetch-http/tests/fetch-http.spec.ts:441,473,
-    // codex-rs/network-proxy/src/body_budget_tests.rs:10,86,
-    // reference implementation/packages/agent-core-v2/test/app/capability/host.test.ts:72
+    // Enforces size, timeout, and connection cleanup bounds:
     // - Declared Content-Length > max_response_bytes -> WEB_FETCH_TOO_LARGE
     // - Chunked stream > max_response_bytes -> truncated=true, <= max_response_bytes, early server close
     // - Stalled headers -> WEB_FETCH_TIMEOUT + verified EOF/close
@@ -536,9 +534,7 @@ end }"#,
 /// A reload while a turn runs its tools never wedges the conversation: requests that reach the
 /// plugin tree wait for the reload (they never see it half done), while cancelling the turn does
 /// not wait — `abort` answers during the reload, the turn ends, the reload completes and the next
-/// prompt runs. (A plugin whose cleanup takes 3 s keeps the reload in progress meanwhile.) The
-/// requirement of the coordinator's ruling; nothing to port: reference implementation Codex have no reload of a
-/// running host (see the commit message).
+/// prompt runs. (A plugin whose cleanup takes 3 s keeps the reload in progress meanwhile.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reload_during_a_turn_keeps_the_turn_cancellable_and_completes() {
     let home = tempfile::tempdir().unwrap();

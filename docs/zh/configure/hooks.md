@@ -65,9 +65,9 @@ return {
 - **严格派发（`emit_checked`、`waterfall_checked`）**：异常会直接向上传播。`request/prepare` 或 `request/build` 抛错会在发往模型提供方之前直接中止本次请求。
 - **策略投票**：若 `request/ready` 投票拒绝发送提示，提示文本会退回输入框；`tool/before` 或 `tool/approval` 投票者抛错或超时（`policy_timeout_ms`，默认 30 秒）时一律按 `deny` 处理。
 
-### 兼容 Claude Code / Codex 的 Shell 钩子包（`mare-plugins`）
+### Shell 钩子包（`mare-plugins`）
 
-如果需要用声明式 JSON/shell 钩子对接类似 Claude Code 或 Codex 的事件集（如 `PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`SessionStart`），可以从 `signalridge/mare-plugins` 通过 `/plugins` 或 `mare.plugins.add` 安装钩子包来执行外部命令，不必自己在 `init.lua` 里编写进程调度代码。
+如果需要用声明式 JSON/shell 钩子对接生命周期事件集（如 `PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`SessionStart`），可以从 `signalridge/mare-plugins` 通过 `/plugins` 或 `mare.plugins.add` 安装钩子包来执行外部命令，不必自己在 `init.lua` 里编写进程调度代码。
 
 ## 自定义状态栏（`statusline`）
 

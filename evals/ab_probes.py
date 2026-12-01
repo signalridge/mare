@@ -577,7 +577,7 @@ def eval_deterministic_check(
 
 
 def parse_judge_verdicts(raw: str, expected_ids: list[str]) -> tuple[dict[str, dict[str, str]] | None, str | None]:
-    """Parse judge verdicts from a JSON array or JSONL (matching Dim's verdict parser)."""
+    """Parse judge verdicts from a JSON array or JSONL."""
     text = raw.strip()
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z0-9_-]*\n?", "", text)
@@ -588,7 +588,7 @@ def parse_judge_verdicts(raw: str, expected_ids: list[str]) -> tuple[dict[str, d
         if isinstance(parsed, list):
             items = parsed
     except ValueError:
-        # Try JSONL fallback (one JSON object per line), matching Dim's parser.
+        # Try JSONL fallback (one JSON object per line).
         candidate: list[Any] = []
         for line in text.splitlines():
             line = line.strip()
@@ -719,7 +719,7 @@ def score_record(
     probes = scenario["probes"]
     saved_results = record.get("probes") if isinstance(record.get("probes"), dict) else {}
 
-    # Check budget exceeded (wall-clock / tool-call budget stop counts as a failed run, matching Dim).
+    # Check budget exceeded (wall-clock / tool-call budget stop counts as a failed run).
     run_error = record.get("error")
     max_secs = budget.get("seconds")
     if run_error is None and max_secs is not None and record.get("secs") is not None and record["secs"] > max_secs:

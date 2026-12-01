@@ -84,7 +84,7 @@ async fn compaction_works_when_the_session_plugin_is_disabled() {
     .await
 }
 
-/// Mid-turn compaction follows Codex: the whole turn goes into the
+/// Mid-turn compaction: the whole turn goes into the
 /// summary, which is the last message; the turn's prompt is kept verbatim before it. The
 /// summary request reports its usage as `compact`, the conversation's as `agent`.
 #[tokio::test]
@@ -321,9 +321,9 @@ async fn manual_compaction_with_no_cut_keeps_history_and_sends_no_request() {
     .await
 }
 
-/// /compact twice with nothing new: no model call and the kept user messages stay (pi
-/// compaction.ts:901); a later compaction lets earlier kept messages compete again (Codex
-/// compact.rs:526-545); the previous summary is sent once, without mare's footer and lists.
+/// `/compact` twice with nothing new: no model call and the kept user messages stay;
+/// a later compaction lets earlier kept messages compete again;
+/// the previous summary is sent once, without mare's footer and lists.
 #[tokio::test]
 async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summary_once() {
     local(async {
@@ -365,7 +365,7 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
     .await
 }
 
-/// /compact <focus> reaches the split-turn summary too (pi compaction.ts:1079)...
+/// `/compact <focus>` reaches the split-turn summary too...
 #[tokio::test]
 async fn a_compact_focus_reaches_the_turn_prefix_summary() {
     local(async {
@@ -404,7 +404,7 @@ async fn a_compact_focus_reaches_the_turn_prefix_summary() {
 }
 
 /// A summary request that doesn't fit first cuts tool results to 2000 characters in the request
-/// copy (pi utils.ts:95, :150), and only then drops the oldest units.
+/// copy, and only then drops the oldest units.
 #[tokio::test]
 async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything() {
     local(async {
@@ -438,8 +438,7 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
     .await
 }
 
-/// Summary model window/limit failure falls back once to the current model and records both usages
-/// (Codex `codex-rs/core/src/compact_model_fallback.rs:9-35`).
+/// Summary model window/limit failure falls back once to the current model and records both usages.
 #[tokio::test]
 async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_records_both_usages() {
     local(async {
@@ -531,10 +530,8 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
 /// b1-1520 CMP1b #1: the summary model's own request opts out of `fallback_models` so the
 /// current model is tried next, but errors `fallback_models` answer (overloaded, a missing model)
 /// must still reach them: summary model → current model → fallback_models.
-/// Reference tests: Codex core/tests/suite/compact.rs:3391 (a not-found previous model falls
-/// back to the selected model) and :3765 (advised errors fall back, then retry on the selected
-/// model); Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908 (a
-/// filtered response fails fast — kept as the policy counter-example below). reference implementation none.
+/// A not-found or overload error falls back/retries, while a filtered response fails fast (kept
+/// as the policy counter-example below).
 #[tokio::test]
 async fn summary_model_overload_or_missing_model_tries_current_then_global_fallback() {
     local(async {
@@ -620,9 +617,8 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
 
 /// b11 CMP1b #1: an overloaded summary model that asks to wait longer than
 /// `retry_after_max_ms` fails as `retry_delay_too_long` (original kind `overloaded`); that is
-/// still an overload, so it hands over: summary model → current model → fallback_models.
-/// Reference test: Codex core/tests/suite/compact.rs:3765 (advised errors fall back, then retry
-/// on the selected model); retry_after.rs:862 (server advice decides the wait).
+/// still an overload, so it hands over: summary model → current model → fallback_models
+/// (advised errors fall back and retry using server-advised delay).
 #[tokio::test]
 async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over() {
     local(async {
@@ -682,7 +678,6 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
 
 /// b20 CMP1b (should-fix): a filtered answer is a refusal even when it carries text — it is
 /// never committed as the summary and never handed to the current model.
-/// Reference test: Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908.
 #[tokio::test]
 async fn filtered_summary_text_is_not_a_summary() {
     local(async {
@@ -719,8 +714,7 @@ async fn filtered_summary_text_is_not_a_summary() {
     .await
 }
 
-/// Counter-example: policy refusal and cancellation never fall back to the current model
-/// (Codex `codex-rs/core/src/compact_model_fallback.rs:15-22`, `tests/suite/compact.rs:1451`).
+/// Counter-example: policy refusal and cancellation never fall back to the current model.
 #[tokio::test]
 async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
     local(async {
@@ -779,7 +773,7 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
 }
 
 /// Budget/window failure on the configured summary model must also return an error kind and fall
-/// back once to the current model (Codex `codex-rs/core/src/compact_model_fallback.rs:9-22`).
+/// back once to the current model.
 #[tokio::test]
 async fn summary_model_budget_failure_falls_back_to_current_model() {
     local(async {

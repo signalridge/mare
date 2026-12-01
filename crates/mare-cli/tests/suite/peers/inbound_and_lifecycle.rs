@@ -418,11 +418,9 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
         ("pkg", json!({ "allow_insecure": true })),
         ("plugins", json!({ "permissions": { "enabled": false } })),
         ("trust_default", json!("trust")),
-        // Any option not explicitly declared grantable is owner-only,
-        // not just a fixed list of authorization roots. Reference: reference implementation
-        // packages/api/gateway/tests/gateway-access.host.spec.ts:286 (a non-owner call no binding
-        // allows is refused before it runs), packages/api/remote-access/tests/remote-access.host.spec.ts:203
-        // (owner allowed, an unlisted principal refused); Codex/Kimi have no per-client config grant.
+        // Any option not explicitly declared grantable is owner-only, not just a fixed list of
+        // authorization roots: a non-owner call no binding allows is refused before it runs, and
+        // an unlisted principal is refused.
         ("prompt", json!("$")),
         ("models", json!({ "m": { "context_window": 1 } })),
         ("editor", json!("evil-editor")),

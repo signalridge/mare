@@ -27,8 +27,7 @@ false failure.
 
 Saves the visible terminal screen after each step into `--out DIR` along with
 `manifest.json` and `review-prompt.md` pointing to
-`docs/prerelease-exploratory-checklist.md` for a second-model parity review
-against Claude Code, Codex, and Kimi Code.
+`docs/prerelease-exploratory-checklist.md` for a second-model UX review.
 
 This is a manual release-candidate step, not a CI gate. It uses the real
 low-cost model (`opencode-go/glm-5.3-flash` by default, reading
@@ -592,8 +591,8 @@ def write_review_prompt(out_dir: Path, metadata: dict[str, object], records: lis
     lines = [
         "# Pre-Release Exploratory Review Prompt",
         "",
-        "Review the terminal screen captures below against the reference-parity checklist in",
-        f"`{checklist_rel}` (Claude Code, Codex, and Kimi Code parity).",
+        "Review the terminal screen captures below against the UX checklist in",
+        f"`{checklist_rel}`.",
         "",
         "## Run Metadata",
         f"- Date (UTC): `{metadata['timestamp_utc']}`",
@@ -619,7 +618,7 @@ def write_review_prompt(out_dir: Path, metadata: dict[str, object], records: lis
             "1. Read `docs/prerelease-exploratory-checklist.md` and every file under `captures/`.",
             "2. Check all global invariants (no duplicated prompt boxes, no overflowing borders,",
             "   no Lua tracebacks or raw error codes, no duplicate answer blocks, no occluded modals).",
-            "3. Compare each step against Claude Code, Codex, and Kimi Code conventions.",
+            "3. Compare each step against standard terminal coding-agent conventions.",
             "4. Report findings grouped by severity (`blocker`, `major`, `minor`) with capture filename,",
             "   exact quoted evidence, and suggested GitHub issue title.",
             "",

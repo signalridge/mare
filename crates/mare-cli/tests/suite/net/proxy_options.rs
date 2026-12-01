@@ -502,7 +502,7 @@ async fn allow_local_true_rejects_fake_ip_via_remote_proxy_and_https_proxy_when_
     .await
 }
 
-// 参考测试：reference implementation/Codex/Kimi Code 三家均无同类测试
+// Covers proxy reload and option interaction invariants.
 #[tokio::test]
 async fn concurrent_close_unblocks_stalled_read_and_sse() {
     use std::io::{Read, Write};

@@ -572,7 +572,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
 
 /// A project overlay that changes only `enabled` or `required` on an approved server is a new
 /// identity: an approval written by this version for the plain definition does not cover it
-/// (CFG-SEC terra sec-0210 #2).
+/// (CFG-SEC).
 #[tokio::test]
 async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
     local(async {

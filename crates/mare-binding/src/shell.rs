@@ -45,8 +45,7 @@ pub struct ShellConfig {
 
 /// Cygwin/MSYS `bash.exe` (Git Bash, MSYS2, Cygwin) parse their command line with the Cygwin
 /// runtime, which silently cuts quoted arguments after about 8 KiB: the longest serialized
-/// command line kept in argv (pi #12340, fixed by passing Windows bash commands in an environment
-/// variable).
+/// command line kept in argv; longer scripts are passed via an environment variable.
 pub const WINDOWS_BASH_ARGV_LIMIT: usize = 8 * 1024;
 
 /// `CreateProcessW` accepts at most 32,767 UTF-16 code units on the command line, the terminating
@@ -404,8 +403,8 @@ pub const BASH_SCRIPT_ENV: &str = "MARE_BASH_COMMAND";
 pub const POWERSHELL_SCRIPT_ENV: &str = "MARE_POWERSHELL_COMMAND";
 
 /// Longest environment chunk, in bytes: a Windows environment string is limited to 32,767 UTF-16
-/// code units (bytes never undercount units in UTF-8), and Codex chunks its launcher payload at
-/// 16 KiB for the same limit.
+/// code units (bytes never undercount units in UTF-8), so chunking payloads at 16 KiB stays well
+/// under that limit.
 pub const SCRIPT_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Most script bytes mare transports in the environment: the in-argv runner names every chunk and
@@ -802,7 +801,7 @@ mod tests {
     }
 
     /// A tool-directory symlink to the Store install looks innocent on its surface path; the link
-    /// target decides (as in codex), so the unpackaged install is still chosen.
+    /// target decides, so the unpackaged install is still chosen.
     #[test]
     fn powershell_skips_a_link_to_the_store_install() {
         let vars = HashMap::from([("ProgramFiles", r"C:\Program Files"), ("SystemRoot", r"C:\Windows")]);
@@ -1228,7 +1227,7 @@ mod tests {
         if let Ok(bash) = find_shell(None, &env)
             && bash.transport == Transport::Argv
         {
-            // pi #12340's trigger: a multi-line quoted script just over Cygwin's ~8 KiB argv cut;
+            // Trigger: a multi-line quoted script just over Cygwin's ~8 KiB argv cut;
             // the old argv path runs only part of it, the transport runs every line
             let script = format!(
                 "printf 'START\\n'; # {}\nprintf 'DONE\\n'\np='{}'; printf 'len=%s\\n' \"${{#p}}\"",

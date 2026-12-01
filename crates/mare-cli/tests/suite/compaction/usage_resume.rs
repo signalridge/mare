@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// reference implementation: replay keeps the reported usage baseline.
+/// Replay keeps the reported usage baseline.
 #[tokio::test]
 async fn resumed_provider_usage_triggers_auto_compaction_and_stays_with_its_model() {
     local(async {

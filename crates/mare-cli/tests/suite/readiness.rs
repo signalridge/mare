@@ -34,9 +34,9 @@ async fn stub_prepare(h: &mare_host::Host, err: &str, fail_on: &str) {
     .await;
 }
 
-/// A temporary refresh failure is tried again before the prompt (Kimi oauth.ts retries network,
+/// A temporary refresh failure is tried again before the prompt (retrying network,
 /// 429 and 5xx): once it succeeds the prompt goes; when it keeps failing the prompt still goes
-/// (the request uses the cached token, Codex manager.rs:2036-2041) after 2 retries.
+/// (the request uses the cached token) after 2 retries.
 #[tokio::test]
 async fn a_temporary_prepare_failure_is_retried_then_the_prompt_goes() {
     local(async {
@@ -59,7 +59,7 @@ async fn a_temporary_prepare_failure_is_retried_then_the_prompt_goes() {
 }
 
 /// A failure needing a new login (401, refresh token expired/reused/revoked) is not retried: the
-/// prompt is "not sent", saying how to log in (Codex manager.rs:1366-1374).
+/// prompt is "not sent", saying how to log in.
 #[tokio::test]
 async fn a_permanent_prepare_failure_refuses_without_retrying() {
     local(async {
@@ -120,8 +120,7 @@ async fn cancelling_during_the_prepare_backoff_stops_at_once() {
 }
 
 /// a resumed session whose model's provider plugin the user disabled keeps that model
-/// (no silent switch to another provider — Codex session/mod.rs:1322-1340, Kimi
-/// provider-manager.ts:96-104); its prompt is "not sent" saying the provider is disabled and how
+/// (no silent switch to another provider); its prompt is "not sent" saying the provider is disabled and how
 /// to go on, and is not added to the conversation (the frontend puts it back in the input box).
 #[tokio::test]
 async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses() {
@@ -186,7 +185,7 @@ fn required_methods(service: &str) -> String {
 }
 
 /// a plugin that calls `ctx:provide` for a core service (here `llm`) is that
-/// service's replacement even without declaring it (reference implementation: cordis marks the provider when
+/// service's replacement even without declaring it (cordis marks the provider when
 /// `ctx.provide` runs) — its failure blocks requests like a declared replacement's. A runtime
 /// provide of a service that isn't core still only warns.
 #[tokio::test]
@@ -252,7 +251,7 @@ async fn an_undeclared_replacement_of_a_core_service_blocks_when_it_fails() {
     .await
 }
 
-/// the minimal profile keeps every built-in provider (Codex: a profile only picks
+/// the minimal profile keeps every built-in provider (a profile only picks
 /// the model, every built-in provider is always there), so a resumed session or a `/model`
 /// choice in state.json whose provider isn't the configured model's sends normally — no switch,
 /// no refusal. A provider the user disabled explicitly still refuses.

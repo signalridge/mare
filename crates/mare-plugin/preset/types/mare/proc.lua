@@ -25,7 +25,7 @@
 ---@field msys_blocked? boolean ToolsService:shell() only: PowerShell because Git Bash cannot start in this sandbox
 
 --- Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh.
---- Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
+--- Windows: `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
 --- %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked.
 --- `model = true`: the default for model commands under the current sandbox — PowerShell inside
 --- the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set.

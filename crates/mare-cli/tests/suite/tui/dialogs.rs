@@ -346,8 +346,7 @@ mod questions_and_child;
 #[path = "dialogs/ui_override.rs"]
 mod ui_override;
 
-/// Multiple choices remain in one picker and are returned in item order (Codex
-/// `tui/src/bottom_pane/multi_select_picker.rs:1043`).
+/// Multiple choices remain in one picker and are returned in item order.
 #[tokio::test]
 async fn multi_select_toggles_in_place_and_returns_checked_indices() {
     local(async {
@@ -716,8 +715,7 @@ async fn searching_select_shows_only_clear_search_escape_hint() {
     .await
 }
 
-/// Select modal keys route through `select` bindings and its hint bar follows rebinds/unbinds
-/// (reference: Codex `list_selection_view.rs:3012,2617`).
+/// Select modal keys route through `select` bindings and its hint bar follows rebinds/unbinds.
 #[tokio::test]
 async fn select_keys_follow_rebinds() {
     local(async {
@@ -754,8 +752,7 @@ async fn select_keys_follow_rebinds() {
     .await
 }
 
-/// Printable keys while typing a search append to the filter instead of running `select` bindings
-/// (reference: Codex `list_selection_view.rs:2529`).
+/// Printable keys while typing a search append to the filter instead of running `select` bindings.
 #[tokio::test]
 async fn printable_keys_search_before_select_bindings() {
     local(async {

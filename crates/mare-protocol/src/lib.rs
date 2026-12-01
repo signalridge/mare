@@ -1310,7 +1310,7 @@ pub fn compatible(version: &str) -> bool {
 // approvals and history
 // ---------------------------------------------------------------------------
 
-/// An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;
+/// An approval decision: allow-class decisions run the call;
 /// `allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;
 /// `abort` denies and ends the current turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

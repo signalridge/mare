@@ -544,7 +544,7 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
     .await
 }
 
-/// "窗口缩放" (Codex): every resize clears the scrollback (CSI 3J) and replays the
+/// Terminal resize: every resize clears the scrollback (CSI 3J) and replays the
 /// whole conversation at the new width — one copy of it in the terminal, however often the
 /// window changes (the old "visible" replay left a screenful behind per resize).
 #[tokio::test]

@@ -1,8 +1,6 @@
 -- compact: staged context compaction. Measure first, avoid model calls when
 -- possible, never replace what wasn't summarized, the original always stays in the session log.
 --
--- (MIT / Apache-2.0)
---
 -- Threshold: min(0.8 × window, window − output reserve −
 -- headroom_tokens); a model whose message or pressure budget is ≤ 0 is a configuration error.
 -- The prepared budget includes the request and its one parameter mapping. A later

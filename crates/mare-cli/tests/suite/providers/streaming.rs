@@ -222,7 +222,7 @@ async fn anthropic_pause_turn_and_refusal_map_to_their_own_stops() {
 }
 
 /// SSE frames cut between `\r` and `\n`, and a UTF-8 character split across chunks, reassemble
-/// end to end (pi sse parsing tests; mare-binding sse.rs + the UTF-8 guard in mare.http).
+/// end to end (mare-binding sse.rs + the UTF-8 guard in mare.http).
 #[tokio::test]
 async fn sse_frames_split_mid_crlf_and_mid_character_reassemble() {
     local(async {
@@ -275,7 +275,7 @@ async fn sse_lines_and_events_over_the_configured_caps_fail_without_retry() {
 }
 
 /// `: ping` comments keep a stream alive whose events are further apart than the idle limit
-/// (the watchdog counts bytes, not events; Codex stream_idle_timeout).
+/// (the watchdog counts bytes, not events).
 #[tokio::test]
 async fn heartbeat_comments_keep_the_idle_watchdog_alive() {
     local(async {
@@ -566,7 +566,7 @@ async fn anthropic_ping_only_after_message_start_trips_progress_idle_cap() {
 }
 
 /// Chat Completions tool-call deltas: without an index they continue the call by id / the last
-/// call (pi openai-completions.ts:488-509); calls interleaved by index stay apart.
+/// call; calls interleaved by index stay apart.
 #[tokio::test]
 async fn compat_tool_calls_without_index_and_interleaved_by_index() {
     local(async {

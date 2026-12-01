@@ -543,9 +543,7 @@ return function(D)
 	end
 	P.offers = offers
 
-	-- Canonical effort aliases and nearest-effort rules adapted from magpie
-	-- (`https://github.com/yetone/magpie`, `internal/catalog/catalog.go`, MIT License,
-	-- Copyright (c) 2026 yetone).
+	-- Canonical effort aliases and nearest-effort rules (MIT License, Copyright (c) 2026 yetone).
 	local EFFORT_ALIASES = {
 		none = "off",
 		light = "low",

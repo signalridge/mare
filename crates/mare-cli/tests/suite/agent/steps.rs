@@ -1,10 +1,8 @@
 //! Model-step participants: `agent:step_participant` / `step_state` / `step_preview`, the
 //! `agent/step-ready` admission vote, the atomic `agent/step-state` + disclosure commit, and the
 //! `step_id` / `turn_id` carried by `agent/turn-start`.
-//! Atomic step participant preview/commit and lifecycle coverage. Scenarios also from reference implementation
-//! packages/plan/plan-mode/tests/plan-mode.spec.ts:321 (state staged before the step starts),
-//! :434 (a failed pre-step write is contained) and packages/context/time-context/tests/
-//! time-context.spec.ts:167,211 (per-step durable context with turn / step identity).
+//! Atomic step participant preview/commit and lifecycle coverage (state staged before the step
+//! starts, failed pre-step write contained, per-step durable context with turn/step identity).
 
 use crate::common::*;
 use serde_json::{Value, json};

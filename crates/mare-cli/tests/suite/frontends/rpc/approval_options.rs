@@ -4,14 +4,10 @@
 //! session starts from the policy now configured, and a leaf reads the same live state as its
 //! option.
 //!
-//! Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a failed
-//! write leaves memory and file unchanged) and `:3048` (a multi-domain write is all or nothing);
-//! reference implementation (a nested update keeps its
-//! siblings) and `editor-failures.spec.ts` (an injected I/O failure leaves the patch unchanged —
-//! the failure here is injected the same way, by a double over the store); Codex
-//! `codex-rs/app-server/src/config_manager_service_tests.rs:1717` (an invalid `approval_policy`
-//! write is refused, the file unchanged). None of them tests a new session's default after a
-//! runtime write; that case is written here.
+//! Guarantees verified by these tests: a failed write leaves memory and file unchanged; a
+//! multi-domain write is all or nothing; a nested update keeps its siblings; an injected I/O
+//! failure leaves the patch unchanged; an invalid `approval_policy` write is refused with the
+//! file unchanged; and a new session's default reflects the runtime write.
 use crate::common::*;
 use serde_json::{Value, json};
 use std::process::Stdio;
@@ -228,10 +224,8 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
 }
 
 /// the primary connection subscribed to every event sees no `option/apply` or
-/// `option/current` frame and no credential: only an `option/changed` for the one leaf written.
-/// Reference: reference implementation (an edit keeps
-/// sibling secrets); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791` (redaction on
-/// what is read out).
+/// `option/current` frame and no credential: only an `option/changed` for the one leaf written,
+/// while keeping sibling secrets and redacting sensitive values on read-out.
 #[test]
 fn nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
@@ -277,8 +271,7 @@ fn nothing_carries_a_credential_out_of_the_process() {
 }
 
 /// the full `config.describe` lists a plugin option declared sensitive with its
-/// default redacted and flagged. Reference: reference implementation
-/// `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24`.
+/// default redacted and flagged.
 #[test]
 fn config_describe_redacts_a_declared_sensitive_default() {
     let home = tempfile::tempdir().unwrap();

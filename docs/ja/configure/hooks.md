@@ -67,7 +67,7 @@ return {
 
 ### シェルフック用パッケージ (`mare-plugins`)
 
-Claude Code や Codex のフックイベント名 (`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`SessionStart` など) と互換のある JSON / シェルコマンド形式の宣言的フックを使いたい場合は、`init.lua` に自前のプロセス起動を書く代わりに `signalridge/mare-plugins` のフックパッケージを `/plugins` や `mare.plugins.add` から導入できます。
+ライフサイクルイベント名 (`PreToolUse`、`PostToolUse`、`UserPromptSubmit`、`SessionStart` など) に対応した JSON / シェルコマンド形式の宣言的フックを使いたい場合は、`init.lua` に自前のプロセス起動を書く代わりに `signalridge/mare-plugins` のフックパッケージを `/plugins` や `mare.plugins.add` から導入できます。
 
 ## カスタムステータスライン (`statusline`)
 

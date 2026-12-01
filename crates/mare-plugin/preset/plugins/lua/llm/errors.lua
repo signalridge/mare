@@ -754,7 +754,7 @@ local NON_OVERFLOW_CODES = {
 	usage_limit_reached = true,
 }
 
--- Generic local-server overflow phrasing (oh-my-pi flags.ts): `context (window|length|size).*(exceeded|overflow|too small)`
+-- Generic local-server overflow phrasing: `context (window|length|size).*(exceeded|overflow|too small)`
 local CONTEXT_SUBJECTS = { "context window", "context length", "context size" }
 local CONTEXT_OVERFLOW_STATES = { "exceeded", "overflow", "too small" }
 
@@ -1025,7 +1025,7 @@ local function apply_code_entry(entry, err, allow_weak_invalid)
 end
 
 -- Detect vendor 400 effort refusals and extract the vendor's "Supported values are …" clause
--- (adapted from magpie internal/gateway/effort_accounts.go, MIT). No automatic learning.
+-- (MIT License, Copyright (c) 2026 yetone). No automatic learning.
 local EFFORT_DENIED_PATTERNS = {
 	"not supported",
 	"unsupported",

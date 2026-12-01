@@ -200,7 +200,7 @@ async fn finished_jobs_beyond_the_cap_are_pruned_least_recently_used_first() {
 }
 
 /// a job whose leader exited but left a background child in its group: the group stays
-/// registered, so mare still ends it on exit (pi bash.ts keeps the detached group)
+/// registered, so mare still ends it on exit
 #[cfg(unix)]
 #[tokio::test]
 async fn an_exited_jobs_leftover_children_end_with_mare() {

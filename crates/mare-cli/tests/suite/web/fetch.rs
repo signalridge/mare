@@ -418,7 +418,7 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
 
 #[tokio::test]
 async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
-    // 参考测试：codex-rs/network-proxy/src/host_policy_tests.rs:35 (approval permits DNS, must still reject private resolution)
+    // Approval permits DNS resolution, must still reject private resolution.
     // Real RPC entrypoint (`mare_cli::rpc::serve` -> `web.fetch`): `rebind.test` is in `allow`,
     // so only the resolved non-public IP check rejects the redirect hop.
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};

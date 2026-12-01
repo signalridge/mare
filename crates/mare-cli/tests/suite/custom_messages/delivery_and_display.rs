@@ -301,9 +301,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
     .await;
 }
 
-/// Ported from Codex `codex-rs/app-server/tests/suite/v2/turn_steer.rs:258`,
-/// reference implementation, and
-/// Kimi Code `packages/node-sdk/test/session-prompt-input.test.ts:59`.
+/// Steer delivery preserves tool pairing and reaches the next step.
 #[tokio::test]
 async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_step() {
     local(async {
@@ -452,8 +450,7 @@ async fn custom_message_steer_delivery_preserves_tool_pairing_and_reaches_next_s
     .await;
 }
 
-/// Ported from reference implementation
-/// and Codex `codex-rs/tui/tests/suite/vt100_live_commit.rs:6` (compact vs expanded view + Ctrl+T).
+/// Custom message and entry renderers populate expanded nodes and Ctrl+T transcript.
 #[tokio::test]
 async fn custom_message_and_entry_renderers_populate_expanded_nodes_and_ctrl_t_transcript() {
     local(async {

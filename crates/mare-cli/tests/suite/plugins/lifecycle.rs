@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use crate::common::*;
 
-/// Codex tui_keymap.rs:814 tests that a shortcut can be customized or disabled.
+/// Verifies that a shortcut can be customized or disabled.
 #[tokio::test]
 async fn agents_open_key_uses_default_keymap_and_can_be_rebound_or_disabled() {
     local(async {

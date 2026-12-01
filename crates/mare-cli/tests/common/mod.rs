@@ -1,4 +1,4 @@
-//! Shared test support (after Codex `core/tests/common`): a per-test environment with its own
+//! Shared test support: a per-test environment with its own
 //! MARE_HOME and workspace, a Host builder, Lua helpers and a tiny scripted HTTP/SSE server.
 //!//! MARE_HOME (and a few MARE_* / API-key variables) are process-wide. Nextest starts each test
 //! in a private environment; [`TestEnv`] serializes temporary overrides within that process.

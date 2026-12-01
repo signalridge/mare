@@ -1,7 +1,7 @@
--- compaction stages and the run loop, for the `compact` service registered by
--- plugins/compact.lua (the entry layer); loaded on the first compaction or summary request
--- . `D` carries the plugin state and the measuring helpers it uses (shared with
--- the entry, never copies); `D.S` holds the mutable state (busy, token, versions).
+-- Compaction stages and the run loop for the `compact` service registered by
+-- plugins/compact.lua (the entry layer), loaded on the first compaction or summary request.
+-- `D` carries the plugin state and the measuring helpers it uses (shared with the entry,
+-- never copied); `D.S` holds the mutable state (busy, token, versions).
 
 return function(D)
 	local ctx = D.ctx

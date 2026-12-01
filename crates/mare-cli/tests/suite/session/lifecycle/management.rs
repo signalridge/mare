@@ -158,8 +158,8 @@ async fn archive_unarchive_and_rename_go_through_the_session_file() {
     .await
 }
 
-/// Resuming an archived session by id or name is refused with the way back (Codex
-/// `read_thread.rs` points to `codex unarchive`); nothing is loaded.
+/// Resuming an archived session by id or name is refused with instructions to unarchive first;
+/// nothing is loaded.
 #[tokio::test]
 async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
     local(async {

@@ -118,7 +118,7 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").expect("a request");
         assert!(req.body.contains("ENC-COMPACTED"), "{}", req.body);
         assert!(!req.body.contains("first answer"), "compacted turns are not resent");
-        // Codex should_keep_compacted_history_item: developer, reasoning and tool items are dropped
+        // Developer, reasoning, and tool items are dropped from compacted history.
         for stale in ["STALE-INSTRUCTIONS", "STALE-REASONING", "\"c9\""] {
             assert!(!req.body.contains(stale), "{stale} must be filtered out: {}", req.body);
         }

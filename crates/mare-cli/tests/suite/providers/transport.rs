@@ -141,7 +141,7 @@ async fn ws_server() -> (u16, Arc<std::sync::Mutex<WsSeen>>) {
     (port, seen)
 }
 
-/// Responses over one WebSocket (Codex responses_websocket.rs): `response.create`
+/// Responses over one WebSocket: `response.create`
 /// frames with the Responses body, the beta header on the handshake, the connection reused by
 /// the next turn instead of a new handshake.
 #[tokio::test]
@@ -174,8 +174,7 @@ async fn openai_websocket_transport_reuses_one_connection_across_turns() {
     .await
 }
 
-/// A WebSocket belongs to the credential it was opened with (provider corpus; Codex
-/// core/tests/suite/client_websockets.rs:1103, pi openai-codex-stream.test.ts:1520): after the
+/// A WebSocket belongs to the credential it was opened with: after the
 /// API key changes, the next turn opens a new handshake carrying the new authorization, and the
 /// connection opened with the old key gets no further `response.create` frame — a turn must
 /// never run under another account's connection.
@@ -214,8 +213,7 @@ async fn openai_websocket_opens_a_new_connection_when_the_credential_changes() {
 
 /// PROV-EOF regression: an in-stream `error` event without `status`/`status_code` must still
 /// invalidate and close the cached WebSocket connection; otherwise trailing frames left on the
-/// open socket would be consumed by the next turn (Codex responses_error_tests.rs:112,
-/// client_websockets.rs:2599).
+/// open socket would be consumed by the next turn.
 #[tokio::test]
 async fn openai_websocket_in_stream_error_without_status_closes_connection_before_next_turn() {
     use futures_util::{SinkExt, StreamExt};
@@ -643,7 +641,7 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
     .await
 }
 
-/// Ref: Codex `oauth` token + revoke redirect blocking.
+/// Verifies OAuth token and revoke endpoints block cross-origin redirects.
 
 #[tokio::test]
 async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {

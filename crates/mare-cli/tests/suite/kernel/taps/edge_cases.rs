@@ -278,7 +278,7 @@ fn rpc_evicted_last_seq_returns_baseline_with_lagged_and_oversized_emits_dropped
     rpc.wait_exit();
 }
 
-/// Acceptance (Codex `thread_name_persistence.rs:25`):
+/// Verifies thread name persistence across reload/resume:
 /// across process restart + `session.resume`, `session_epoch` rotates, `seq` restarts at `1`, and
 /// calling `events.subscribe` with the previous process's `session_epoch` degrades to `mode = "baseline"` + `lagged`.
 #[cfg(unix)]

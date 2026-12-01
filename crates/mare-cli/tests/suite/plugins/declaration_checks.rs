@@ -6,7 +6,7 @@
 //! 4. Missing dependency -> PENDING with the missing service named in `mare.plugins.status` and
 //!    the kernel problem list (not a load error).
 //!
-//! Reference: reference implementation.
+//! Verifies plugin declaration validation and diagnostics.
 use crate::common::*;
 
 struct DeclarationCase {

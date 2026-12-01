@@ -26,8 +26,8 @@ async fn server_retry_delay_over_the_limit_fails_without_retrying() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        // the server asks for 100s; clamping to the cap would only hit the limit again (pi
-        // provider-retry.ts:41-50): fail at once and say why
+        // the server asks for 100s; clamping to the cap would only hit the limit again:
+        // fail at once and say why
         server.route(
             "/google",
             vec![Resp::status(503, "{}").header("retry-after", "100"), Resp::sse(fixture("google.sse"))],
@@ -74,7 +74,7 @@ async fn streams_without_their_end_signal_are_retried() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         // Anthropic needs message_stop, compat a non-empty finish_reason ([DONE] alone isn't one),
-        // Google a finishReason; anything less is a cut stream (pi utils/retry.ts, Codex error.rs)
+        // Google a finishReason; anything less is a cut stream
         server.route(
             "/anthropic",
             vec![Resp::sse(without("anthropic.sse", "message_stop")), Resp::sse(fixture("anthropic.sse"))],
@@ -295,7 +295,7 @@ async fn a_failed_error_body_read_is_retried() {
     .await
 }
 
-/// Retryable status codes found in error text match as whole words only (pi #11057): not
+/// Retryable status codes found in error text match as whole words only: not
 /// inside a request id, a byte count or a longer number.
 #[tokio::test]
 async fn retryable_status_codes_in_messages_match_whole_words() {
@@ -342,7 +342,7 @@ return out"#,
 }
 
 /// A compatible endpoint that ends the stream with `finish_reason: "network_error"` failed in
-/// transit: retried (pi openai-completions.ts:1579), and the partial text isn't kept twice.
+/// transit: retried, and the partial text isn't kept twice.
 #[tokio::test]
 async fn compat_network_error_finish_is_retried() {
     local(async {

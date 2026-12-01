@@ -1427,8 +1427,7 @@ async fn cfg_root_config_command_has_project_tab_and_ignored_markers() {
 /// was submitted with its line — the arguments as the first text block, then the images — as
 /// `run(args, input)`; an alias hands it on. Reference: the plugin repository's `/goal`
 /// (`plugins/goal/lua/goal/input.lua`) and `/plan` (`plugins/plan-mode/init.lua:214`) read
-/// `input.content` this way. reference implementation, Codex and Kimi Code have no test of attachments on a slash
-/// command; the case follows the split's acceptance item.
+/// `input.content` this way.
 #[tokio::test]
 async fn a_command_receives_the_submitted_content() {
     local(async {
@@ -1457,10 +1456,7 @@ async fn a_command_receives_the_submitted_content() {
 
 /// commands domain: a command's `complete(prefix)` answers Tab on
 /// its argument — `/model gpt` offers the matching models (the definition existed, nothing called
-/// it). A failing `complete` offers nothing instead of breaking completion. Reference: Codex
-/// `codex-rs/tui/src/bottom_pane/command_popup.rs:375` (completing command names) and
-/// `chat_composer/slash_input.rs:736` (an existing argument tail is kept) — neither completes
-/// arguments; Kimi Code and reference implementation no argument-completion test; the case follows the split.
+/// it). A failing `complete` offers nothing instead of breaking completion.
 #[tokio::test]
 async fn a_command_completes_its_own_arguments() {
     local(async {
@@ -1490,10 +1486,7 @@ async fn a_command_completes_its_own_arguments() {
 
 /// commands domain: `running` lets a command run
 /// only during a turn, `tui` only in the terminal UI — refused with the reason otherwise — and
-/// /compact declares `idle` instead of refusing a busy agent in its own body. Reference: Codex
-/// `codex-rs/tui/src/slash_command.rs:180-259` (per-command availability during a task) and its
-/// test `codex-rs/tui/src/bottom_pane/command_popup.rs:337` (an unavailable command is shown only
-/// when searched); reference implementation Kimi Code have no availability-matrix test.
+/// `/compact` declares `idle` instead of refusing a busy agent in its own body.
 #[tokio::test]
 async fn running_and_tui_availability_are_declared_not_hand_written() {
     local(async {

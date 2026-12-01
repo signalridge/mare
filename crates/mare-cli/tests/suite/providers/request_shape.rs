@@ -326,7 +326,7 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
     .await
 }
 
-/// Regression after pi `anthropic-error-tool-result-images.test.ts:67-140` (#10794):
+/// Regression for Anthropic error tool-result image stripping:
 /// Anthropic rejects error tool results that contain images, so images in `is_error` tool results
 /// are replaced with a placeholder and moved into a subsequent `user` message after all tool
 /// results of the turn.

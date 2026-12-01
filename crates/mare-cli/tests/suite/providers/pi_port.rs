@@ -1,7 +1,6 @@
-//! ScriptedModel port (pi): error classification & retry, overflow & non-overflow exclusions,
+//! ScriptedModel suite: error classification & retry, overflow & non-overflow exclusions,
 //! Anthropic SSE parsing edge cases, tool-argument streaming & malformed final JSON cleanup,
-//! and cross-provider handoff / tool-turn integrity ported from `reference implementation/packages/ai/test/`
-//! onto `ScriptedModel`.
+//! and cross-provider handoff / tool-turn integrity.
 //!
 //! Each test exercises a real mare public path (`Host::prompt` or `LLM:stream` -> provider
 //! plugin -> `ScriptedModel`) and asserts outcomes (`text`, `termination_reason`, `error_kind`,
@@ -80,11 +79,11 @@ fn responses_failed(error: Value) -> Step {
 
 // ---- Priority 1: Error classification, retry, & overflow -------------------------------------
 
-/// pi `packages/ai/test/overflow.test.ts:87-114`: LiteLLM-wrapped OpenAI, LiteLLM pre-call
+/// LiteLLM-wrapped OpenAI, LiteLLM pre-call
 /// `ContextWindowExceededError`, OpenAI-compat parenthesized max context length, and OpenRouter
 /// Poolside input-length errors all classify as `context_overflow`, trigger compaction, and retry.
 #[tokio::test]
-async fn pi_overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
+async fn overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
     local(async {
         let cases = [
             (
@@ -130,11 +129,10 @@ async fn pi_overflow_litellm_openrouter_and_parenthesized_trigger_compaction() {
     .await
 }
 
-/// pi `packages/ai/test/overflow.test.ts:148-151` & `packages/ai/test/retry.test.ts:95-96`:
 /// Bedrock `Service unavailable: The service is temporarily unavailable.` is NOT context overflow;
 /// it is retried as a transient transport/server error and recovers without compaction.
 #[tokio::test]
-async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
+async fn bedrock_service_unavailable_is_retried_not_overflow() {
     local(async {
         let o = run_wire(
             Wire::Responses,
@@ -156,10 +154,10 @@ async fn pi_bedrock_service_unavailable_is_retried_not_overflow() {
     .await
 }
 
-/// pi `packages/ai/test/retry.test.ts:154-165`: ChatGPT subscription and Business workspace usage
+/// ChatGPT subscription and Business workspace usage
 /// limit errors on HTTP 429 are non-retryable `quota` errors (never retried despite 429).
 #[tokio::test]
-async fn pi_chatgpt_subscription_usage_limits_are_non_retryable() {
+async fn chatgpt_subscription_usage_limits_are_non_retryable() {
     local(async {
         for code in [
             "subscription_sharing_usage_limit_exceeded",
@@ -182,10 +180,10 @@ async fn pi_chatgpt_subscription_usage_limits_are_non_retryable() {
     .await
 }
 
-/// pi `packages/ai/test/retry.test.ts:16,139-144`: Azure peak-load capacity errors without an
+/// Azure peak-load capacity errors without an
 /// HTTP status code are retryable.
 #[tokio::test]
-async fn pi_azure_peak_load_capacity_error_retries_as_overloaded() {
+async fn azure_peak_load_capacity_error_retries_as_overloaded() {
     local(async {
         let msg = "The system is currently experiencing high demand and cannot process your request. Your request exceeds the maximum usage size allowed during peak load. For improved capacity reliability, consider switching to Provisioned Throughput.";
         let o = run_wire(
@@ -202,10 +200,10 @@ async fn pi_azure_peak_load_capacity_error_retries_as_overloaded() {
     .await
 }
 
-/// pi `packages/ai/test/retry.test.ts:125-129`: gateway `{"type":"error","error":{"type":"api_error","message":"Connection closed."}}`
+/// Gateway `{"type":"error","error":{"type":"api_error","message":"Connection closed."}}`
 /// (or `response.failed` with `"Connection closed."` and no code) is retryable.
 #[tokio::test]
-async fn pi_retry_gateway_connection_closed_without_code() {
+async fn retry_gateway_connection_closed_without_code() {
     local(async {
         let o = run_wire(
             Wire::Responses,
@@ -221,11 +219,11 @@ async fn pi_retry_gateway_connection_closed_without_code() {
     .await
 }
 
-/// pi `packages/ai/test/retry.test.ts:7-8,19-35`: explicit provider retry guidance
+/// Explicit provider retry guidance
 /// (`"The system encountered an unexpected error during processing. Try your request again."`)
 /// without an HTTP status or error code is retryable.
 #[tokio::test]
-async fn pi_retry_bedrock_explicit_retry_guidance_without_status() {
+async fn retry_bedrock_explicit_retry_guidance_without_status() {
     local(async {
         let o = run_wire(
             Wire::Responses,
@@ -248,11 +246,11 @@ async fn pi_retry_bedrock_explicit_retry_guidance_without_status() {
 
 // ---- Priority 2: Anthropic SSE parsing, partial JSON, & streaming tool arguments --------------
 
-/// pi `packages/ai/test/anthropic-sse-parsing.test.ts:481-577`: `content_block_start` initial
+/// `content_block_start` initial
 /// `text`, `thinking`, and `signature` are preserved and concatenated with subsequent deltas,
 /// and the combined thinking signature is replayed on the next turn.
 #[tokio::test]
-async fn pi_anthropic_preserves_initial_content_from_content_block_start() {
+async fn anthropic_preserves_initial_content_from_content_block_start() {
     local(async {
         let sse = [
             ev(
@@ -316,11 +314,11 @@ async fn pi_anthropic_preserves_initial_content_from_content_block_start() {
     .await
 }
 
-/// pi `packages/ai/test/anthropic-sse-parsing.test.ts:716-735`: unknown SSE events after
+/// Unknown SSE events after
 /// `message_stop` (such as `event: done\ndata: [DONE]` and `event: proxy.stats\ndata: not json`)
 /// are ignored once `message_stop` terminates the stream.
 #[tokio::test]
-async fn pi_anthropic_ignores_unknown_sse_events_after_message_stop() {
+async fn anthropic_ignores_unknown_sse_events_after_message_stop() {
     local(async {
         let sse = [
             ev(
@@ -354,11 +352,11 @@ async fn pi_anthropic_ignores_unknown_sse_events_after_message_stop() {
     .await
 }
 
-/// pi `packages/ai/test/anthropic-sse-parsing.test.ts:579-636`: `message_delta` with
+/// `message_delta` with
 /// `stop_reason: "refusal"` and `stop_details.explanation` preserves the explanation in the
 /// error message rather than replacing it with a generic string.
 #[tokio::test]
-async fn pi_anthropic_refusal_preserves_stop_details_explanation() {
+async fn anthropic_refusal_preserves_stop_details_explanation() {
     local(async {
         let explanation = "This request triggered restrictions on violative cyber content and was blocked.";
         let sse = [
@@ -391,12 +389,12 @@ async fn pi_anthropic_refusal_preserves_stop_details_explanation() {
     .await
 }
 
-/// pi `packages/ai/test/openai-responses-partial-json-cleanup.test.ts:108-131`: when streamed
+/// When streamed
 /// `function_call_arguments.delta` forms a valid JSON prefix, but `output_item.done` carries
 /// malformed final arguments (`{"path":"README.md","content":"updated","mode":.5}`), the tool
 /// must NOT execute with the parsed prefix; instead a parse error is reported to the model.
 #[tokio::test]
-async fn pi_responses_malformed_final_tool_arguments_discards_prefix_and_reports_error() {
+async fn responses_malformed_final_tool_arguments_discards_prefix_and_reports_error() {
     local(async {
         let bad_args = r#"{"path":"README.md","content":"updated","mode":.5}"#;
         let sse = [
@@ -455,11 +453,11 @@ async fn pi_responses_malformed_final_tool_arguments_discards_prefix_and_reports
     .await
 }
 
-/// pi `packages/ai/test/streaming-tool-arguments.test.ts:17-55,196-300`: large tool-call JSON
+/// Large tool-call JSON
 /// arguments with escaped quotes, backslashes, and newlines split across 60+ small deltas
 /// assemble cleanly without truncation or corruption.
 #[tokio::test]
-async fn pi_streaming_tool_arguments_large_escaped_payload_across_deltas() {
+async fn streaming_tool_arguments_large_escaped_payload_across_deltas() {
     local(async {
         use std::fmt::Write as _;
         let mut content = String::new();
@@ -516,12 +514,11 @@ async fn pi_streaming_tool_arguments_large_escaped_payload_across_deltas() {
 
 // ---- Priority 3: Cross-provider handoff & tool-turn integrity --------------------------------
 
-/// pi `packages/ai/test/anthropic-empty-thinking-signature-compat.test.ts:82-98` &
-/// `packages/ai/test/cross-provider-handoff.test.ts:1-23`: unsigned / empty-signature thinking
+/// Unsigned / empty-signature thinking
 /// blocks from another provider must be dropped before sending to Anthropic (Anthropic rejects
 /// `thinking` blocks with empty signatures).
 #[tokio::test]
-async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff() {
+async fn anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
@@ -573,11 +570,11 @@ async fn pi_anthropic_empty_thinking_signature_dropped_on_cross_provider_handoff
     .await
 }
 
-/// pi `packages/ai/test/tool-call-without-result.test.ts:32-91`: an assistant `tool_call` in
+/// An assistant `tool_call` in
 /// history without a corresponding `tool_result` (e.g., aborted tool round) is repaired with a
 /// synthetic error `tool_result` before the next request so the provider accepts it.
 #[tokio::test]
-async fn pi_tool_call_without_result_is_repaired_before_next_turn() {
+async fn tool_call_without_result_is_repaired_before_next_turn() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("OPENAI_API_KEY", "test-openai");

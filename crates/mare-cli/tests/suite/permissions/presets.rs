@@ -533,8 +533,8 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
     .await
 }
 
-/// Codex `tui/src/app/tests/session_lifecycle_requests.rs:6057-6064`: a trust downgrade must
-/// notify the user and remain enforced across subsequent session lifecycle operations.
+/// A trust downgrade must notify the user and remain enforced across subsequent session
+/// lifecycle operations.
 #[tokio::test]
 async fn quiet_ro_trust_downgrade_survives_fork_and_reload() {
     local(async {
@@ -662,7 +662,7 @@ async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
 
 /// An invalid permission configuration keeps the safe state when a session saved with
 /// `full-access` is resumed at startup or loaded at runtime: the saved preset must not reopen
-/// tool execution (CFG-SEC terra sec-0210 #1).
+/// tool execution (CFG-SEC).
 #[tokio::test]
 async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     local(async {
@@ -717,9 +717,8 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     .await
 }
 
-/// An untrusted project's `.mare/init.lua` cannot widen permissions (permissions corpus;
-/// Codex core/src/exec_policy_tests.rs:569 ignores_rules_from_untrusted_project_layers, :2422;
-/// core/tests/suite/worktree_trust.rs:20): its full-access preset, its allow rule for `curl` and
+/// An untrusted project's `.mare/init.lua` cannot widen permissions (ignores rules from
+/// untrusted project layers): its full-access preset, its allow rule for `curl` and
 /// its approval policy `never` take no effect until the project is trusted (positive control:
 /// the same file in a trusted project does take effect).
 #[tokio::test]
@@ -770,8 +769,8 @@ async fn an_untrusted_project_init_lua_cannot_widen_permissions() {
 
 /// A targeted reload of `permissions` keeps the preset the session recorded. Its restore runs in
 /// `apply` before the session follower is filled; it reads the active session, and applies the
-/// sandbox through that same instance, instead of falling back to the configured preset (reference implementation
-/// sandbox-policy policy.spec.ts:115: a session's own read-only wins over the default). The
+/// sandbox through that same instance, instead of falling back to the configured preset (a
+/// session's own read-only wins over the default). The
 /// rules file's stat / read answer at once during the reload: today they are the only thing that
 /// yields before the restore (permissions/rules_file.lua refresh), and the restore must not
 /// depend on that.

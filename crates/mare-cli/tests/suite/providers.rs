@@ -1,6 +1,6 @@
-//! Providers against a scripted HTTP server (no tokens burned; after pi `*-sse-parsing` /
-//! `*-compat` and Codex mock Responses tests): SSE replay per wire protocol, request body shape,
-//! retry / no-retry by status, retry-after capping and a stream cut mid-message.
+//! Providers against a scripted HTTP server (no tokens burned): SSE replay per wire protocol,
+//! request body shape, retry / no-retry by status, retry-after capping and a stream cut
+//! mid-message.
 
 use std::sync::Arc;
 

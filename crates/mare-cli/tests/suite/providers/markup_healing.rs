@@ -298,7 +298,7 @@ async fn deepseek_strips_dsml_tails_from_structured_args_and_replayed_history_on
                         { type = "tool_call", id = "call_rr1", name = "bash", arguments = { command = "whoami</｜DSML｜parameter>" } },
                     },
                 },
-                { role = "tool_result", tool_call_id = "call_rr1", tool_name = "bash", content = { { type = "text", text = "riku" } } },
+                { role = "tool_result", tool_call_id = "call_rr1", tool_name = "bash", content = { { type = "text", text = "alice" } } },
                 { role = "user", content = { { type = "text", text = "next" } } },
             }
             local or_m = assert(LLM:resolve("or-resp/deepseek/deepseek-v3.2"))

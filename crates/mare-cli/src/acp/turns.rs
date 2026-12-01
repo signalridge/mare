@@ -411,7 +411,7 @@ struct SessionForwarder {
 
 /// Stable client-facing ACP session ID ↔ current `HostManager` internal session ID mapping.
 ///
-/// Matches kimi-code (`packages/acp-server/src/session.ts:168,586-610`): the ACP wire protocol
+/// The ACP wire protocol
 /// has no session-rekey notification, so the client-visible `sessionId` stays fixed for the
 /// lifetime of the ACP session even when a plugin rekeys the underlying host session in place.
 #[derive(Default)]

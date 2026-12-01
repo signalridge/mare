@@ -150,10 +150,9 @@ return function(deps)
 	-- nothing left is dropped). info = {current, open = peer name?, crashed, short = short id}.
 	-- `session` config: `picker_style` (the default look), `picker_looks` (add or replace looks),
 	-- `picker_segments` (add or replace segments). Sources:
-	--   comfortable:2558-2613 (name / time ⌁ cwd branch) and Claude
-	--                 Code's list as observed (title / age · branch · …): two rows, the second dim
-	--   dense:2638-2750 (one row: time, conversation)
-	--   cards:368-445 (title time mark / id dir / › input)
+	--   comfortable: name / time ⌁ cwd branch, or two-row format (title / age · branch · …): two rows, the second dim
+	--   dense: one row (time, conversation)
+	--   cards: three-row card (title time mark / id dir / › input)
 	local LOOKS = {
 		comfortable = {
 			{ "title", "mark" },

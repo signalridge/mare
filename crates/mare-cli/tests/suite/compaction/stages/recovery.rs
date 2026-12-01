@@ -217,9 +217,7 @@ async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() 
 /// b20 CMP1b: persisted pruning progress does not turn a later stage's exception into success.
 /// The stage after `prune` raises (as the image offload's mkdir does on a read-only attachment
 /// directory): the error is reported, the pruning stays committed, and the agent does not send
-/// the request again. Reference test: reference implementation
-/// packages/compaction/compaction-basic/tests/manual-compaction.spec.ts:620 (a commit failure is
-/// reported, not retried over).
+/// the request again (a commit failure is reported, not retried over).
 #[tokio::test]
 async fn overflow_reports_a_stage_exception_even_after_persisted_progress() {
     local(async {
@@ -349,9 +347,8 @@ async fn measure_propagates_error_instead_of_returning_zero() {
 /// A stage leaves `measure()` throwing after `busy` was taken: the error surfaces and the next run
 /// is admitted. What releases `busy` on this path is the admission's `<close>` guard
 /// (`busy_guard` in `compact/stages.lua`, from ADMIT); with that guard removed this test fails
-/// with "already compacting" (b1-1520 CMP1b #2).
-/// Reference test: reference implementation
-/// (admission is released after a summarizer failure and the next request runs).
+/// with "already compacting".
+/// Admission is released after a summarizer failure and the next request runs.
 #[tokio::test]
 async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry() {
     local(async {

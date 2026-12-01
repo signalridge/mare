@@ -63,7 +63,7 @@ struct DeferredConptyClose {
 #[cfg(windows)]
 impl Drop for DeferredConptyClose {
     fn drop(&mut self) {
-        // Per Microsoft ConPTY guidance (matching `can1357/oh-my-pi` `crates/natives/src/pty.rs:1455-1484`):
+        // Per Microsoft ConPTY guidance:
         // wait for `mare-pty-writer` to drop the real ConPTY input handle before calling
         // `ClosePseudoConsole` (bounded so a stuck write cannot deadlock teardown).
         if let Some(rx) = self.writer_closed.take() {

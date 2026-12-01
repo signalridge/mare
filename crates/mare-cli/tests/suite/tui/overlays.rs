@@ -203,7 +203,7 @@ async fn the_trust_overlay_asks_about_a_folder_with_project_resources() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("the overlay to close", |s| !s.contains("Trust this folder?")).await;
         drop(t);
-        // a git repository without project resources is asked too (Codex onboarding): the
+        // a git repository without project resources is asked too (onboarding trust prompt): the
         // question is about the read-only start
         let mut t = Term::build(json!([]), json!({}), json!({ "trust_pending": true }), 80, 24, |env| {
             std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();

@@ -1464,7 +1464,7 @@ async fn live_models_endpoint_is_authoritative_over_static_seeds_with_offline_fa
     .await;
 }
 
-/// P3: generic Kimi `/models` listing parser (ported from magpie `TestFetchKimiCodeFacts`, MIT)
+/// P3: generic Kimi `/models` listing parser
 /// parses both flat (`supports_dynamic_tools`, `supports_thinking_type`, `think_efforts`) and
 /// nested (`tools.dynamic_load`, `reasoning.type`, `reasoning.effort`, `modalities.input`) forms
 /// and tolerates malformed field types without failing.

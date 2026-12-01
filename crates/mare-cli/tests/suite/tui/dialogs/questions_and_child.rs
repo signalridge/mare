@@ -3,7 +3,7 @@
 use super::*;
 
 /// `mare.ui.questions` works in TUI (single-select, multi-select, custom, skip,
-/// dismiss, and cancel; ref: Kimi `question-dialog.test.ts:65-100`).
+/// dismiss, and cancel).
 #[tokio::test]
 async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
     local(async {

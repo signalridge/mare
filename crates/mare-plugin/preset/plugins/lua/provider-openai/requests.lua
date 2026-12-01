@@ -382,7 +382,7 @@ return function(D)
 		end
 	end
 
-	-- x-codex-turn-state token keyed by the active main turn (Codex core/src/client.rs:388).
+	-- x-codex-turn-state token keyed by the active main turn.
 	-- Auxiliary requests (side, title, branch_summary, etc.) neither send nor capture it, and
 	-- late responses from an earlier turn cannot populate a newer turn's slot.
 	local turn_gen = 0
@@ -805,7 +805,7 @@ return function(D)
 		local function capture_for_req(hdrs)
 			capture_turn_state(hdrs, st.turn_key, st.turn_gen)
 		end
-		-- sticky routing (Codex x-codex-turn-state): replayed on every request of this turn
+		-- sticky routing (`x-codex-turn-state`): replayed on every request of this turn
 		capture_for_req(resp.headers)
 		local limits = M.parse_rate_limits(resp.headers or {})
 		if limits then

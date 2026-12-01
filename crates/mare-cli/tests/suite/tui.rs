@@ -1,6 +1,5 @@
 //! TUI e2e, main layer: the real app in-process (`mare_cli::testkit`), its frames fed into
-//! a virtual terminal (vt100; Codex `tui/src/test_backend.rs` VT100Backend, pi
-//! `packages/tui/test/virtual-terminal.ts`). Offline model (`provider-faux`); assertions and
+//! a virtual terminal (`vt100`). Offline model (`provider-faux`); assertions and
 //! snapshots are on screen text, never raw bytes.
 
 use std::cell::RefCell;

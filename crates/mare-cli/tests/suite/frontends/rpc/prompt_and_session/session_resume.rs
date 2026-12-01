@@ -1,7 +1,7 @@
 use super::*;
 
-/// `session.resume` aligns with TUI `resolve_resume` (`session/browser.lua:98-160`, Codex
-/// `main.rs:366-390`): resolves by exact id, unique id prefix, or case-insensitive session name,
+/// `session.resume` aligns with TUI `resolve_resume` (`session/browser.lua:98-160`):
+/// resolves by exact id, unique id prefix, or case-insensitive session name,
 /// rejects ambiguous matches, and does not match arbitrary path substrings.
 #[test]
 fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {

@@ -208,7 +208,7 @@ async fn deepseek_responses_tool_turn_without_reasoning_prepends_space_reasoning
     .await
 }
 
-/// pi `packages/ai/src/api/google-shared.ts:157-162,225-256` & `test/google-shared-signed-empty-blocks.test.ts:58-126`.
+/// Google signed empty text/thinking blocks handling on empty parts and streaming transitions.
 #[tokio::test]
 async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
     local(async {
@@ -334,8 +334,8 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
     .await
 }
 
-/// Ref: pi `packages/ai/src/api/openai-completions.ts:1417`, `google-shared.ts:303`;
-/// Kimi `packages/core/src/llm/protocol/rules/structure.ts:45-47`.
+/// Preserves valid tool-call/result ordering and sanitization across OpenAI-compat and Google
+/// wires.
 #[tokio::test]
 async fn empty_tool_result_uses_placeholder_across_all_wires() {
     local(async {

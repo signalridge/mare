@@ -520,8 +520,6 @@ async fn a_rejected_strict_plugin_config_keeps_the_previous_one_and_a_corrected_
 /// on a passing condition, so the plugin runs on its previous definition again (`restored`). Once
 /// the condition is gone, a `/reload config` with nothing else changed must apply the new
 /// definition — not treat its fingerprint as already applied and keep the old one running.
-/// Reference: reference implementation (a failed reload is
-/// retried and then applies).
 #[tokio::test]
 async fn a_restored_plugin_is_retried_on_its_new_definition_by_the_next_config_reload() {
     local(async {

@@ -1,18 +1,16 @@
 //! HTTP cassettes: recorded provider exchanges replayed through `MockServer`.
 //!
-//! Format: opencode `packages/http-recorder` cassette v1 (`src/cassette/model.ts`,
-//! `src/http/model.ts`; MIT, anomalyco/opencode@367d24b), read as is, plus two optional
+//! Format: HTTP cassette v1 (MIT), read as is, plus two optional
 //! response fields of our own: `chunks` (the body as recorded, piece by piece: chunk boundaries
 //! and relative time) and `end` (`close` | `reset` | `truncate`: how the connection ended).
 //! A reader that does not know them ignores them.
 //!
-//! Matching (opencode `src/http/matching.ts`): a request takes the first *unused* interaction that
+//! Matching: a request takes the first *unused* interaction that
 //! matches; the same request again takes the next recorded one (retries, polls), different
 //! requests may come in any order. A request no interaction matches gets a JSON-path diff
 //! against the closest candidate, and every interaction must be used by the end of the test.
-//! Bodies are compared as canonical JSON after the volatile-field table below (docker-agent
-//! `pkg/fake/proxy.go:384-470`: call ids, token limits, tool choice, thinking/reasoning config,
-//! absolute paths).
+//! Bodies are compared as canonical JSON after the volatile-field table below (call ids, token
+//! limits, tool choice, thinking/reasoning config, absolute paths).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -64,7 +62,7 @@ pub struct RecordedResponse {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body: String,
-    /// `base64` for a binary body (opencode `captureResponseBody`)
+    /// `base64` for a binary body
     #[serde(rename = "bodyEncoding", default, skip_serializing_if = "Option::is_none")]
     pub body_encoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,8 +117,8 @@ impl Cassette {
     }
 
     /// How to replay it: request+response when every interaction has its request (mare's own
-    /// recordings), response-only when none has (public response recordings, a mare extension to
-    /// opencode's schema, where `request` is required). A mix is refused.
+    /// recordings), response-only when none has (public response recordings, an extension to
+    /// the v1 schema where `request` is required). A mix is refused.
     pub fn mode(&self) -> MatchMode {
         self.assert_nonempty();
         let with = self.interactions.iter().filter(|it| it.request.is_some()).count();

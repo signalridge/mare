@@ -35,7 +35,7 @@ async fn capture_shell_spill_refs(host: &mare_host::Host) {
     .await;
 }
 
-/// Codex textarea.rs:3560-3573: shifted delete keys retain normal character deletion.
+/// Shifted delete keys retain normal character deletion.
 #[tokio::test]
 async fn web_command_completion_still_executes_on_first_enter() {
     local(async {

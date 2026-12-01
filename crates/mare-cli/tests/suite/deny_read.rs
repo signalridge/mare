@@ -1,5 +1,4 @@
-//! Denied reads survive escalation (Codex `core/src/tools/sandboxing.rs:247-252`,
-//! `:271-283`): when the session restricts reads, an approved `all` escalation and a rule that
+//! Denied reads survive escalation: when the session restricts reads, an approved `all` escalation and a rule that
 //! allows one stay sandboxed with those reads denied — for the main agent and for a sub-agent
 //! (approved by the parent, or allowed by a shared rule). Without a read restriction they leave
 //! the sandbox as before. A backend that can't enforce `fs_read` refuses the call instead.

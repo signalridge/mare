@@ -136,8 +136,7 @@ async fn the_peers_tab_shows_a_registered_session() {
 }
 
 /// Typing a search in a plugin transcript view (agents sub-view) and pressing Esc clears the
-/// search without leaving the view (Codex `transcript_view/input.rs:265-267`,
-/// `pager_overlay/transcript_tests.rs:384`), and a subsequent Esc returns to the agents list.
+/// search without leaving the view, and a subsequent Esc returns to the agents list.
 #[tokio::test]
 async fn esc_while_typing_search_in_agent_view_clears_search_without_closing_view() {
     local(async {

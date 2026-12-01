@@ -1,16 +1,11 @@
 //! Animation scheduling (widgets & containers), 3 generic fallback structures,
 //! component failure notices, and component render fixtures.
 //!
-//! Sibling test references:
-//! - Codex `codex-rs/tui/src/status_indicator_widget/effects_tests.rs:9-57` (shimmer/progress +
-//!   master animations switch snapshot) and `codex-rs/tui/src/screen_reader_tests.rs:130`
-//!   (no-animation frame request assertion)
-//! - Kimi Code `packages/pi-tui/test/tui-render.test.ts:178` (controllable clock & timer
-//!   start/stop), `apps/reference implementation/test/tui/components/editor/wrapping-select-list.test.ts:79`
-//!   (selected item style), and `apps/vis/web/test/renderers.test.ts:1-60` (fixture-driven
-//!   component renderers)
-//! - reference implementation (slot fallback ->
-//!   live registration -> unload -> fallback)
+//! Covered behaviors:
+//! - Shimmer/progress + master animations switch snapshot and no-animation frame request assertion
+//! - Controllable clock & timer start/stop, selected item style, and fixture-driven component
+//!   renderers
+//! - Slot fallback -> live registration -> unload -> fallback
 //! - mini.nvim `tests/test_test.lua:965-1000` (reference screenshot & double-width char testing)
 
 use super::*;
@@ -732,8 +727,7 @@ async fn component_failure_recovery_and_refailure_notifies_again() {
     .await;
 }
 
-/// Ref: Kimi `packages/pi-tui/test/tui-render.test.ts:178-235` & Codex `screen_reader_tests.rs:130-150`:
-/// drives the REAL production `event_loop::step_loop` under `tokio::time::pause()`. Removing the
+/// Drives the REAL production `event_loop::step_loop` under `tokio::time::pause()`. Removing the
 /// `if animating` gate in `event_loop.rs` must fail the idle zero-redraw assertion.
 #[tokio::test]
 async fn production_animation_timer_advances_frames_and_stops_when_removed() {
@@ -1931,8 +1925,8 @@ async fn custom_multiline_select_row_scrolls_and_recovers_after_failure() {
 
 /// Signalridge/mare#57: running `/reload`, `/reload config`, or `/reload <plugin>` while a model
 /// request is active must display a clean busy notice rather than a raw Lua stack traceback.
-/// Reference: Codex `codex-rs/tui/src/chatwidget/slash_dispatch.rs:231-236` (`'/{cmd}' is disabled
-/// while a task is in progress.`) and mare's `commands/availability.lua:77-79`.
+/// Reference: `commands/availability.lua:77-79` (`'/{cmd}' is disabled while a task is in
+/// progress.`).
 #[tokio::test]
 async fn reload_while_model_request_active_shows_clean_notice_without_traceback() {
     local(async {

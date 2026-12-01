@@ -464,11 +464,9 @@ async fn long_output_says_which_lines_are_shown_and_where_the_rest_is() {
     .await
 }
 
-/// The full-output file of a long command is paged back with `read` (agent-loop corpus;
-/// reference implementation toolExecutor.test.ts:1209, :1620; reference implementation
-/// packages/spill/spill-policy/tests/spill-policy.spec.ts:262): offset/limit pages put together
-/// give the command's output line for line, and no page is itself cut and spilled again (no
-/// read → spill → read loop).
+/// The full-output file of a long command is paged back with `read`: offset/limit pages put
+/// together give the command's output line for line, and no page is itself cut and spilled again
+/// (no read → spill → read loop).
 #[cfg(unix)]
 #[tokio::test]
 async fn the_full_output_file_is_paged_back_with_read() {
@@ -1473,7 +1471,7 @@ async fn long_one_shot_scripts_run_on_windows_jobs() {
         let (_env, h) = windows_long_script_host(true).await;
         let cwd = _env.cwd.to_string_lossy().into_owned();
         eprintln!("step: bash jobs");
-        // pi #12340's trigger: a multi-line quoted script just over Cygwin's ~8 KiB argv cut
+        // Trigger: a multi-line quoted script just over Cygwin's ~8 KiB argv cut
         let script = format!(
             "printf 'START\\n'; # {}\nprintf 'DONE\\n'\np='{}'; printf 'len=%s\\n' \"${{#p}}\"",
             "a ".repeat(4_500),

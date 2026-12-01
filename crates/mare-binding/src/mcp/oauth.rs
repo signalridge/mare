@@ -824,8 +824,8 @@ impl BearerChallenge {
 }
 
 /// Parse every `Bearer` challenge contained in a single `WWW-Authenticate` header field value.
-/// Follows RFC 9110 §11.2 (`challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`) and
-/// Codex's `rmcp-client/src/www_authenticate.rs` segment parser so parameters never leak across
+/// Follows RFC 9110 §11.2 (`challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`) using a
+/// segment parser so parameters never leak across
 /// challenge boundaries (e.g. `Basic realm="internal", scope="a", Bearer scope="b"`).
 pub(crate) fn parse_bearer_challenges(header: &str) -> Vec<BearerChallenge> {
     let Some(segments) = split_unquoted_segments(header) else {

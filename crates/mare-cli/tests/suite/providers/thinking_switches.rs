@@ -1,7 +1,4 @@
 //! Provider thinking switches, Anthropic display/beta headers, and Messages `disabled` retry.
-//! References:
-//! - pi packages/ai/src/api/openai-completions.ts:869-976, 1606-1700
-//! - pi packages/ai/src/api/anthropic-messages.ts:1393-1401, 1548-1573
 
 use super::*;
 

@@ -207,7 +207,7 @@ local function google_error_map(raw, api_err, body)
 	end
 
 	-- Explicit structured short-window `QuotaFailure` / `ErrorInfo(RATE_LIMIT_EXCEEDED)` takes
-	-- precedence over generic "check your plan and billing details" prose (cf. oh-my-pi rate-limit.ts).
+	-- precedence over generic "check your plan and billing details" prose.
 	if saw_short_window or saw_rate_limit_info then
 		if retry_ms ~= nil and retry_ms >= GOOGLE_LONG_DELAY_MS then
 			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }

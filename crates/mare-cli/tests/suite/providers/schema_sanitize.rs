@@ -144,7 +144,7 @@ local not_or = S.detect_dialect("custom", "https://notopenrouter.ai.example.net/
 assert(not not_or.openrouter_xgrammar, "substring host must not match openrouter")
 assert(not not_or.openai_strict)
 
--- 5. Google/Vertex missing type inference + const/enum intersection (codex json_schema_tests.rs:313)
+-- 5. Google/Vertex missing type inference + const/enum intersection
 local g_in = {
     type = "object",
     properties = {

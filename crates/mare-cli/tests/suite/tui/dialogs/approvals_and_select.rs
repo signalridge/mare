@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// The approval keys (Codex approval_overlay.rs): `y` allows once, `a` for the session —
+/// The approval keys: `y` allows once, `a` for the session —
 /// whichever item is highlighted.
 #[tokio::test]
 async fn approval_keys_answer_without_moving_the_selection() {
@@ -291,9 +291,7 @@ async fn multi_select_keeps_checked_items_by_id_across_updates_and_tabs() {
 
 /// An approval that arrives while the Ctrl+T transcript is open is drawn over the overlay and
 /// answered there; the overlay stays open afterwards. Esc on the approval is the approval's Esc
-/// (it doesn't close the overlay). User decision 2026-11-12, after Kimi's approval
-/// panel taking focus (kimi-tui.ts:4025-4054); Codex instead defers approvals while its overlay
-/// is open (codex-rs/tui/src/app/input.rs:102/120/194).
+/// (it doesn't close the overlay).
 #[tokio::test]
 async fn an_approval_shows_and_answers_over_the_open_transcript() {
     local(async {
@@ -437,8 +435,7 @@ async fn select_items_of_several_lines_scroll_and_search() {
     .await
 }
 
-/// Ctrl+C dismisses the top dialog with a reason, as in Codex bottom_pane/mod.rs:3153 and
-/// bottom_pane/mcp_server_elicitation.rs:2443. Esc remains an ordinary cancellation.
+/// Ctrl+C dismisses the top dialog with a reason. Esc remains an ordinary cancellation.
 #[tokio::test]
 async fn ctrl_c_interrupts_every_modal_and_esc_cancels() {
     local(async {
@@ -513,7 +510,7 @@ async fn ctrl_c_closes_the_modal_then_the_transcript() {
 }
 
 /// UI-CANCEL: `cancel` (`mare.Token`) closes open `ui.select`, `ui.input`, and `ui.confirm`
-/// dialogs (ref: Kimi `question-dialog.ts:665`, Codex `async_questions/input.rs:274-284`).
+/// dialogs.
 #[tokio::test]
 async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
     local(async {

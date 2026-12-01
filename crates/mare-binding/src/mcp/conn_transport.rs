@@ -953,8 +953,8 @@ pub(super) async fn prefetch(
     let caps = svc.peer_info().map(|i| serde_json::to_value(&i.capabilities).unwrap_or_default()).unwrap_or_default();
     let has = |k: &str| caps.get(k).is_some_and(|v| !v.is_null());
     let empty = || Ok::<_, rmcp::ServiceError>(serde_json::json!([]));
-    // Always request tools/list even when `capabilities.tools` is omitted (matching Codex
-    // `codex-mcp/src/rmcp_client.rs:1374`), falling back to empty only if an unadvertised
+    // Always request tools/list even when `capabilities.tools` is omitted,
+    // falling back to empty only if an unadvertised
     // server rejects `tools/list` with JSON-RPC `-32601 Method not found` (rmcp 3.12 default).
     let (tools, resources, templates, prompts) = tokio::join!(
         async {

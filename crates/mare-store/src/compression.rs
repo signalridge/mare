@@ -1,6 +1,6 @@
 //! Background cold compression of inactive session JSONL logs (`.jsonl` -> `.jsonl.gz`).
 //!
-//! Follows `openai/codex`'s `rollout/src/compression.rs` design:
+//! Design invariants:
 //! - Lossless compression only; never deletes session data.
 //! - Compresses plain `.jsonl` files untouched for at least `min_age` (default 7 days).
 //! - Throttles sweeps with a private run marker (`compression.lock`, default 6 h interval) and

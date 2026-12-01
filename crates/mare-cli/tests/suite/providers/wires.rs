@@ -315,8 +315,7 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
     }).await
 }
 
-/// Drive a wire through the real transport and inspect events and the final message, as in
-/// Codex codex-rs/codex-api/tests/sse_end_to_end.rs:98.
+/// Drive a wire through the real transport and inspect events and the final message.
 #[tokio::test]
 async fn a_spec_wire_sends_and_decodes_through_the_shared_path() {
     local(async {
@@ -1772,7 +1771,7 @@ async fn anthropic_omitted_incompatible_tool_cannot_be_dispatched_even_when_in_h
         .await;
         assert!(blocked_in_history, "session history must record blocked tool_result with is_error = true");
 
-        // Round-3 counterexample: custom provider with NO `wire` or `route` declaration that invokes
+        // Counterexample: custom provider with NO `wire` or `route` declaration that invokes
         // `LLM:wire("anthropic-messages")` dynamically inside `stream(req, sink)` must STILL filter
         // out the incompatible tool AND narrow local dispatch bindings so it cannot execute locally.
         server.route(

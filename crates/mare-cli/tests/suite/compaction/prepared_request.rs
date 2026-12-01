@@ -1,6 +1,6 @@
 use super::*;
 
-/// reference implementation: a switched route must use a compatible summary.
+/// A switched route must use a compatible summary.
 #[tokio::test]
 async fn cross_provider_fallback_never_calls_openai_remote_compaction() {
     local(async {
@@ -91,8 +91,7 @@ async fn cross_provider_fallback_never_calls_openai_remote_compaction() {
     }).await
 }
 
-/// reference implementation and Codex history_tests.rs:1935-1974:
-/// pressure includes system instructions admitted after the stored history was assembled.
+/// Pressure includes system instructions admitted after the stored history was assembled.
 #[tokio::test]
 async fn request_build_additions_trigger_compaction_once_and_reach_provider() {
     local(async {
@@ -706,7 +705,7 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
     .await
 }
 
-/// reference implementation rejects requests with no remaining budget.
+/// Rejects requests with no remaining budget.
 #[tokio::test]
 async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages() {
     local(async {

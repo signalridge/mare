@@ -107,8 +107,8 @@ fn codex_auths(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-/// A refresh token the server says was already used, or revoked, is named as such (Codex
-/// login/src/auth/manager.rs:1383-1401) — log in again; it is not retried.
+/// A refresh token the server says was already used, or revoked, is named as such — log in again;
+/// it is not retried.
 #[tokio::test]
 async fn a_used_or_revoked_refresh_token_says_so() {
     local(async {
@@ -136,7 +136,7 @@ async fn a_used_or_revoked_refresh_token_says_so() {
 }
 
 /// While a refresh waited for the auth lock, another process logged in to a different account:
-/// the refresh is refused instead of spending the other account's token (Codex manager.rs:1715).
+/// the refresh is refused instead of spending the other account's token.
 #[tokio::test]
 async fn a_refresh_checks_the_account_after_waiting_for_the_lock() {
     local(async {
@@ -175,7 +175,7 @@ return rx:recv()"#,
     .await
 }
 
-/// On a 401, auth.json is read again before refreshing (Codex manager.rs:1576-1590): a token
+/// On a 401, auth.json is read again before refreshing: a token
 /// another process rotated meanwhile is used as is; only an unchanged one is refreshed.
 #[tokio::test]
 async fn a_401_rereads_auth_json_before_refreshing() {
@@ -225,7 +225,6 @@ return ASK()"#,
 }
 
 /// The file lock coordinates distinct processes; an out-of-band writer must win the CAS.
-/// Codex login/src/auth/storage_commit_tests.rs:92,151 pauses competing processes at the lock.
 #[tokio::test]
 async fn refresh_credential_is_single_flight_across_processes_and_cas_protected() {
     const CHILD_HOME: &str = "MARE_TEST_REFRESH_CHILD_HOME";

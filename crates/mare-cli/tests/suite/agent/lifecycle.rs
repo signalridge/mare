@@ -33,7 +33,7 @@ async fn queue_only_keeps_idle_inbox_idle_after_wakeup_events() {
     .await;
 }
 
-/// reference implementation: a non-waking delivery stays parked
+/// A non-waking delivery stays parked
 /// even when it arrives while a cancelled turn is still unwinding.
 #[tokio::test]
 async fn queue_only_during_cancel_does_not_wake_a_new_turn() {
@@ -622,7 +622,7 @@ async fn compacting_defers_wakeup_until_compact_after_same_session() {
     .await;
 }
 
-/// reference implementation: disposing the live agent
+/// Disposing the live agent
 /// must not latch a pending wakeup or start another turn.
 #[tokio::test]
 async fn dispose_unload_while_unwinding_never_wakes_new_turn() {

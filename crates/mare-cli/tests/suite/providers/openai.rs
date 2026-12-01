@@ -3,8 +3,7 @@
 use super::*;
 
 /// The turn-state token is replayed within a turn and dropped when the next prompt starts (the
-/// plugin's agent/start listener; ported from Codex
-/// codex-rs/core/tests/suite/turn_state.rs:24 responses_turn_state_persists_within_turn_and_resets_after).
+/// plugin's `agent/start` listener).
 #[tokio::test]
 async fn openai_sends_codex_session_headers_and_replays_turn_state() {
     local(async {
@@ -226,7 +225,7 @@ async fn openai_rate_limit_waits_the_time_named_in_the_message() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        // no retry-after header: the delay comes from the message (Codex try_parse_retry_after);
+        // no retry-after header: the delay comes from the message;
         // retry_base_ms is huge, so finishing fast proves the parsed 10ms was used
         let body =
             r#"{"error":{"code":"rate_limit_exceeded","message":"Rate limit reached. Please try again in 10ms."}}"#;
@@ -709,9 +708,7 @@ async fn openai_hosted_web_search_respects_tool_filters_subagent_ceiling_and_sid
 }
 
 /// Regression: OpenAI Responses SSE decoding must preserve paragraph breaks across multiple
-/// `content_part`s in both streaming deltas and final `response.output_item.done` assembly
-/// (adapted from reference implementation and
-/// reference implementation).
+/// `content_part`s in both streaming deltas and final `response.output_item.done` assembly.
 /// Without the multi-part separator fix, both streaming and final text collapse to `"段落一段落二"`.
 #[tokio::test]
 async fn openai_responses_sse_preserves_newlines_and_content_parts() {

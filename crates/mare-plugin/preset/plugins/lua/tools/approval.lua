@@ -92,7 +92,7 @@ return function(D)
 		}, {})))
 	end
 
-	-- Shlex-style join preserving argument boundaries (matching `shlex::try_join` / Codex `tool_requests.rs`).
+	-- Shlex-style join preserving argument boundaries (matching `shlex::try_join`).
 	local function quote_argv_token(tok)
 		if tok == "" then
 			return "''"

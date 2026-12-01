@@ -1,10 +1,8 @@
 -- llm.mdev: models.dev reasoning_options derivation, provider-local normalised
 -- metadata lookup, and fetch failure backoff.
 --
--- Adapted from magpie (https://github.com/yetone/magpie, MIT License, Copyright (c) 2026 yetone):
---   internal/catalog/samemodel.go, internal/catalog/catalog.go, internal/catalog/fresh.go
--- and opencode (https://github.com/anomalyco/opencode, MIT License):
---   packages/core/src/models-dev/v1.ts.
+-- Adapted models.dev reasoning_options derivation, normalization, and fetch failure backoff
+-- (MIT License, Copyright (c) 2026 yetone; MIT License).
 local M = {}
 local window = require("mare_lib")
 M.MIN_CONTEXT_WINDOW = window.MIN_CONTEXT_WINDOW

@@ -3,11 +3,6 @@
 //!
 //! Reference:
 //! - OpenAI Responses Tool Search: https://developers.openai.com/api/docs/guides/tools-tool-search
-//! - Codex `codex-rs/tools/src/tool_spec.rs:26-31`
-//! - Codex `codex-rs/tools/src/responses_api.rs:21,41,169`
-//! - Codex `codex-rs/protocol/src/models.rs:1245-1263,1331-1344,1582-1586,4017-4185`
-//! - Codex `codex-rs/protocol/src/openai_models.rs:490`
-//! - Codex `codex-rs/core/src/context_manager/normalize.rs:45-98,184-224`
 
 use super::*;
 use crate::suite::kernel::write_plugin;

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// reference implementation: unsupported versions
+/// Unsupported versions
 /// must reject both reads and writes and leave the original bytes untouched.
 #[tokio::test]
 async fn artifact_state_versions_fail_closed() {
@@ -42,8 +42,7 @@ async fn artifact_state_versions_fail_closed() {
     .await;
 }
 
-/// Codex `codex-rs/login/src/auth/storage_tests.rs:44`: refused credential writes preserve
-/// the existing bytes; Kimi Code `apps/reference implementation/test/utils/persistence.test.ts:56`: reject type errors.
+/// Refused credential writes preserve existing bytes, and type errors are rejected.
 #[tokio::test]
 async fn artifact_auth_versions_fail_closed() {
     local(async {
@@ -84,7 +83,7 @@ async fn artifact_auth_versions_fail_closed() {
     .await;
 }
 
-/// Codex `codex-rs/login/src/auth/storage_tests.rs:44`: a read failure must not replace credentials.
+/// A read failure must not replace credentials.
 #[tokio::test]
 async fn artifact_auth_read_error_never_overwrites() {
     local(async {
@@ -114,7 +113,7 @@ async fn artifact_auth_read_error_never_overwrites() {
     .await;
 }
 
-/// Codex `storage_tests.rs:44`: refuse writes that cannot preserve existing credentials.
+/// Refuse writes that cannot preserve existing credentials.
 #[tokio::test]
 async fn artifact_auth_unrepresentable_number_does_not_create_corrupt_backup() {
     local(async {
@@ -173,7 +172,7 @@ async fn artifact_auth_backup_read_failure_keeps_corrupt_diagnostic() {
     .await;
 }
 
-/// Kimi `persistence.test.ts:56`: invalid bytes must be rejected without replacement.
+/// Invalid bytes must be rejected without replacement.
 #[tokio::test]
 async fn artifact_state_non_utf8_is_never_overwritten() {
     local(async {
@@ -193,7 +192,7 @@ async fn artifact_state_non_utf8_is_never_overwritten() {
     .await;
 }
 
-/// Codex `storage_tests.rs:44`: an actual read restriction must prevent replacement.
+/// An actual read restriction must prevent replacement.
 #[cfg(unix)]
 #[tokio::test]
 async fn artifact_state_unreadable_is_never_overwritten() {
@@ -218,7 +217,7 @@ async fn artifact_state_unreadable_is_never_overwritten() {
     .await;
 }
 
-/// Kimi `persistence.test.ts:46`: writes must retain the entire JSON document.
+/// Writes must retain the entire JSON document.
 #[tokio::test]
 async fn artifact_state_unrepresentable_number_is_never_overwritten() {
     local(async {
@@ -239,7 +238,7 @@ async fn artifact_state_unrepresentable_number_is_never_overwritten() {
     .await;
 }
 
-/// trust.rs:504-514 preserves unknown fields; Kimi persistence.test.ts:46 checks roundtrip.
+/// Unknown fields are preserved across roundtrips.
 #[tokio::test]
 async fn artifact_versioned_files_keep_unknown_fields_on_rewrite() {
     local(async {
@@ -272,7 +271,7 @@ async fn artifact_versioned_files_keep_unknown_fields_on_rewrite() {
     .await;
 }
 
-/// Codex `codex-rs/login/src/auth/storage_tests.rs:71`: compare-and-save must accept the
+/// Compare-and-save must accept the
 /// observed credential but never overwrite a newer one.
 #[tokio::test]
 async fn auth_expected_record_with_null_fields_commits_once() {

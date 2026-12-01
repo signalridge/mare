@@ -690,7 +690,7 @@ function M.convert_tools(tools, lookup, opts)
 	return out, explicit_ws, by_name, has_client_tool_search
 end
 
---- Codex codex-api/src/rate_limits.rs: x-codex-{primary,secondary}-{used-percent,window-minutes,
+--- Rate-limit header parser: x-codex-{primary,secondary}-{used-percent,window-minutes,
 --- reset-at}, credits, limit-name, rate-limit-reached-type.
 function M.parse_rate_limits(h)
 	local function num(k)
@@ -845,8 +845,7 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	-- Keep the reasoning text the user already saw streamed: a done item may carry no
-	-- summary and no content, and the block must fall back to these deltas (OMP
-	-- `finalizeReasoningThinking`, pi `slot.block.thinking`). The text accumulates in the
+	-- summary and no content, and the block must fall back to these deltas. The text accumulates in the
 	-- shared lazy byte buffer, one record per item, like the Anthropic parser's blocks.
 	local function append_reasoning_text(item_id, output_index, delta)
 		if type(delta) ~= "string" or delta == "" then

@@ -352,8 +352,8 @@ struct HeadlessRunState {
     denials: Vec<String>,
     // Only public model-authored calls supply display text. Never retain execution rewrites.
     requested_calls: std::collections::HashMap<String, serde_json::Value>,
-    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
-    /// Code's `total_cost_usd` — the agent result's usage has tokens only
+    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost` (the agent
+    /// result's usage has tokens only)
     run_cost: Option<serde_json::Value>,
 }
 

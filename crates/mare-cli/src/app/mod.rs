@@ -62,7 +62,7 @@ const QUIT_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_HINT: &str = "Press Ctrl+C again to exit";
 const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
 /// Wait this long after the last editor typing activity before popping an incoming approval modal
-/// (Codex `PROMPT_TYPING_IDLE_DELAY`).
+/// Typing idle threshold before resetting burst state.
 const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
 
 enum AppMsg {

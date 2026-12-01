@@ -138,7 +138,7 @@ function mare.text.tokens(s) end
 ---@param hint mare.TokenEstimateHint
 ---@return fun()
 function mare.text.register_estimate_hint(name, hint) end
---- Estimated tokens of one inline image (pi ESTIMATED_IMAGE_CHARS / 4).
+--- Estimated tokens of one inline image.
 ---@type integer
 mare.text.image_tokens = 1200
 --- Parse the first document of a YAML 1.2 stream (yaml-rust2) into Lua values.

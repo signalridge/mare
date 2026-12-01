@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// Like reference implementation profile reconciliation test, preserve explicit settings and repeated selections:
-/// reference implementation/packages/boot/app-boot/tests/profile-plugins.spec.ts:86-116.
+/// Profile reconciliation preserves explicit settings and repeated selections.
 #[tokio::test]
 async fn minimal_test_profile_excludes_non_minimal_builtins_until_enabled() {
     local(async {

@@ -10,7 +10,7 @@ fn rpc_steer_and_follow_up_keep_images_and_content() {
 
     use crate::common::rpc::RpcClient;
 
-    // pi: packages/coding-agent/test/agent-session-queued-images.test.ts:65.
+    // Queued steering content preserves image attachments.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (req_tx, req_rx) = mpsc::channel::<Value>();

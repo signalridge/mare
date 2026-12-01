@@ -33,10 +33,8 @@ async fn tui_host(
     (h, rx)
 }
 
-// Reference: Codex rollout/src/recorder_tests.rs:645 (record, then re-read and compare the
-// stored items) and Kimi Code agent-core-v2/test/persistence/backends/node-fs/
-// appendLogStore.test.ts:75 (in-memory view equals what was appended). Neither aliases the
-// caller's object; here the caller keeps mutating its table after a synchronous record.
+// Recording and re-reading preserves stored items cleanly and never aliases the caller's object;
+// here the caller keeps mutating its table after a synchronous record.
 #[tokio::test]
 async fn recorded_table_is_detached_from_the_callers_later_mutation() {
     local(async {
@@ -68,10 +66,9 @@ async fn recorded_table_is_detached_from_the_callers_later_mutation() {
     .await
 }
 
-// Reference: reference implementation (native record
-// round trip) and Codex protocol/src/exec_output_tests.rs:64 (lossy U+FFFD fallback) for the disk
-// side; the timing (memory keeps bytes, replacement + warning only when the file is
-// actually written) is main's SESSION-WRITE behavior, which no reference project has.
+// Native records round-trip in memory while disk persistence applies lossy U+FFFD fallback;
+// the timing (memory keeps bytes, replacement + warning only when the file is actually written)
+// is mare's SESSION-WRITE behavior.
 #[tokio::test]
 async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written() {
     local(async {
@@ -116,10 +113,9 @@ async fn buffered_non_utf8_value_keeps_bytes_in_memory_until_the_file_is_written
     .await
 }
 
-// Reference: Codex core/tests/suite/code_mode.rs:3987 (a script calls nested tools and each
-// result comes back to it) and protocol/src/exec_output_tests.rs:64 (invalid bytes still yield a
-// visible result instead of failing). Here the child tool itself returns raw bytes (not a later
-// hook), and the script then makes a second nested call: both outcomes must be recorded.
+// Nested tool calls receive each result, and invalid bytes still yield a visible result instead
+// of failing. Here the child tool itself returns raw bytes (not a later hook), and the script
+// then makes a second nested call: both outcomes must be recorded.
 #[tokio::test]
 async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested_call() {
     local(async {

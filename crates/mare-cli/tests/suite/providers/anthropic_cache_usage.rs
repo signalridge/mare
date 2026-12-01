@@ -6,13 +6,10 @@
 //! same event -> the other is the remainder; from different events -> cost unknown. Total only
 //! -> all 5m. Buckets only -> their sum. Unknown keeps the larger token count.
 //!
-//! Reference: pi packages/ai/src/api/anthropic-messages.ts:1099-1128 (each message_delta usage
-//! field replaces the earlier value when present) and test/anthropic-cache-write-1h-cost.test.ts:61
-//! (1h priced apart from 5m); Kimi Code packages/core/test/llm/anthropic/fixtures/decode/
-//! cache-usage.ts:3 (cache counts from message_start survive an output-only message_delta);
-//! reference implementation (cumulative stream usage); Codex
-//! core/tests/suite/client.rs:3763 (the final usage is what is reported). None has a 5m/1h
-//! split-across-events case.
+//! Verifies Anthropic cache usage accounting: each `message_delta` usage field replaces the
+//! earlier value when present, cache counts from `message_start` survive an output-only
+//! `message_delta`, 1h cache writes are priced apart from 5m, and split 5m/1h writes across
+//! events are reported accurately.
 use super::*;
 
 /// claude-sonnet-5-5 prices per million tokens: 5m cache write $2.50, 1h cache write $4.

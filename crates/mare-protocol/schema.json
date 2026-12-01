@@ -5157,7 +5157,7 @@
         ],
         "$defs": {
           "ApprovalDecision": {
-            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
+            "description": "An approval decision: allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
             "type": "string",
             "enum": [
               "allow",

@@ -25,8 +25,7 @@ async fn setup(env: &TestEnv, h: &mare_host::Host) {
     .await;
 }
 
-/// reference implementation: every path
-/// containing NUL is rejected before entering the underlying operation.
+/// Every path containing NUL is rejected before entering the underlying operation.
 #[tokio::test]
 async fn shadowing_private_exec_helpers_cannot_disable_stdlib_checks() {
     local(async {
@@ -368,8 +367,8 @@ async fn process_open_with_browser_true_does_not_invoke_system_opener() {
     .await
 }
 
-/// Codex `codex-rs/linux-sandbox/tests/suite/sandbox.rs:883`: network policy must fail closed;
-/// an allowed HTTP host does not make WebSockets available through a restricted proxy policy.
+/// Network policy must fail closed: an allowed HTTP host does not make WebSockets available
+/// through a restricted proxy policy.
 #[tokio::test]
 async fn restricted_websocket_requires_open_network_even_for_allowed_host() {
     use std::time::Duration;

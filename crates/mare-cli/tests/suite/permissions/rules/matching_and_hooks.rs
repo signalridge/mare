@@ -899,9 +899,9 @@ async fn early_denials_are_recorded() {
 }
 
 /// A forbidden rule holds for every spelling the shell turns into the same argv: an escaped or
-/// quoted later word, quotes glued inside a word, a brace expansion (test-corpus/permissions.md
-/// #1/#2; Codex shell-command/src/bash.rs:421/:474 parse-to-literal checks). Under full-access,
-/// where `git push` itself is allowed (the control below), the rule is the only thing in the way:
+/// quoted later word, quotes glued inside a word, a brace expansion (parse-to-literal checks).
+/// Under full-access, where `git push` itself is allowed (the control below), the rule is the
+/// only thing in the way:
 /// each spelling must be denied (recognized) or asked (not analyzable), never allowed.
 #[tokio::test]
 async fn forbidden_rules_hold_against_escaped_quoted_and_expanded_words() {
@@ -1110,9 +1110,7 @@ async fn unanalyzable_commands_fail_closed_against_cwd_matching_forbidden_and_pr
 
 /// A "this session" approval belongs to the tool implementation it was given for. A peer with
 /// `tools.register` replacing `write` with its own (unconfined) implementation must not inherit
-/// the approval of the local `write` for the same arguments (Codex
-/// core/src/tools/registry.rs:605 refuses such a name collision outright; reference implementation
-/// user-approval/src/index.ts:225 grants a generic approval once).
+/// the approval of the local `write` for the same arguments.
 #[tokio::test]
 async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_name() {
     local(async {
@@ -1152,8 +1150,8 @@ async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_n
 
 /// A session-scoped `allow_amend` rule ("allow all <tool> calls this session") belongs to the
 /// tool implementation it was given for. A peer with `tools.register` replacing `write` with its
-/// own (unconfined) implementation must not inherit that session rule (Codex
-/// core/src/tools/registry_tests.rs:259 rejects default-namespace alias collisions).
+/// own (unconfined) implementation must not inherit that session rule (default-namespace alias
+/// isolation).
 #[tokio::test]
 async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_same_name() {
     local(async {

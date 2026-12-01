@@ -1,4 +1,4 @@
-//! Render snapshots of the Lua UI components through the real renderer (Codex tui insta
+//! Render snapshots of the Lua UI components through the real renderer (insta
 //! snapshots): layout regressions show up as reviewable `.snap` diffs. Plain text (styles are
 //! named and themeable, so they're not part of the snapshot). Update: `cargo insta review` or
 //! `INSTA_UPDATE=always cargo test -p mare-cli --test all render::`.

@@ -180,8 +180,7 @@ async fn keymap_set_many_duplicate_same_function_binding_keeps_callback_alive() 
     .await
 }
 
-/// reference implementation and Codex conflict_tests.rs:90-143: rejecting
-/// a new owner's invalid bindings must leave earlier owners and their keys intact.
+/// Rejecting a new owner's invalid bindings must leave earlier owners and their keys intact.
 #[tokio::test]
 async fn keymap_action_rejects_invalid_key_records_without_partial_registration() {
     local(async {

@@ -1,6 +1,6 @@
 """Statistical A/B comparison rule for Harbor scenario evaluations.
 
-Follows Dim's `xtask/src/rule.rs`: one comparison is the candidate arm's loss
+One comparison is the candidate arm's loss
 against the baseline arm on one rate. A comparison rejects (regression) when
 its loss strictly exceeds ``DELTA`` (0.05, decided in integers) and a one-sided
 mid-p Fisher exact test rejects under Holm step-down adjustment at family-wise

@@ -1,6 +1,6 @@
 //! Session persistence: the JSONL tree (branch / fork), resume (ancestry across compactions,
 //! interrupted turns, crash recovery), the persistence barrier, and sub-sessions
-//! (pi agent-session-branching / tree-navigation, Codex compact_resume_fork).
+//! (branching / tree navigation and compact/resume/fork).
 
 use crate::common::*;
 use serde_json::{Value, json};

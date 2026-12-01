@@ -17,6 +17,5 @@ Fixtures for the tasks under `tasks/`. The two codexradar tasks use the task pac
   at the original dataset record https://zenodo.org/records/15800029 (puzzle_0000041_RP_group_40).
   It is only in `tests/`, which the agent never sees.
 
-The `tools-*` tasks are mare's own, modeled on DeepSeek Harness
-`apps/cli/tests/profiles/headless/tests/real-model.e2e.ts` (temporary workspace, files checked from
-outside the agent; prompts for items 1 and 6 follow its wording).
+The `tools-*` tasks are mare's own headless tool-verification tasks (temporary workspace, files checked from
+outside the agent).

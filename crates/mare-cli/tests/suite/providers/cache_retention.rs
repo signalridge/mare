@@ -1,11 +1,4 @@
 //! Prompt cache retention tier (`PROV-CACHE`: "none" | "short" | "long") tests.
-//! References:
-//! - reference implementation: `packages/llm/llm-pi-ai/src/config.ts:171,369`, `src/adapter.ts:159`
-//! - reference implementation: `packages/ai/src/types.ts:252`, `src/api/anthropic-messages.ts:82-106,237`,
-//!   `src/api/openai-responses.ts:81-142,361-373`, `src/api/openai-completions.ts:792-824,1068-1088,1643`,
-//!   `catalog/providers/openai.ts:137`,
-//!   `test/openai-responses-prompt-cache.test.ts:56-71`, `test/openai-completions-prompt-cache.test.ts:115-243`,
-//!   `test/openai-responses-chatgpt-sign-in.test.ts:34-75`.
 
 use super::*;
 
@@ -154,7 +147,7 @@ async fn openai_responses_cache_retention_tiers_and_caps() {
             LLM:stream({ model = oa_legacy, system = "S", session_id = "sess-6", messages = msgs, cache_retention = "long" }, function() end)
             -- 7. Provider with supports_long_cache_retention = false omits prompt_cache_retention
             LLM:stream({ model = other, system = "S", session_id = "sess-7", messages = msgs, cache_retention = "long" }, function() end)
-            -- 8. Per-request cache_retention applies only to that request (Codex turn_input_submission.rs:67-97)
+            -- 8. Per-request cache_retention applies only to that request
             LLM:stream({ model = oa, system = "S", session_id = "sess-8", messages = msgs }, function() end)
             -- 9. Non-explicit OpenAI model with "none" omits prompt_cache_key and emits caller-visible warning
             LLM:stream({ model = oa_legacy, system = "S", session_id = "sess-9", messages = msgs, cache_retention = "none" }, function() end)
@@ -790,7 +783,7 @@ async fn openai_responses_compact_omits_12h_ttl_with_long_retention() {
 
 /// On an api.openai.com Chat Completions endpoint, `prompt_cache_key` is decided once: retention
 /// "none" and an explicit `supports_prompt_cache_key = false` both omit it, otherwise the session
-/// id is sent clamped to 64 chars (pi `openai-completions.ts:808-821`). The request goes through a
+/// id is sent clamped to 64 chars. The request goes through a
 /// `provider/transport` hook because the mock URL would bypass the OpenAI host branch.
 #[tokio::test]
 async fn openai_host_compat_prompt_cache_key_honors_none_and_explicit_false() {

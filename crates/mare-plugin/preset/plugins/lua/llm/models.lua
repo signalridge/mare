@@ -466,7 +466,7 @@ return function(D)
 			end
 		end
 		-- Prefer undated aliases over dated snapshots of the same version; among dated snapshots,
-		-- pick the newest date (pi model-resolver.ts:291-299).
+		-- pick the newest date.
 		local da, db = date_key(a), date_key(b)
 		if da ~= db then
 			if da == nil then
@@ -549,7 +549,7 @@ return function(D)
 	end
 
 	--- Single model-reference resolution and bare-id disambiguation shared across CLI, /model,
-	--- ACP, and Lua (`pi` model-resolver.ts: collect all candidates deterministically before
+	--- ACP, and Lua (collect all candidates deterministically before
 	--- choosing; never depend on table iteration or registration order).
 	--- Returns `model | nil, err_reason`.
 	local function resolve_ref(caller, ref)

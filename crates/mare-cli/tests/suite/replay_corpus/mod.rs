@@ -6,7 +6,7 @@
 //!    character to exercise cross-byte-boundary Chinese text, thinking blocks, long tool outputs,
 //!    and session save + `--resume` recovery (including verifying prior history & thinking enter
 //!    the resumed provider request).
-//!    Fixtures are HTTP cassettes (`common/cassette.rs`, opencode cassette v1) under
+//!    Fixtures are HTTP cassettes (`common/cassette.rs`, cassette v1) under
 //!    `tests/fixtures/cassettes/mare-record/`; `metadata.phases` names the session phase
 //!    (`turn_1`, `compact`, `turn_2`) of each recorded interaction.
 //! 2. Re-record: see `just record` (the cassette is written by the recorder, then replayed here).
@@ -146,8 +146,8 @@ async fn record_opencode_go_corpus() {
     publish_recorded_cassette(&cassette, &target).unwrap();
 }
 
-/// (reference implementation suite.spec.ts:177/244 runs record mode and checks the
-/// output): the whole record → replay chain without a live provider. Recording runs against a mock
+/// Runs record mode and checks the output: the whole record → replay chain without a live
+/// provider. Recording runs against a mock
 /// upstream that serves the glm-5.3-flash fixture; the recorded cassette carries the model, the
 /// route and every request, and replays with request matching (what `just record` does before it
 /// replaces a fixture).

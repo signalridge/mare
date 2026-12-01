@@ -243,7 +243,7 @@ async fn context_breakdown_counts_each_source() {
         global(&h, "CM", h.service_table("commands").unwrap());
         let v: mlua::Value = eval(&h, r#"return K:measure({ by_source = true })"#).await;
         let b = mare_shared::lua::lua_to_json(h.lua(), v).unwrap();
-        assert_eq!(b["images"], 1200, "one image = mare.text.image_tokens (pi ESTIMATED_IMAGE_CHARS / 4): {b}");
+        assert_eq!(b["images"], 1200, "one image = mare.text.image_tokens: {b}");
         assert!(b["tool_results"].as_i64().unwrap() > 50 && b["messages"].as_i64().unwrap() > 0, "{b}");
         assert!(b["tools"].as_i64().unwrap() > 0 && b["system"].as_i64().unwrap() > 0, "{b}");
         let sum: i64 = ["system", "instructions", "skills", "tools", "messages", "tool_results", "images"]
@@ -586,8 +586,7 @@ async fn corrupt_auth_json_is_kept_backed_up_and_reported() {
     .await
 }
 
-/// Codex `codex-rs/login/src/auth/storage_error_tests.rs:87`: report credential format errors
-/// without exposing the contents. reference implementation keeps invalid bytes.
+/// Report credential format errors without exposing the contents; keep invalid bytes intact.
 #[test]
 fn doctor_reports_invalid_auth_versions_without_exposing_credentials() {
     let home = tempfile::tempdir().unwrap();
@@ -609,7 +608,7 @@ fn doctor_reports_invalid_auth_versions_without_exposing_credentials() {
     }
 }
 
-/// Codex `codex-rs/login/src/auth/storage_error_tests.rs:6`: report real read failures.
+/// Report real read failures when loading credentials.
 #[test]
 fn doctor_reports_non_utf8_auth_as_unreadable() {
     let home = tempfile::tempdir().unwrap();
@@ -624,7 +623,7 @@ fn doctor_reports_non_utf8_auth_as_unreadable() {
     assert_eq!(std::fs::read(path).unwrap(), raw);
 }
 
-/// Codex `codex-rs/login/src/auth/storage_tests.rs:44`: exercise real file permissions.
+/// Exercise real file permissions when persisting credentials.
 #[cfg(unix)]
 #[test]
 fn doctor_reports_unreadable_auth_permissions() {
@@ -645,8 +644,7 @@ fn doctor_reports_unreadable_auth_permissions() {
     assert_eq!(std::fs::read(path).unwrap(), raw);
 }
 
-/// reference implementation: unsupported versions
-/// abort loading without changing the stored bytes.
+/// Unsupported credential versions abort loading without changing the stored bytes.
 #[test]
 fn startup_rejects_unsupported_state_version() {
     let home = tempfile::tempdir().unwrap();

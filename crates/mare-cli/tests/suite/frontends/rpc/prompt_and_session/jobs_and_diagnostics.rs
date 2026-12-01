@@ -162,7 +162,7 @@ fn wait_end(
     }
 }
 
-/// Regression test (scenario inspired by Codex `codex-rs/utils/pty/src/child_tests.rs:18-42`):
+/// Regression test for PTY child process cleanup:
 /// when a child process hangs without writing EOF, `wait_end` must return by the deadline,
 /// kill the child first, and then collect stderr diagnostics without blocking on child exit or EOF.
 #[cfg(unix)]

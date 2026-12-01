@@ -179,7 +179,7 @@ fn extract_ts_const_block(ts: &str, const_name: &str) -> String {
     panic!("unterminated `{const_name}` block");
 }
 
-/// Ref: Google Gemini thoughtSignature docs & pi `test/google-shared-signed-empty-blocks.test.ts`:
+/// Ref: Google Gemini `thoughtSignature` docs (signed empty text/thinking part boundaries):
 /// SSE -> next request roundtrip preserves signed empty text/thinking part boundaries and
 /// parallel functionCall signatures (1st signed, 2nd unsigned as returned).
 #[tokio::test]
@@ -254,8 +254,8 @@ fn google_sse(chunks: &[Value]) -> String {
     chunks.iter().map(|c| format!("data: {c}\n\n")).collect()
 }
 
-/// Ref: pi `packages/ai/test/google-thinking-signature.test.ts:23` (later deltas omit the
-/// signature) and `src/api/google-shared.ts:135` (never merge signatures across parts); Google
+/// Google thinking signature behavior: later deltas omit the signature, and signatures are never
+/// merged across parts; Google
 /// thought-signature docs (keep each signature on its own part). Multi-chunk SSE -> next request.
 #[tokio::test]
 async fn google_gemini3_sse_roundtrip_keeps_streamed_thinking_and_same_signature_parts_apart() {
@@ -265,7 +265,7 @@ async fn google_gemini3_sse_roundtrip_keeps_streamed_thinking_and_same_signature
         let (s1, s2) = ("AAAAAAAAAAAAAAAAAAAAAA==", "BBBBBBBBBBBBBBBBBBBBBB==");
         let part = |p: Value| json!({ "candidates": [{ "content": { "role": "model", "parts": [p] } }] });
         let sse = google_sse(&[
-            // signed first thinking delta, unsigned continuation (pi: signature only on the first)
+            // signed first thinking delta, unsigned continuation (signature only on the first)
             part(json!({ "text": "one ", "thought": true, "thoughtSignature": s1 })),
             part(json!({ "text": "two", "thought": true })),
             // a signature-only empty part, then an independent part carrying the same signature

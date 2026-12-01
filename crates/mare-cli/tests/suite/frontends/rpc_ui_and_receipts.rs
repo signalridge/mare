@@ -312,8 +312,7 @@ fn rpc_native_human_receipts_authorize_protected_root_and_child_calls() {
     rpc.kill_and_wait();
 }
 
-/// Ported from reference implementation and
-/// Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:33`.
+/// Verifies interactive UI question handling over RPC.
 #[test]
 fn rpc_ui_select_close_cancel_and_missing_capability_fail_closed() {
     let home = tempfile::tempdir().unwrap();
@@ -616,10 +615,8 @@ fn rpc_ui_select_close_and_cancel_token_send_cancel_request() {
     c.shutdown_and_wait();
 }
 
-/// Adapted from reference implementation, Kimi Code
-/// `session-question-handler.test.ts:33`, and Codex `request_user_input.rs:49`: missing
-/// `capabilities.ui`, mid-call capability withdrawal, and headless mode with no UI responder all
-/// return `(nil, "unavailable")` without hanging.
+/// Missing `capabilities.ui`, mid-call capability withdrawal, and headless mode with no UI
+/// responder all return `(nil, "unavailable")` without hanging.
 #[test]
 fn rpc_ui_unavailable_without_capability_when_withdrawn_and_headless() {
     let home = tempfile::tempdir().unwrap();
@@ -778,9 +775,8 @@ end }}"#
     assert_eq!(std::fs::read_to_string(&headless_marker).unwrap(), "ok");
 }
 
-/// Adapted from reference implementation
-/// and Kimi Code `packages/node-sdk/test/session-question-handler.test.ts:48`: mid-call host EOF/disconnect
-/// and host JSON-RPC errors resolve pending UI calls to `(nil, "unavailable")`.
+/// Mid-call host EOF/disconnect and host JSON-RPC errors resolve pending UI calls to
+/// `(nil, "unavailable")`.
 #[test]
 fn rpc_ui_mid_call_disconnect_and_rpc_error_return_unavailable() {
     let home = tempfile::tempdir().unwrap();

@@ -119,7 +119,7 @@ async fn apply_patch_write_error_that_changed_the_file_is_unknown_and_inexact() 
         std::fs::write(env.cwd.join("a.txt"), "one\n").unwrap();
         std::fs::write(env.cwd.join("u.txt"), "unchanged line\n").unwrap();
         std::fs::write(env.cwd.join("c.txt"), "three\n").unwrap();
-        // the write of u.txt changes the file, then errors (reference implementation: I/O error + the file
+        // the write of u.txt changes the file, then errors (I/O error + the file
         // no longer matches its pre-write version → unknown)
         env.set_var("MARE_TEST_FS_FAULT", "write-then-eio:u.txt");
         let h = host(&env).await;

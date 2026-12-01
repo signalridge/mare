@@ -2,9 +2,8 @@
 //! receives and the checks every config entry point runs — types, enum choices, ranges, nested
 //! keys, list items, close-name hints — with `on_invalid` deciding what an invalid value does.
 //!
-//! Sources: reference implementation (one schema per setting: type,
-//! default, enum, range) and Codex `codex-rs/config/src/strict_config.rs:1-15` (unknown nested keys
-//! are reported); the cases follow the SPEC entry format, written here.
+//! Schema validation covers type, default, enum, range, and unknown nested keys;
+//! the cases follow the declared schema format.
 pub(super) use crate::common::*;
 pub(super) use serde_json::{Value, json};
 
@@ -84,8 +83,7 @@ async fn valid_values_are_taken() {
 /// A plugin that declares no options still has its slot switch checked: a string
 /// `enabled` (here `"false"`, as read from an environment variable) is warned about and that
 /// layer's value is dropped, so the boolean `false` an earlier layer set stays and the slot stays
-/// off (reference implementation: a string plugin switch is a
-/// boolean type error).
+/// off (a string plugin switch is a boolean type error).
 #[tokio::test]
 async fn a_string_enabled_for_a_plugin_without_options_is_warned_and_dropped() {
     local(async {

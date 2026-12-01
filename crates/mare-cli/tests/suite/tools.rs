@@ -1,5 +1,5 @@
-//! Built-in tools through the tools service (pi tool tests: read/edit/write/ls, truncation,
-//! bash exit codes; Codex tool cancellation).
+//! Built-in tools through the tools service (read/edit/write/ls, truncation, bash exit codes,
+//! and tool cancellation).
 
 use crate::common::*;
 use serde_json::json;

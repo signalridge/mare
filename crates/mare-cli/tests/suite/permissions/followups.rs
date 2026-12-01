@@ -68,7 +68,7 @@ fn install_child_probe(env: &TestEnv) {
     .unwrap();
 }
 
-/// reference implementation: preset policy must follow its declared approval behavior.
+/// Preset policy must follow its declared approval behavior.
 #[tokio::test]
 async fn chained_like_resolution_is_order_independent_and_cycle_safe() {
     local(async {
@@ -104,7 +104,7 @@ async fn chained_like_resolution_is_order_independent_and_cycle_safe() {
     .await;
 }
 
-/// reference implementation: restored policy is enforced; Kimi runtime.test.ts:766 checks resume state.
+/// Restored policy is enforced across session resume state.
 #[tokio::test]
 async fn chained_full_access_is_capped_for_untrusted_and_child() {
     local(async {
@@ -137,7 +137,7 @@ async fn chained_full_access_is_capped_for_untrusted_and_child() {
     .await;
 }
 
-/// Codex session_lifecycle_requests.rs:6063: a real downgrade must be visible to the user.
+/// A real permission downgrade must be visible to the user.
 #[tokio::test]
 async fn capped_restores_report_full_and_custom_preset_warnings() {
     local(async {

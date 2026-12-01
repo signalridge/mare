@@ -11,13 +11,10 @@
 //! to `option/apply` and follows `TX.SCRIPT2`. Barriers are channels: a blocked apply sends its
 //! path on `TX.arrive` and waits for "ok" / "fail" on `TX.release`.
 //!
-//! Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a refused
-//! write leaves memory and file untouched), `:3048` (all domains or none), `:2993` (announced once
-//! in effect); reference implementation (concurrent writes),
-//! `:79` (sibling secrets kept), `:151` (refused activation restores), `:22` (unset → default);
-//! Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2090` (an invalid batch writes nothing),
-//! `:2489` (a batch of edits). Compensating owner state and per-leaf unconfirmed reporting have no
-//! counterpart there; those cells use the controllable owners.
+//! Transactional config writes: refused writes leave memory and file untouched; multi-domain
+//! writes are all-or-nothing and announced once in effect; concurrent writes serialize; sibling
+//! secrets are kept; refused activation restores; unset restores default; invalid batches write
+//! nothing. Compensating owner state and per-leaf unconfirmed reporting use controllable owners.
 use crate::common::*;
 use serde_json::{Value, json};
 

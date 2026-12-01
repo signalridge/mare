@@ -3,7 +3,7 @@
 //! Every element has a named theme style (`md.h1` … `md.link`) and its symbols come from
 //! [`Theme::md`]`.glyphs` (`mare.o.markdown.glyphs`), so both can be changed. Sources per element
 //! are in the table: headings without `#`;
-//! inline code on `code_bg` with padding (Crush); code blocks as a `code_bg` card with half-block
+//! inline code on `code_bg` with padding; code blocks as a `code_bg` card with half-block
 //! edges (render-markdown), never wrapped; rotating bullets (render-markdown) with hanging
 //! indents; quotes with only the bar colored; GitHub alerts (render-markdown);
 //! tables without an outer frame, degrading to key/value and then source.
@@ -553,7 +553,7 @@ impl<'t> Renderer<'t> {
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t),
             Event::Code(t) | Event::InlineMath(t) => {
-                // no backticks; padding on both sides (Crush `styles.go:38-47`), plain spaces;
+                // no backticks; padding on both sides, plain spaces;
                 // `$…$` math is not rendered either: its source shows in the code style
                 let st = self.style().patch(self.st("md.code"));
                 if self.image.is_none() {
@@ -594,7 +594,7 @@ impl<'t> Renderer<'t> {
                 if let Some(f) = self.frames.iter_mut().rev().find(|f| f.is_item)
                     && !f.used
                 {
-                    // the checkbox takes the bullet's place (Crush)
+                    // the checkbox takes the bullet's place
                     let w = str_width(&glyph);
                     f.first = vec![Span::styled(glyph.clone(), st)];
                     f.rest = vec![Span::raw(" ".repeat(w))];

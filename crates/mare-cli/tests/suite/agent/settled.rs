@@ -1,7 +1,6 @@
 //! `agent/settled`: published once per run after every `turn/completed` listener has returned, with
 //! `busy` telling whether another run (or an outer end dispatch) is still in progress.
-//! Reference: pi `packages/agent/test/agent.test.ts:400` ("waitForIdle should wait for async
-//! subscribers") — idle is reported only after asynchronous end subscribers finish.
+//! Idle is reported only after asynchronous end subscribers finish.
 
 use crate::common::*;
 use serde_json::json;

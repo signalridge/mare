@@ -1,7 +1,7 @@
 //! The `context` plugin's inputs: skills per the Agent Skills spec with a real
-//! YAML parser and lenient validation (pi skills.ts:310-330), prompt templates sharing that
-//! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling (Codex
-//! agents_md_tests.rs, reference implementation), and `@file` references (file-ref).
+//! YAML parser and lenient validation, prompt templates sharing that
+//! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling,
+//! and `@file` references (file-ref).
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -199,7 +199,7 @@ mare.plugin("onboarding", {{ plugins = false }})
     assert!(reordered_prompt.contains("later duplicate skill") && !reordered_prompt.contains("cached first skill"));
 }
 
-/// reference implementation: additions, edits, and
+/// Skill additions, edits, and
 /// deletions invalidate the observed catalog. Also exercise disk-cache corruption across hosts.
 #[tokio::test]
 async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruption() {
@@ -314,7 +314,7 @@ async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruptio
     .await;
 }
 
-/// reference implementation: incomplete scans remain uncached and retry.
+/// Incomplete scans remain uncached and retry.
 #[cfg(unix)]
 #[tokio::test]
 async fn skills_unreadable_file_is_not_cached_and_recovers() {
@@ -1011,7 +1011,7 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
     .await
 }
 
-/// Codex agents_md_tests.rs / reference implementation: the budget keeps the file nearest the cwd
+/// The AGENTS.md budget keeps the file nearest the cwd
 /// and cuts the farthest without splitting a character; BOMs go; blank files are skipped (the
 /// next name is used); one file reached twice (symlink or same content) counts once; an
 /// unreadable file falls back to the next name; invalid UTF-8 is replaced; a 0 budget is off.

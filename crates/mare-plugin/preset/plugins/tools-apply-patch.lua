@@ -141,9 +141,8 @@ return {
 		-- source entry), and the listing gives the spelling the volume stores, so no case folding
 		-- (ASCII or otherwise) happens here. Returns true (alias), false (not an alias) or
 		-- nil, error when the two names reach one file but the entries cannot be told apart:
-		-- falling back to write-and-remove could then delete the file. Reference: opencode's
-		-- apply_patch (`recased` in packages/core/src/tool/plugin/patch.ts) writes in place and
-		-- renames the entry, and keeps symlinks on the write-and-remove path.
+		-- falling back to write-and-remove could then delete the file. Updating in place and
+		-- renaming handles case-only renames while keeping symlinks on the write-and-remove path.
 		local function case_only_move(from, to)
 			local a, b = mare.fs.resolve(from), mare.fs.resolve(to)
 			if a == b then

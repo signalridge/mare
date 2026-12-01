@@ -1,4 +1,4 @@
-//! CLI session management through the real binary (Kimi Code `session.test.ts`).
+//! CLI session management through the real binary.
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -161,7 +161,7 @@ fn cli_session_delete_requires_yes_without_tty() {
 
 #[test]
 fn cli_session_delete_reports_unknown_address_before_confirmation() {
-    // Codex cli/tests/delete.rs:4 resolves a missing session before asking to confirm.
+    // Resolve a missing session before asking to confirm.
     let s = Sessions::new();
     let output = s.run(&s.work, &["session", "delete", "missing-session-id"]);
     let error = String::from_utf8_lossy(&output.stderr);

@@ -918,9 +918,7 @@ async fn model_subagent_tool_list_steer_and_cancel() {
     .await;
 }
 
-/// `subagent{wait=true}` returns the child's last non-empty answer and nothing else
-/// (agent-loop corpus; reference implementation
-/// assistant-output.spec.ts:39, :67; reference implementation :320):
+/// `subagent{wait=true}` returns the child's last non-empty answer and nothing else:
 /// not its reasoning, not text it wrote before calling a tool, not the tool's output. Parent and
 /// child each run the faux script from its start (separate turn counters); the child cannot
 /// nest (max_depth 1), so its first turn's subagent call fails and it goes on with the script.

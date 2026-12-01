@@ -4,8 +4,8 @@ use super::*;
 async fn proxy_guarantees_cover_the_connect_target_not_names_inside_the_tunnel() {
     // guaranteed — the CONNECT target is in the rules, its resolved addresses
     // aren't local/private (unless allow_local), and the connection goes to the checked address.
-    // Not guaranteed — the application-level name inside a pass-through tunnel (no SNI inspection;
-    // Codex network-proxy and Cursor don't either). Shared IP: rules are by name, not address.
+    // Not guaranteed — the application-level name inside a pass-through tunnel (no SNI inspection).
+    // Shared IP: rules are by name, not address.
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
@@ -53,8 +53,8 @@ async fn proxy_guarantees_cover_the_connect_target_not_names_inside_the_tunnel()
 
 #[tokio::test]
 async fn the_sandbox_proxy_chains_to_an_upstream_proxy() {
-    // Codex network-proxy UpstreamClient: behind a corporate proxy, allowed connections go
-    // through it (CONNECT by name); refused targets never reach it
+    // Behind an upstream corporate proxy, allowed connections go through it (CONNECT by name);
+    // refused targets never reach it
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;

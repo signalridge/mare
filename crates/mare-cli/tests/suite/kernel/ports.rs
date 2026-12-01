@@ -1,7 +1,5 @@
-//! Semantics ported from Cordis (upstream specs via cordis-lua, which keeps their file:line),
-//! reference implementation vendored Cordis hardening (reference implementation V6, V25;
-//! packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts) and the fidelity review
-//! . Public paths only, as in semantics.rs.
+//! Semantics from Cordis (via cordis-lua) and lifecycle hardening invariants. Public paths only, as
+//! in semantics.rs.
 
 use super::{host, write_plugin};
 use crate::common::*;
@@ -80,8 +78,8 @@ async fn a_replaced_provider_disposes_its_dependents_first_and_restarts_them_on_
 }
 
 /// The provider goes away: the dependent is disposed (its cleanup runs), it is not a failure, and
-/// it starts again when a provider comes back. Cordis service.spec.ts:7 "pending inject"
-/// (cordis-lua service_spec.lua:11); reference implementation "drain effects attached while pending".
+/// it starts again when a provider comes back (Cordis service.spec.ts:7 "pending inject" /
+/// cordis-lua service_spec.lua:11; drains effects attached while pending).
 // guarantee: dependent-waits-while-its-provider-is-gone
 #[tokio::test]
 async fn a_dependent_waits_when_its_provider_goes_and_returns_with_it() {
@@ -113,9 +111,8 @@ const LATE_REGISTRAR: &str = r#"return { name = "late-reg", apply = function(ctx
 end }"#;
 
 /// A registration made from a cleanup, while the plugin unloads, must not escape the unload: the
-/// listener never runs afterwards. reference implementation V6 ("Effect creation is rejected while
-/// the owner is UNLOADING"), packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts:98;
-/// cordis-lua docs/deviations.md F2.
+/// listener never runs afterwards (effect creation is rejected while the owner is UNLOADING;
+/// cordis-lua docs/deviations.md F2).
 // guarantee: no-registration-escapes-an-unload
 #[tokio::test]
 async fn a_registration_made_during_unload_does_not_outlive_the_plugin() {
@@ -141,8 +138,8 @@ const SLOW_CLEANUP: &str = r#"return { name = "slow-cleanup", apply = function(c
   ctx:effect(function() return function() mare.task.sleep(50); mare._cleaned = true end end)
 end }"#;
 
-/// Turning a plugin off waits for its (asynchronous) cleanup before the reload reports done.
-/// reference implementation V25 ("disabled-entry updates await disposal").
+/// Turning a plugin off waits for its (asynchronous) cleanup before the reload reports done
+/// (disabled-entry updates await disposal).
 // guarantee: turning-a-plugin-off-waits-for-its-cleanup
 #[tokio::test]
 async fn turning_a_plugin_off_waits_for_its_cleanup() {
@@ -354,8 +351,8 @@ fn set_init(env: &TestEnv, init: &str) {
 }
 
 /// An edit that does not evaluate keeps the running configuration (and its plugins); the next
-/// valid edit applies. reference implementation ("keeps the last
-/// good tree instead of throwing, then applies the next valid edit").
+/// valid edit applies (keeps the last good tree instead of throwing, then applies the next valid
+/// edit).
 #[tokio::test]
 async fn a_broken_config_edit_keeps_the_last_good_one_and_the_next_valid_edit_applies() {
     local(async {
@@ -400,7 +397,7 @@ async fn a_config_change_restarts_only_the_plugin_it_belongs_to() {
 }
 
 /// A plugin turned off after it ran (`plugins.cfg.enabled = false`) is reported off and not running
-/// by the status query (`mare.plugins.status`). reference implementation.
+/// by the status query (`mare.plugins.status`).
 #[tokio::test]
 async fn a_plugin_turned_off_after_running_is_reported_inactive() {
     local(async {
@@ -543,9 +540,9 @@ async fn rapid_service_replacements_never_overlap_two_dependent_instances() {
 }
 
 /// The provider goes while the dependent's cleanup is in flight: the provider's own disposal
-/// waits for that cleanup, which can still call the provider it was started on. reference implementation
-/// V25 (disposal awaits in-flight cleanup); old mare kernel/services.rs
-/// with_service_disposal_joins_in_flight_cleanup (mode 0: "cleanup end A" before "provider disposed").
+/// waits for that cleanup, which can still call the provider it was started on (disposal awaits
+/// in-flight cleanup; old mare kernel/services.rs with_service_disposal_joins_in_flight_cleanup
+/// mode 0: "cleanup end A" before "provider disposed").
 // guarantee: provider-outlives-dependents-in-flight-cleanup
 #[tokio::test]
 async fn a_provider_outlives_its_dependents_in_flight_cleanup() {

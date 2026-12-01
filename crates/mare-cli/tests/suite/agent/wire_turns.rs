@@ -237,8 +237,7 @@ macro_rules! per_wire {
 
 /// Agent-loop corpus, its last clause: the stream is cut after a complete tool call but
 /// before the response ends. The retried answer is the turn's answer and the tool call of the cut
-/// attempt never runs (it was never committed). reference implementation;
-/// ("失败那次的工具调用不执行").
+/// attempt never runs (it was never committed).
 async fn a_tool_call_in_a_cut_attempt_is_not_run_and_the_retry_answers(wire: Wire) {
     local(async {
         let mut env = TestEnv::new().await;

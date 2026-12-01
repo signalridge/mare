@@ -79,7 +79,7 @@ async fn logout_removes_every_credential_of_the_provider_and_revokes_the_token()
     .await
 }
 
-/// A revoke that fails doesn't keep the login (best effort, Codex revoke.rs).
+/// A revoke that fails doesn't keep the login (best effort).
 #[tokio::test]
 async fn a_failed_revoke_still_logs_out() {
     local(async {
@@ -136,7 +136,7 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
     .await
 }
 
-/// Device-code login (Codex device_code_auth.rs): user code, a pending poll, then the code
+/// Device-code login: user code, a pending poll, then the code
 /// exchange with the device redirect URI; the login is stored with the account and e-mail.
 #[tokio::test]
 async fn device_code_login_polls_until_approved_and_stores_the_login() {

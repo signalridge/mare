@@ -393,9 +393,8 @@ fn stuck_and_released_plugins(env: &TestEnv) {
 }
 
 /// one plugin whose release never finishes must not keep the plugins after it
-/// from being released; the stuck one is reported unconfirmed. Reference: Codex
-/// core/tests/suite/shutdown (each MCP client shut down independently; one hung server does not
-/// block the rest) — mare's plugins are released in reverse activation order.
+/// from being released; the stuck one is reported unconfirmed. Mare's plugins are released in
+/// reverse activation order, and one hung plugin does not block releasing the rest.
 #[tokio::test]
 async fn a_stuck_plugin_release_does_not_skip_the_plugins_after_it() {
     local(async {

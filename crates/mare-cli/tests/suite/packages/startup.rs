@@ -241,7 +241,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000);
         let mut bytes = [0u8; 8192];
         let start = Instant::now();
-        // Enter during the install sends nothing and holds nothing (pi `handleStartupSubmit`): the
+        // Enter during the install sends nothing and holds nothing: the
         // text stays in the input box; once startup is ready nothing goes on its own, and Enter
         // sends it
         let mut typed = false;

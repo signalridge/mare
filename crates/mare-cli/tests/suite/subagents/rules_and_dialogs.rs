@@ -1,9 +1,9 @@
 use super::*;
 
-/// "Always allow" in a sub-agent's approval saves the rule the child proposed, unchanged, like
-/// Codex (`codex_delegate.rs:519`/`:576` forwards the proposed amendment, `handlers.rs:381`
-/// persists it): the parent's dialog shows that rule's own fields ("don't ask again for commands
-/// that start with …", Codex `approval_overlay.rs:855`) and exactly the object shown is written —
+/// "Always allow" in a sub-agent's approval saves the rule the child proposed, unchanged
+/// (forwarding and persisting the proposed amendment): the parent's dialog shows that rule's own
+/// fields ("don't ask again for commands that start with …") and exactly the object shown is
+/// written —
 /// not the child's description, and no amendment arriving later with a sub-agent's call.
 #[tokio::test]
 async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
@@ -63,8 +63,8 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
     .await
 }
 
-/// A rule saved from one child escalates every child sharing the parent's configuration (Codex
-/// 5548c95d66: the child uses the parent's exec policy, `agent/control.rs:648-653`, and an allow
+/// A rule saved from one child escalates every child sharing the parent's configuration (the
+/// child uses the parent's exec policy, and an allow
 /// match runs with `bypass_sandbox`, `exec_policy.rs:413-427`): the second child isn't asked and
 /// its call runs past its read-only ceiling with the rule's scope.
 #[tokio::test]
@@ -102,8 +102,8 @@ async fn a_shared_allow_escalates_a_second_child() {
 }
 
 /// Under a shared allow a deny rule still refuses the command, and under a ceiling that restricts
-/// reads the escalation widens only what the rule grants and stays sandboxed (Codex
-/// `sandboxing.rs:246-252`: a deny-read policy is never run unsandboxed; the denied reads
+/// reads the escalation widens only what the rule grants and stays sandboxed (a deny-read policy
+/// is never run unsandboxed; the denied reads
 /// themselves: `suite::deny_read`).
 #[tokio::test]
 async fn deny_rules_and_read_restrictions_still_hold_under_a_shared_allow() {
@@ -179,7 +179,7 @@ async fn spawn_time_permission_rules_stay_capped() {
 
 /// Two children ask for the same call. A remembered allow resolves the queued request like a
 /// fresh call; a deny arriving while the first dialog is open voids that approval and also denies
-/// the queued request (not Kimi's "same action, approve the rest", `approval/controller.ts:14-25`).
+/// the queued request (rather than coalescing into "same action, approve the rest").
 #[tokio::test]
 async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
     for deny in [false, true] {
@@ -259,7 +259,7 @@ async fn a_child_session_grant_and_a_forged_rule_stay_out_of_the_shared_table() 
 
 /// Concurrent sub-agent approvals: one dialog at a time, in order; while one is open the others
 /// are announced as waiting (`agent/approval-queue`, the TUI's "approval needed: <child> (+N)"
-/// line; Codex `pending_thread_approvals.rs`), and the dialog's title names the child.
+/// line), and the dialog's title names the child.
 #[tokio::test]
 async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
     local(async {
@@ -327,8 +327,8 @@ async fn headless_child_approval_is_denied_without_a_dialog() {
     .await
 }
 
-/// The dialog is a plugin (`agent-approvals`) and the host stays fail-closed without it (reference implementation
-/// `ApprovalService`: no answerer, a throwing one or a rogue answer is `unavailable`): turned off,
+/// The dialog is a plugin (`agent-approvals`) and the host stays fail-closed without it (no
+/// answerer, a throwing one, or a rogue answer is `unavailable`): turned off,
 /// failing, or answering outside the closed set of choices, the request is denied as
 /// `unavailable` with the reason in the child's tool result — never approved.
 #[tokio::test]

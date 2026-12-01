@@ -53,11 +53,11 @@ fn display_path_tilde_and_middle_elision() {
     assert_eq!(display_path("/home/u/src/repo", "/home/u", 40), "~/src/repo");
     assert_eq!(display_path("/home/u", "/home/u/", 40), "~");
     assert_eq!(display_path("/home/user2/x", "/home/u", 40), "/home/user2/x", "not a prefix by component");
-    let p = "/home/u/scratchpad/claude-501/uxlab/repo";
+    let p = "/home/u/scratchpad/proj-501/uxlab/repo";
     assert_eq!(display_path(p, "/home/u", 14), "…/uxlab/repo");
     assert_eq!(display_path(p, "/home/u", 12), "…/uxlab/repo");
     assert_eq!(display_path(p, "/home/u", 11), "…/repo");
-    assert_eq!(display_path(p, "/home/u", 0), "~/scratchpad/claude-501/uxlab/repo", "0 = no limit");
+    assert_eq!(display_path(p, "/home/u", 0), "~/scratchpad/proj-501/uxlab/repo", "0 = no limit");
     // one component too wide: keep its end
     assert_eq!(display_path("/a/very-long-directory-name", "", 8), "…ry-name");
     // CJK counts two cells per character

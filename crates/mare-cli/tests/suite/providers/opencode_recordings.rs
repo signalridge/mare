@@ -183,7 +183,7 @@ async fn opencode_mistral_native_reasoning_content_array() {
 /// Single-chunk tool call over OpenAI-compat chat: the whole tool call (id, name, full arguments),
 /// `finish_reason: "tool_calls"` and `usage` arrive in ONE chunk, followed only by `[DONE]`.
 #[tokio::test]
-async fn docker_agent_mistral_single_chunk_tool_call() {
+async fn mistral_single_chunk_tool_call() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;

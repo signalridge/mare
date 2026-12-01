@@ -208,8 +208,8 @@ async fn del_removes_only_its_own_layer() {
     }).await;
 }
 
-/// SE bug 2: Esc Esc rewinds only with an empty input (Codex app_backtrack.rs:150); with a
-/// draft it does nothing, and a rewind never puts the old prompt over a draft.
+/// Esc Esc rewinds only with an empty input; with a draft it does nothing, and a rewind never
+/// puts the old prompt over a draft.
 /// it opens the /undo picker (newest prompt first) instead of rewinding one prompt at once.
 #[tokio::test]
 async fn double_esc_never_overwrites_a_draft() {
@@ -1404,8 +1404,7 @@ async fn global_keys_do_not_steal_editor_kernel_or_list_printable_in_help() {
     .await
 }
 
-/// runtime `text` rebinds and masks apply identically in the main input and `ui.input`.
-/// Reference: Kimi Code `packages/pi-tui/test/keybindings.test.ts:58`; Codex `codex-rs/tui/src/keymap.rs:4498`.
+/// Runtime `text` rebinds and masks apply identically in the main input and `ui.input`.
 #[tokio::test]
 async fn text_keys_follow_rebinds_in_the_input_and_the_dialog() {
     local(async {
@@ -1591,7 +1590,7 @@ async fn keymap_default_text_bindings_equal_DEFAULT_TEXT_KEYS() {
     .await
 }
 
-/// Kimi Code parity (`packages/pi-tui/test/keybindings.test.ts:6`): Ctrl+J inserts a newline.
+/// Ctrl+J inserts a newline in the input editor.
 #[tokio::test]
 async fn ctrl_j_inserts_newline_in_main_input() {
     local(async {
@@ -1628,8 +1627,7 @@ async fn backslash_enter_continues_line_in_main_input() {
     .await
 }
 
-/// Codex `codex-rs/tui/src/bottom_pane/textarea.rs:3560-3573`: Shift+Backspace/Delete still delete,
-/// and Shift+İ still inserts cleanly in the main input.
+/// Shift+Backspace/Delete still delete, and Shift+İ still inserts cleanly in the main input.
 #[tokio::test]
 async fn shift_backspace_and_shift_delete_edit_in_main_input() {
     local(async {
@@ -1650,8 +1648,7 @@ async fn shift_backspace_and_shift_delete_edit_in_main_input() {
     .await
 }
 
-/// Ref: Kimi `packages/pi-tui/src/keybindings.ts:7-90`, Codex `textarea/editing.rs:25-62`,
-/// for `text.select_*`, `text.redo`, and selection replacement in TUI.
+/// Tests `text.select_*`, `text.redo`, and selection replacement in TUI.
 #[tokio::test]
 async fn text_selection_and_redo_work_end_to_end_in_main_input() {
     local(async {
@@ -1684,7 +1681,7 @@ async fn text_selection_and_redo_work_end_to_end_in_main_input() {
     .await
 }
 
-/// Ref: `paste.rs:111`, Codex `textarea.rs:480-496`, and `render.rs` `editor.selection`.
+/// Ref: `paste.rs:111` and `render.rs` `editor.selection`.
 #[tokio::test]
 async fn modal_input_multiline_paste_over_selection_and_left_does_not_panic() {
     local(async {

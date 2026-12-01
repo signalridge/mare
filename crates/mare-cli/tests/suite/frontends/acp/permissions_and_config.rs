@@ -364,10 +364,9 @@ fn prompt_answering(
 }
 
 // A client is outside the process: answering with an option it was not offered must not
-// widen the grant. Reference: Codex core/tests/suite/request_permissions.rs:1243 (a granted
-// request covers later calls), :1698 (a partial grant preapproves nothing else), :1853/:1969
-// (turn vs session grants); reference implementation (an answer outside
-// the approval seam's contract degrades to deny).
+// widen the grant (a granted request covers later calls, a partial grant preapproves
+// nothing else, turn vs session grants stay scoped, and an answer outside the approval
+// seam's contract degrades to deny).
 #[test]
 fn acp_forged_allow_always_on_protected_arguments_is_refused_and_grants_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -466,7 +465,7 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
         "the offered allow-always grants the session request"
     );
 
-    // Codex core/tests/suite/request_permissions.rs:1969: a session grant outlives its turn.
+    // A session grant outlives its turn.
     let (res, offered) = prompt_answering(&mut rpc, &sid, |_, _| "reject-once");
     assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
     assert!(offered.is_empty(), "the next turn's covered write asks nothing: {offered:?}");

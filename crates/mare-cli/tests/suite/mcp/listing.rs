@@ -446,8 +446,7 @@ fn mcp_cli_list_tools_disable_and_login_rejection() {
 }
 
 /// Servers that omit `capabilities.tools` (even while advertising other capabilities like
-/// `prompts`) still get `tools/list` called (matching Codex `rmcp_client.rs:1374`) so their
-/// tools are discovered and callable.
+/// `prompts`) still get `tools/list` called so their tools are discovered and callable.
 #[tokio::test]
 async fn mcp_server_omitting_tools_capability_still_lists_tools() {
     local(async {

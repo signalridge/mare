@@ -1,10 +1,5 @@
 //! Regression tests for PROV-I1: `tool_result` images are preserved across all provider wires
 //! (Anthropic Messages, Google Gemini >= 3 and < 3, and OpenAI-compatible Chat Completions).
-//!
-//! Reference tests & implementations:
-//! - Anthropic: pi `packages/ai/src/api/anthropic-messages.ts:161-198` & `:1603-1610`
-//! - Google: pi `packages/ai/src/api/google-shared.ts:285-340`
-//! - OpenAI-compat: pi `packages/ai/src/api/openai-completions.ts:1405-1470`
 
 use super::*;
 

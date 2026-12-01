@@ -259,7 +259,7 @@ async fn overlapping_waits_end_their_own_entry() {
     .await
 }
 
-/// notify.cmd (Codex config `notify`): an external program gets the event as JSON on stdin when
+/// notify.cmd: an external program gets the event as JSON on stdin when
 /// a turn finishes, in any mode.
 #[tokio::test]
 async fn notify_cmd_receives_the_event_as_json_on_stdin() {

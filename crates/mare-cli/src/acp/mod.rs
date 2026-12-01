@@ -1003,7 +1003,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     let in_flight_prompts: Rc<RefCell<HashMap<String, u64>>> = Rc::new(RefCell::new(HashMap::new()));
     let rekey_aliases = Rc::clone(&aliases);
     let _rekey_hook = manager.on_session_rekey(move |old_sid, new_sid, _rt| {
-        // Keep the client-visible ACP sessionId fixed (kimi-code `AcpSession.sessionId`):
+        // Keep the client-visible ACP sessionId fixed:
         // update only the internal lookup alias so forwarders, approvals, cancels, and
         // in-flight prompt guards stay bound to the stable external ACP session ID.
         rekey_aliases.borrow_mut().rekey(old_sid, new_sid);

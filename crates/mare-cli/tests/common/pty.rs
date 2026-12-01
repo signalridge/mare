@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(live.env_value("MARE_TEST_OFFLINE"), None);
     }
 
-    // Adapted from Codex `codex-rs/utils/pty/src/tests.rs:1104`
+    // Regression: hang_up and wait_exit remain bounded under continuous child output.
     #[cfg(unix)]
     #[test]
     fn hang_up_and_wait_exit_are_bounded_under_continuous_output() {
