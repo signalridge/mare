@@ -541,9 +541,15 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
 
     let gz_file = open_regular_readonly(&gz_path)?;
     if let Err(err) = crate::lock::write_committed_prefix(&gz_path, &gz_file, committed_len) {
+        let should_remove_gz = match (crate::lock::file_id(&gz_file), crate::lock::read_committed_prefix(path)) {
+            (Ok(gz_id), Ok(committed_now)) => committed_now.is_none_or(|point| (point.dev, point.ino) != gz_id),
+            _ => false,
+        };
         drop(gz_file);
-        let _ = std::fs::remove_file(&gz_path);
-        let _ = crate::lock::sync_dir(&gz_path);
+        if should_remove_gz {
+            let _ = std::fs::remove_file(&gz_path);
+            let _ = crate::lock::sync_dir(&gz_path);
+        }
         return Err(err.into());
     }
     drop(gz_file);
@@ -622,7 +628,7 @@ fn same_file_state(path: &Path, expected: &FileState) -> io::Result<bool> {
         && meta.permissions() == expected.permissions)
 }
 
-fn open_regular_readonly(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular_readonly(path: &Path) -> io::Result<File> {
     let mut opts = File::options();
     opts.read(true);
     #[cfg(unix)]

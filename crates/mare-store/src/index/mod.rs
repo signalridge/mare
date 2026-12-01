@@ -834,19 +834,24 @@ impl Index {
             for row in &rows {
                 let path = Path::new(&row.path);
                 let stamp = crate::stamp(path);
-                if stamp.as_ref().is_ok_and(|s| {
-                    s.len as i64 == row.indexed_len
-                        && s.mtime_ns as i64 == row.indexed_mtime
-                        && s.dev as i64 == row.indexed_dev
-                        && s.ino as i64 == row.indexed_ino
-                }) && scan::rollback_revision(path).is_ok_and(|revision| {
-                    revision == (row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len)
-                }) {
+                if !crate::compression::should_skip_compressed_sibling(path)
+                    && stamp.as_ref().is_ok_and(|s| {
+                        s.len as i64 == row.indexed_len
+                            && s.mtime_ns as i64 == row.indexed_mtime
+                            && s.dev as i64 == row.indexed_dev
+                            && s.ino as i64 == row.indexed_ino
+                    })
+                    && scan::rollback_revision(path).is_ok_and(|revision| {
+                        revision == (row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len)
+                    })
+                {
                     continue;
                 }
                 // If a session was compressed or materialized between index updates, refresh the
                 // surviving sibling representation in place so it never disappears from listings.
-                let target = if stamp.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                let target = if stamp.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    || crate::compression::should_skip_compressed_sibling(path)
+                {
                     crate::compression::resolve_existing_path(path).unwrap_or_else(|| path.to_path_buf())
                 } else {
                     path.to_path_buf()
@@ -882,8 +887,7 @@ impl Index {
                                     Err(update_err)
                                         if update_err
                                             .chain()
-                                            .any(|c| c.downcast_ref::<rusqlite::Error>().is_some())
-                                            || must_report_error(&update_err) =>
+                                            .any(|c| c.downcast_ref::<rusqlite::Error>().is_some()) =>
                                     {
                                         return Err(update_err);
                                     }
@@ -897,7 +901,7 @@ impl Index {
                         changed = true;
                     }
                     Err(e) => {
-                        if e.chain().any(|c| c.downcast_ref::<rusqlite::Error>().is_some()) || must_report_error(&e) {
+                        if e.chain().any(|c| c.downcast_ref::<rusqlite::Error>().is_some()) {
                             return Err(e);
                         }
                         let msg = e.to_string();

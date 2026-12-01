@@ -225,12 +225,14 @@ impl SessionFile {
                 durable_syncs += 1;
             }
             crate::lock::write_committed_prefix(path, &file, preserved_len.unwrap_or(len))?;
-            if preserved_len.is_some() {
-                match std::fs::remove_file(&gz) {
-                    Ok(()) => sync_dir(path)?,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(err.into()),
-                }
+        }
+        if crate::compression::is_plain_session_path(path)
+            && std::fs::symlink_metadata(&gz).is_ok_and(|m| m.file_type().is_file())
+        {
+            match std::fs::remove_file(&gz) {
+                Ok(()) => sync_dir(path)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
             }
         }
         Ok(Self {

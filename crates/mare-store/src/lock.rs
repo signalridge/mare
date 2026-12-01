@@ -62,6 +62,7 @@ thread_local! {
     pub(crate) static SYNC_DIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_IDENTITY_EIO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_COMMIT_WRITE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_AFTER_COMMIT_WRITE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -166,7 +167,10 @@ pub(crate) fn write_committed_prefix(path: &Path, file: &File, len: u64) -> std:
     marker.extend_from_slice(&lock.0.to_le_bytes());
     marker.extend_from_slice(&lock.1.to_le_bytes());
     marker.extend_from_slice(&lock.2.to_le_bytes());
-    mare_shared::paths::write_atomic(&commit_path(path), &marker, mare_shared::paths::WriteMode::Private)
+    mare_shared::paths::write_atomic(&commit_path(path), &marker, mare_shared::paths::WriteMode::Private)?;
+    #[cfg(test)]
+    take_injected_failure(&FAIL_AFTER_COMMIT_WRITE, "injected post-publish commit write failure")?;
+    Ok(())
 }
 
 pub(crate) fn lock_stamp(path: &Path) -> std::io::Result<(u64, u64, u64)> {

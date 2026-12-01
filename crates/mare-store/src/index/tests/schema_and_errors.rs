@@ -525,3 +525,34 @@ fn list_checked_propagates_database_errors_instead_of_swallowing_them() {
     );
     assert!(format!("{err:#}").contains("injected db write failure"), "{err:#}");
 }
+
+#[cfg(unix)]
+#[test]
+fn list_checked_keeps_listing_usable_when_one_transcript_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePermissions(std::path::PathBuf, std::fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let locked = dir.path().join("--w--/locked.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&locked, &[header("locked", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Mutate `locked.jsonl` so `list_checked` attempts to refresh it, then deny read access.
+    append(&locked, &[user("1", "hidden", 1)]);
+    let original_perms = std::fs::metadata(&locked).unwrap().permissions();
+    let _guard = RestorePermissions(locked.clone(), original_perms);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (rows, total) = index.list_checked(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    assert_eq!(total, 2);
+    assert!(rows.iter().any(|r| r.session_id == "good"), "good session must remain visible: {rows:?}");
+}

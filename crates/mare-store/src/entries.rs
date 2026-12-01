@@ -175,13 +175,16 @@ fn ensure_compressed_commit_boundary(path: &Path) -> Result<bool> {
     if crate::lock::read_committed_prefix(path)?.is_some() {
         return Ok(true);
     }
-    if !path.exists() {
+    if !path.exists() || crate::compression::plain_path(path).exists() {
         return Ok(false);
     }
     let _lock = crate::lock::lock_session(path)
         .with_context(|| format!("session has no durable fork boundary: {}", path.display()))?;
     if crate::lock::read_committed_prefix(path)?.is_some() {
         return Ok(true);
+    }
+    if crate::compression::plain_path(path).exists() {
+        return Ok(false);
     }
     let mut file = match File::open(path) {
         Ok(file) => file,
@@ -341,6 +344,37 @@ fn read_plain_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttempt> {
     Ok(ForkAttempt::Done(entries))
 }
 
+fn resolve_fork_read_path(path: &Path) -> Result<std::borrow::Cow<'_, Path>> {
+    if crate::compression::is_session_path(path) {
+        let caller_non_regular = std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file());
+        if !caller_non_regular {
+            let plain = crate::compression::plain_path(path);
+            let gz = crate::compression::compressed_path(&plain);
+            let plain_is_file = std::fs::symlink_metadata(&plain).is_ok_and(|m| m.file_type().is_file());
+            let gz_is_file = std::fs::symlink_metadata(&gz).is_ok_and(|m| m.file_type().is_file());
+            if plain_is_file && gz_is_file {
+                if let Some(point) = crate::lock::read_committed_prefix(&plain)? {
+                    let point_id = (point.dev, point.ino);
+                    let plain_matches = crate::compression::open_regular_readonly(&plain)
+                        .and_then(|f| crate::lock::file_id(&f))
+                        .is_ok_and(|id| id == point_id);
+                    if plain_matches {
+                        return Ok(std::borrow::Cow::Owned(plain));
+                    }
+                    let gz_matches = crate::compression::open_regular_readonly(&gz)
+                        .and_then(|f| crate::lock::file_id(&f))
+                        .is_ok_and(|id| id == point_id);
+                    if gz_matches {
+                        return Ok(std::borrow::Cow::Owned(gz));
+                    }
+                }
+                return Ok(std::borrow::Cow::Owned(plain));
+            }
+        }
+    }
+    Ok(crate::compression::resolve_read_path(path))
+}
+
 /// Observe a fork source from its last fsynced prefix. Each attempt reads one
 /// open file description at its initial size, validating complete lines even past
 /// the durable offset, but returns only the fsynced prefix. A legacy journal
@@ -351,7 +385,7 @@ fn read_plain_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttempt> {
 pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
     let mut last_path = path.to_path_buf();
     for attempt in 0..crate::stable::STABLE_READ_TRIES {
-        let resolved = crate::compression::resolve_read_path(path);
+        let resolved = resolve_fork_read_path(path)?;
         let current = resolved.as_ref();
         last_path = current.to_path_buf();
         let outcome = if crate::compression::is_compressed_path(current) {
