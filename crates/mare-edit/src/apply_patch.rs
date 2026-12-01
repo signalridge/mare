@@ -365,11 +365,7 @@ fn normalize_entry_path(path: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EntryId(u64, u64);
 
-fn entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
-    #[cfg(test)]
-    if let Some(id) = test_hooks::entry_id_override(path)? {
-        return Ok(id);
-    }
+fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -413,6 +409,14 @@ fn entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
             Err(e) => Err(e),
         }
     }
+}
+
+fn entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+    #[cfg(test)]
+    if let Some(id) = test_hooks::entry_id_override(path)? {
+        return Ok(id);
+    }
+    real_entry_id(path)
 }
 
 fn dir_entry_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
@@ -1622,6 +1626,7 @@ mod tests {
         let bar = d.join("Bar.txt");
         fs::write(&foo, "shared\n").unwrap();
         fs::hard_link(&foo, &bar).unwrap();
+        assert!(real_entry_id(&foo).unwrap().is_some());
 
         let d_id = d.clone();
         let _reset = test_hooks::install(test_hooks::Hooks {
@@ -1639,20 +1644,7 @@ mod tests {
                 } else {
                     p.to_path_buf()
                 };
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                        Err(e) => Err(e),
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                    Ok(None)
-                }
+                real_entry_id(&target)
             })),
             read_dir: None,
             rename: None,
@@ -1662,6 +1654,12 @@ mod tests {
         // (src_exact && !dest_exact) refer to two distinct hardlink entries sharing `src_id`.
         assert_eq!(classify_move(&d.join("foo.txt"), &bar).unwrap(), MoveKind::DistinctEntries);
         assert_eq!(classify_move(&foo, &d.join("bar.txt")).unwrap(), MoveKind::DistinctEntries);
+        // Renaming a single case-aliased hardlink (`foo.txt -> FOO.TXT`) while `Bar.txt` exists
+        // must still classify as `CaseOnlyRename` targeting that unique member.
+        assert_eq!(
+            classify_move(&d.join("foo.txt"), &d.join("FOO.TXT")).unwrap(),
+            MoveKind::CaseOnlyRename { real_dir: d.clone() }
+        );
     }
 
     #[test]

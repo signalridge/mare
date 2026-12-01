@@ -4,8 +4,9 @@ use super::find_spec;
 use crate::effective::specs::declared_names;
 use crate::extras::catalog::catalog_dirs;
 use crate::lock::{
-    checkout_contains, checkout_identity_key, checkout_lock, lockfile_guard, other_scope_reference,
-    remove_all_checkout_references, same_checkout_dir, unregister_checkout_reference_if_unused, write_lock,
+    checkout_contains, checkout_identity_key, checkout_lock, checkout_reference_dirs, lockfile_guard,
+    other_scope_reference, remove_all_checkout_references_with, same_checkout_dir,
+    unregister_checkout_reference_if_unused, write_lock,
 };
 use crate::repo::checkout::{prune_empty_parents, worktree_status};
 use crate::*;
@@ -161,9 +162,10 @@ fn clean_with_options(
                     log(format!("would remove {}", p.display()));
                 } else {
                     log(format!("removing {}", p.display()));
+                    let pre_delete_refs = checkout_reference_dirs(&p);
                     std::fs::remove_dir_all(&p)?;
                     crate::repo::hash::invalidate_checkout(&p);
-                    remove_all_checkout_references(&p);
+                    remove_all_checkout_references_with(&p, &pre_delete_refs);
                     prune_empty_parents(&p);
                 }
             } else if mare_shared::git::marker_present(&p) {

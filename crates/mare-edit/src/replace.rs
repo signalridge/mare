@@ -631,9 +631,9 @@ mod tests {
         let line = "\u{201C}k\u{201D}\u{2014}v; \u{201C}k\u{201D}\u{2014}v; tail\u{00A0}end";
         assert_eq!(replace(line, "\"k\"-v;", "OK;", true).unwrap(), "OK; OK; tail\u{00A0}end");
 
-        // Identity fast path (`kept.len() == norm_line.len()`) still triggers fuzzy when line has
-        // trailing spaces only (`trimmed` differs from raw exact slice).
+        // Identity fast path (`kept.len() == norm_line.len()`) triggered by trailing tab mismatch
+        // so exact `find_all` misses and `find_fuzzy_ranges` handles pure-ASCII O(1) mapping.
         let padded = "aa;aa;aa;aa;   \n";
-        assert_eq!(replace(padded, "aa;", "B;", true).unwrap(), "B;B;B;B;   \n");
+        assert_eq!(replace(padded, "aa;\t", "B;", true).unwrap(), "B;B;B;B;   \n");
     }
 }

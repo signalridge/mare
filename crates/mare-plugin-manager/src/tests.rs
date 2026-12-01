@@ -1132,3 +1132,181 @@ fn repair_lock_acquires_checkout_locks_in_deterministic_order_and_avoids_deadloc
         t2.join().unwrap();
     });
 }
+
+#[test]
+fn legacy_third_spelling_refs_preserved_while_unrelated_canonical_refs_untouched() {
+    use sha2::{Digest, Sha256};
+
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj_a = tempfile::tempdir().unwrap();
+    let proj_b = tempfile::tempdir().unwrap();
+    let proj_other = tempfile::tempdir().unwrap();
+    let proj_corrupt = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
+
+    let url_disk = "https://github.com/LegacyOrg/LegacyRepo.git";
+    let url_query = "https://github.com/legacyorg/legacyrepo.git";
+    let url_third = "https://github.com/LEGACYorg/legacyREPO.git";
+    let dir_disk = crate::checkout_dir(url_disk);
+    let dir_query = crate::checkout_dir(url_query);
+    let dir_third = crate::checkout_dir(url_third);
+    std::fs::create_dir_all(&dir_disk).unwrap();
+    let init = std::process::Command::new("git").current_dir(&dir_disk).args(["init", "-b", "main"]).output().unwrap();
+    assert!(init.status.success());
+
+    let lock_a = proj_a.path().join(".mare/mare-lock.json");
+    let lock_b = proj_b.path().join(".mare/mare-lock.json");
+    let commit = "3".repeat(40);
+    let mut lf_a = crate::LockFile::default();
+    lf_a.packages.insert(
+        "LegacyOrg/LegacyRepo".into(),
+        crate::LockEntry {
+            url: url_third.into(),
+            commit: commit.clone(),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&lock_a, &lf_a).unwrap();
+
+    // Seed pre-upgrade legacy `.refs` under a third raw spelling `dir_third` (not in `checkout_reference_dirs(&dir_query)`).
+    let third_hex = hex::encode(Sha256::digest(dir_third.to_string_lossy().as_bytes()));
+    let lock_a_hex = hex::encode(Sha256::digest(lock_a.to_string_lossy().as_bytes()));
+    let legacy_third_refs = mare_shared::paths::packages_dir().join(".locks").join(format!("{third_hex}.refs"));
+    std::fs::create_dir_all(&legacy_third_refs).unwrap();
+    let legacy_third_file = legacy_third_refs.join(lock_a_hex);
+    std::fs::write(
+        &legacy_third_file,
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": lock_a }).to_string(),
+    )
+    .unwrap();
+
+    // Also create an unrelated canonical checkout/lockfile + an unrelated corrupt lockfile in `.locks`.
+    let unrelated_url = "https://github.com/other/pkg.git";
+    let unrelated_dir = crate::checkout_dir(unrelated_url);
+    let lock_unrelated = proj_other.path().join(".mare/mare-lock.json");
+    let mut lf_other = crate::LockFile::default();
+    lf_other.packages.insert(
+        "other/pkg".into(),
+        crate::LockEntry {
+            url: unrelated_url.into(),
+            commit: "4".repeat(40),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&lock_unrelated, &lf_other).unwrap();
+    crate::lock::register_checkout_reference(&unrelated_dir, &lock_unrelated).unwrap();
+    let unrelated_refs = crate::lock::checkout_lock_path(&unrelated_dir).with_extension("refs");
+
+    let corrupt_dir = crate::checkout_dir("https://github.com/broken/pkg.git");
+    let lock_corrupt = proj_corrupt.path().join(".mare/mare-lock.json");
+    std::fs::create_dir_all(lock_corrupt.parent().unwrap()).unwrap();
+    std::fs::write(&lock_corrupt, "{not valid json").unwrap();
+    crate::lock::register_checkout_reference(&corrupt_dir, &lock_corrupt).unwrap();
+
+    // Querying via `dir_query` must find `lock_a` via fallback scan, ignore corrupt lockfile,
+    // and leave `unrelated_refs` intact.
+    let found = crate::lock::other_scope_reference(&dir_query, &lock_b, None, true).unwrap();
+    assert_eq!(found.as_deref(), Some(lock_a.as_path()));
+    assert!(legacy_third_file.exists());
+    assert!(unrelated_refs.exists());
+
+    // Scope B cleaning must preserve `dir_disk` and keep `unrelated_refs`.
+    let cfg_b_empty = serde_json::json!({
+        "__plugin_project_dir": proj_b.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [],
+    });
+    crate::ops::clean::remove_unused(&cfg_b_empty, false, &mut |_| ()).unwrap();
+    assert!(dir_disk.exists(), "clean must preserve checkout referenced by third-spelling legacy `.refs`");
+    assert!(unrelated_refs.exists(), "unrelated canonical `.refs` must remain untouched");
+
+    // `unregister_checkout_reference_if_unused` keeps ref while active, then cleans it when dropped.
+    crate::lock::unregister_checkout_reference_if_unused(&dir_query, &lock_a).unwrap();
+    assert!(legacy_third_file.exists());
+    crate::lock::write_lock(&lock_a, &crate::LockFile::default()).unwrap();
+    crate::lock::unregister_checkout_reference_if_unused(&dir_query, &lock_a).unwrap();
+    assert!(!legacy_third_file.exists(), "unused third-spelling legacy `.refs` file must be removed");
+    assert!(!legacy_third_refs.exists(), "empty third-spelling legacy `.refs` dir must be pruned");
+    assert!(unrelated_refs.exists(), "unrelated canonical `.refs` must stay intact after cleanup");
+}
+
+#[test]
+fn clean_removes_legacy_refs_when_deleting_unreferenced_checkout() {
+    use sha2::{Digest, Sha256};
+
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj_stale = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let seed = remote.path().join("LegacyCleanRepo");
+    let bare = remote.path().join("LegacyCleanRepo.git");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return {}\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+    git(remote.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&seed, &["push", "-u", "origin", "main"]);
+
+    let url = "https://example.com/LegacyOrg/LegacyCleanRepo.git";
+    let dir_on_disk = crate::checkout_dir(url);
+    std::fs::create_dir_all(dir_on_disk.parent().unwrap()).unwrap();
+    git(remote.path(), &["clone", bare.to_str().unwrap(), dir_on_disk.to_str().unwrap()]);
+    assert!(dir_on_disk.exists());
+
+    // Seed a pre-delete raw `.refs` directory whose lockfile is empty, plus a third-spelling
+    // fallback `.refs` directory pointing to a missing lockfile.
+    let raw_hex = hex::encode(Sha256::digest(dir_on_disk.to_string_lossy().as_bytes()));
+    let pre_delete_legacy_refs = mare_shared::paths::packages_dir().join(".locks").join(format!("{raw_hex}.refs"));
+    std::fs::create_dir_all(&pre_delete_legacy_refs).unwrap();
+    let stale_lock = proj_stale.path().join(".mare/mare-lock.json");
+    crate::lock::write_lock(&stale_lock, &crate::LockFile::default()).unwrap();
+    let stale_ref = pre_delete_legacy_refs.join(hex::encode(Sha256::digest(stale_lock.to_string_lossy().as_bytes())));
+    std::fs::write(
+        &stale_ref,
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": stale_lock }).to_string(),
+    )
+    .unwrap();
+
+    // Also seed a third-spelling fallback `.refs` pointing to a missing lockfile.
+    let missing_lock = proj_stale.path().join(".mare/missing-lock.json");
+    let third_hex = hex::encode(Sha256::digest(b"legacy/third/spelling/CleanRepo"));
+    let fallback_refs = mare_shared::paths::packages_dir().join(".locks").join(format!("{third_hex}.refs"));
+    std::fs::create_dir_all(&fallback_refs).unwrap();
+    let fallback_ref = fallback_refs.join("stale-missing");
+    std::fs::write(
+        &fallback_ref,
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": missing_lock }).to_string(),
+    )
+    .unwrap();
+
+    let cfg_empty = serde_json::json!({ "packages": [] });
+    let mut logs = Vec::new();
+    crate::ops::clean::remove_unused(&cfg_empty, false, &mut |l| logs.push(l)).unwrap();
+
+    assert!(!dir_on_disk.exists(), "unreferenced checkout must be deleted: {logs:?}");
+    assert!(!pre_delete_legacy_refs.exists(), "pre-delete legacy `.refs` must be removed even after dir removal");
+    assert!(!fallback_refs.exists(), "stale fallback legacy `.refs` must be pruned when checkout is deleted");
+}

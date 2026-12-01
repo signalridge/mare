@@ -133,9 +133,9 @@ fn seek_sequence_fuzzy_pass_does_not_allocate_per_line() {
 fn fuzzy_replace_long_single_line_multi_match_is_linear_time_and_bounded_alloc() {
     use std::time::Instant;
 
-    // Build ~2 MiB single lines with >100k matches: both pure-ASCII (trailing-space fuzzy trigger)
-    // and interleaved UTF-8 curly quotes (cursor mapping path). Previously O(M * L) scanned the
-    // prefix per match, taking many seconds; with O(1) identity / dual forward cursors it is O(L).
+    // Build ~0.4-1 MiB single lines with 100k matches: `"tok;\t"` misses exact matching on the
+    // ASCII line (entering `find_fuzzy_ranges` with `kept.len() == norm_line.len()` O(1) identity),
+    // and `"\"tok\";"` misses exact matching on the Unicode line (entering dual `LinePosCursor`).
     let repeats = 100_000usize;
     let mut ascii_line = "tok;tok;".repeat(repeats / 2);
     ascii_line.push_str("   \n");
@@ -143,8 +143,10 @@ fn fuzzy_replace_long_single_line_multi_match_is_linear_time_and_bounded_alloc()
     let mut unicode_line = "\u{201C}tok\u{201D};".repeat(repeats);
     unicode_line.push_str("   \n");
 
+    let expected_replaced = format!("{}   \n", "X;".repeat(repeats));
+
     for (label, doc, needle) in
-        [("ascii-identity", ascii_line.as_str(), "tok;"), ("unicode-cursor", unicode_line.as_str(), "\"tok\";")]
+        [("ascii-identity", ascii_line.as_str(), "tok;\t"), ("unicode-cursor", unicode_line.as_str(), "\"tok\";")]
     {
         let t0 = Instant::now();
         let before_cur = CURRENT.load(Ordering::SeqCst);
@@ -152,21 +154,44 @@ fn fuzzy_replace_long_single_line_multi_match_is_linear_time_and_bounded_alloc()
         let out = mare_edit::replace::replace(doc, needle, "X;", true).unwrap();
         let elapsed = t0.elapsed();
         let peak_delta = PEAK.load(Ordering::SeqCst).saturating_sub(before_cur);
-        assert!(out.starts_with("X;X;X;"));
+        let total_alloc = TOTAL.load(Ordering::SeqCst);
+        assert_eq!(out, expected_replaced, "full output mismatch for {label}");
         eprintln!(
-            "long single-line {label} ({} matches, len={} B): elapsed={:.2}ms, peak_delta={} B",
-            repeats,
+            "long single-line {label} ({repeats} matches, len={} B): elapsed={:.2}ms, peak_delta={peak_delta} B, total_alloc={total_alloc} B",
             doc.len(),
             elapsed.as_secs_f64() * 1000.0,
-            peak_delta
         );
         assert!(elapsed.as_secs_f64() < 2.0, "expected linear-time execution for {label}, took {elapsed:?}");
         assert!(
             peak_delta <= doc.len() * 2 + repeats * 32 + 256 * 1024,
-            "excessive allocation for {label}: peak_delta={peak_delta}, len={}",
+            "excessive peak allocation for {label}: peak_delta={peak_delta}, len={}",
+            doc.len()
+        );
+        assert!(
+            total_alloc <= doc.len() * 3 + repeats * 64 + 512 * 1024,
+            "excessive total allocation for {label}: total_alloc={total_alloc}, len={}",
             doc.len()
         );
     }
+
+    // Also test `!replace_all` ambiguity scan on genuine fuzzy ASCII (`"tok;\t"`) with 100k matches
+    // (must fail Ambiguous with zero `splice` output allocation).
+    let before_cur = CURRENT.load(Ordering::SeqCst);
+    reset_stats();
+    let t0 = Instant::now();
+    let ascii_ambig = mare_edit::replace::replace(&ascii_line, "tok;\t", "X;", false).unwrap_err();
+    let elapsed_ascii = t0.elapsed();
+    let peak_ascii_ambig = PEAK.load(Ordering::SeqCst).saturating_sub(before_cur);
+    let total_ascii_ambig = TOTAL.load(Ordering::SeqCst);
+    assert!(
+        matches!(ascii_ambig, mare_edit::replace::ReplaceError::Ambiguous { count: 100_000, .. }),
+        "{ascii_ambig:?}"
+    );
+    assert!(elapsed_ascii.as_secs_f64() < 1.0, "ascii ambiguity took {elapsed_ascii:?}");
+    assert!(
+        total_ascii_ambig <= ascii_line.len() * 2 + repeats * 64 + 512 * 1024,
+        "ascii ambiguity alloc={total_ascii_ambig}, peak={peak_ascii_ambig}"
+    );
 
     // Also test `!replace_all` ambiguity scan on overlapping patterns in a 50k-char Unicode line.
     let overlap_line = format!("{}   \n", "\u{201C}".repeat(50_000));
