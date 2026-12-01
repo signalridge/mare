@@ -109,6 +109,8 @@ struct Shared<K, V> {
     on_drop: DropHook<K>,
     #[cfg(test)]
     fail_next_spawn: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    idle_cv: Condvar,
 }
 
 /// A bounded, deduplicating work queue. Cheap to clone (shared state).
@@ -167,6 +169,8 @@ where
                 on_drop: Arc::new(on_drop),
                 #[cfg(test)]
                 fail_next_spawn: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                idle_cv: Condvar::new(),
             }),
         }
     }
@@ -174,6 +178,16 @@ where
     #[cfg(test)]
     pub(crate) fn fail_next_spawn(&self) {
         self.shared.fail_next_spawn.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_idle(&self) {
+        let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = self
+            .shared
+            .idle_cv
+            .wait_while(st, |s| !s.jobs.is_empty() || s.running > 0)
+            .unwrap_or_else(|e| e.into_inner());
     }
 
     /// Queue `key` (or join the job already queued or running for it). Never blocks or runs work
@@ -220,6 +234,10 @@ where
                             dropped_keys.push(k);
                         }
                     }
+                    #[cfg(test)]
+                    if st.jobs.is_empty() {
+                        self.shared.idle_cv.notify_all();
+                    }
                 }
             }
         } else {
@@ -246,6 +264,10 @@ fn run<K: Hash + Eq + Clone, V: Clone>(shared: &Shared<K, V>) {
                 Some(k) => k,
                 None => {
                     st.running -= 1;
+                    #[cfg(test)]
+                    if st.running == 0 && st.jobs.is_empty() {
+                        shared.idle_cv.notify_all();
+                    }
                     return;
                 }
             }

@@ -1653,6 +1653,7 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
     let src4 = Source::Path(p4_s.clone());
     assert_eq!(super::super::image_header::dimensions(&src4), Some((4, 4)));
     let rx4 = subscribe_path_events(&p4_s);
+    QUEUE.wait_idle();
     QUEUE.fail_next_spawn();
     {
         let _b = blocking();
@@ -1677,6 +1678,8 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
     let (resolver, mut requests) = mare_shared::image_resource::Resolver::register();
     let reference = mare_shared::image_resource::Reference::new(resolver.id(), "dropped-res".into(), 4, 4).unwrap();
     let src_res = Source::Resource(reference);
+    let res_rx = subscribe_path_events("resource:dropped-res");
+    QUEUE.wait_idle();
     QUEUE.fail_next_spawn();
     {
         let _b = blocking();
@@ -1687,6 +1690,7 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
         assert!(lines.iter().all(|l| l.raw.is_none()));
     }
     assert!(take_replay_pending(), "blocking() Resource Poll::Dropped must set REPLAY_PENDING");
+    res_rx.recv_until(|ev| matches!(ev, TestEvent::EncodeDropped), timeout);
     reset_delayed_wake_for_test();
     {
         let _b = blocking();
@@ -1699,11 +1703,7 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
         .expect("resource request timed out")
         .expect("resource channel closed");
     req.complete(Ok(tiny()));
-    let key_res = (src_res.clone(), 40, 10, Protocol::Kitty, (2, 2));
-    while !matches!(cached(&key_res, false), CacheLookup::Hit(_)) {
-        rt.block_on(async { tokio::time::timeout(timeout, super::ready()).await })
-            .expect("resource worker did not settle");
-    }
+    res_rx.recv_until(|ev| matches!(ev, TestEvent::EncodeDone), timeout);
     let ok_res = {
         let _b = blocking();
         render(&src_res, 10, 40, 40, &theme)

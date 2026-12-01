@@ -840,21 +840,30 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock
             PreparedResult::Ready(_) => {
                 notify_ready();
                 #[cfg(test)]
-                if let Source::Path(p) = &key.0 {
-                    tests::emit_path_event(p, tests::TestEvent::EncodeDone);
+                if let Some(ev_key) = test_source_key(&key.0) {
+                    tests::emit_path_event(&ev_key, tests::TestEvent::EncodeDone);
                 }
             }
         },
         |key| {
             notify_ready();
             #[cfg(test)]
-            if let Source::Path(p) = &key.0 {
-                tests::emit_path_event(p, tests::TestEvent::EncodeDropped);
+            if let Some(ev_key) = test_source_key(&key.0) {
+                tests::emit_path_event(&ev_key, tests::TestEvent::EncodeDropped);
             }
             let _ = key;
         },
     )
 });
+
+#[cfg(test)]
+fn test_source_key(src: &Source) -> Option<String> {
+    match src {
+        Source::Path(p) => Some(p.clone()),
+        Source::Resource(r) => Some(format!("resource:{}", r.key)),
+        Source::Bytes(_) => None,
+    }
+}
 
 type SampleKey = (CacheKey, Option<FileStamp>, Option<u64>, u64, bool);
 
