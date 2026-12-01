@@ -201,6 +201,24 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
                     'local bad_loadnil = load("return 1", "=lua", "t", nil)',  # 8: load with nil env
                     "local env2 = {}; env2.require = require",  # 9: post-construction require mutation
                     "local bad_saved = { loader = require }",  # 10: non-require key alias
+                    'local bad_mode = load("return 1", "=lua", "bt", { mare = mare })',  # 11: disallowed mode ("bt")
+                    'local function bad_vararg(...) return load("return 1", "=lua", "t", ...) end',  # 12: vararg env
+                    "local function zero_ret() end",  # 13: ok
+                    'local bad_empty_ret = load("return 1", "=lua", "t", zero_ret())',  # 14: 0-return/unprovable env
+                    "local function leak(t) return t end",  # 15: ok
+                    "local nested_call = { req = leak({ require = require }) }",  # 16: nested inside call
+                    "local nested_tbl = { inner = { require = require } }",  # 17: nested inside inner table
+                    'local fn_nested = load("return 1", "=lua", "t", nested_tbl)',  # 18: ok (load itself has tbl, line 17 flagged)
+                    "local c = { mare = mare, require = require }",  # 19: ok (short var name `c`)
+                    'local fc = load("return 1", "=lua", "t", c)',  # 20: ok
+                    "local function safe_require(n) return require(n) end",  # 21: ok (safe wrapper used only in env_wrap.require)
+                    "local env_wrap = { mare = mare, require = safe_require }",  # 22: ok
+                    'local fw = load("return 1", "=lua", "t", env_wrap)',  # 23: ok
+                    "local function leak_wrap(n) return require(n) end",  # 24: require inside escaping wrapper flagged
+                    'local leaked = leak_wrap("mare_lib")',  # 25: ok
+                    "local env_leak = { mare = mare, require = leak_wrap }",  # 26: ok (leak_wrap itself is not `require`; line 24 flagged)
+                    'local fleak = load("return 1", "=lua", "t", env_leak)',  # 27: ok
+                    "local function dyn_req(x) return require(x) end",  # 28: unapproved dynamic require
                 ]
             )
             + "\n"
@@ -208,10 +226,27 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
         console_imports = {
             error["line"] for error in module_violations(console_ws, "lua-console")
         }
-        if console_imports != {3, 4, 5, 6, 7, 8, 9, 10}:
+        expected_console = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 24, 28}
+        if console_imports != expected_console:
             raise RuntimeError(
-                f"lua-console boundary regression: expected {{3, 4, 5, 6, 7, 8, 9, 10}}, got {sorted(console_imports)}"
+                f"lua-console boundary regression: expected {sorted(expected_console)}, got {sorted(console_imports)}"
             )
+
+        # Non-lua-console plugins MUST NOT use the load(..., "t", env) exception.
+        other_load_ws = Path(directory) / "other_load"
+        workspace_at(other_load_ws)
+        (other_load_ws / "other.lua").write_text(
+            "\n".join(
+                [
+                    "local env = { mare = mare }",  # 1: ok
+                    'local f = load("return 1", "=other", "t", env)',  # 2: forbidden for non-lua-console
+                ]
+            )
+            + "\n"
+        )
+        other_imports = {error["line"] for error in module_violations(other_load_ws, "other")}
+        if other_imports != {2}:
+            raise RuntimeError(f"non-lua-console load(..., env) was not rejected: {sorted(other_imports)}")
 
         # Verify closed boundary checks: inject-field, excess-key literal check, and provable-type check.
         from lua_api_boundary import boundary_violations
@@ -239,6 +274,74 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
                     "    ctx.llm:complete(unannotated)",  # 16: untyped-boundary-arg
                     "    local dyn = unknown_builder()",
                     "    ctx.llm:complete(dyn)",  # 18: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest",  # 19
+                    "    local untrusted_typed = unknown_builder()",  # 20: untrusted RHS ignored
+                    "    ctx.llm:complete(untrusted_typed)",  # 21: untyped-boundary-arg
+                    "    local untrusted_cast = unknown_builder()",  # 22
+                    "    ---@cast untrusted_cast mare.LlmRequest",  # 23: untrusted cast ignored
+                    "    ctx.llm:complete(untrusted_cast)",  # 24: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest",  # 25
+                    "    local split_decl",  # 26
+                    "    split_decl = { messages = {} }",  # 27: ok
+                    "    ctx.llm:complete(split_decl)",  # 28: ok
+                    "    split_decl = unknown_builder()",  # 29: invalidates earlier type
+                    "    ctx.llm:complete(split_decl)",  # 30: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest|nil",  # 31
+                    "    local cast_opt = unknown_flag and { messages = {} } or nil",  # 32: ok
+                    "    ---@cast cast_opt -?",  # 33: ok
+                    "    ctx.llm:complete(cast_opt)",  # 34: ok
+                    "    local untyped_tok = unknown_tok()",  # 35
+                    "    ctx.llm:complete({ messages = {}, cancel = untyped_tok })",  # 36: untyped-boundary-arg (nested)
+                    '    ctx.llm:complete({ messages = { { role = "user", content = {}, _bad = 1 } } })',  # 37: excess-field (T[] element)
+                    "    ui.set_layout({ regions = { main = { _bad = 1 } } })",  # 38: excess-field (table<K, V> value)
+                    "    local fake_tok = {}",  # 39
+                    "    ctx.llm:complete({ messages = {}, cancel = fake_tok })",  # 40: untyped-boundary-arg (zero-field exact handle mare.Token)
+                    "    ctx.llm:complete({ messages = {}, cancel = mare.task.token() })",  # 41: ok
+                    '    ui.select { title = "t", items = {}, _bad = 1 }',  # 42: excess-field (whitespace before `{`)
+                    "    mare.keymap.list({ snapshot = true, _bad = 1 })",  # 43: excess-field (@overload)
+                    '    mare.keymap.list({ context = "global" })',  # 44: ok (@overload)
+                    '    local pol = ctx:get("policy")',  # 45
+                    '    if pol then pol:voter("tool/before", function() end, { _bad = 1 }); pol:rewriter("tool/rewrite", function() end, { _bad = 1 }) end',  # 46: 2x excess-field
+                    "    ---@type mare.event.permission__changed\n    local open_ev = { preset = 'auto', custom_extra = true }",  # 47-48: ok (additionalProperties=true event)
+                    "    ---@type mare.event.agent__commit",  # 49: closed event
+                    "    local closed_ev = { id = 'c1', messages = {}, _bad = 1 }",  # 50: excess-field (closed event)
+                    "    ---@param svc mare.AgentService",  # 51: open *Service class
+                    "    local function take_agent(svc) end",  # 52: ok (*Service remains open)
+                    "    take_agent({ _custom = true })",  # 53: ok
+                    '    local inj = ctx:get("undeclared_svc")',  # 54
+                    "    if inj then inj._custom = true end",  # 55: inject-field (mare.InjectedService is exact)
+                    "    ---@param svc mare.InjectedService",  # 56
+                    "    local function take_inj(svc) end",  # 57
+                    "    take_inj({})",  # 58: untyped-boundary-arg (zero-field exact handle mare.InjectedService)
+                    "    local er = ui.get_entry_renderer('x')",  # 59: ok (EntryRenderer.render? optional)
+                    "    if er then ui.entry_renderer('x', { compact = function() return ui.Text('') end }) end",  # 60: ok
+                    "    ---@param r mare.LlmRequest",  # 61
+                    "    ---@param opt? mare.LlmRequest",  # 62
+                    "    local function inner(r, opt) end",  # 63
+                    "    inner({ messages = {}, _bad = 1 }, nil)",  # 64: excess-field (local fn + optional param)
+                    "    local M = {}",  # 65
+                    "    ---@param r mare.LlmRequest",  # 66
+                    "    function M.dot(r) end",  # 67
+                    "    ---@param r mare.LlmRequest",  # 68
+                    "    function M:meth(r) end",  # 69
+                    "    M.dot({ messages = {}, _bad = 1 })",  # 70: excess-field (M.dot)
+                    "    M:meth({ messages = {}, _bad = 1 })",  # 71: excess-field (M:meth)
+                    "    ---@param rec { tok: mare.Token, b?: integer }",  # 72
+                    "    local function check_rec(rec) end",  # 73
+                    "    check_rec({ tok = {} })",  # 74: untyped-boundary-arg (closed nested field value mismatch)
+                    "    ---@return mare.LlmRequest",  # 75
+                    "    local function ret_bad() local u = unknown_builder(); return u end",  # 76: untyped-boundary-arg (non-literal return)
+                    "    ---@param maybe? mare.LlmRequest",  # 77
+                    "    local function check_narrow(maybe)",  # 78
+                    "      if maybe then ctx.llm:complete(maybe) end",  # 79: ok (safe block narrowing)
+                    "      ctx.llm:complete(maybe)",  # 80: untyped-boundary-arg (no leak past `end`)
+                    "    end",  # 81
+                    "    ---@param fn_or_tok (fun(): mare.Token)|mare.Token|nil",  # 82
+                    "    ---@return mare.Token|nil",  # 83
+                    "    local function resolve_tok(fn_or_tok)",  # 84
+                    '      if type(fn_or_tok) == "function" then return fn_or_tok() end',  # 85: ok
+                    "      return fn_or_tok",  # 86: ok (callable stripped after early return)
+                    "    end",  # 87
                     "  end,",
                     "}",
                 ]
@@ -253,15 +356,17 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             for d in ds
             if d["code"] == "inject-field"
         }
-        if inject_lines != {13}:
-            raise RuntimeError(f"closed boundary inject-field regression: expected {{13}}, got {sorted(inject_lines)}")
+        if inject_lines != {13, 55}:
+            raise RuntimeError(f"closed boundary inject-field regression: expected {{13, 55}}, got {sorted(inject_lines)}")
         custom_vs = boundary_violations(closed_ws)
         excess_lines = {v["line"] for v in custom_vs if v["code"] == "excess-field"}
         untyped_lines = {v["line"] for v in custom_vs if v["code"] == "untyped-boundary-arg"}
-        if excess_lines != {9, 10, 12}:
-            raise RuntimeError(f"closed boundary excess-key regression: expected {{9, 10, 12}}, got {sorted(excess_lines)}")
-        if untyped_lines != {16, 18}:
-            raise RuntimeError(f"closed boundary untyped-arg regression: expected {{16, 18}}, got {sorted(untyped_lines)}")
+        expected_excess = {9, 10, 12, 37, 38, 42, 43, 46, 50, 64, 70, 71}
+        expected_untyped = {16, 18, 21, 24, 30, 36, 40, 58, 74, 76, 80}
+        if excess_lines != expected_excess:
+            raise RuntimeError(f"closed boundary excess-key regression: expected {sorted(expected_excess)}, got {sorted(excess_lines)}")
+        if untyped_lines != expected_untyped:
+            raise RuntimeError(f"closed boundary untyped-arg regression: expected {sorted(expected_untyped)}, got {sorted(untyped_lines)}")
     with isolated_temp_dir("mare-public-api-err-", base_dir=base_dir) as err_root:
         leaked_path: Path | None = None
         try:

@@ -83,18 +83,27 @@ return function(D)
 				o = o or {}
 				return mare.ui.input({ title = title, secret = o.secret, placeholder = o.placeholder })
 			end
-		out.choose = out.choose
-			or (lio.ask and function(title, items)
-				local lines = { title .. ":" }
-				for i, it in ipairs(items) do
-					lines[#lines + 1] = ("  %d. %s%s"):format(i, it.label, it.detail and ("  — " .. it.detail) or "")
+		if not out.choose then
+			if lio.ask then
+				out.choose = function(title, items)
+					local lines = { title .. ":" }
+					for i, it in ipairs(items) do
+						lines[#lines + 1] = ("  %d. %s%s"):format(
+							i,
+							it.label,
+							it.detail and ("  — " .. it.detail) or ""
+						)
+					end
+					out.say(table.concat(lines, "\n"))
+					return tonumber(out.ask("Number", {}) or "")
 				end
-				out.say(table.concat(lines, "\n"))
-				return tonumber(out.ask("Number", {}) or "")
-			end)
-			or function(title, items)
-				return mare.ui.select({ title = title, items = items })
+			else
+				---@param items mare.SelectItem[]
+				out.choose = function(title, items)
+					return mare.ui.select({ title = title, items = items })
+				end
 			end
+		end
 		return out
 	end
 	--- Identify a registered login-capable provider from a pasted API key using declared

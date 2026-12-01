@@ -56,9 +56,14 @@
 
 ---@class (exact) mare.McpOAuthOpts
 ---@field client_id? string
+---@field client_secret? string
+---@field client_name? string
 ---@field scopes? string[]
 ---@field authorization_url? string
 ---@field token_url? string
+---@field callback_port? integer
+---@field auth_server_metadata_url? string
+---@field key? string
 ---@field tls? mare.McpTls set by the MCP plugin for `oauth_begin`, so login discovery and token requests trust the server's roots; configure servers with the top-level `tls`
 
 ---@class (exact) mare.McpSpec

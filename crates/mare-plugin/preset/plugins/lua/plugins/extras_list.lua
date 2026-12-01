@@ -147,16 +147,17 @@ function M.runner(ctx)
 		local what = action .. (name and (" " .. name) or "")
 		local r = call("plugins " .. what, function(opts)
 			if action == "check" then
-				---@cast opts {cancel?: mare.Token}?
-				local rows = mare.plugins.check(name and { name } or nil, opts)
+				local rows = mare.plugins.check(name and { name } or nil, { cancel = running })
 				local log = {}
 				for _, row in ipairs(rows) do
 					log[#log + 1] = row.name .. ": " .. row.status .. (row.error and (" · " .. row.error) or "")
 				end
 				return { ok = true, log = log }
 			end
-			---@cast opts {on_line?: fun(line: string), cancel?: mare.Token, stash?: boolean, force?: boolean, dry_run?: boolean}?
-			return mare.plugins.run(action, name, opts)
+			return mare.plugins.run(action, name, {
+				cancel = running,
+				on_line = opts and opts.on_line,
+			})
 		end)
 		ctx.bus:emit("plugins/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })
 		if not quiet then

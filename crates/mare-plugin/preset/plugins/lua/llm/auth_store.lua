@@ -117,6 +117,7 @@ return function(D)
 	--- e.g. an OAuth refresh); a corrupt file is never overwritten.
 	-- Compare the persisted credential record, including its current token generation.
 	-- Never compare only account_id: a new login to the same account must also win.
+	---@param opts? {locked?: boolean, cancel?: mare.Token, expected?: any}
 	function llm.auth_set(_, _, key, value, opts)
 		if key == "version" then
 			error("auth.json: 'version' is reserved for the file format", 0)

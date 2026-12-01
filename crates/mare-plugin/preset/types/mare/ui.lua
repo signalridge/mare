@@ -449,7 +449,7 @@ function SelectHandle:close() end
 --- `background = true` (default `false`) queues the input behind any active modal instead of preempting focus.
 --- Returns `nil, "interrupted"` for Ctrl+C, `nil, "unavailable"` when no UI responder is available,
 --- or `nil, "cancelled"` for other dismissals and `cancel`.
----@param t {title?: string, placeholder?: string, default?: string, secret?: boolean, background?: boolean, cancel?: mare.Token}
+---@param t {title?: string, placeholder?: string, default?: string, secret?: boolean, background?: boolean, subagent_id?: string, cancel?: mare.Token}
 ---@return string|nil, string? error
 function ui.input(t) end
 ---@async
@@ -704,7 +704,7 @@ function ui.editor_config(t) end
 function ui.renderer(kind, r) end
 --- The topmost renderer registered for `kind`, or nil.
 ---@param kind string
----@return {compact?: function, expanded?: function}?
+---@return mare.Renderer?
 function ui.get_renderer(kind) end
 
 ---@class (exact) mare.Renderer
@@ -722,7 +722,7 @@ function ui.get_renderer(kind) end
 function ui.entry_renderer(kind, r) end
 
 ---@param kind string
----@return {compact?: function, expanded?: function}?
+---@return mare.EntryRenderer?
 function ui.get_entry_renderer(kind) end
 
 ---@alias mare.MarkdownMessageType "user"|"assistant"|"assistant-reasoning"|"custom"|"summary"|"changelog"

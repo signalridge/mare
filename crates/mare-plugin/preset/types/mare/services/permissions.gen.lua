@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/permissions.lua (service `permissions`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.PermissionsService
+---@class mare.PermissionsService
 local M = {}
 
 --- Add a rule source owned by the calling plugin (removed when the caller is disposed).

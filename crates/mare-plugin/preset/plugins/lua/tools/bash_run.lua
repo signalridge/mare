@@ -56,6 +56,8 @@ return function(D)
 		return nil
 	end
 	--- bash without the jobs plugin: run to completion (or timeout) with mare.proc.run
+	---@param a table
+	---@param t { cancel?: mare.Token, update?: fun(partial: table) }
 	local function bash_direct(a, t, command_of)
 		local terr = validate_timeout(a)
 		if terr then

@@ -225,12 +225,14 @@ return {
 			end
 			return true
 		end
+		---@param cancel? mare.Token
 		local function deadline(cancel)
 			if not mare.task.sleep(cfg.review_timeout_ms, cancel) then
 				return "cancelled"
 			end
 			return "timeout"
 		end
+		---@param cancel? mare.Token
 		local function admit(cancel)
 			if cancel and cancel:is_cancelled() then
 				return nil, "automatic approval admission cancelled"
@@ -319,6 +321,7 @@ return {
 			end
 			return blocked
 		end
+		---@param cancel? mare.Token
 		---@param binding mare.ApprovalBinding
 		local function decide(category, action, policy_check, answer, cancel, binding)
 			assert(type(category) == "string" and category ~= "", "approval category required")
@@ -455,6 +458,7 @@ return {
 			local state = agent and agent:activity()
 			return state and state.turn_id or "manual"
 		end
+		---@param cancel? mare.Token
 		local function request(category, action, policy_check, answer, cancel, opts)
 			assert(
 				type(policy_check) == "function" and type(answer) == "function",
@@ -659,9 +663,11 @@ return {
 			gate = function(_, _, category)
 				return gate(category)
 			end,
+			---@param cancel? mare.Token
 			request = function(_, _, category, action, policy_check, answer, cancel, opts)
 				return request(category, action, policy_check, answer, cancel, opts)
 			end,
+			---@param cancel? mare.Token
 			admit = function(_, _, cancel)
 				return admit(cancel)
 			end,

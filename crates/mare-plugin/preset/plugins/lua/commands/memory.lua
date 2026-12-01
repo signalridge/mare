@@ -68,7 +68,9 @@ return function(ctx, args)
 		return msg
 	end
 	local files = C:files() or {}
-	local items, nodes = {}, {}
+	---@type mare.SelectItem[]
+	local items = {}
+	local nodes = {}
 	local have_user, have_root = false, false
 	local root = project_root()
 	for _, f in ipairs(files) do

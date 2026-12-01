@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/review.lua (service `review`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) ReviewService
+---@class ReviewService
 local M = {}
 
 --- Run an isolated read-only code review for `target` and return findings or `nil, err`.

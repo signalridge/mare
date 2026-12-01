@@ -186,6 +186,23 @@ function M.create(ctx, run)
 				end
 				initialized = true
 			end
+			---@return mare.SelectItem[]
+			local function ui_select_items(list)
+				---@type mare.SelectItem[]
+				local out = {}
+				for i, entry in ipairs(list) do
+					out[i] = {
+						item_id = entry.item_id,
+						label = entry.label,
+						detail = entry.detail,
+						preview = entry.preview,
+						checked = entry.checked,
+						disabled = entry.disabled,
+						header = entry.header,
+					}
+				end
+				return out
+			end
 			local discover = extras.discover_items(catalog, selected)
 			for _, item in ipairs(discover) do
 				if item.plugin then
@@ -203,10 +220,16 @@ function M.create(ctx, run)
 				{ name = "Installed (" .. count .. ")", items = installed },
 				{ name = "Sources", items = sources },
 			}
-			tabs[tab].selected = selected_index
+			---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
+			local ui_tabs = {
+				{ name = tabs[1].name, items = ui_select_items(discover) },
+				{ name = tabs[2].name, items = ui_select_items(installed) },
+				{ name = tabs[3].name, items = ui_select_items(sources) },
+			}
+			ui_tabs[tab].selected = selected_index
 			local index, active, key, query = ui.select({
 				title = "Plugins",
-				tabs = tabs,
+				tabs = ui_tabs,
 				tab = tab,
 				filter = filter,
 				keys = { { key = " ", label = "toggle" } },
@@ -274,7 +297,7 @@ function M.create(ctx, run)
 				local p = is_plugin and item.plugin or item.pkg
 				local actions = row_actions(p, is_plugin)
 				if #actions > 0 then
-					local choice = ui.select({ title = p.name, items = actions })
+					local choice = ui.select({ title = p.name, items = ui_select_items(actions) })
 					local action = choice and actions[choice] and actions[choice].action
 					if action == "enable" or action == "disable" or action == "remove" then
 						local on = action == "enable"

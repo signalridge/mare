@@ -30,6 +30,7 @@ local function browse(commands, run_local, title, filter)
 		ui.notify(title .. ": nothing to show", "info")
 		return
 	end
+	---@type mare.SelectItem[]
 	local items = {}
 	for i, d in ipairs(list) do
 		items[i] = { label = "/" .. d.name, detail = d.description }

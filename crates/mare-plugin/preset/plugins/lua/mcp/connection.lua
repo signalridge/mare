@@ -29,11 +29,21 @@ return function(D)
 	---@return mare.McpSpec
 	local function spec_of(e)
 		local srv = e.srv
+		---@type boolean|mare.McpOAuthOpts|nil
 		local oauth = nil
-		if srv.oauth then
-			oauth = type(srv.oauth) == "table" and table.copy(srv.oauth) or {}
-			oauth.key = e.name
+		if type(srv.oauth) == "table" then
+			oauth = {
+				client_id = srv.oauth.client_id,
+				scopes = srv.oauth.scopes,
+				authorization_url = srv.oauth.authorization_url,
+				token_url = srv.oauth.token_url,
+				key = e.name,
+			}
+		elseif srv.oauth then
+			oauth = { key = e.name }
 		end
+		---@type mare.McpTls|nil
+		local tls = type(srv.tls) == "table" and { ca_bundle = srv.tls.ca_bundle } or nil
 		local timeout = math.min(srv.startup_timeout_ms or cfg.startup_timeout_ms or 60000, startup_cap)
 		-- the same environment filter as bash: the tools plugin's
 		-- policy, then the server's own env_include / env_exclude
@@ -63,7 +73,7 @@ return function(D)
 			headers = srv.headers,
 			bearer_token = srv.bearer_token,
 			oauth = oauth,
-			tls = srv.tls,
+			tls = tls,
 			timeout_ms = timeout,
 		}
 	end
@@ -259,6 +269,8 @@ return function(D)
 	end
 
 	--- the client of a server, connecting on first use (non-direct tiers)
+	---@param name string
+	---@param cancel? mare.Token
 	local function client_of(name, cancel)
 		local e = servers[name]
 		local state, why = blocked(e)
@@ -334,6 +346,7 @@ return function(D)
 			summary = function()
 				return ("%s:%s"):format(e.name, t.name)
 			end,
+			---@param t_ctx mare.ToolContext
 			execute = function(a, t_ctx)
 				local timeout = e.srv.call_timeout_ms or cfg.call_timeout_ms
 				local req_client = nil
@@ -615,6 +628,7 @@ return function(D)
 	--- `claimed`: the caller (an eager start) already set `e.connecting`; it stays set through the
 	--- checks below, which yield (they read state files), so a required server is never seen as
 	--- neither connecting nor connected while its start is under way
+	---@param caller_cancel? mare.Token
 	connect = function(name, quiet, defer_if_busy, claimed, caller_cancel)
 		local e = servers[name]
 		local mare_lib = require("mare_lib")

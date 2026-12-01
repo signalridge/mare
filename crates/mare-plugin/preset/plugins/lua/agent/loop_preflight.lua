@@ -1,4 +1,5 @@
 -- agent.loop_preflight: run initialization, readiness checks, initial input consumption, and finalization.
+---@param D { ctx: mare.Ctx, cfg: table, A: { token: mare.Token, run_msgs?: mare.Message[], halt?: any, turn_id?: string, notes?: table[], next_turn?: table[], pending_custom?: table[], cancel_reason?: any, persist_error?: any, quarantine_paths?: any, quarantine_path?: any, quarantine_error?: any }, persist: table, inputs: table, finalize: function }
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	-- (on mare.Ctx `policy` is still typed as the transition layer's method)
@@ -6,7 +7,9 @@ return function(D)
 	local orphans, append = D.persist.orphans, D.persist.append
 	local text_msg, drain = D.inputs.text_msg, D.inputs.drain
 
+	---@return { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	local function new_state(opts)
+		---@type { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 		local S = {
 			usage = {},
 			last_text = "",
@@ -27,6 +30,9 @@ return function(D)
 			compiled_output_schema = nil,
 			input_ready_voters_seen = (opts and opts.initial_voters_seen == true)
 				or policy:has_voters("agent/input-ready"),
+			no_images = nil,
+			unadmitted = nil,
+			interrupt = function() end,
 		}
 		function S.interrupt()
 			S.run_error = "aborted"
@@ -49,6 +55,7 @@ return function(D)
 		return S
 	end
 
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	local function check_readiness(S)
 		if policy:has_voters("agent/input-ready") then
 			S.input_ready_voters_seen = true
@@ -59,6 +66,7 @@ return function(D)
 		-- are waited for without a cap, `direct` ones are not waited for). Later updates wait
 		-- for the next prompt.
 		local prepared, prepare_error = pcall(function()
+			---@type mare.ReadinessArgs
 			local args = { model = ctx.llm:current(), cancel = token }
 			-- llm's ordered readiness steps first, then the public event for everyone else
 			ctx.llm:prepare_request(args)
@@ -91,6 +99,7 @@ return function(D)
 	-- Acquire the first request lease before consuming queued inputs or appending the first
 	-- user message: a lease failure (reload/poison/concurrent request) refuses the prompt
 	-- with `not_sent = true`, so nothing may be consumed or persisted yet.
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	local function acquire_first_lease(S)
 		if S.run_error then
 			return nil

@@ -181,7 +181,6 @@
 
 --- Options for built-in plugin `onboarding` (`mare.plugin("onboarding", { ... })`).
 ---@class (exact) mare.PluginOpts.Onboarding
----@field enabled? boolean Enable or disable this plugin.
 ---@field enabled? boolean Offer the guided first-run login when no credentials exist.
 ---@field plugins? boolean Offer optional plugins on first open.
 
@@ -359,7 +358,7 @@
 ---@field notify_inline_bytes? integer Completion notices include a sub-agent's output up to this size.
 
 --- Options for built-in plugin `tasks` (`mare.plugin("tasks", { ... })`).
----@class mare.PluginOpts.Tasks
+---@class (exact) mare.PluginOpts.Tasks
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field dock_max_items? integer Maximum visible task rows in the below-editor dock before scrolling.
 ---@field dock_max_ratio? number Maximum share of screen height the task dock may occupy before scrolling.
@@ -417,7 +416,6 @@
 
 --- Options for built-in plugin `update-check` (`mare.plugin("update-check", { ... })`).
 ---@class (exact) mare.PluginOpts.UpdateCheck
----@field enabled? boolean Enable or disable this plugin.
 ---@field enabled? boolean Check for a newer release.
 ---@field interval_hours? number Hours between checks.
 ---@field plugins? boolean Also check declared git plugins for updates.

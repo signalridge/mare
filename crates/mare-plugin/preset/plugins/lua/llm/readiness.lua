@@ -42,6 +42,7 @@ function M.new(env)
 	local refused = {}
 	local R = {}
 
+	---@param event? { model?: mare.Model|string, cancel?: mare.Token }
 	function R.prepare(event)
 		if not env.active() then
 			return
@@ -52,7 +53,7 @@ function M.new(env)
 		local is_primary = type(event) ~= "table"
 			or event.model == nil
 			or event.model == cur
-			or (cur ~= nil and event.model.ref == cur.ref)
+			or (type(event.model) == "table" and cur ~= nil and event.model.ref == cur.ref)
 		if is_primary and env.ensure_loaded and type(sel) == "string" and sel ~= "" then
 			local prov = string.match(sel, "^([^/]+)/")
 			if env.ensure_loaded(prov and env.provider(prov) and prov or nil) then

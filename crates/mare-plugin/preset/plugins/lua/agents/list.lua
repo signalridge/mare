@@ -4,6 +4,9 @@
 -- conversation read-only and live (session:open_transcript), Esc there comes back here and
 -- Alt+←/→ steps to the previous / next sub-agent — only in a
 -- view this plugin opened. Look: structured marks in mare's colours.
+---@param ctx mare.Ctx
+---@param cfg mare.PluginOpts.Agents
+---@param peers { items: (fun(list: any): (mare.SelectItem[], table)), preview: (fun(peer: any): mare.Node), message: fun(peer: any) }
 return function(ctx, cfg, store, peers, svc)
 	local M = {}
 	local views = {} -- transcript title -> member key (the views this plugin opened)
@@ -89,8 +92,11 @@ return function(ctx, cfg, store, peers, svc)
 	end
 
 	--- the Agents tab: run → phase headings (not selectable), members, then jobs
+	---@return mare.SelectItem[], table
 	local function agent_items(snap)
-		local items, map = {}, {}
+		---@type mare.SelectItem[]
+		local items = {}
+		local map = {}
 		local function add(item, action)
 			items[#items + 1] = item
 			map[#items] = action
@@ -195,6 +201,7 @@ return function(ctx, cfg, store, peers, svc)
 		local a_items, a_map = agent_items(snap)
 		local p_items, p_map = peers.items(peer_list)
 		local maps = { a_map, p_map }
+		---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 		local tabs = {
 			{ name = "This session", items = a_items, selected = 1 },
 			{ name = "Peers", items = p_items, selected = 1 },
@@ -370,6 +377,7 @@ return function(ctx, cfg, store, peers, svc)
 	end
 
 	--- the member of the view on screen, when this plugin opened it
+	---@return string|nil
 	local function current_view()
 		local t = ui.transcript_title()
 		return t and views[t] and t or nil

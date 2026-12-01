@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/tools.lua (service `tools`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.ToolsService
+---@class mare.ToolsService
 local M = {}
 
 --- Bind the tool declarations returned for a model request; returns opaque tokens and bound declarations.

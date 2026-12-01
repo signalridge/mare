@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/session.lua (service `session`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.SessionService
+---@class mare.SessionService
 local M = {}
 
 --- Append a custom plugin record outside the model message tree.

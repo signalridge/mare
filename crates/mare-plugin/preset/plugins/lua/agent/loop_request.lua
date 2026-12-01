@@ -1,10 +1,12 @@
 -- agent.loop_request: request assembly, stream coalescing, request execution, and recovery/outcome handling.
+---@param D { ctx: mare.Ctx, cfg: table, A: { session_id?: string, turn_id?: string, messages: mare.Message[], tool_states: table, run_msgs?: mare.Message[], halt?: any, resume_request?: any, tools_sig?: any, entry_call_ids?: any, persist_error?: any }, persist: { orphans: (fun(): { repair: fun(history: mare.Message[]): mare.Message[] }), append: function, persist: function }, steps: table, follow: table, activity: table }
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local model_snapshot = require("agent.model_snapshot")
 	local outcome = require("agent.outcome")
 	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
 
+	---@param fallback_model? mare.Model
 	local function add_usage(S, msg, fallback_model)
 		local u = type(msg) == "table" and msg.usage or nil
 		if type(u) ~= "table" then
@@ -41,17 +43,18 @@ return function(D)
 		end
 	end
 
+	---@param model mare.Model
 	local function request_tool_defs(model, names, explicit_declarations)
-		local def_opts = { include_deferred_candidates = true }
-		if explicit_declarations ~= nil then
-			def_opts.explicit_declarations = explicit_declarations
-		end
-		return ctx.tools:definitions(model, names, def_opts)
+		return ctx.tools:definitions(model, names, {
+			include_deferred_candidates = true,
+			explicit_declarations = explicit_declarations,
+		})
 	end
 
 	-- the tool list is stable: it's re-read between requests only when tools
 	-- were added or removed (e.g. plugin reload, MCP server connect) or the model changed —
 	-- one provider cache invalidation, recorded in /profile; never inside a request
+	---@param model mare.Model
 	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools, explicit_declarations)
 		local gen = ctx.tools.revision and ctx.tools:revision() or 0
 		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
@@ -81,18 +84,27 @@ return function(D)
 		end
 	end
 
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@return mare.LlmRequest|nil, { narrow?: function, tools?: table }|nil
 	local function build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
 		local lib = require("mare_lib")
 		-- Hooks and schema callbacks receive an isolated model value; no request may
 		-- silently change the model after its declarations have been constructed.
-		local model = model_snapshot.copy(ctx.llm:current())
+		local raw_model = ctx.llm:current()
+		if not raw_model then
+			error("no active model configured", 0)
+		end
+		local model = model_snapshot.copy(raw_model)
 		local frozen_model = model_snapshot.copy(model)
 		-- a sub-agent's prompt is assembled for it
 		local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
 		local context = D.follow.context()
+		---@type mare.Message[]
 		local history = orphans().repair(lib.copy_deep(A.messages))
-		local wf = ctx.bus:waterfall("context/transform", { messages = history, model = model })
+		---@type { messages: mare.Message[], model: mare.Model }
+		local transform_in = { messages = history, model = model }
+		local wf = ctx.bus:waterfall("context/transform", transform_in)
 		if type(wf) == "table" and type(wf.messages) == "table" then
 			history = wf.messages
 		end
@@ -162,6 +174,7 @@ return function(D)
 		req.purpose = req.purpose or "agent"
 		req = ctx.llm:constrain_request(req)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
+		---@type { base?: table, tools?: table, narrow?: function, prepare_fallback?: function }
 		local decl_holder = { base = declared_tools, tools = declared_tools }
 		req.tools = request_tools
 		local active_auto = auto_system
@@ -191,10 +204,17 @@ return function(D)
 			if not base then
 				error("invalid request max_tokens or model max_output", 0)
 			end
-			local overlay = { body = { max_tokens = base }, headers = {} }
-			overlay.operations, overlay.effort, overlay.route, overlay.reserved =
-				ctx.llm:apply_params(prepared, overlay, { prepare = true })
-			prepared.params_overlay = overlay
+			---@type { body: table, headers: table }
+			local wire = { body = { max_tokens = base }, headers = {} }
+			local operations, effort, route, reserved = ctx.llm:apply_params(prepared, wire, { prepare = true })
+			prepared.params_overlay = {
+				body = wire.body,
+				headers = wire.headers,
+				operations = operations,
+				effort = effort,
+				route = route,
+				reserved = reserved,
+			}
 		end
 		---@param prepared mare.LlmRequest
 		local function prepare(prepared, original)
@@ -293,15 +313,46 @@ return function(D)
 		end
 		-- Each fallback starts from the primary envelope, without accumulating previous
 		-- fallback hook mutations. Functions, token objects and model descriptors retain identity.
+		---@param source mare.LlmRequest
+		---@return mare.LlmRequest
 		local function copy_request(source)
-			local out = {}
-			for key, value in pairs(source) do
-				if type(value) == "table" and key ~= "model" and key ~= "cancel" then
-					out[key] = lib.copy_deep(value)
-				else
-					out[key] = value
-				end
-			end
+			---@type mare.LlmRequest
+			local out = {
+				model = source.model,
+				system = source.system,
+				messages = lib.copy_deep(source.messages),
+				tools = source.tools ~= nil and lib.copy_deep(source.tools) or nil,
+				tool_choice = type(source.tool_choice) == "table" and lib.copy_deep(source.tool_choice)
+					or source.tool_choice,
+				max_tokens = source.max_tokens,
+				effort = source.effort,
+				output_schema = source.output_schema ~= nil and lib.copy_deep(source.output_schema) or nil,
+				params = source.params ~= nil and lib.copy_deep(source.params) or nil,
+				native = source.native ~= nil and lib.copy_deep(source.native) or nil,
+				routes = source.routes ~= nil and lib.copy_deep(source.routes) or nil,
+				params_overlay = source.params_overlay ~= nil and lib.copy_deep(source.params_overlay) or nil,
+				cancel = source.cancel,
+				cache = source.cache,
+				cache_retention = source.cache_retention,
+				session_id = source.session_id,
+				request_id = source.request_id,
+				turn_id = source.turn_id,
+				step_id = source.step_id,
+				turn = source.turn,
+				no_fallback = source.no_fallback,
+				no_images = source.no_images,
+				purpose = source.purpose,
+				subagent = source.subagent,
+				attempt = source.attempt,
+				on_attempt = source.on_attempt,
+				on_reset = source.on_reset,
+				header_timeout_ms = source.header_timeout_ms,
+				idle_timeout_ms = source.idle_timeout_ms,
+				first_event_timeout_ms = source.first_event_timeout_ms,
+				sse_max_event_bytes = source.sse_max_event_bytes,
+				sse_max_line_bytes = source.sse_max_line_bytes,
+				fresh_connection = source.fresh_connection,
+			}
 			return out
 		end
 		local request_base = copy_request(req)
@@ -309,8 +360,12 @@ return function(D)
 		-- different dynamic schema. Bind its actual declarations to its response, not to
 		-- the primary model's request.
 		decl_holder.narrow = narrow_declarations
+		---@param fallback_req mare.LlmRequest
 		decl_holder.prepare_fallback = function(fallback_req)
 			local target_model = fallback_req.model
+			if not target_model then
+				error("missing fallback request model", 0)
+			end
 			local fallback_model = model_snapshot.copy(target_model)
 			local frozen_fallback_model = model_snapshot.copy(fallback_model)
 			local fallback_history = lib.copy_deep(A.messages)
@@ -485,6 +540,9 @@ return function(D)
 		return sink, flush, is_message_started, get_id, reset_id
 	end
 
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@param req mare.LlmRequest
+	---@return mare.Message, string
 	local function execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
 		-- request marker: a stable id, generated on the first submission
 		-- and reused by network retries (llm) and crash retries (resume); written durably
@@ -751,6 +809,7 @@ return function(D)
 		end
 	end
 
+	---@param msg mare.Message
 	local function handle_response_outcome(S, msg, rid, message_started, message_id, reset_id)
 		-- an interrupted/failed response keeps what was streamed (marked interrupted);
 		-- one with nothing in it is not added to the history at all. Unexecuted local tool_call

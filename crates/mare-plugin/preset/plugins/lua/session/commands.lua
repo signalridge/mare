@@ -1,6 +1,7 @@
 -- session.commands: the session slash commands (/new /resume /retry /name /undo /tree
 -- /fork /clone /label /archive /delete /continue /session);
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
+---@param D { ctx: mare.Ctx, cfg: table, S: table, session: table, store: table, history: table, pickers: table, follow: table, metadata: table, lifecycle: table, move_leaf: function, set_name: function, rewind: { build_editor_prompt: (fun(e: any): (string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]})), build_branch_summary: function, user_text: function, when: function, rewind_to: function, undoable: function } }
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
 	local add = D.store.add
@@ -54,7 +55,19 @@ return function(D)
 	end
 
 	local reg = function(n, d)
-		ctx.commands:register(n, d)
+		ctx.commands:register(n, {
+			acp_args = d.acp_args,
+			alias_of = d.alias_of,
+			args = d.args,
+			auto_execute = d.auto_execute,
+			availability = d.availability,
+			description = d.description,
+			local_only = d.local_only,
+			replace = d.replace,
+			submits_prompt = d.submits_prompt,
+			complete = d.complete,
+			run = d.run,
+		})
 	end
 	local alias = function(n, target)
 		ctx.commands:register(n, { alias_of = target })
@@ -132,7 +145,8 @@ return function(D)
 						local svc = session_svc()
 						local ok, err = pcall(svc.load, svc, { path = p })
 						if not ok then
-							ui.notify(type(err) == "table" and err.message or tostring(err), "warning")
+							local err_msg = type(err) == "table" and (err --[[@as table]]).message
+							ui.notify(err_msg or tostring(err), "warning")
 						end
 					else
 						ui.notify(known or ("No session matches " .. args), "warning")
@@ -167,6 +181,7 @@ return function(D)
 				return
 			end
 			local copy_deep = require("mare_lib").copy_deep
+			---@type ({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 			local parts = {}
 			for _, b in ipairs(last.message.content or {}) do
 				if b.type == "text" then
@@ -193,15 +208,18 @@ return function(D)
 				return
 			end
 			ctx.bus:emit("session/retry", { from = last.entry_id })
-			local input_context = (type(input) == "table" and input.input_context ~= nil) and input.input_context
-				or last.message.input_context
+			local input_tbl = type(input) == "table" and input --[[@as table]] or nil
+			local last_msg = last.message --[[@as table]]
+			local input_context = (input_tbl and input_tbl.input_context ~= nil) and input_tbl.input_context
+				or last_msg.input_context
 			local prompt_input = #parts > 0 and parts or ""
-			local prompt_opts = {
-				source = last.message.source or "untrusted",
-				input_context = input_context ~= nil and copy_deep(input_context) or nil,
-			}
+			---@type table?
+			local copied_ctx = input_context ~= nil and copy_deep(input_context) or nil
 			ctx:spawn(function()
-				ctx.agent:prompt(prompt_input, prompt_opts)
+				ctx.agent:prompt(prompt_input, {
+					source = last.message.source or "untrusted",
+					input_context = copied_ctx,
+				})
 			end)
 		end,
 	})
@@ -254,6 +272,7 @@ return function(D)
 					return
 				end
 				-- no count: pick how far back, newest first
+				---@type mare.SelectItem[]
 				local items = {}
 				for i = #list, 1, -1 do
 					local e = list[i]
@@ -376,7 +395,9 @@ return function(D)
 					ui.notify("Nothing to fork yet")
 					return
 				end
-				local items, sel = {}, #list
+				---@type mare.SelectItem[]
+				local items = {}
+				local sel = #list
 				for i, e in ipairs(list) do
 					items[i] = {
 						label = (on_path[e.entry_id] and "● " or "○ ")
@@ -617,10 +638,11 @@ return function(D)
 		run = function()
 			ctx:spawn(function()
 				local ok, err = pcall(ctx.agent.continue, ctx.agent)
-				if not ok and type(err) == "table" and err.code == "agent.no_pending_work" then
+				local err_tbl = not ok and type(err) == "table" and err --[[@as table]] or nil
+				if err_tbl and err_tbl.code == "agent.no_pending_work" then
 					ui.notify("Nothing to continue: the last turn completed", "info")
 				elseif not ok then
-					ui.notify(tostring(type(err) == "table" and err.message or err), "warning")
+					ui.notify(tostring(err_tbl and err_tbl.message or err), "warning")
 				end
 			end)
 		end,

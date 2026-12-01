@@ -130,6 +130,7 @@ end
 --- entry_renderer(kind, fn | { compact?, expanded?, render? }) -> remove()
 function ui.entry_renderer(kind, r)
 	assert(type(kind) == "string" and kind ~= "", "entry kind must be a non-empty string")
+	---@type mare.Renderer|nil
 	local norm
 	if type(r) == "function" then
 		norm = { compact = r, expanded = r }
@@ -945,6 +946,7 @@ end
 
 --- HelpModal: keymap help modal frame.
 ui.HelpModal = {}
+---@param s {title: string, tabs: string[], tab: integer, searching: boolean}
 function ui.HelpModal:frame(s)
 	return ui.Select:frame(s)
 end
@@ -1026,19 +1028,25 @@ end
 -- table; confirm is built on select. Replace any of them and every caller uses yours.
 ---------------------------------------------------------------------------
 --- confirm(prompt, default?, opts?) -> boolean
+---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
+---@param default? boolean
+---@param opts? {default?: boolean, cancel?: mare.Token}
 function ui.confirm(prompt, default, opts)
 	-- centered dialog with [Y]es [N]o (Yazi confirm); y / n answer directly
+	local cancel
 	if type(prompt) == "table" then
-		opts = prompt
-		prompt = opts.prompt or opts.title or ""
-		default = opts.default
+		cancel = prompt.cancel
+		default = prompt.default
+		prompt = prompt.prompt or prompt.title or ""
+	elseif type(opts) == "table" then
+		cancel = opts.cancel
 	end
 	local i, err = ui.select({
 		title = prompt,
 		kind = "confirm",
 		items = { "Yes", "No" },
 		selected = default == false and 2 or 1,
-		cancel = opts and opts.cancel or nil,
+		cancel = cancel,
 	})
 	if i == nil then
 		return nil, err or "cancelled"

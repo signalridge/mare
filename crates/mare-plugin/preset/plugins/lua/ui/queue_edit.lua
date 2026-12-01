@@ -32,6 +32,26 @@ return function(deps)
 		end
 	end
 
+	---@param raw? table[]
+	---@return {text: string, offset: integer}[]|nil
+	local function editor_markers(raw)
+		if type(raw) ~= "table" or #raw == 0 then
+			return nil
+		end
+		---@type {text: string, offset: integer}[]
+		local out = {}
+		for _, mk in ipairs(raw) do
+			if type(mk) == "table" and type(mk.text) == "string" and type(mk.offset) == "number" then
+				out[#out + 1] = { text = mk.text, offset = mk.offset }
+			end
+		end
+		return #out > 0 and out or nil
+	end
+
+	---@param id string
+	---@param text? string
+	---@param images? table[]
+	---@param image_markers? table[]
 	local function change(id, text, images, image_markers)
 		local agent_service = ctx:get("agent")
 		local ok, result = pcall(function()
@@ -180,7 +200,10 @@ return function(deps)
 		local ok, changed = change(entry.input_id, ev.text, ev.images, ev.image_markers)
 		if not ok then
 			editing = entry
-			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+			U.set_editor(
+				ev.text,
+				{ prepend = true, images = ev.images, image_markers = editor_markers(ev.image_markers) }
+			)
 		elseif not changed then
 			M.refresh()
 			return false

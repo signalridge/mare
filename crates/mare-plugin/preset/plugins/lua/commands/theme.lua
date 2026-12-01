@@ -18,7 +18,9 @@ return function(ctx, args)
 		return msg
 	end
 	local before = theme:get()
-	local names, items = { "auto" }, { { label = "auto", detail = "follow the terminal background" } }
+	local names = { "auto" }
+	---@type mare.SelectItem[]
+	local items = { { label = "auto", detail = "follow the terminal background" } }
 	local selected = before.preference == "auto" and 1 or nil
 	for _, d in ipairs(theme:list().data) do
 		names[#names + 1] = d.name

@@ -187,15 +187,26 @@ function M.create(ctx, run)
 
 		local list = mare.plugins.catalog()
 		local items = extras_list.discover_items(list)
+		---@type mare.SelectItem[]
+		local ui_items = {}
 		for _, item in ipairs(items) do
+			local disabled = item.disabled
 			if item.plugin and item.plugin.managed == false then
-				item.disabled = true
+				disabled = true
 			end
+			ui_items[#ui_items + 1] = {
+				item_id = item.item_id,
+				label = item.label,
+				detail = item.detail,
+				preview = item.preview,
+				checked = item.checked,
+				disabled = disabled,
+			}
 		end
 		local chosen = mare.ui.select({
 			title = "Discover · Choose optional plugins",
 			body = "Plugins run with your permissions and can read your files and run commands.",
-			items = items,
+			items = ui_items,
 			multi = true,
 			accept_label = "Install selected",
 		})

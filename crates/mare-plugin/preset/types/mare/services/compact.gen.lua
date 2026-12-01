@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/compact.lua (service `compact`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.CompactService
+---@class mare.CompactService
 local M = {}
 
 --- Whether compaction or a branch summary is currently running.

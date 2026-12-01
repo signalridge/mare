@@ -37,6 +37,7 @@ return function(ctx, args)
 	end
 	-- only providers with credentials are offered; the rest are one group marked
 	-- "needs login"
+	---@return mare.Model[], fun(prov: string): boolean
 	local function sorted_models()
 		local list = llm:models()
 		local usable = {}
@@ -82,9 +83,12 @@ return function(ctx, args)
 		end
 		return table.concat(out, "\n")
 	end
+	---@return mare.Model[], mare.SelectItem[], integer, fun(prov: string): boolean
 	local function build_picker_items(cur)
 		local list, can_use = sorted_models()
-		local items, sel = {}, 1
+		---@type mare.SelectItem[]
+		local items = {}
+		local sel = 1
 		for i, m in ipairs(list) do
 			local parts = { m.name or m.id }
 			if m.context_window then
@@ -195,6 +199,7 @@ return function(ctx, args)
 			sync_picker()
 		end,
 	})
+	---@return mare.Model|nil
 	local function resolve_selected()
 		if not i then
 			return nil
@@ -228,7 +233,9 @@ return function(ctx, args)
 		end
 		-- the level this model would run at: the one remembered for it, else the current one
 		local now = ctx:get("llm"):clamp_effort(m)
-		local opts, at = {}, 1
+		---@type mare.SelectItem[]
+		local opts = {}
+		local at = 1
 		for k, e in ipairs(levels) do
 			opts[k] = { label = e, detail = e == now and "current" or nil }
 			if e == now then

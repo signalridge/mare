@@ -329,6 +329,8 @@ return {
 			return service.info(service, ctx)
 		end
 
+		---@param opts? { before_item_id?: string, model?: string, effort?: string }
+		---@return {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}?, string?
 		local function build_side(opts)
 			if not live then
 				return nil, "Conversation owner was disposed"
@@ -343,7 +345,7 @@ return {
 			if sess:switching() then
 				return nil, "Session switch in progress; retry /side afterwards"
 			end
-			local owner_id = session_id()
+			local owner_id = session_id() or ""
 			local snap_ctx = sess:snapshot_context({
 				session_id = owner_id,
 				before_item_id = opts and opts.before_item_id or nil,
@@ -375,6 +377,7 @@ return {
 			-- side_calls + tool/before enforces confined read-only execution.
 			local tool_names = nil
 			local messages = loop.seed(snap_ctx, act)
+			---@type {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 			local side = {
 				id = mare.crypto.random_hex(8),
 				owner = owner_id,
@@ -398,10 +401,12 @@ return {
 			return side
 		end
 
+		---@param opts? { before_item_id?: string, model?: string, effort?: string }
 		function service.start(_, _, opts)
 			local ok, side_or_err, err_msg = pcall(build_side, opts)
 			if not ok then
-				local msg = type(side_or_err) == "table" and side_or_err.message or tostring(side_or_err)
+				local err_msg_tbl = type(side_or_err) == "table" and side_or_err --[[@as table]] or nil
+				local msg = err_msg_tbl and err_msg_tbl.message or tostring(side_or_err)
 				return nil, msg
 			end
 			if not side_or_err then
@@ -418,6 +423,7 @@ return {
 			return service.info(service, ctx)
 		end
 
+		---@param side {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 		local function run_queue(side)
 			if side.worker_running then
 				return

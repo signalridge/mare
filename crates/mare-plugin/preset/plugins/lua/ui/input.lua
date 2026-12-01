@@ -1,5 +1,6 @@
 -- ui.input: input routing (queue, submit, steer, follow-up, Esc) and the welcome line;
 -- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply.
+---@param D { ctx: mare.Ctx, cfg: table, U: table, service: table, new_session_banner?: fun(): mare.Node|nil }
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local service, redraw_status = D.service.service, D.service.redraw_status
@@ -115,36 +116,62 @@ return function(D)
 
 	-- Submission transfers editor ownership only after durable acceptance. Merge a rejected
 	-- attempt ahead of any text/images typed while persistence was waiting.
-	local function submit_prompt(text, ev)
+	---@param raw? table[]
+	---@return {text: string, offset: integer}[]|nil
+	local function editor_markers(raw)
+		if type(raw) ~= "table" or #raw == 0 then
+			return nil
+		end
+		---@type {text: string, offset: integer}[]
+		local out = {}
+		for _, mk in ipairs(raw) do
+			if type(mk) == "table" and type(mk.text) == "string" and type(mk.offset) == "number" then
+				out[#out + 1] = { text = mk.text, offset = mk.offset }
+			end
+		end
+		return #out > 0 and out or nil
+	end
+
+	---@param text string
+	---@param images? table[]
+	---@param image_markers? table[]
+	local function submit_prompt(text, images, image_markers)
 		ctx:spawn(function()
 			local ok, res = pcall(function()
-				return ctx:get("agent"):prompt(text, { images = ev.images, image_markers = ev.image_markers })
+				return ctx:get("agent"):prompt(text, { images = images, image_markers = image_markers })
 			end)
 			if not ok then
 				local msg = type(res) == "table" and res.message or tostring(res)
 				U.notify(msg, "warning")
 				if mare.ui.connected() and type(text) == "string" and text ~= "" then
-					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+					mare.ui.set_editor(
+						text,
+						{ prepend = true, images = images, image_markers = editor_markers(image_markers) }
+					)
 				end
 			elseif type(res) == "table" and res.error then
 				U.notify(res.error, "warning")
 				if mare.ui.connected() and type(text) == "string" and text ~= "" then
-					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+					mare.ui.set_editor(
+						text,
+						{ prepend = true, images = images, image_markers = editor_markers(image_markers) }
+					)
 				end
 			end
 		end)
 	end
 
-	local function queue_input(method, ev)
+	---@param method string
+	---@param text string
+	---@param images? table[]
+	---@param image_markers? table[]
+	local function queue_input(method, text, images, image_markers)
 		local agent_service = ctx:get("agent")
 		local ok, res = pcall(function()
 			if method == "steer" then
-				return agent_service:steer(ev.text, { images = ev.images, image_markers = ev.image_markers })
+				return agent_service:steer(text, { images = images, image_markers = image_markers })
 			end
-			return agent_service:prompt(
-				ev.text,
-				{ when_busy = "queue", images = ev.images, image_markers = ev.image_markers }
-			)
+			return agent_service:prompt(text, { when_busy = "queue", images = images, image_markers = image_markers })
 		end)
 		local accepted = ok
 			and type(res) == "table"
@@ -178,10 +205,10 @@ return function(D)
 			return
 		end
 		if ctx:get("agent"):get().busy then
-			queue_input("follow_up", ev)
+			queue_input("follow_up", text, ev.images, ev.image_markers)
 			return
 		end
-		submit_prompt(text, ev)
+		submit_prompt(text, ev.images, ev.image_markers)
 	end)
 
 	-- steer: inject into the running turn (delivered after the current tool calls)
@@ -193,9 +220,9 @@ return function(D)
 			return
 		end
 		if ctx:get("agent"):get().busy then
-			queue_input("steer", ev)
+			queue_input("steer", ev.text, ev.images, ev.image_markers)
 		else
-			submit_prompt(ev.text, ev)
+			submit_prompt(ev.text, ev.images, ev.image_markers)
 		end
 	end)
 
@@ -204,13 +231,13 @@ return function(D)
 		if queue_edit then
 			queue_edit.cancel({ keep_editor = true })
 		end
-		if not ctx:get("agent") then
+		if not ctx:get("agent") or not ev.text then
 			return
 		end
 		if ctx:get("agent"):get().busy then
-			queue_input("follow_up", ev)
+			queue_input("follow_up", ev.text, ev.images, ev.image_markers)
 		else
-			submit_prompt(ev.text, ev)
+			submit_prompt(ev.text, ev.images, ev.image_markers)
 		end
 	end)
 
@@ -261,11 +288,8 @@ return function(D)
 				-- `/undo` can raise `commands.command_unavailable` (e.g. under `--no-session`);
 				-- never let an error escape `key/interrupt` into plugin `problems`.
 				local ok, err = pcall(cmds.run, cmds, "/undo")
-				if
-					not ok
-					and err ~= nil
-					and not (type(err) == "table" and err.code == "commands.command_unavailable")
-				then
+				local err_tbl = not ok and type(err) == "table" and err --[[@as table]] or nil
+				if not ok and err ~= nil and not (err_tbl and err_tbl.code == "commands.command_unavailable") then
 					ui.notify(tostring(err), "warning")
 				end
 			end

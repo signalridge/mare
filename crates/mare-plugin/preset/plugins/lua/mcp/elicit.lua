@@ -12,6 +12,7 @@ local function clean_meta(s)
 	return s
 end
 
+---@param ev {id?: any, params?: table, cancel?: mare.Token}
 local function elicit(e, client, ev, ctx, svc)
 	local p = type(ev.params) == "table" and ev.params or {}
 	local function answer(r)
@@ -97,7 +98,12 @@ local function elicit(e, client, ev, ctx, svc)
 			end
 			content[k] = j == 1
 		elseif type(enum) == "table" then
-			local j = mare.ui.select({ title = title, items = enum, background = true })
+			---@type mare.SelectItem[]
+			local enum_items = {}
+			for idx, v in ipairs(enum) do
+				enum_items[idx] = tostring(v)
+			end
+			local j = mare.ui.select({ title = title, items = enum_items, background = true })
 			if not j then
 				return answer({ action = "cancel" })
 			end

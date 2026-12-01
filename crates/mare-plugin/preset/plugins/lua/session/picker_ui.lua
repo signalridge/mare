@@ -1,6 +1,7 @@
 -- Helper functions for the /resume session picker (used by session/browser.lua).
 local M = {}
 
+---@type (string|{key: string, label?: string})[]
 local PICK_KEYS = {
 	{ key = "ctrl+d", label = "delete (asks first)" },
 	{ key = "ctrl+r", label = "rename" },
@@ -37,7 +38,10 @@ local function cycle_look_style(P)
 	P.view.style = order[at % #order + 1]
 end
 
+---@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: function, session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
+
 --- The rows of both tabs, one page each (`limit`), and how many more the index holds.
+---@param P session.PickerDeps
 function M.read_lists(P, st, opts)
 	local lists, more, unsupported = {}, {}, {}
 	if opts.fixed then
@@ -52,6 +56,8 @@ function M.read_lists(P, st, opts)
 end
 
 --- Build the ui.select spec and row action maps for `lists`; nil when there is nothing to list.
+---@param P session.PickerDeps
+---@return mare.UiSelectOpts|nil, table|nil
 function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 	local tabs, maps, rowsets = {}, {}, {}
 	st.open = st.open or P.open_elsewhere()
@@ -135,6 +141,7 @@ end
 
 --- Show ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
 --- items in place (`sel:update`).
+---@param P session.PickerDeps
 ---@param spec mare.UiSelectOpts
 function M.show_picker(P, st, cur, spec, maps, refresh_open)
 	cur.maps = maps
@@ -163,6 +170,7 @@ function M.show_picker(P, st, cur, spec, maps, refresh_open)
 end
 
 --- Replace the open picker's items in place when the index changes underneath it.
+---@param P session.PickerDeps
 function M.refresh_open(P, st, cur, opts)
 	if not (st.in_select and cur.sel) then
 		st.stale = true

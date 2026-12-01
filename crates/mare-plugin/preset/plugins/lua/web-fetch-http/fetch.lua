@@ -247,6 +247,9 @@ local function is_supported_mime(mime)
 end
 
 -- Bounded HTTP retrieval with text/plain and text/markdown passthrough.
+---@param request table
+---@param call { cancel?: mare.Token }
+---@param config? table
 return function(request, call, config)
 	local cfg = config or {}
 	local MAX_RESPONSE = cfg.max_response_bytes or 5000000

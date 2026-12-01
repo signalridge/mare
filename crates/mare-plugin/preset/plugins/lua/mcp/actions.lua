@@ -319,13 +319,27 @@ return function(D)
 			end
 			await_pending_save(name)
 		end
-		---@type mare.McpOAuthOpts
-		local opts = type(e.srv.oauth) == "table" and e.srv.oauth or {}
+		local raw_oauth = type(e.srv.oauth) == "table" and e.srv.oauth or {}
+		---@type mare.McpTls|nil
+		local oauth_tls
 		if type(e.srv.tls) == "table" and e.srv.tls.ca_bundle then
-			-- login must trust the same roots as the transport
-			opts = table.copy(opts)
-			opts.tls = { ca_bundle = e.srv.tls.ca_bundle }
+			oauth_tls = { ca_bundle = e.srv.tls.ca_bundle }
+		elseif type(raw_oauth.tls) == "table" and raw_oauth.tls.ca_bundle then
+			oauth_tls = { ca_bundle = raw_oauth.tls.ca_bundle }
 		end
+		---@type mare.McpOAuthOpts
+		local opts = {
+			client_id = raw_oauth.client_id,
+			client_secret = raw_oauth.client_secret,
+			client_name = raw_oauth.client_name,
+			scopes = raw_oauth.scopes,
+			authorization_url = raw_oauth.authorization_url,
+			token_url = raw_oauth.token_url,
+			callback_port = raw_oauth.callback_port,
+			auth_server_metadata_url = raw_oauth.auth_server_metadata_url,
+			tls = oauth_tls,
+		}
+		---@type { cancelled: boolean, finished: boolean, done: boolean, waiters: table, token?: mare.Token, login?: table, paste_task?: table }
 		local entry = {
 			cancelled = false,
 			finished = false,

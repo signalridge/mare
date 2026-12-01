@@ -298,6 +298,7 @@ return function(D)
 	end
 
 	--- list(opts?) -> { data = jobs in start order (without internal handle), next_cursor? }
+	---@param opts? {owner?: string, cursor?: string, limit?: integer}
 	function service.list(_, _, opts)
 		local o = type(opts) == "table" and opts or {}
 		local owner = o.owner
@@ -305,7 +306,7 @@ return function(D)
 		for _, j in ipairs(raw_list(owner)) do
 			data[#data + 1] = public_job(j)
 		end
-		return require("mare_lib").paginate(data, o)
+		return require("mare_lib").paginate(data, { cursor = o.cursor, limit = o.limit })
 	end
 
 	--- background(job_id): from now on, finishing sends a notification

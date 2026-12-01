@@ -18,6 +18,7 @@ return function(ctx, args)
 			end
 		end
 	else
+		---@type mare.SelectItem[]
 		local items = {}
 		for i, x in ipairs(list) do
 			items[i] = { label = x.name, detail = x.login_label }
@@ -40,6 +41,7 @@ return function(ctx, args)
 				end
 			end
 			if not p then
+				---@type mare.SelectItem[]
 				local pick = {}
 				for idx, x in ipairs(list) do
 					pick[idx] = { label = x.name, detail = x.login_label }

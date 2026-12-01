@@ -3,13 +3,13 @@
 -- host primitive. A plugin reaches it as `ctx.policy` (`inject = { "policy" }`).
 
 --- A voter's options.
----@class mare.PolicyRegisterOptions
+---@class (exact) mare.PolicyRegisterOptions
 ---@field timeout_ms? number a vote not given in time is a deny
 ---@field slot? string one decision slot: only the earliest registered voter of a slot runs
 ---@field prepend? boolean run before the ones registered earlier
 
 --- A rewriter's options.
----@class mare.PolicyRewriteOptions
+---@class (exact) mare.PolicyRewriteOptions
 ---@field timeout_ms? number a rewrite not given in time is a failure
 ---@field prepend? boolean run before the ones registered earlier
 

@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/proc.lua (service `proc`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.ProcService
+---@class mare.ProcService
 local M = {}
 
 --- Terminate an owned running process and its process group.

@@ -42,7 +42,9 @@ return function(ctx, args)
 	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
 		return ("Effort: %s (%s)\nAvailable: %s"):format(cur or "default", m.ref, table.concat(levels, ", "))
 	end
-	local items, sel = {}, 1
+	---@type mare.SelectItem[]
+	local items = {}
+	local sel = 1
 	for i, e in ipairs(levels) do
 		items[i] = { label = e, detail = e == cur and "current" or nil }
 		if e == cur then

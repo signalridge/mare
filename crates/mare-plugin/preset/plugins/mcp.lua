@@ -110,6 +110,7 @@ local function clean_schema_descriptions(node, in_props, depth)
 		return node
 	end
 	local d = (depth or 0) + 1
+	---@type table?
 	local copy = nil
 	local function ensure_copy()
 		if not copy then

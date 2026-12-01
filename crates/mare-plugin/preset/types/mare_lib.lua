@@ -151,7 +151,7 @@ function M.consume_event_data(ev, data) end
 --- guard rejects changes to either the captured values or wire.body and restores the original
 --- declaration objects after validating them, preserving schema property-order metadata.
 ---@param body table
----@return fun(wire: {body: table})
+---@return fun(wire: {body: table, [string]: any})
 function M.guard_tool_declarations(body) end
 
 --- Tool-call arguments as a table. A parse failure is never silently `{}`: the second value is

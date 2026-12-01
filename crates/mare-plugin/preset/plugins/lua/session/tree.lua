@@ -309,7 +309,9 @@ return function(D)
 			local we = S.entries[want]
 			want = we and we.parent_entry_id
 		end
-		local items, sel = {}, #rows
+		---@type mare.SelectItem[]
+		local items = {}
+		local sel = #rows
 		for i, r in ipairs(rows) do
 			local e = r.e
 			local mark = e.entry_id == S.leaf and "◉ " or (on_path[e.entry_id] and "● " or "○ ")

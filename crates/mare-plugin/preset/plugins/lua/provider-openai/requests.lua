@@ -1060,6 +1060,7 @@ return function(D)
 
 	local DEFAULT_COMPACT_TIMEOUT_MS = 300000
 
+	---@param req mare.LlmRequest
 	local function compact(req)
 		local ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
 		local req_view = type(req) == "table" and req or {}
@@ -1075,7 +1076,7 @@ return function(D)
 				return nil, limit_err.message, "payload_too_large"
 			end
 			local header_timeout_ms = wire.header_timeout_ms or req.header_timeout_ms
-			local timeout_ms = wire.timeout_ms or req.timeout_ms or cfg.compact_timeout_ms
+			local timeout_ms = wire.timeout_ms or (req --[[@as table]]).timeout_ms or cfg.compact_timeout_ms
 			if timeout_ms == nil and header_timeout_ms == nil then
 				timeout_ms = DEFAULT_COMPACT_TIMEOUT_MS
 			end

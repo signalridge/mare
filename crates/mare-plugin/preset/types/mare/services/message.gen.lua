@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/message.lua (service `message`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.MessageService
+---@class mare.MessageService
 local M = {}
 
 --- Append a custom message that enters model context while honoring display, delivery, and optional `request_id` idempotency.

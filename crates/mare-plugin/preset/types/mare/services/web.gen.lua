@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/web.lua (service `web`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.WebService
+---@class mare.WebService
 local M = {}
 
 --- Fetch a URL using the currently selected fetch backend under active sandbox limits.

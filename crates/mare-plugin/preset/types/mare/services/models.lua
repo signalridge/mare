@@ -44,6 +44,7 @@
 ---@field tool_name? string
 ---@field is_error? boolean
 ---@field shell? boolean
+---@field notification? boolean
 ---@field provider_id? string
 ---@field model_id? string
 ---@field route? string
@@ -189,9 +190,15 @@
 ---@field is_progress? fun(ev: table): boolean optional predicate identifying semantic progress SSE events for first-event and ping-cap watchdogs
 ---@field decoder fun(sink: fun(ev: mare.StreamEvent), context?: {endpoint: table, request: table, response?: table, state?: any}): mare.WireDecoder
 ---@field error? fun(payload: any): {api_code?: any, api_type?: string, message?: string, status?: integer, request_id?: string, trace_id?: string}|nil
----@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>, overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean), image_unsupported?: (fun(msg: string, code?: any): boolean|nil)}
+---@field errors? mare.WireErrors
 ---@field retry? fun(wire: table, err: table): boolean
 ---@field estimate_hints? mare.TokenEstimateHint Wire-specific image shapes and capped opaque fields for `mare.text.tokens`.
+
+---@class (exact) mare.WireErrors
+---@field codes? table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>
+---@field overflow? fun(msg: string, code?: any): boolean
+---@field image_limit? fun(msg: string, code?: any): boolean
+---@field image_unsupported? fun(msg: string, code?: any): boolean|nil
 
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 

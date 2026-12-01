@@ -446,27 +446,29 @@ return {
 		require("context.slash")(D)
 		-- /context: registered while the optional `commands` service is up (a child fiber on the
 		-- cordis tree); the report itself loads on the first run
-		local context_def = {
-			acp_args = false,
-			description = "Show what the context is made of (/context all: per item)",
-			args = "[all]",
-			auto_execute = true,
-			run = function(args)
-				return D.report.context_report(args)
-			end,
-		}
+		local function register_context_cmd(sub)
+			sub.commands:register("context", {
+				acp_args = false,
+				description = "Show what the context is made of (/context all: per item)",
+				args = "[all]",
+				auto_execute = true,
+				run = function(args)
+					return D.report.context_report(args)
+				end,
+			})
+		end
 		ctx:inject({ "commands" }, function(sub)
-			sub.commands:register("context", context_def)
+			register_context_cmd(sub)
 			-- registered again once every plugin applied, so this one stays on top of a /context
 			-- another plugin registered after it
 			sub:on("app/ready", function()
 				local current = sub.commands:get("context")
 				if
 					not current
-					or current.description ~= context_def.description
-					or current.args ~= context_def.args
+					or current.description ~= "Show what the context is made of (/context all: per item)"
+					or current.args ~= "[all]"
 				then
-					sub.commands:register("context", context_def)
+					register_context_cmd(sub)
 				end
 			end)
 		end)

@@ -111,8 +111,11 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 	end
 end
 
+---@param ctx mare.Ctx
 local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
+	---@param req mare.LlmRequest
+	---@param history mare.Message[]
 	return function(req, history)
 		local msgs, model = req.messages, req.model
 		if S.busy then

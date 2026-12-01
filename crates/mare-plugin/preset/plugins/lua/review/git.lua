@@ -243,6 +243,7 @@ function M.short(sha)
 	return string.sub(sha, 1, 7)
 end
 
+---@return string[]
 function M.branches()
 	local out = {}
 	for l in string.gmatch(M.run({ "branch", "--format=%(refname:short)" }) or "", "[^\n]+") do

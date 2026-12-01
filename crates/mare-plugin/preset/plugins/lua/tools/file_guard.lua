@@ -228,6 +228,8 @@ return function(D)
 	--- `mare.exec.run` fresh threads and cross-plugin service calls such as `apply_patch`.
 	local function make_lock_table(shared)
 		local locks = {} -- key -> {locked, waiters}
+		---@param paths string[]
+		---@param cancel? mare.Token
 		local function acquire(paths, cancel)
 			local keys, seen = {}, {}
 			for _, p in ipairs(paths) do

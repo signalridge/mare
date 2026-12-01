@@ -2,6 +2,9 @@
 -- parameter rules. This is distinct from JSON tool schemas, which reject functions.
 local M = {}
 
+---@generic T
+---@param value T
+---@return T
 function M.copy(value)
 	local seen, budget = {}, 10000
 	local function copy(v, depth)

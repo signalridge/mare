@@ -37,6 +37,7 @@ function M.resolve_unopened_mode(D, path, known, f)
 				)
 		)
 	end
+	---@type mare.SelectItem[]
 	local items = {}
 	local fork_available = locked and not corrupt
 	local snapshot_error
@@ -125,6 +126,7 @@ function M.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, re
 		local exists = st and st.kind == "dir"
 		local mode = cfg.resume_cwd
 		if mode == "ask" and mare.ui.connected() then
+			---@type mare.SelectItem[]
 			local items = {}
 			if exists then
 				items[#items + 1] = { label = "Use the session's directory", detail = rec }

@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/plugins.lua (service `plugins`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.PluginsService
+---@class mare.PluginsService
 local M = {}
 
 --- Fetch and compare plugin revisions without moving checkouts or modifying locks.

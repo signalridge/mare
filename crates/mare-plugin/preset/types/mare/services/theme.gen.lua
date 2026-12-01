@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/theme.lua (service `theme`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.ThemeService
+---@class mare.ThemeService
 local M = {}
 
 --- End the current preview.

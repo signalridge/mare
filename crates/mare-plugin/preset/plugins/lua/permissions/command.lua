@@ -12,7 +12,9 @@ return function(D)
 		return D.vote.vote(...)
 	end
 	local function pick_preset()
-		local items, sel = {}, 1
+		---@type mare.SelectItem[]
+		local items = {}
+		local sel = 1
 		for i, name in ipairs(PRESETS) do
 			if name == P.preset then
 				sel = i

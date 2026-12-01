@@ -343,6 +343,7 @@ return {
 			return {}
 		end
 		lib.service(ctx, "cells", {
+			---@param options? { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string }
 			start = function(_, caller, code, options)
 				local caller_id, owner = owned(caller)
 				ensure_not_resetting(owner)
@@ -369,11 +370,21 @@ return {
 						lib.fail("invalid_arguments", "state_owner must be non-empty and within 256 bytes with owner")
 					end
 				end
-				return cells.start(code, options, caller)
+				return cells.start(code, options and {
+					cell_id = options.cell_id,
+					yield_time_ms = options.yield_time_ms,
+					max_output_tokens = options.max_output_tokens,
+					cancel = options.cancel,
+					wait_cancel = options.wait_cancel,
+					timeout_ms = options.timeout_ms,
+					state_owner = options.state_owner,
+				} or nil, caller)
 			end,
+			---@param options? { terminate?: boolean, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token }
 			wait = function(_, caller, cell_id, options)
 				return cells.wait(cell_id, options, lib.caller_id(caller) or lib.caller_id(ctx))
 			end,
+			---@param opts? {cursor?: string, limit?: integer}
 			list = function(_, caller, opts)
 				return lib.paginate(cells.list(lib.caller_id(caller) or lib.caller_id(ctx)), opts)
 			end,
@@ -392,6 +403,7 @@ return {
 				end
 				return { running = count, stored_keys = keys, retains_state = pool.retained, store_durable = false }
 			end,
+			---@param opts? {cursor?: string, limit?: integer}
 			list_tools = function(_, _, opts)
 				return lib.paginate(catalog(), opts)
 			end,

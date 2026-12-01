@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/kernel.lua (service `kernel`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.host.KernelService
+---@class mare.host.KernelService
 local M = {}
 
 --- begin an atomic session identity switch: reserve target `session_id` (if given) and revoke session-only trust before publish; `handle:commit(session_id)` automatically marks any active session export call as committed

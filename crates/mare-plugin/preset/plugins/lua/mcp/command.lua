@@ -96,6 +96,7 @@ return function(D, args)
 	end
 	local function interactive(filter)
 		local list = sorted_entries()
+		---@type mare.SelectItem[]
 		local items = {}
 		for _, e in ipairs(list) do
 			local st = state_of(e)
@@ -152,6 +153,7 @@ return function(D, args)
 				keys[#keys + 1] = "login"
 			end
 		end
+		---@type string[]
 		local labels = {}
 		local rank = { login = 1, cancel_login = 2, enable = 1, tools = 3, reconnect = 4, logout = 5, disable = 6 }
 		table.sort(keys, function(a, b)

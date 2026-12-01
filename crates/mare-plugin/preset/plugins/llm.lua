@@ -548,6 +548,8 @@ return {
 		end
 		-- The same provider preparation owner serves primary requests and side-model admission.
 		-- This method owns its callback scope; a provider ignoring cancel cannot outlive it.
+		---@param model mare.Model|string
+		---@param opts? {timeout_ms?: integer, cancel?: mare.Token}
 		function llm.prepare(_, _, model, opts)
 			opts = opts or {}
 			local timeout = opts.timeout_ms or 60000

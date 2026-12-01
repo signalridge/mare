@@ -8,6 +8,7 @@ return function(ctx, args)
 			ui.notify("Not logged in to any provider (nothing stored in auth.json)", "info")
 			return
 		end
+		---@type mare.SelectItem[]
 		local items = {}
 		for i, n in ipairs(list) do
 			local p = ctx:get("llm"):provider(n)

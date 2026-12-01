@@ -1405,7 +1405,8 @@ fn fs_contract_is_full_and_derived() {
     }
     let generated =
         std::fs::read_to_string(preset().join("types/mare/services/fs.gen.lua")).expect("fs.gen.lua missing");
-    assert!(generated.contains("---@class (exact) mare.FsService"), "{generated}");
+    assert!(generated.contains("---@class mare.FsService\n"), "{generated}");
+    assert!(!generated.contains("---@class (exact) mare.FsService\n"), "{generated}");
 }
 
 #[test]
@@ -2491,7 +2492,8 @@ fn kernel_contract_is_host_provided_and_lua_only() {
 
     let generated =
         std::fs::read_to_string(preset().join("types/mare/services/kernel.gen.lua")).expect("kernel.gen.lua missing");
-    assert!(generated.contains("---@class (exact) mare.host.KernelService"), "{generated}");
+    assert!(generated.contains("---@class mare.host.KernelService\n"), "{generated}");
+    assert!(!generated.contains("---@class (exact) mare.host.KernelService\n"), "{generated}");
 }
 
 #[test]
@@ -2678,7 +2680,8 @@ fn workspace_contract_is_host_provided_and_workspace_scoped() {
 
     let generated = std::fs::read_to_string(preset().join("types/mare/services/workspace.gen.lua"))
         .expect("workspace.gen.lua missing");
-    assert!(generated.contains("---@class (exact) mare.WorkspaceService"), "{generated}");
+    assert!(generated.contains("---@class mare.WorkspaceService\n"), "{generated}");
+    assert!(!generated.contains("---@class (exact) mare.WorkspaceService\n"), "{generated}");
 }
 
 /// Every JSON-RPC request example in `docs/{en,ja,zh}/integrate/rpc.md` must validate against the

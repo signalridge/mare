@@ -63,6 +63,7 @@ return function(ctx, store, svc)
 		return "task:" .. tostring(task.id)
 	end
 
+	---@return string
 	local function readonly_reason_for(task)
 		if task._cancelling then
 			return "Cancelling subagent… (read-only until stopped)"
@@ -74,6 +75,7 @@ return function(ctx, store, svc)
 		return ("Read-only — subagent %s (send a prompt in parent chat to continue)"):format(st)
 	end
 
+	---@return {prompt?: string, placeholder?: string, submit_action?: string, readonly_reason?: string}
 	local function build_composer(task)
 		if
 			task.kind == "subagent"
@@ -306,24 +308,21 @@ return function(ctx, store, svc)
 			return
 		end
 		reconcile_pending_steers(v)
-		local keys
-		if v.from_agents then
-			keys = {
-				{ action = "agents.back", label = "list" },
-				{ action = { "agents.prev", "agents.next" }, label = "agent" },
-			}
-			if store.can_cancel(task) then
-				keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
-			end
-			keys[#keys + 1] = { action = "view.close", label = "close" }
-		else
-			keys = {
+		---@type {action: string|string[], label: string}[]
+		local keys = v.from_agents
+				and {
+					{ action = "agents.back", label = "list" },
+					{ action = { "agents.prev", "agents.next" }, label = "agent" },
+				}
+			or {
 				{ action = "view.back", label = "parent" },
 				{ action = { "agents.prev", "agents.next" }, label = "sibling" },
 			}
-			if store.can_cancel(task) then
-				keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
-			end
+		if store.can_cancel(task) then
+			keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
+		end
+		if v.from_agents then
+			keys[#keys + 1] = { action = "view.close", label = "close" }
 		end
 		ui.transcript(task.label or task.id, render_child_body(v, task), {
 			id = v.view_id,

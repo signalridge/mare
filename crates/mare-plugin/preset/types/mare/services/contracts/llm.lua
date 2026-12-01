@@ -232,7 +232,7 @@ return {
 							effort_map = { type = "object", additionalProperties = true },
 							max_request_body_bytes = { type = "integer", minimum = 1 },
 							unavailable = { oneOf = { string, boolean } },
-						}, { "model_id" }),
+						}, { "model_id" }, true),
 					},
 					replace = boolean,
 				}, { "provider" }),

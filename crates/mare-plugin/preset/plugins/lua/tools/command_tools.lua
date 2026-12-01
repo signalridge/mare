@@ -47,6 +47,7 @@ return function(D)
 				end
 				return ("%s(%s)"):format(def.name, table.concat(parts, ", "))
 			end,
+			---@param t { cancel?: mare.Token }
 			execute = function(a, t)
 				local expanded, err = require("mare_lib").expand_argv_template(argv_template, defaults, a)
 				assert(expanded, err)

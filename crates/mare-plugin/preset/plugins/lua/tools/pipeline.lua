@@ -22,6 +22,8 @@ return function(D)
 	---   approve(call, info, verdict) -> {decision,...}: replaces the built-in approval UI.
 	--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
 	--- it makes is checked against the sandbox policy.
+	---@param call {id: string, name: string, arguments: table}
+	---@param opts? {approve?: function, cancel?: mare.Token, run_cancel?: mare.Token, on_output?: function, on_prepared?: function, on_settled?: function, on_state?: function, on_update?: function, sandbox?: any, declarations?: table, origin?: string, audience?: string, lifetime?: string}
 	function tools.execute(_, _, call, opts)
 		opts = table.copy(opts or {})
 		local execution_id = mare.crypto.uuid()

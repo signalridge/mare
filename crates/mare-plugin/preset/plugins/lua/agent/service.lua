@@ -1131,7 +1131,9 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 end
 
 local function restore_queued_editor(queued)
-	local texts, images, markers, text_offset = {}, {}, {}, 0
+	local texts, images, text_offset = {}, {}, 0
+	---@type {text: string, offset: integer}[]
+	local markers = {}
 	for _, q in ipairs(queued) do
 		local text, shift = q.text or "", 0
 		for i, image in ipairs(q.images or {}) do
@@ -1918,10 +1920,11 @@ return function(D)
 	function agent.queue_custom(self, caller, msg, mode, opts)
 		return agent_queue_custom(s, self, caller, msg, mode, opts)
 	end
+	---@param opts? {cursor?: string, limit?: integer}
 	function agent.list_messages(_, _, opts)
 		local projected = project_messages(s.A.messages, { preserve_invalid = true }) or {}
 		if type(opts) == "table" and (opts.cursor ~= nil or opts.limit ~= nil) then
-			return require("mare_lib").paginate(projected, opts)
+			return require("mare_lib").paginate(projected, { cursor = opts.cursor, limit = opts.limit })
 		end
 		return { data = mare.json.array(projected) }
 	end

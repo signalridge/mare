@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/approvals.lua (service `approvals`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.ApprovalsService
+---@class mare.ApprovalsService
 local M = {}
 
 --- Validate the selected reviewer within the configured review timeout.

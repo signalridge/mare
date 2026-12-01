@@ -152,7 +152,9 @@ end
 function M.create(ctx, cfg, svc)
 	local last = nil
 	return function(only)
-		local items, acts = {}, {}
+		---@type mare.SelectItem[]
+		local items = {}
+		local acts = {}
 		local list = {}
 		if table.find(cfg.scopes, "turns") or table.find(cfg.scopes, "session") then
 			list = journal_turns(svc) or {}

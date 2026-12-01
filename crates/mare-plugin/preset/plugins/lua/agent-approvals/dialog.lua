@@ -68,7 +68,9 @@ end
 
 --- `agent/approval-dialog {call, info, verdict, rule?}` → `{choice?, reason?}`: an explicit Deny
 --- asks why, and the reason reaches the child's tool result; no choice = dismissed.
-function M.ask(ev)
+---@param ev mare.event.agent__approval_dialog
+---@param cancel? mare.Token
+function M.ask(ev, cancel)
 	local call, info, verdict = ev.call or {}, ev.info, ev.verdict
 	local rule = ev.rule and M.describe(ev.rule)
 	local o = call.origin or {}
@@ -121,13 +123,33 @@ function M.ask(ev)
 			title = "Tell the sub-agent why (optional — Enter to skip)",
 			placeholder = "e.g. use the staging database instead",
 			subagent_id = o.subagent_id,
-			cancel = ev.cancel,
+			cancel = cancel,
 		})
 		w = type(w) == "string" and mare.text.sanitize(w):match("^%s*(.-)%s*$") or ""
 		return w ~= "" and w or nil
 	end
+	local rb = call.approval_binding
+	---@type mare.ApprovalBinding|nil
+	local binding
+	if
+		type(rb) == "table"
+		and type(rb.owner) == "string"
+		and type(rb.turn) == "string"
+		and type(rb.request) == "string"
+		and type(rb.snapshot) == "string"
+	then
+		binding = {
+			owner = rb.owner,
+			turn = rb.turn,
+			request = rb.request,
+			snapshot = rb.snapshot,
+		}
+	end
+	if not binding then
+		return { choice = "deny", reason = "missing approval binding" }
+	end
 	local choice, human_approval = mare.ui.approve({
-		approval_binding = call.approval_binding,
+		approval_binding = binding,
 		approval_arguments = call.arguments,
 		tool = tostring(call.name),
 		choices = choices,
@@ -137,11 +159,11 @@ function M.ask(ev)
 		unconfined = info and info.unconfined,
 		protected_arguments = call.protected_arguments,
 		scoped = scoped,
-		cancel = ev.cancel,
+		cancel = cancel,
 		wait_kind = "approval",
 		wait_title = ("[%s] Allow %s?"):format(who, tostring(call.name)),
 	})
-	if ev.cancel and ev.cancel:is_cancelled() then
+	if cancel and cancel:is_cancelled() then
 		return { choice = "deny", reason = "approval cancelled" }
 	end
 	if choice == "deny" then

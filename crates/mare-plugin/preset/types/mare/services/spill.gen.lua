@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/spill.lua (service `spill`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.SpillService
+---@class mare.SpillService
 local M = {}
 
 --- Invalidate and delete a session-owned spill object.

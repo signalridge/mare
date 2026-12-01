@@ -66,6 +66,8 @@ end
 ]]
 
 -- Build the capability table inside execute so its bridges inherit the active tool context.
+---@param ctx mare.Ctx
+---@param tctx { cancel: mare.Token, model?: mare.Model, step_id?: string, bind_tools: function }
 return function(ctx, cfg, args, tctx, memory, pool)
 	if #args.code == 0 or #args.code > 65536 then
 		return { content = "Lua source exceeds 65536 bytes", is_error = true }

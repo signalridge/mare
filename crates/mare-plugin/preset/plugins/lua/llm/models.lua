@@ -169,6 +169,7 @@ return function(D)
 			if type(entry.stream) == "function" then
 				---@type fun(req: table, sink: fun(ev: mare.StreamEvent), cancel?: mare.Token): table
 				local remote_stream = entry.stream
+				---@param req mare.LlmRequest
 				entry.stream = function(req, sink)
 					local wire_req = sanitize_wire_request(self_llm, caller, req)
 					local msg = remote_stream(wire_req, sink, req.cancel)

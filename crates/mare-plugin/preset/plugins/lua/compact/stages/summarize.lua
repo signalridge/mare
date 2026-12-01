@@ -370,6 +370,7 @@ return function(D)
 
 	--- protocol units: an assistant message with tool calls and the results of those calls form
 	--- one unit — dropped together, never apart
+	---@param msgs table[]
 	local function units_of(msgs)
 		msgs = repair_tool_order(msgs)
 		local units, i = {}, 1

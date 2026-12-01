@@ -269,8 +269,9 @@ def render_plugin_luals(
         cls = f"mare.PluginOpts.{_pascal_name(name)}"
         lines.append(f"--- Options for built-in plugin `{name}` (`mare.plugin(\"{name}\", {{ ... }})`).")
         lines.append(f"---@class (exact) {cls}")
-        lines.append("---@field enabled? boolean Enable or disable this plugin.")
         schema = plugin["schema"]
+        if "enabled" not in schema:
+            lines.append("---@field enabled? boolean Enable or disable this plugin.")
         for key in sorted(schema):
             entry = schema[key]
             if not isinstance(entry, dict):

@@ -159,6 +159,7 @@ return function(D)
 		return #imgs > 0 and imgs or nil
 	end
 
+	---@return {text: string, offset: integer}[]|nil
 	local function normalize_queue_markers(draft_text, raw_markers, draft_images)
 		if
 			type(draft_text) ~= "string"
@@ -169,6 +170,7 @@ return function(D)
 		then
 			return nil
 		end
+		---@type {text: string, offset: integer}[]
 		local out = {}
 		local cursor = 0
 		for _, m in ipairs(raw_markers) do
@@ -201,6 +203,7 @@ return function(D)
 		return out
 	end
 
+	---@param draft_markers? {text: string, offset: integer}[]
 	local function restore_slash_draft(draft_text, draft_images, draft_markers)
 		if not (mare.ui and mare.ui.set_editor) then
 			return
@@ -477,7 +480,9 @@ return function(D)
 						end
 						ui.notify(table.concat(lines, "\n"), "warning")
 					end
-					local list, items = {}, {}
+					local list = {}
+					---@type mare.SelectItem[]
+					local items = {}
 					for _, d in ipairs(commands:list().data) do
 						if string.sub(d.name, 1, 6) == "skill:" then
 							list[#list + 1] = d

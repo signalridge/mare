@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/ui.lua (service `ui`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.UiService
+---@class mare.UiService
 local M = {}
 
 --- Register a named key action with optional default keys; removed when the caller is disposed.

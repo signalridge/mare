@@ -80,7 +80,9 @@ local function seed_calls_completed(messages)
 	end
 end
 
+---@return mare.Message[]
 function M.seed(snapshot_ctx, activity)
+	---@type mare.Message[]
 	local messages = {}
 	for _, m in ipairs((snapshot_ctx and snapshot_ctx.messages) or {}) do
 		messages[#messages + 1] = project_value(lib.copy_deep(m))
@@ -139,17 +141,23 @@ end
 
 ---@return {id: string, name: string, arguments: table}[]
 local function tool_calls_of(msg)
+	---@type {id: string, name: string, arguments: table}[]
 	local out = {}
 	for _, b in ipairs((type(msg) == "table" and msg.content) or {}) do
 		if type(b) == "table" and b.type == "tool_call" then
-			out[#out + 1] = b
+			out[#out + 1] = {
+				id = tostring(b.id or ""),
+				name = tostring(b.name or ""),
+				arguments = type(b.arguments) == "table" and b.arguments or {},
+			}
 		end
 	end
 	return out
 end
 
 ---@param ctx mare.Ctx
----@param side {model: mare.Model, params?: table, system?: string, messages: table[], tool_names?: string[], owner?: string, cancel: mare.Token, partial?: string, calls?: table<string, boolean>}
+---@param side {id?: string, owner?: string, selected?: boolean, busy?: boolean, model: mare.Model, params?: table, effort?: string, system?: string, tool_names?: string[], messages: mare.Message[], calls?: table<string, boolean>, queue?: table[], worker_running?: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text?: string, partial?: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
+---@param turn_cancel? mare.Token
 function M.run(ctx, side, text, images, draw, turn_cancel)
 	local lib = require("mare_lib")
 	local llm = ctx.llm

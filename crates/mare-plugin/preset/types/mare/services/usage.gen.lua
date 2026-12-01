@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/usage.lua (service `usage`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.UsageService
+---@class mare.UsageService
 local M = {}
 
 --- Tokens occupying the context window after the last request.

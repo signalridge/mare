@@ -587,7 +587,9 @@ return {
 					return
 				end
 			else
+				---@type mare.SelectItem[]
 				local items = {}
+				local turns = {}
 				for i = #list, 1, -1 do
 					local t = list[i]
 					items[#items + 1] = {
@@ -597,8 +599,8 @@ return {
 							#t.files == 1 and "" or "s",
 							t.shell and " · shell commands ran (may have unrecorded changes)" or ""
 						),
-						turn = t,
 					}
+					turns[#turns + 1] = t
 				end
 				local i = ui.select({
 					title = "Rewind to before which turn? (next: files only, files and conversation, or a summary)",
@@ -607,7 +609,7 @@ return {
 				if not i then
 					return
 				end
-				pick = items[i].turn
+				pick = turns[i]
 			end
 			local suffix_shell = pick.shell or suffix_shell_by_turn[pick.turn] == true
 			-- what to rewind: files only, files and the conversation,

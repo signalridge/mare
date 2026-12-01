@@ -25,6 +25,7 @@ return {
 		require("subagent.discovery")(ctx, cfg, types, lib)
 		local notices, draining = {}, false
 		-- the optional agent service, read on each call
+		---@type { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService }
 		local svc = lib.followers(ctx, { "agent", "session", "llm" })
 		-- Background subagents the model starts are recorded in the parent session (`start`, then
 		-- `end` once the result is delivered). A resumed session settles every `start` without an
@@ -668,6 +669,8 @@ return {
 			end
 		end
 
+		---@param opts { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
+		---@param tool_context? mare.ToolContext
 		local function start_impl(opts, tool_context)
 			require_runtime()
 			-- Validate options first (before touching tree state or capacity limits) so
@@ -701,12 +704,47 @@ return {
 			if not def then
 				lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(opts.type))
 			end
-			local resolved = lib.copy_deep(opts)
-			resolved.type = nil
-			resolved.agent_type = type_name
-			resolved.fork = fork
-			resolved.tool_explicit_declarations = nil
-			---@cast resolved mare.SubagentStartOpts
+			---@type mare.SubagentStartOptions
+			local resolved = {
+				prompt = opts.prompt,
+				agent_type = type_name,
+				name = opts.name,
+				run_id = opts.run_id,
+				seq = opts.seq,
+				label = opts.label,
+				phase = opts.phase,
+				task = opts.task,
+				description = opts.description,
+				model = opts.model,
+				effort = opts.effort,
+				params = opts.params ~= nil and lib.copy_deep(opts.params) or nil,
+				system = opts.system,
+				persona = opts.persona,
+				sections = opts.sections ~= nil and lib.copy_deep(opts.sections) or nil,
+				cwd = opts.cwd,
+				tools = opts.tools ~= nil and lib.copy_deep(opts.tools) or nil,
+				messages = opts.messages ~= nil and lib.copy_deep(opts.messages) or nil,
+				fork = fork,
+				config = opts.config ~= nil and lib.copy_deep(opts.config) or nil,
+				output_schema = opts.output_schema ~= nil and lib.copy_deep(opts.output_schema) or nil,
+				permission = opts.permission,
+				permission_ceiling = opts.permission_ceiling,
+				approval_policy = opts.approval_policy,
+				approval_policy_ceilings = opts.approval_policy_ceilings ~= nil and lib.copy_deep(
+					opts.approval_policy_ceilings
+				) or nil,
+				approval_review_required = opts.approval_review_required,
+				required_services = opts.required_services ~= nil and lib.copy_deep(opts.required_services) or nil,
+				no_session = opts.no_session,
+				agent_label = opts.agent_label,
+				tool_discovery_sources = opts.tool_discovery_sources ~= nil and lib.copy_deep(
+					opts.tool_discovery_sources
+				) or nil,
+				tool_discovery_names = opts.tool_discovery_names ~= nil and lib.copy_deep(opts.tool_discovery_names)
+					or nil,
+				tool_ceiling_denied = opts.tool_ceiling_denied ~= nil and lib.copy_deep(opts.tool_ceiling_denied)
+					or nil,
+			}
 			for _, key in ipairs({ "system", "model", "effort" }) do
 				if resolved[key] == nil then
 					resolved[key] = def[key]
@@ -724,14 +762,26 @@ return {
 				resolved.config.plugins.permissions.preset = "read-only"
 			end
 			local wanted, parent_names = resolved.tools, tool_context and tool_context.declared_tools
-			local parent_model = (tool_context and tool_context.model) or (svc.llm and svc.llm:current()) or nil
+			local llm = svc.llm and ctx:get("llm") or nil
+			local tc_model = tool_context and (tool_context --[[@as table]]).model
+			local parent_model = (
+				type(tc_model) == "table"
+				and type(tc_model.ref) == "string"
+				and llm
+				and llm:resolve(tc_model.ref)
+			)
+				or (llm and llm:current())
+				or nil
 			if parent_names == nil then
-				if not svc.llm then
+				if not llm then
 					lib.fail("unavailable", "llm service is required to resolve the parent tool ceiling")
 				end
-				---@type mare.Model
-				local model = parent_model or svc.llm:current()
-				local request = svc.llm:constrain_request({
+				---@type mare.Model|nil
+				local model = parent_model or llm:current()
+				if not model then
+					lib.fail("unavailable", "no active model available to resolve the parent tool ceiling")
+				end
+				local request = llm:constrain_request({
 					model = model,
 					tools = ctx.tools:definitions(model),
 					purpose = "agent",
@@ -891,7 +941,7 @@ return {
 			end
 			local execution = mare.exec and mare.exec.current and mare.exec.current() or nil
 			local cancel = tool_context and tool_context.cancel or (execution and execution.cancel)
-			local run_cancel = tool_context and tool_context.run_cancel
+			local run_cancel = tool_context and (tool_context --[[@as table]]).run_cancel
 			if (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled()) then
 				lib.fail("cancelled", "subagent preparation was cancelled")
 			end
@@ -997,6 +1047,7 @@ return {
 		end
 
 		lib.service(ctx, "subagent", {
+			---@param opts { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
 			start = function(_, _, opts)
 				local handle_or_err = start_impl(opts)
 				---@cast handle_or_err mare.SubagentHandle
@@ -1034,6 +1085,7 @@ return {
 				end
 				return {}
 			end,
+			---@param opts? {cursor?: string, limit?: integer}
 			list = function(_, _, opts)
 				local raw = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
 				return lib.paginate(with_lost(raw), opts)
@@ -1278,6 +1330,7 @@ return {
 					return { content = "subagent runtime is unavailable", is_error = true }
 				end
 				a = strip_empty_overrides(a) or a
+				---@type { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
 				local opts = {
 					prompt = a.prompt,
 					type = a.type,

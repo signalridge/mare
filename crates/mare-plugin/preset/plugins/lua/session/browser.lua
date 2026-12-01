@@ -1,10 +1,12 @@
 -- Session index, resume picker and search. Constructed on first use after the entry has
 -- registered its services and commands. The session state remains owned by the entry.
+---@param deps { ctx: mare.Ctx, state: table, dir: string, cfg?: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, msg_text: function, own_prompt: function, after_pick: function, delete_files: function, annotate: function, refresh: table, load_transcript: function, session: table, switching: function }
 return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
 	local delete_files, annotate = deps.delete_files, deps.annotate
 	local refresh = deps.refresh
+	---@type { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }
 	local cfg = deps.cfg or {}
 	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
 	local relative_time, session_preview = R.relative_time, R.session_preview
@@ -420,6 +422,7 @@ return function(deps)
 			ui.notify("No archived sessions")
 			return
 		end
+		---@type mare.SelectItem[]
 		local items = {}
 		for i, s in ipairs(list) do
 			items[i] = {
@@ -456,6 +459,7 @@ return function(deps)
 
 	local picker_ui = require("session.picker_ui")
 
+	---@return { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: function, session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
 	local function picker_deps()
 		return {
 			PAGE = PAGE,

@@ -8,6 +8,7 @@ return function(S)
 	-- The token belongs to this provider instance. Snapshot the raw table graph because
 	-- messages() exposes mutable tables, including nested message content.
 	-- Identity and contents are both checked; cycles and shared tables are supported.
+	---@type table<table, { roots: table, graph: mare.TableRevision }>
 	local revisions = setmetatable({}, { __mode = "k" })
 	local function roots()
 		return {

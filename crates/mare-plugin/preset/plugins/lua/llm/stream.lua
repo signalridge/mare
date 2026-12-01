@@ -142,7 +142,9 @@ return function(D)
 	end
 
 	--- Stream a completion with retries (only before any content arrived).
+	---@param req mare.LlmRequest
 	function llm.stream(self, caller, req, sink, control, explicit_usage_meta, tools_tracker)
+		local req_cancel = req.cancel
 		local tools_constrained = D.is_tools_constrained(req)
 		local usage_meta = explicit_usage_meta
 		local mare_code = D.errors.mare_code
@@ -806,12 +808,12 @@ return function(D)
 				local cancelled = req.cancel and req.cancel:is_cancelled()
 				-- prompt fits in the context window, only prompt + max_tokens exceeded it:
 				-- cap max_tokens to the remaining window and resend once instead of compacting
-				local min_reply = tonumber(type(model) == "table" and model.min_output_tokens)
+				local model_tbl = type(model) == "table" and model --[[@as table]] or nil
+				local min_reply = tonumber(model_tbl and model_tbl.min_output_tokens)
 				if min_reply then
 					min_reply = math.max(1, math.floor(min_reply))
 				else
-					min_reply =
-						math.min(1024, math.max(1, tonumber(type(model) == "table" and model.max_tokens) or 1024))
+					min_reply = math.min(1024, math.max(1, tonumber(model_tbl and model_tbl.max_tokens) or 1024))
 				end
 				local current_cap = (req.params_overlay and req.params_overlay.reserved) or req.max_tokens
 				if
@@ -925,7 +927,7 @@ return function(D)
 				if persist_err then
 					return persist_err
 				end
-				if not mare.task.sleep(delay, req.cancel) then
+				if not mare.task.sleep(delay, req_cancel) then
 					return aborted()
 				end
 				::next_attempt::

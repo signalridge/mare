@@ -137,6 +137,8 @@ return function(ctx, cfg, running, mark_end, retained)
 
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
 	-- line appears must find the command abortable (and be consumed, not half a double-Esc)
+	---@param cmd string
+	---@param tok mare.Token
 	local function run(cmd, tok)
 		local ok, prog, args, input, senv = pcall(ctx.tools.shell_command, ctx.tools, cmd)
 		if not ok then

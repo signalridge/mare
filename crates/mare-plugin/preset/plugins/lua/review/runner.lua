@@ -461,6 +461,7 @@ end
 --- `/review` with no arguments: the target picker
 function M.pick_target(ctx)
 	local viewer_key = key_for(ctx, "review.viewer")
+	---@type mare.SelectItem[]
 	local items = {
 		{ label = "Uncommitted changes", detail = "staged, unstaged and untracked files" },
 		{ label = "A commit", detail = "pick from the recent commits" },
@@ -476,7 +477,9 @@ function M.pick_target(ctx)
 		return { kind = "uncommitted" }
 	elseif i == 2 then
 		local log = git.run({ "log", "-30", "--format=%H%x09%s" }) or ""
-		local shas, its = {}, {}
+		local shas = {}
+		---@type mare.SelectItem[]
+		local its = {}
 		for sha, subj in string.gmatch(log, "(%x+)\t([^\n]*)") do
 			shas[#shas + 1] = sha
 			its[#its + 1] = { label = git.short(sha), detail = subj }

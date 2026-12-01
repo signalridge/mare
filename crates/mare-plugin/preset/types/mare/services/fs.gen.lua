@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/fs.lua (service `fs`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class (exact) mare.FsService
+---@class mare.FsService
 local M = {}
 
 --- List directory entries filtered by the active sandbox read policy.
