@@ -161,61 +161,105 @@ pub fn read_header(path: &Path) -> Option<Value> {
     serde_json::from_str(&line).ok()
 }
 
-fn read_compressed_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
-    let mut entries = Vec::new();
-    for attempt in 0..crate::stable::STABLE_READ_TRIES {
-        entries.clear();
-        let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let before = crate::stable::fork_stamp_file(&file)?;
-        crate::compression::stream_gzip_lines_held(&mut file, path, before.len, |n, line| {
-            if n == 1 {
-                let header = parse_line(line)
-                    .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line 1 of {} does not parse", path.display()))?;
-                crate::format::check_header(&header)
-                    .with_context(|| format!("session header in {}", path.display()))?;
-                entries.push(header);
-            } else if !blank(line) {
-                let value = parse_line(line)
-                    .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {n} of {} does not parse", path.display()))?;
-                entries.push(value);
-            }
-            Ok(())
-        })?;
-        let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
-            && crate::stable::fork_stamp(path).ok() == Some(before)
-            && !crate::stable::forced_unstable(path);
-        if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
-            break;
-        }
-    }
-    let header = entries
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: missing complete session header in {}", path.display()))?;
-    if header
-        .get("session_id")
-        .and_then(Value::as_str)
-        .is_none_or(|id| expected_id.is_some_and(|expected| id != expected))
-    {
-        anyhow::bail!("session source id mismatch in {}", path.display());
-    }
-    Ok(entries)
-}
-
-/// Observe a fork source from its last fsynced prefix. Each attempt reads one
-/// open file description at its initial size, validating complete lines even past
-/// the durable offset, but returns only the fsynced prefix. A legacy journal
-/// without a watermark is initialized once under its writer lock. If the path,
-/// lock generation, or metadata changes, retry once; on a second change retain
-/// that attempt's initial prefix. Complete
-/// bad lines are never skipped, and the expected session identity must match.
-pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
-    use std::io::Read;
-
+/// Read and strictly validate only the first complete line (session header) without parsing body records.
+pub fn read_checked_header(path: &Path) -> Result<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    READ_HEADER_CALLS.with(|c| c.set(c.get() + 1));
     let resolved = crate::compression::resolve_read_path(path);
     let path = resolved.as_ref();
-    if crate::compression::is_compressed_path(path) {
-        return read_compressed_fork_snapshot(path, expected_id);
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    crate::format::read_checked_header_held(&mut file, path)
+}
+
+fn ensure_compressed_commit_boundary(path: &Path) -> Result<bool> {
+    if crate::lock::read_committed_prefix(path)?.is_some() {
+        return Ok(true);
     }
+    let _lock = crate::lock::lock_session(path)
+        .with_context(|| format!("session has no durable fork boundary: {}", path.display()))?;
+    if crate::lock::read_committed_prefix(path)?.is_some() {
+        return Ok(true);
+    }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err).with_context(|| format!("opening {}", path.display())),
+    };
+    crate::format::check_file_header_held(&mut file, path)?;
+    let (complete_len, _) = crate::validate::scan_file_held(&mut file, path, 0)?;
+    crate::lock::sync_dir(path)?;
+    crate::lock::write_committed_prefix(path, &file, complete_len)?;
+    Ok(true)
+}
+
+enum ForkAttempt {
+    Retry,
+    Done(Vec<Value>),
+}
+
+fn read_compressed_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttempt> {
+    if !ensure_compressed_commit_boundary(path)? {
+        return Ok(ForkAttempt::Retry);
+    }
+    let Some(point) = crate::lock::read_committed_prefix(path)? else {
+        return Ok(ForkAttempt::Retry);
+    };
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(ForkAttempt::Retry),
+        Err(err) => return Err(err).with_context(|| format!("opening {}", path.display())),
+    };
+    let before = crate::stable::fork_stamp_file(&file)?;
+    if !commit_point_matches(path, &file, point)? {
+        return Ok(ForkAttempt::Retry);
+    }
+    #[cfg(test)]
+    FORK_READ_HOOK.with(|h| {
+        if let Some(hook) = h.borrow_mut().as_mut() {
+            hook(attempt);
+        }
+    });
+    let mut entries = Vec::new();
+    let mut offset = 0u64;
+    let mut boundary_ok = false;
+    let (complete_bytes, _) = crate::compression::stream_gzip_lines_held(&mut file, path, before.len, |n, line| {
+        let in_prefix = offset < point.len;
+        offset += line.len() as u64 + 1;
+        if offset == point.len {
+            boundary_ok = true;
+        }
+        if n == 1 {
+            let header = parse_line(line)
+                .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line 1 of {} does not parse", path.display()))?;
+            crate::format::check_header(&header).with_context(|| format!("session header in {}", path.display()))?;
+            if in_prefix {
+                entries.push(header);
+            }
+        } else if !blank(line) {
+            let value = parse_line(line)
+                .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {n} of {} does not parse", path.display()))?;
+            if in_prefix {
+                entries.push(value);
+            }
+        }
+        Ok(())
+    })?;
+    let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
+        && crate::stable::fork_stamp(path).ok() == Some(before)
+        && crate::lock::read_committed_prefix(path).ok().flatten() == Some(point)
+        && commit_point_matches(path, &file, point).unwrap_or(false)
+        && !crate::stable::forced_unstable(path);
+    if !stable && attempt + 1 < crate::stable::STABLE_READ_TRIES {
+        return Ok(ForkAttempt::Retry);
+    }
+    if point.len == 0 || !boundary_ok || point.len > complete_bytes {
+        anyhow::bail!("{CORRUPT}: durable fork boundary is not a complete line in {}", path.display());
+    }
+    Ok(ForkAttempt::Done(entries))
+}
+
+fn read_plain_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttempt> {
+    use std::io::Read;
 
     if crate::lock::read_committed_prefix(path)?.is_none() {
         // Upgrade an older journal once under its writer lock. New writers publish this marker
@@ -226,39 +270,37 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
             .with_context(|| format!("session has no durable fork boundary: {}", path.display()))?;
     }
 
+    let Some(point) = crate::lock::read_committed_prefix(path)? else {
+        return Ok(ForkAttempt::Retry);
+    };
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(ForkAttempt::Retry),
+        Err(err) => return Err(err).with_context(|| format!("opening {}", path.display())),
+    };
+    let before = crate::stable::fork_stamp_file(&file)?;
+    if !commit_point_matches(path, &file, point)? || point.len > before.len {
+        return Ok(ForkAttempt::Retry);
+    }
+    #[cfg(test)]
+    FORK_READ_HOOK.with(|h| {
+        if let Some(hook) = h.borrow_mut().as_mut() {
+            hook(attempt);
+        }
+    });
     let mut bytes = Vec::new();
-    let mut durable_len = 0;
-    for attempt in 0..crate::stable::STABLE_READ_TRIES {
-        let point = crate::lock::read_committed_prefix(path)?
-            .ok_or_else(|| anyhow::anyhow!("session has no durable fork boundary: {}", path.display()))?;
-        let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let before = crate::stable::fork_stamp_file(&file)?;
-        if !commit_point_matches(path, &file, point)? || point.len > before.len {
-            if attempt + 1 == crate::stable::STABLE_READ_TRIES {
-                anyhow::bail!("session durable fork boundary no longer matches {}", path.display());
-            }
-            continue;
-        }
-        #[cfg(test)]
-        FORK_READ_HOOK.with(|h| {
-            if let Some(hook) = h.borrow_mut().as_mut() {
-                hook(attempt);
-            }
-        });
-        bytes.clear();
-        durable_len = point.len as usize;
-        // Validate every complete line in this observation, including bytes beyond the
-        // durable boundary. Those bytes cannot be copied, but corruption there still
-        // makes the source damaged.
-        (&mut file).take(before.len).read_to_end(&mut bytes)?;
-        let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
-            && crate::stable::fork_stamp(path).ok() == Some(before)
-            && crate::lock::read_committed_prefix(path).ok().flatten() == Some(point)
-            && commit_point_matches(path, &file, point).unwrap_or(false)
-            && !crate::stable::forced_unstable(path);
-        if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
-            break;
-        }
+    let durable_len = point.len as usize;
+    // Validate every complete line in this observation, including bytes beyond the
+    // durable boundary. Those bytes cannot be copied, but corruption there still
+    // makes the source damaged.
+    (&mut file).take(before.len).read_to_end(&mut bytes)?;
+    let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
+        && crate::stable::fork_stamp(path).ok() == Some(before)
+        && crate::lock::read_committed_prefix(path).ok().flatten() == Some(point)
+        && commit_point_matches(path, &file, point).unwrap_or(false)
+        && !crate::stable::forced_unstable(path);
+    if !stable && attempt + 1 < crate::stable::STABLE_READ_TRIES {
+        return Ok(ForkAttempt::Retry);
     }
     if bytes.get(durable_len.wrapping_sub(1)) != Some(&b'\n') {
         anyhow::bail!("{CORRUPT}: durable fork boundary is not a complete line in {}", path.display());
@@ -285,30 +327,50 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
             entries.push(value);
         }
     }
-    let header = entries
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: missing complete session header in {}", path.display()))?;
-    if header
-        .get("session_id")
-        .and_then(Value::as_str)
-        .is_none_or(|id| expected_id.is_some_and(|expected| id != expected))
-    {
-        anyhow::bail!("session source id mismatch in {}", path.display());
+    Ok(ForkAttempt::Done(entries))
+}
+
+/// Observe a fork source from its last fsynced prefix. Each attempt reads one
+/// open file description at its initial size, validating complete lines even past
+/// the durable offset, but returns only the fsynced prefix. A legacy journal
+/// without a watermark is initialized once under its writer lock. If the path,
+/// lock generation, or metadata changes, retry once; on a second change retain
+/// that attempt's initial prefix. Complete
+/// bad lines are never skipped, and the expected session identity must match.
+pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
+    let mut last_path = path.to_path_buf();
+    for attempt in 0..crate::stable::STABLE_READ_TRIES {
+        let resolved = crate::compression::resolve_read_path(path);
+        let current = resolved.as_ref();
+        last_path = current.to_path_buf();
+        let outcome = if crate::compression::is_compressed_path(current) {
+            read_compressed_fork_attempt(current, attempt)?
+        } else {
+            read_plain_fork_attempt(current, attempt)?
+        };
+        if let ForkAttempt::Done(entries) = outcome {
+            let header = entries.first().ok_or_else(|| {
+                anyhow::anyhow!("{CORRUPT}: missing complete session header in {}", current.display())
+            })?;
+            if header
+                .get("session_id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| expected_id.is_some_and(|expected| id != expected))
+            {
+                anyhow::bail!("session source id mismatch in {}", current.display());
+            }
+            return Ok(entries);
+        }
     }
-    Ok(entries)
+    anyhow::bail!("session durable fork boundary no longer matches {}", last_path.display())
 }
 
 fn commit_point_matches(path: &Path, file: &File, point: crate::lock::CommittedPrefix) -> Result<bool> {
     if crate::lock::rollback_pending(path)? {
         return Ok(false);
     }
-    let lock = match crate::stamp(&crate::lock_path(path)) {
-        Ok(stamp) => (stamp.dev, stamp.ino, stamp.len),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, 0, 0),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(crate::lock::file_id(file)? == (point.dev, point.ino)
-        && lock == (point.lock_dev, point.lock_ino, point.revision))
+    let lock = crate::lock::lock_stamp(path)?;
+    Ok(crate::lock::commit_point_matches_handles(file, point, lock)?)
 }
 
 #[cfg(test)]
@@ -447,5 +509,58 @@ mod fork_snapshot_tests {
         crate::lock::write_committed_prefix(&path, &file, file.metadata().unwrap().len()).unwrap();
         let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
         assert!(err.contains(CORRUPT) && err.contains(path.to_str().unwrap()));
+    }
+
+    #[test]
+    fn fork_snapshot_retries_across_concurrent_compression_and_materialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("2026-01-01T00-00-00_trans.jsonl");
+        let gz = crate::compression::compressed_path(&plain);
+        let ten_days = std::time::Duration::from_secs(10 * 24 * 60 * 60);
+
+        let mut writer = crate::SessionFile::create_new(&plain).unwrap();
+        writer.append(&json!({"type":"session","version":3,"session_id":"trans"}), true).unwrap();
+        writer.append(&json!({"type":"message","entry_id":"m1"}), true).unwrap();
+        writer.append(&json!({"type":"message","entry_id":"m2"}), false).unwrap();
+        drop(writer);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&plain)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now().checked_sub(ten_days).unwrap())
+            .unwrap();
+
+        // 1. Plain -> compressed during read_fork_snapshot retry.
+        let p_compress = plain.clone();
+        FORK_READ_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |attempt| {
+                if attempt == 0 {
+                    assert_eq!(
+                        crate::compression::compress_file_if_cold(&p_compress, crate::compression::DEFAULT_MIN_AGE)
+                            .unwrap(),
+                        crate::compression::CompressionOutcome::Compressed
+                    );
+                }
+            }))
+        });
+        let after_compress = read_fork_snapshot(&plain, Some("trans")).unwrap();
+        FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(after_compress.len(), 2, "must succeed across compression without leaking uncommitted m2");
+        assert!(gz.is_file() && !plain.exists());
+
+        // 2. Compressed -> materialized during read_fork_snapshot retry.
+        let gz_materialize = gz.clone();
+        FORK_READ_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |attempt| {
+                if attempt == 0 {
+                    let w = crate::SessionFile::open_existing(&gz_materialize, None).unwrap();
+                    drop(w);
+                }
+            }))
+        });
+        let after_materialize = read_fork_snapshot(&gz, Some("trans")).unwrap();
+        FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(after_materialize.len(), 2, "must succeed across materialization without leaking uncommitted m2");
+        assert!(plain.is_file() && !gz.exists());
     }
 }

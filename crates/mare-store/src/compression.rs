@@ -44,6 +44,40 @@ const DECOMPRESS_TEMP_PREFIX: &str = ".mare-decompress-";
 const TEMP_SUFFIX: &str = ".tmp";
 const IO_BUF_SIZE: usize = 64 * 1024;
 
+fn session_temp_tag(plain_path: &Path) -> String {
+    let name = plain_path.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}-")
+}
+
+fn session_temp_prefix(base: &str, plain_path: &Path) -> String {
+    format!("{base}{}", session_temp_tag(plain_path))
+}
+
+/// Session-scoped temp files left behind by interrupted compression or materialization.
+pub(crate) fn session_temp_files(plain_path: &Path) -> Vec<PathBuf> {
+    let parent = plain_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let c_prefix = session_temp_prefix(COMPRESS_TEMP_PREFIX, plain_path);
+    let d_prefix = session_temp_prefix(DECOMPRESS_TEMP_PREFIX, plain_path);
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if path.file_name().and_then(OsStr::to_str).is_some_and(|name| {
+            name.ends_with(TEMP_SUFFIX) && (name.starts_with(&c_prefix) || name.starts_with(&d_prefix))
+        }) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 type PathHook = Box<dyn FnOnce(&Path)>;
 
@@ -239,9 +273,12 @@ pub(crate) fn materialize_for_write(plain_path: &Path, gz_path: &Path) -> Result
 
     let input = open_regular_readonly(gz_path).with_context(|| format!("opening {}", gz_path.display()))?;
     let source_modified = input.metadata()?.modified().ok();
+    let lock_stamp = crate::lock::lock_stamp(plain_path)?;
+    let committed = crate::lock::read_committed_prefix(plain_path)?;
 
+    let prefix = session_temp_prefix(DECOMPRESS_TEMP_PREFIX, plain_path);
     let mut temp = tempfile::Builder::new()
-        .prefix(DECOMPRESS_TEMP_PREFIX)
+        .prefix(&prefix)
         .suffix(TEMP_SUFFIX)
         .make_in(parent, mare_shared::private::create_new)
         .with_context(|| format!("creating decompression temp file in {}", parent.display()))?;
@@ -256,15 +293,40 @@ pub(crate) fn materialize_for_write(plain_path: &Path, gz_path: &Path) -> Result
 
     // Validate the decompressed journal before publishing: corrupt or unsupported files stay untouched.
     crate::format::check_file_header_held(temp.as_file_mut(), plain_path)?;
-    crate::validate::scan_file_held(temp.as_file_mut(), plain_path, 0)?;
+    let (complete_len, _) = crate::validate::scan_file_held(temp.as_file_mut(), plain_path, 0)?;
+    let preserved_commit = if let Some(point) = committed {
+        if !crate::lock::commit_point_matches_handles(&input, point, lock_stamp)? || point.len > complete_len {
+            anyhow::bail!("session durable fork boundary no longer matches {}", gz_path.display());
+        }
+        if point.len > 0 {
+            let mut last = [0u8; 1];
+            temp.as_file_mut().seek(SeekFrom::Start(point.len - 1))?;
+            temp.as_file_mut().read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                anyhow::bail!(
+                    "{}: durable fork boundary is not a complete line in {}",
+                    crate::CORRUPT,
+                    gz_path.display()
+                );
+            }
+        }
+        Some(point.len)
+    } else {
+        None
+    };
 
     if let Some(modified) = source_modified {
         let _ = temp.as_file().set_modified(modified);
     }
     temp.as_file().sync_all()?;
+    let materialized_handle = temp.as_file().try_clone()?;
 
     persist_temp_noclobber(temp, plain_path)?;
     crate::lock::sync_dir(plain_path)?;
+    if let Some(committed_len) = preserved_commit {
+        crate::lock::write_committed_prefix(plain_path, &materialized_handle, committed_len)?;
+    }
+    drop(materialized_handle);
     drop(input);
 
     match std::fs::remove_file(gz_path) {
@@ -367,18 +429,20 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
     };
 
     // Never compress corrupt or unsupported-version files: leave them untouched for inspection/repair.
-    if crate::format::check_file_header_held(&mut input, path).is_err()
-        || crate::validate::scan_file_held(&mut input, path, 0).is_err()
-    {
+    if crate::format::check_file_header_held(&mut input, path).is_err() {
         return Ok(CompressionOutcome::SkippedInvalid);
     }
+    let Ok((complete_len, _)) = crate::validate::scan_file_held(&mut input, path, 0) else {
+        return Ok(CompressionOutcome::SkippedInvalid);
+    };
     if !same_file_state(path, &before)? {
         return Ok(CompressionOutcome::SkippedChanged);
     }
 
     let parent = gz_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let prefix = session_temp_prefix(COMPRESS_TEMP_PREFIX, path);
     let mut temp = tempfile::Builder::new()
-        .prefix(COMPRESS_TEMP_PREFIX)
+        .prefix(&prefix)
         .suffix(TEMP_SUFFIX)
         .make_in(parent, mare_shared::private::create_new)
         .with_context(|| format!("creating compression temp file in {}", parent.display()))?;
@@ -412,6 +476,8 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
     temp.as_file().sync_all()?;
     drop(input);
 
+    let lock_before = crate::lock::lock_stamp(path)?;
+
     // Coordinate with live writers only for the final recheck, publish, and unlink.
     let _lock = match crate::lock::lock_session(path) {
         Ok(guard) => guard,
@@ -424,7 +490,7 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
         }
     };
 
-    if crate::lock::rollback_pending(path)? {
+    if _lock.revision()? % 2 != 0 || crate::lock::rollback_pending(path)? {
         return Ok(CompressionOutcome::SkippedBusy);
     }
 
@@ -436,6 +502,27 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
     if !same_file_state(path, &before)? {
         return Ok(CompressionOutcome::SkippedChanged);
     }
+
+    let committed_len = match crate::lock::read_committed_prefix(path) {
+        Ok(Some(point)) => {
+            let lock_matches = (point.lock_dev, point.lock_ino, point.revision) == lock_before;
+            if (point.dev, point.ino) != (before.dev, before.ino) || !lock_matches || point.len > complete_len {
+                return Ok(CompressionOutcome::SkippedInvalid);
+            }
+            if point.len > 0 {
+                let mut check = open_regular_readonly(path)?;
+                let mut last = [0u8; 1];
+                check.seek(SeekFrom::Start(point.len - 1))?;
+                check.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    return Ok(CompressionOutcome::SkippedInvalid);
+                }
+            }
+            point.len
+        }
+        Ok(None) => complete_len,
+        Err(_) => return Ok(CompressionOutcome::SkippedInvalid),
+    };
 
     match temp.persist_noclobber(&gz_path) {
         Ok(_) => {}
@@ -453,7 +540,8 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
     }
 
     std::fs::remove_file(path)?;
-    let _ = std::fs::remove_file(crate::lock::commit_path(path));
+    let gz_file = open_regular_readonly(&gz_path)?;
+    crate::lock::write_committed_prefix(&gz_path, &gz_file, committed_len)?;
     crate::lock::sync_dir(path)?;
     Ok(CompressionOutcome::Compressed)
 }

@@ -39,8 +39,8 @@ mod stable;
 mod validate;
 
 pub use entries::{
-    check_file, read_entries, read_entries_bound, read_entries_lenient, read_entries_lenient_stable,
-    read_entries_stable, read_fork_snapshot, read_header,
+    check_file, read_checked_header, read_entries, read_entries_bound, read_entries_lenient,
+    read_entries_lenient_stable, read_entries_stable, read_fork_snapshot, read_header,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use entries::{read_header_calls, reset_read_header_calls};

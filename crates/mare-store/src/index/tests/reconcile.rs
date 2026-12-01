@@ -538,3 +538,69 @@ fn stale_none_parse_does_not_delete_restored_valid_row_across_connections() {
     assert_eq!(ids(&rows), ["orig-id"]);
     assert_eq!(rows[0].last_input.as_deref(), Some("keep me"));
 }
+
+#[test]
+fn index_remove_deletes_nested_subagents_recursively_while_preserving_forks() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let parent = root.join("--w--/parent.jsonl");
+    let fork = root.join("--w--/fork.jsonl");
+    let child = root.join("--w--/agents/r1/000-child.jsonl");
+    let grandchild = root.join("--w--/agents/r2/000-grandchild.jsonl");
+
+    append(&parent, &[header("P", "/w")]);
+    append(&fork, &[json!({"type":"session","version":3,"session_id":"F","parent_session_id":"P","cwd":"/w"})]);
+    append(&child, &[json!({"type":"session","version":3,"session_id":"C1","parent_session_id":"P","cwd":"/w"})]);
+    append(&grandchild, &[json!({"type":"session","version":3,"session_id":"G1","parent_session_id":"C1","cwd":"/w"})]);
+
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built().unwrap();
+    assert_eq!(ids(&all(&ix)).len(), 4);
+
+    ix.remove(Some("P"), Some(&parent)).unwrap();
+    assert_eq!(ids(&all(&ix)), ["F"], "recursive delete must remove P, C1, G1 and keep user fork F");
+}
+
+#[test]
+fn query_path_filter_matches_both_plain_and_compressed_representations() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let plain = root.join("--w--/2026-01-01T00-00-00_q1.jsonl");
+    let gz = crate::compression::compressed_path(&plain);
+    let other = root.join("--w--/2026-01-01T00-00-01_q2.jsonl");
+
+    append(&plain, &[header("q1", "/w"), user("1", "one", 1)]);
+    append(&other, &[header("q2", "/w"), user("1", "two", 2)]);
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built().unwrap();
+
+    // Compress q1 so index holds `.jsonl.gz`, then query using the old `.jsonl` path.
+    std::fs::remove_file(&plain).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, format!("{}\n{}\n", header("q1", "/w"), user("1", "one", 1)).as_bytes())
+            .unwrap();
+        enc.finish().unwrap();
+    }
+    ix.update(&gz, None).unwrap();
+
+    let q = Query {
+        kinds: Kinds::Any,
+        archived: None,
+        path: Some(plain.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let (rows, total) = ix.list(&q).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(ids(&rows), ["q1"]);
+
+    let (scan_rows, scan_total) = scan_list(root, &q).unwrap();
+    assert_eq!(scan_total, 1);
+    assert_eq!(ids(&scan_rows), ["q1"]);
+
+    assert_eq!(crate::read_checked_header(&plain).unwrap()["session_id"], "q1");
+    let bad = root.join("--w--/bad.jsonl");
+    std::fs::write(&bad, "{\"type\":\"session\",\"version\":99,\"session_id\":\"bad\"}\n").unwrap();
+    assert!(crate::read_checked_header(&bad).unwrap_err().to_string().contains(crate::UNSUPPORTED_VERSION));
+}

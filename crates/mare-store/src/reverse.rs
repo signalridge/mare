@@ -216,17 +216,100 @@ fn read_from_compaction_once(path: &Path) -> Result<Tail> {
     tail_from_lines(ReverseLines::open(path)?, path)
 }
 
+#[cfg(test)]
+thread_local! {
+    static LAST_GZIP_TAIL_PEAK_RETAINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(serde::Deserialize)]
+struct GzipRecordTag<'a> {
+    #[serde(rename = "type", borrow)]
+    ty: Option<std::borrow::Cow<'a, str>>,
+}
+
+#[derive(serde::Deserialize)]
+struct GzipEntryId<'a> {
+    #[serde(borrow)]
+    entry_id: Option<std::borrow::Cow<'a, str>>,
+}
+
+fn find_gzip_kept_line(file: &mut File, end: u64, comp_line: usize, need: &str) -> Result<Option<usize>> {
+    use std::io::BufRead;
+    file.seek(SeekFrom::Start(0))?;
+    let mut r = std::io::BufReader::with_capacity(CHUNK, flate2::read::GzDecoder::new(file.take(end)));
+    let mut line = Vec::new();
+    let mut line_no = 0usize;
+    let mut found = None;
+    loop {
+        line.clear();
+        let n = r.read_until(b'\n', &mut line)?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        line_no += 1;
+        if line_no >= comp_line {
+            break;
+        }
+        let raw = &line[..n - 1];
+        if !raw.iter().all(|b| b.is_ascii_whitespace())
+            && let Ok(meta) = serde_json::from_slice::<GzipEntryId>(raw)
+            && meta.entry_id.as_deref() == Some(need)
+        {
+            found = Some(line_no);
+        }
+    }
+    Ok(found)
+}
+
 fn tail_from_gzip(path: &Path) -> Result<Tail> {
     let mut file = File::open(path)?;
     let end = file.metadata()?.len();
-    let mut raw_lines: Vec<Vec<u8>> = Vec::new();
-    crate::compression::stream_gzip_lines_held(&mut file, path, end, |_, line| {
-        if !line.iter().all(|b| b.is_ascii_whitespace()) {
-            raw_lines.push(line.to_vec());
+
+    // Pass 1: find the latest compaction boundary without retaining pre-compaction lines.
+    let mut first_non_blank: Option<usize> = None;
+    let mut last_compaction: Option<(usize, Option<String>)> = None;
+    crate::compression::stream_gzip_lines_held(&mut file, path, end, |line_no, line| {
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
+            return Ok(());
+        }
+        first_non_blank.get_or_insert(line_no);
+        if let Ok(tag) = serde_json::from_slice::<GzipRecordTag>(line)
+            && tag.ty.as_deref() == Some(crate::record::CoreRecordType::Compaction.as_str())
+            && let Some(v) = crate::parse_line(line)
+            && crate::record::CoreRecordType::of(&v) == Some(crate::record::CoreRecordType::Compaction)
+        {
+            let need = crate::record::core::<crate::record::Compaction>(&v).and_then(|c| c.first_kept_entry_id);
+            last_compaction = Some((line_no, need));
         }
         Ok(())
     })?;
-    collect_compaction_tail(raw_lines.into_iter().rev().map(Ok), path, |it| it.len() > 0)
+
+    let (start_line, stopped) = match last_compaction {
+        None => (1usize, false),
+        Some((comp_line, None)) => (comp_line, true),
+        Some((comp_line, Some(need))) => match find_gzip_kept_line(&mut file, end, comp_line, &need)? {
+            Some(found) => (found, true),
+            None => (1usize, false),
+        },
+    };
+
+    // Pass 2: parse and retain only lines from `start_line` onward.
+    let mut entries: Vec<Value> = Vec::new();
+    crate::compression::stream_gzip_lines_held(&mut file, path, end, |line_no, line| {
+        if line_no < start_line || line.iter().all(|b| b.is_ascii_whitespace()) {
+            return Ok(());
+        }
+        let Some(v) = crate::parse_line(line) else {
+            anyhow::bail!("{}: a line of {} does not parse or fails its checksum", crate::CORRUPT, path.display());
+        };
+        entries.push(v);
+        Ok(())
+    })?;
+    #[cfg(test)]
+    LAST_GZIP_TAIL_PEAK_RETAINED.with(|c| c.set(entries.len()));
+
+    let partial = stopped && first_non_blank.is_some_and(|first| first < start_line);
+    Ok(Tail { entries, partial, stable: true })
 }
 
 /// Read the header and reverse tail from the same already-open file handle.
@@ -315,25 +398,29 @@ pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
     let resolved = crate::compression::resolve_read_path(path);
     let path = resolved.as_ref();
     crate::format::check_file_header(path)?;
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     if crate::compression::is_compressed_path(path) {
         let mut ring = std::collections::VecDeque::with_capacity(n);
-        if n > 0 {
-            let mut file = File::open(path)?;
-            let end = file.metadata()?.len();
-            crate::compression::stream_gzip_lines_held(&mut file, path, end, |_, line| {
-                if let Some(v) = crate::parse_line(line) {
-                    if ring.len() == n {
-                        ring.pop_front();
-                    }
-                    ring.push_back(v);
+        let mut file = File::open(path)?;
+        let end = file.metadata()?.len();
+        crate::compression::stream_gzip_lines_held(&mut file, path, end, |_, line| {
+            if let Some(v) = crate::parse_line(line) {
+                if ring.len() == n {
+                    ring.pop_front();
                 }
-                Ok(())
-            })?;
-        }
+                ring.push_back(v);
+            }
+            Ok(())
+        })?;
         return Ok(ring.into_iter().collect());
     }
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let end = complete_end(&mut file, file_len)?;
     let mut out = Vec::with_capacity(n);
-    for raw in ReverseLines::open(path)? {
+    for raw in ReverseLines::from_file_at(file, Some(end))? {
         if let Some(v) = crate::parse_line(&raw?) {
             out.push(v);
             if out.len() >= n {
@@ -542,5 +629,99 @@ mod tests {
         assert_eq!(String::from_utf8(first.1).unwrap(), lines[2]);
         let second = limited.next_with_offset().unwrap().expect_err("80 KiB record should hit 64 KiB scan limit");
         assert!(second.downcast_ref::<ScanLimitExceeded>().is_some(), "{second}");
+    }
+
+    #[test]
+    fn read_tail_matches_plain_and_compressed_on_unterminated_tail_and_zero_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("s.jsonl");
+        let gz = dir.path().join("s.jsonl.gz");
+        let content = concat!(
+            "{\"type\":\"session\",\"version\":3,\"session_id\":\"s\"}\n",
+            "{\"type\":\"message\",\"entry_id\":\"m1\"}\n",
+            "{\"type\":\"message\",\"entry_id\":\"torn\"}"
+        );
+        std::fs::write(&plain, content).unwrap();
+        {
+            let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
+            enc.write_all(content.as_bytes()).unwrap();
+            enc.finish().unwrap();
+        }
+
+        assert!(read_tail(&plain, 0).unwrap().is_empty(), "limit 0 must return empty on plain");
+        assert!(read_tail(&gz, 0).unwrap().is_empty(), "limit 0 must return empty on compressed");
+        assert_eq!(read_tail(&plain, 2).unwrap(), read_tail(&gz, 2).unwrap());
+        let tail = read_tail(&plain, 2).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[1]["entry_id"], "m1");
+    }
+
+    #[test]
+    fn tail_from_gzip_bounds_retained_lines_when_compacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let gz = dir.path().join("compacted.jsonl.gz");
+        {
+            let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
+            writeln!(enc, "{}", json!({"type":"session","version":3,"session_id":"cmp"})).unwrap();
+            for i in 0..400 {
+                writeln!(
+                    enc,
+                    "{}",
+                    json!({"type":"message","entry_id":format!("old-{i}"),"message":{"pad":"x".repeat(256)}})
+                )
+                .unwrap();
+            }
+            writeln!(enc, "{{\"broken pre-compaction line").unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"kept-1"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"compaction","entry_id":"c1","first_kept_entry_id":"kept-1"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"latest"})).unwrap();
+            enc.finish().unwrap();
+        }
+
+        LAST_GZIP_TAIL_PEAK_RETAINED.with(|c| c.set(0));
+        let tail = read_from_compaction(&gz).unwrap();
+        assert!(tail.partial);
+        let ids: Vec<_> = tail.entries.iter().filter_map(|e| e["entry_id"].as_str()).collect();
+        assert_eq!(ids, vec!["kept-1", "c1", "latest"]);
+        let peak = LAST_GZIP_TAIL_PEAK_RETAINED.with(std::cell::Cell::get);
+        assert!(peak <= 3, "pre-compaction lines must not be retained in memory: peak={peak}");
+    }
+
+    #[test]
+    fn tail_from_gzip_handles_multiple_compactions_none_first_kept_and_missing_id() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Multiple compactions: latest compaction with None first_kept_entry_id stops at c2.
+        let gz_none = dir.path().join("multi.jsonl.gz");
+        {
+            let mut enc =
+                flate2::write::GzEncoder::new(File::create(&gz_none).unwrap(), flate2::Compression::default());
+            writeln!(enc, "{}", json!({"type":"session","version":3,"session_id":"m"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"m1"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"compaction","entry_id":"c1","first_kept_entry_id":"m1"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"m2"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"compaction","entry_id":"c2"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"m3"})).unwrap();
+            enc.finish().unwrap();
+        }
+        let t1 = read_from_compaction(&gz_none).unwrap();
+        assert!(t1.partial);
+        let ids1: Vec<_> = t1.entries.iter().filter_map(|e| e["entry_id"].as_str()).collect();
+        assert_eq!(ids1, vec!["c2", "m3"]);
+
+        // 2. Missing first_kept_entry_id falls back to returning full history with partial = false.
+        let gz_missing = dir.path().join("missing.jsonl.gz");
+        {
+            let mut enc =
+                flate2::write::GzEncoder::new(File::create(&gz_missing).unwrap(), flate2::Compression::default());
+            writeln!(enc, "{}", json!({"type":"session","version":3,"session_id":"m"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"message","entry_id":"m1"})).unwrap();
+            writeln!(enc, "{}", json!({"type":"compaction","entry_id":"c1","first_kept_entry_id":"does-not-exist"}))
+                .unwrap();
+            enc.finish().unwrap();
+        }
+        let t2 = read_from_compaction(&gz_missing).unwrap();
+        assert!(!t2.partial);
+        assert_eq!(t2.entries.len(), 3);
     }
 }

@@ -174,13 +174,27 @@ impl SessionFile {
         let mut durable_syncs = 0;
         let file_id = crate::lock::file_id(&file)?;
         let lock_stamp = crate::stamp(&crate::lock_path(path))?;
+        let lock_tuple = (lock_stamp.dev, lock_stamp.ino, lock_stamp.len);
         let committed = crate::lock::read_committed_prefix(path)?;
         let needs_commit_point = !committed.is_some_and(|point| {
             (point.dev, point.ino) == file_id
                 && point.len <= len
-                && (point.lock_dev, point.lock_ino, point.revision) == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
+                && (point.lock_dev, point.lock_ino, point.revision) == lock_tuple
         });
         if needs_commit_point {
+            // If an interrupted materialization left both `.jsonl` and `.jsonl.gz` on disk while
+            // `.commit` still points at `.jsonl.gz`, preserve that committed prefix boundary rather
+            // than promoting uncommitted tail records.
+            let preserved_len = committed.and_then(|point| {
+                if !gz_exists || point.len > len {
+                    return None;
+                }
+                let gz_file = File::open(&gz).ok()?;
+                crate::lock::commit_point_matches_handles(&gz_file, point, lock_tuple)
+                    .ok()
+                    .filter(|&ok| ok)
+                    .map(|_| point.len)
+            });
             // The marker is a rebuildable projection. Establish a durable baseline for legacy
             // journals before any new writer can append to them; for empty sessions, record the
             // zero-length commit point so an interrupted first batch cannot be mistaken for a
@@ -191,7 +205,7 @@ impl SessionFile {
                 file.sync_data()?;
                 durable_syncs += 1;
             }
-            crate::lock::write_committed_prefix(path, &file, len)?;
+            crate::lock::write_committed_prefix(path, &file, preserved_len.unwrap_or(len))?;
         }
         Ok(Self {
             path: path.to_path_buf(),

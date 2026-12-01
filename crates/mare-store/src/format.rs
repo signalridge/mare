@@ -27,6 +27,10 @@ pub(crate) fn check_file_header(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn check_file_header_held(file: &mut File, path: &Path) -> Result<()> {
+    read_checked_header_held(file, path).map(|_| ())
+}
+
+pub(crate) fn read_checked_header_held(file: &mut File, path: &Path) -> Result<Value> {
     let is_gz = crate::compression::is_compressed_path(path);
     let line = crate::compression::read_header_from_file(file, is_gz).with_context(|| {
         if is_gz {
@@ -40,5 +44,6 @@ pub(crate) fn check_file_header_held(file: &mut File, path: &Path) -> Result<()>
     }
     let header: Value = serde_json::from_str(&line)
         .with_context(|| format!("{CORRUPT}: invalid session header in {}", path.display()))?;
-    check_header(&header)
+    check_header(&header)?;
+    Ok(header)
 }

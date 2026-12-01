@@ -723,7 +723,7 @@ impl Index {
         anyhow::bail!("session file {} changed before its index row was committed; try again", path.display())
     }
 
-    /// Drop a session's row (its file was deleted), with its sub-agents' rows.
+    /// Drop a session's row (its file was deleted), with its owned sub-agent descendants' rows.
     pub fn remove(&mut self, id: Option<&str>, path: Option<&Path>) -> Result<()> {
         self.remove_with_change(id, path).map(|_| ())
     }
@@ -731,12 +731,43 @@ impl Index {
     fn remove_with_change(&mut self, id: Option<&str>, path: Option<&Path>) -> Result<usize> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut removed = 0;
+        let mut resolved_id = id.filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(p) = path {
-            removed += tx.execute("DELETE FROM sessions WHERE path = ?1", [norm(p)])?;
+            let candidates: Vec<String> = if crate::compression::is_session_path(p) {
+                let plain = crate::compression::plain_path(p);
+                let gz = crate::compression::compressed_path(&plain);
+                vec![norm(p), norm(&plain), norm(&gz)]
+            } else {
+                vec![norm(p)]
+            };
+            if resolved_id.is_none() {
+                for candidate in &candidates {
+                    if let Some(found_id) = tx
+                        .query_row("SELECT session_id FROM sessions WHERE path = ?1", [candidate], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .optional()?
+                    {
+                        resolved_id = Some(found_id);
+                        break;
+                    }
+                }
+            }
+            for candidate in candidates {
+                removed += tx.execute("DELETE FROM sessions WHERE path = ?1", [candidate])?;
+            }
         }
-        if let Some(id) = id {
+        if let Some(id) = resolved_id {
             removed += tx.execute(
-                "DELETE FROM sessions WHERE session_id = ?1 OR (kind = 'agent' AND parent_session_id = ?1)",
+                "WITH RECURSIVE descendants(session_id) AS (
+                    SELECT ?1
+                    UNION
+                    SELECT s.session_id
+                    FROM sessions s
+                    JOIN descendants d ON s.parent_session_id = d.session_id
+                    WHERE s.kind = 'agent'
+                )
+                DELETE FROM sessions WHERE session_id IN (SELECT session_id FROM descendants)",
                 [id],
             )?;
         }
@@ -748,7 +779,8 @@ impl Index {
     /// `None` means the source changed and the deletion was rolled back; callers retry it.
     fn remove_path_if_watermark(
         &mut self,
-        path: &Path,
+        row_path: &Path,
+        source_path: &Path,
         expected: SessionWatermark,
         source: Option<scan::SourceGeneration>,
     ) -> Result<Option<usize>> {
@@ -757,7 +789,7 @@ impl Index {
             "DELETE FROM sessions WHERE path = ?1 AND indexed_len = ?2 AND indexed_mtime = ?3 \
              AND indexed_dev = ?4 AND indexed_ino = ?5 AND indexed_lock_dev = ?6 \
              AND indexed_lock_ino = ?7 AND indexed_lock_len = ?8",
-            params![norm(path), expected.0, expected.1, expected.2, expected.3, expected.4, expected.5, expected.6],
+            params![norm(row_path), expected.0, expected.1, expected.2, expected.3, expected.4, expected.5, expected.6],
         )?;
         #[cfg(test)]
         AFTER_STALE_DELETE.with(|slot| {
@@ -768,8 +800,8 @@ impl Index {
         // Keep the old row, including its order and checkpoint, if the source changed
         // during deletion. A separate index writer is fenced by the watermark predicate.
         let unchanged = match source {
-            Some(expected) => scan::source_generation(path).is_ok_and(|current| current == expected),
-            None => path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            Some(expected) => scan::source_generation(source_path).is_ok_and(|current| current == expected),
+            None => source_path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
         };
         if !unchanged {
             return Ok(None); // dropping the transaction restores the old row
@@ -829,6 +861,7 @@ impl Index {
                             before_stale_delete();
                             let removed = self.remove_path_if_watermark(
                                 path,
+                                target,
                                 (
                                     row.indexed_len,
                                     row.indexed_mtime,
@@ -844,12 +877,25 @@ impl Index {
                                 self.unsupported.insert(target.to_string_lossy().into_owned());
                             } else {
                                 self.unsupported.remove(&row.path);
-                                self.update_with_change(target, None)?;
+                                if let Err(update_err) = self.update_with_change(target, None)
+                                    && update_err.to_string().contains(crate::UNSUPPORTED_VERSION)
+                                {
+                                    self.unsupported.insert(target.to_string_lossy().into_owned());
+                                }
                             }
                         }
                         changed = true;
                     }
-                    Err(_) => changed = true,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let transient = msg.contains("changed while")
+                            || msg.contains("changed repeatedly")
+                            || msg.contains("changed before")
+                            || scan::source_generation(target).ok() != observed;
+                        if transient {
+                            changed = true;
+                        }
+                    }
                 }
             }
             if !changed {

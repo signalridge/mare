@@ -455,3 +455,48 @@ fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
         assert!(shared.lock().unwrap().unsupported().is_empty());
     }
 }
+
+#[test]
+fn list_checked_drops_compressed_unsupported_sibling_without_failing() {
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let bad_plain = dir.path().join("--w--/bad.jsonl");
+    let bad_gz = crate::compression::compressed_path(&bad_plain);
+    append(&good, &[header("good", "/w")]);
+    append(&bad_plain, &[header("bad", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    std::fs::remove_file(&bad_plain).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(std::fs::File::create(&bad_gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, b"{\"type\":\"session\",\"version\":99,\"session_id\":\"bad\"}\n").unwrap();
+        enc.finish().unwrap();
+    }
+
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert_eq!(ids(&rows), ["good"]);
+    assert_eq!(total, 1);
+    assert_eq!(index.unsupported(), [norm(&bad_gz)]);
+}
+
+#[test]
+fn list_checked_keeps_listing_usable_on_persistent_per_file_refresh_error() {
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let broken = dir.path().join("--w--/broken.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&broken, &[header("broken", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Corrupt the header of `broken.jsonl` so `update_with_change` persistently errors.
+    std::fs::write(&broken, "{broken json header\n").unwrap();
+
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert_eq!(total, 2);
+    assert!(rows.iter().any(|r| r.session_id == "good"), "good session must still be listed: {rows:?}");
+}

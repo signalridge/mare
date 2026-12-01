@@ -12,12 +12,15 @@ pub fn session_files(path: &Path) -> Vec<PathBuf> {
 
 fn single_session_files(path: &Path) -> Vec<PathBuf> {
     let plain = crate::compression::plain_path(path);
-    let mut out = vec![
-        path.to_path_buf(),
-        lock_path(&plain),
-        crate::lock::rollback_path(&plain),
-        crate::lock::commit_path(&plain),
-    ];
+    let mut out = if crate::compression::is_session_path(path) {
+        vec![plain.clone(), crate::compression::compressed_path(&plain)]
+    } else {
+        vec![path.to_path_buf()]
+    };
+    out.push(lock_path(&plain));
+    out.push(crate::lock::rollback_path(&plain));
+    out.push(crate::lock::commit_path(&plain));
+    out.extend(crate::compression::session_temp_files(&plain));
     // directories that belong to the session: pasted images and the file snapshot journal
     // (`<id>.attachments`, as compaction's image offload names it; `<id>.jsonl.snapshots`)
     let base = plain.with_extension("");
@@ -32,42 +35,93 @@ fn single_session_files(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The sub-agent sessions of a session (`<dir>/agents/<run_id>/*.jsonl{,.gz}` whose header names
-/// it as `parent_session_id`). Only matching session files and their own artifacts are
-/// included; other files in a run directory are not necessarily owned by this session.
+fn agents_dir_for(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    if parent.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("agents")) {
+        return parent.parent().map(Path::to_path_buf);
+    }
+    Some(parent.join("agents"))
+}
+
+fn is_valid_session_header(path: &Path) -> bool {
+    read_header(path).is_some_and(|h| {
+        h.get("type").and_then(Value::as_str) == Some("session")
+            && h.get("session_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+    })
+}
+
+fn check_deletable_header(path: &Path) -> Result<()> {
+    if let Err(e) = crate::format::check_file_header(path)
+        && !e.to_string().contains(UNSUPPORTED_VERSION)
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The owned sub-agent descendant sessions of a session (`<dir>/agents/<run_id>/*.jsonl{,.gz}`
+/// reachable transitively via `parent_session_id`). Only matching session files and their own
+/// artifacts are included; other files in a run directory and user-created forks in the parent
+/// directory are left untouched.
 fn child_session_files(path: &Path) -> Vec<PathBuf> {
-    let Some(id) = read_header(path).and_then(|h| h.get("session_id").and_then(Value::as_str).map(str::to_string))
+    let Some(root_id) = read_header(path).and_then(|h| h.get("session_id").and_then(Value::as_str).map(str::to_string))
     else {
         return vec![];
     };
-    let Some(agents) = path.parent().map(|d| d.join("agents")) else { return vec![] };
+    if root_id.is_empty() {
+        return vec![];
+    }
+    let Some(agents) = agents_dir_for(path) else { return vec![] };
     if !std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir()) {
         return vec![];
     }
-    let mut out = vec![];
+    let mut grouped: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = std::collections::BTreeMap::new();
     for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
         // Never traverse a symlink supplied in the agents directory.
         if !run.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let run = run.path();
-        let mut mine = vec![];
-        for f in std::fs::read_dir(&run).into_iter().flatten().flatten() {
-            let f = f.path();
-            if !crate::compression::is_session_path(&f) || crate::compression::should_skip_compressed_sibling(&f) {
+        for f in std::fs::read_dir(run.path()).into_iter().flatten().flatten() {
+            if !f.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
-            let belongs = read_header(&f).is_some_and(|h| {
-                h.get("type").and_then(Value::as_str) == Some("session")
-                    && h.get("session_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-                    && h.get("parent_session_id").and_then(Value::as_str) == Some(id.as_str())
-            });
-            if belongs {
-                mine.push(f);
+            let path = f.path();
+            if crate::compression::is_session_path(&path) {
+                grouped.entry(crate::compression::plain_path(&path)).or_default().push(path);
             }
         }
-        for f in mine {
-            out.extend(single_session_files(&f));
+    }
+
+    struct ChildEntry {
+        rep: PathBuf,
+        session_id: String,
+        parent_session_id: String,
+    }
+    let mut entries = Vec::new();
+    for (plain, paths) in grouped {
+        let rep = crate::compression::resolve_existing_path(&plain).unwrap_or_else(|| paths[0].clone());
+        let Some(h) = read_header(&rep) else { continue };
+        if h.get("type").and_then(Value::as_str) != Some("session") {
+            continue;
+        }
+        let Some(sid) = h.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(pid) = h.get("parent_session_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        entries.push(ChildEntry { rep, session_id: sid.to_string(), parent_session_id: pid.to_string() });
+    }
+
+    let mut out = vec![];
+    let mut queue = std::collections::VecDeque::from([root_id.clone()]);
+    let mut visited = std::collections::HashSet::from([root_id]);
+    while let Some(parent_id) = queue.pop_front() {
+        for entry in &entries {
+            if entry.parent_session_id == parent_id && visited.insert(entry.session_id.clone()) {
+                out.extend(single_session_files(&entry.rep));
+                queue.push_back(entry.session_id.clone());
+            }
         }
     }
     out
@@ -85,60 +139,70 @@ thread_local! {
 /// failure is reported (with what could not be removed) after trying the rest. The session index
 /// is the caller's (a tombstone line, never a rebuild).
 pub fn delete_session(path: &Path) -> Result<()> {
-    let resolved = crate::compression::resolve_read_path(path);
-    let path = resolved.as_ref();
-    if !path.exists() {
+    if !crate::compression::is_session_path(path) {
+        if !path.exists() {
+            anyhow::bail!("{NOT_FOUND}: {}", path.display());
+        }
+        anyhow::bail!("not a session file: {}", path.display());
+    }
+    let plain = crate::compression::plain_path(path);
+    let gz = crate::compression::compressed_path(&plain);
+    if !plain.exists() && !gz.exists() {
         anyhow::bail!("{NOT_FOUND}: {}", path.display());
     }
-    let is_session = || {
-        read_header(path).is_some_and(|h| {
-            h.get("type").and_then(Value::as_str) == Some("session")
-                && h.get("session_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-        })
-    };
-    if !is_session() {
-        anyhow::bail!("not a session file: {}", path.display());
+    let guard = lock_session(&plain)?;
+    let surviving: Vec<PathBuf> = [plain.clone(), gz].into_iter().filter(|p| p.exists()).collect();
+    if surviving.is_empty() {
+        let lock = lock_path(&plain);
+        drop(guard);
+        let _ = std::fs::remove_file(&lock);
+        anyhow::bail!("{NOT_FOUND}: {}", path.display());
     }
-    let guard = lock_session(path)?;
-    if !is_session() {
-        anyhow::bail!("not a session file: {}", path.display());
+    let primary = crate::compression::resolve_existing_path(&plain).unwrap_or_else(|| surviving[0].clone());
+    if !is_valid_session_header(&primary) {
+        anyhow::bail!("not a session file: {}", primary.display());
     }
-    if let Err(e) = crate::format::check_file_header(path)
-        && !e.to_string().contains(UNSUPPORTED_VERSION)
-    {
-        return Err(e);
+    for rep in &surviving {
+        check_deletable_header(rep)?;
     }
     // A child can outlive the active parent session. Hold every child lock before
     // removing anything so deletion cannot unlink a transcript still being written.
-    let mut children = child_session_files(path);
+    let mut children = child_session_files(&primary);
     children.sort();
     #[cfg(test)]
     if let Some(hook) = AFTER_CHILD_SNAPSHOT.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let mut child_guards = Vec::new();
-    for child in children.iter().filter(|p| crate::compression::is_session_path(p) && p.is_file()) {
-        child_guards.push(lock_session(child)?);
-        if let Err(e) = crate::format::check_file_header(child)
-            && !e.to_string().contains(UNSUPPORTED_VERSION)
-        {
-            return Err(e);
+    let child_plains: std::collections::BTreeSet<PathBuf> = children
+        .iter()
+        .filter(|p| crate::compression::is_session_path(p) && p.is_file())
+        .map(|p| crate::compression::plain_path(p))
+        .collect();
+    let mut child_guards = Vec::with_capacity(child_plains.len());
+    for child_plain in &child_plains {
+        child_guards.push(lock_session(child_plain)?);
+        let child_gz = crate::compression::compressed_path(child_plain);
+        for rep in [child_plain, &child_gz] {
+            if rep.is_file() {
+                check_deletable_header(rep)?;
+            }
         }
     }
     // Never delete from a later enumeration: only files whose child writers were
     // locked above belong to this deletion. The parent lock excludes conforming
     // child creators; this check also detects an uncoordinated change so far.
-    let mut current = child_session_files(path);
+    let mut current = child_session_files(&primary);
     current.sort();
     if current != children {
         anyhow::bail!("child sessions changed while acquiring deletion locks; retry");
     }
-    let lock = lock_path(path);
+    let lock = lock_path(&plain);
     let mut failed = vec![];
-    let mut files = single_session_files(path);
+    let mut files = single_session_files(&plain);
     files.extend(children);
+    let mut seen = std::collections::HashSet::new();
     for f in files {
-        if f == lock {
+        if f == lock || !seen.insert(f.clone()) {
             continue;
         }
         let r = if f.is_dir() { std::fs::remove_dir_all(&f) } else { std::fs::remove_file(&f) };
@@ -151,7 +215,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
     drop(child_guards);
     drop(guard);
     let _ = std::fs::remove_file(&lock);
-    if let Some(agents) = path.parent().map(|d| d.join("agents"))
+    if let Some(agents) = agents_dir_for(&plain)
         && std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir())
     {
         for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
@@ -159,7 +223,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
         }
         let _ = std::fs::remove_dir(agents); // only when it became empty
     }
-    sync_dir(path)?;
+    sync_dir(&plain)?;
     if !failed.is_empty() {
         anyhow::bail!("could not delete: {}", failed.join(", "));
     }

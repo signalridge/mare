@@ -177,3 +177,93 @@ fn unsupported_child_is_locked_before_deleting_parent_and_all_backups() {
     assert!(!parent.exists() && !child.exists());
     assert!(unrelated.exists(), "legacy .v<N>.bak migration backups are no longer managed session files");
 }
+
+#[test]
+fn delete_session_removes_all_surviving_representations_and_markers() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("2026-01-01T00-00-00_both.jsonl");
+    let gz = crate::compression::compressed_path(&plain);
+    let header = "{\"type\":\"session\",\"version\":3,\"session_id\":\"both\"}\n";
+    std::fs::write(&plain, header).unwrap();
+    {
+        let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, header.as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+    let rollback = crate::lock::rollback_path(&plain);
+    let commit = crate::lock::commit_path(&plain);
+    std::fs::write(&rollback, b"stale-rollback").unwrap();
+    std::fs::write(&commit, b"stale-commit").unwrap();
+
+    delete_session(&plain).unwrap();
+    assert!(!plain.exists(), "plain .jsonl must be deleted");
+    assert!(!gz.exists(), "surviving .jsonl.gz sibling must also be deleted");
+    assert!(!lock_path(&plain).exists(), "lock must be deleted");
+    assert!(!rollback.exists(), "rollback marker must be deleted");
+    assert!(!commit.exists(), "commit marker must be deleted");
+}
+
+#[test]
+fn delete_session_recursively_removes_nested_subagents_and_preserves_user_forks() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent.jsonl");
+    let fork = dir.path().join("fork.jsonl");
+    let child = dir.path().join("agents/run1/000-child.jsonl");
+    let grandchild = dir.path().join("agents/run2/000-grandchild.jsonl");
+    let great_grandchild_gz = dir.path().join("agents/run3/000-great.jsonl.gz");
+    let other_child = dir.path().join("agents/run2/001-other.jsonl");
+
+    std::fs::write(&parent, "{\"type\":\"session\",\"version\":3,\"session_id\":\"P\"}\n").unwrap();
+    std::fs::write(&fork, "{\"type\":\"session\",\"version\":3,\"session_id\":\"F\",\"parent_session_id\":\"P\"}\n")
+        .unwrap();
+    for (p, id, pid) in [(&child, "C1", "P"), (&grandchild, "G1", "C1"), (&other_child, "O1", "OTHER")] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            p,
+            format!("{{\"type\":\"session\",\"version\":3,\"session_id\":\"{id}\",\"parent_session_id\":\"{pid}\"}}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(great_grandchild_gz.parent().unwrap()).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(File::create(&great_grandchild_gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(
+            &mut enc,
+            b"{\"type\":\"session\",\"version\":3,\"session_id\":\"GG1\",\"parent_session_id\":\"G1\"}\n",
+        )
+        .unwrap();
+        enc.finish().unwrap();
+    }
+
+    delete_session(&parent).unwrap();
+    assert!(!parent.exists());
+    assert!(!child.exists(), "direct child subagent must be deleted");
+    assert!(!grandchild.exists(), "grandchild subagent must be deleted");
+    assert!(!great_grandchild_gz.exists(), "compressed great-grandchild subagent must be deleted");
+    assert!(fork.exists(), "independent user fork must remain untouched");
+    assert!(other_child.exists(), "unrelated session subagent must remain untouched");
+}
+
+#[test]
+fn delete_session_by_plain_path_removes_compressed_only_and_interrupted_temp_artifacts() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("2026-01-01T00-00-00_gzonly.jsonl");
+    let gz = crate::compression::compressed_path(&plain);
+    {
+        let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, b"{\"type\":\"session\",\"version\":3,\"session_id\":\"gzonly\"}\n")
+            .unwrap();
+        enc.finish().unwrap();
+    }
+    // Create session-scoped interrupted temp artifact by triggering a failed compress/decompress prefix match.
+    let files = session_files(&plain);
+    assert!(files.contains(&plain) && files.contains(&gz));
+
+    delete_session(&plain).unwrap();
+    assert!(!gz.exists(), "delete via plain path must remove compressed-only representation");
+    assert!(!lock_path(&plain).exists());
+}

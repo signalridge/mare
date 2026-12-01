@@ -139,7 +139,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                 if scan::source_generation(&f).is_ok_and(|current| current == source) {
                     unsupported.insert(f.to_string_lossy().into_owned());
                     if let Some(&expected) = marks.get(&key) {
-                        let removed = lock().remove_path_if_watermark(&f, expected, Some(source))?;
+                        let removed = lock().remove_path_if_watermark(&f, &f, expected, Some(source))?;
                         out.removed += removed.unwrap_or(0);
                         // The filesystem and SQLite cannot share a transaction. If the path was
                         // replaced just after the generation check, immediately rebuild its row.
@@ -164,7 +164,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
             #[cfg(test)]
             super::before_stale_delete();
             let source = Path::new(path);
-            let removed = lock().remove_path_if_watermark(source, marks[path], None)?;
+            let removed = lock().remove_path_if_watermark(source, source, marks[path], None)?;
             out.removed += removed.unwrap_or(0);
             if removed.is_none() || source.exists() {
                 // Recreated after inventory or deletion: catch up from the surviving row.
