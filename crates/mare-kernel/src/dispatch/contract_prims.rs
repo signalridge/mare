@@ -264,8 +264,9 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     t.set(
         "commit_registration",
-        mare_shared::lua::reg::internal_async_fn(
+        mare_shared::lua::reg::async_fn(
             lua,
+            "mare.host.Contracts.commit_registration",
             move |_, (pending, dispose, reg_id): (Option<AnyUserData>, Value, String)| async move {
                 let Some(ud) = pending else {
                     return Ok((dispose, reg_id));
@@ -298,18 +299,22 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k_release = kernel.clone();
     t.set(
         "release_registration",
-        mare_shared::lua::reg::internal_async_fn(lua, move |_, (owner, id): (Option<u64>, String)| {
-            let k_release = k_release.clone();
-            async move {
-                let kernel = Kernel::from_weak(&k_release).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
-                kernel.release_registration_for_lua(owner, &id).await.map_err(|err| {
-                    mlua::Error::external(mare_shared::errors::Coded {
-                        code: "release_failed",
-                        message: err.to_string(),
+        mare_shared::lua::reg::async_fn(
+            lua,
+            "mare.host.Contracts.release_registration",
+            move |_, (owner, id): (Option<u64>, String)| {
+                let k_release = k_release.clone();
+                async move {
+                    let kernel = Kernel::from_weak(&k_release).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                    kernel.release_registration_for_lua(owner, &id).await.map_err(|err| {
+                        mlua::Error::external(mare_shared::errors::Coded {
+                            code: "release_failed",
+                            message: err.to_string(),
+                        })
                     })
-                })
-            }
-        })?,
+                }
+            },
+        )?,
     )?;
     t.set(
         "validate",
