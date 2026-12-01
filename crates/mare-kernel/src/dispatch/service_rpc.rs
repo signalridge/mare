@@ -4117,7 +4117,7 @@ mod tests {
                 impl_tbl
                     .set(
                         "echo",
-                        lua.create_function(|lua, (_self, tags): (Value, Table)| {
+                        mare_shared::lua::reg::test_sync_fn(&lua, |lua, (_self, tags): (Value, Table)| {
                             assert_eq!(tags.len()?, 0);
                             let out = lua.create_table()?;
                             // Plain empty Lua table `{}` should be shaped to `[]` against `result` schema.

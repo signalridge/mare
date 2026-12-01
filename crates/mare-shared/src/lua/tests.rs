@@ -1016,15 +1016,14 @@ async fn cancelled_task_waiter_preserves_result_and_error_for_subsequent_waiters
             let lua = mlua::Lua::new();
             let gate = std::rc::Rc::new(tokio::sync::Notify::new());
             let gate_ok = gate.clone();
-            let await_gate = lua
-                .create_async_function(move |_, ()| {
-                    let g = gate_ok.clone();
-                    async move {
-                        g.notified().await;
-                        Ok(())
-                    }
-                })
-                .unwrap();
+            let await_gate = super::reg::test_async_fn(&lua, move |_, ()| {
+                let g = gate_ok.clone();
+                async move {
+                    g.notified().await;
+                    Ok(())
+                }
+            })
+            .unwrap();
             lua.globals().set("AWAIT_GATE", await_gate).unwrap();
 
             // 1. Value-returning task: first waiter cancelled mid-await -> remaining waiters receive values.
@@ -1051,15 +1050,14 @@ async fn cancelled_task_waiter_preserves_result_and_error_for_subsequent_waiters
             // 2. Failing task: first waiter cancelled mid-await -> remaining waiters receive error, not nil.
             let err_gate = std::rc::Rc::new(tokio::sync::Notify::new());
             let err_gate_cb = err_gate.clone();
-            let await_err_gate = lua
-                .create_async_function(move |_, ()| {
-                    let g = err_gate_cb.clone();
-                    async move {
-                        g.notified().await;
-                        Ok(())
-                    }
-                })
-                .unwrap();
+            let await_err_gate = super::reg::test_async_fn(&lua, move |_, ()| {
+                let g = err_gate_cb.clone();
+                async move {
+                    g.notified().await;
+                    Ok(())
+                }
+            })
+            .unwrap();
             lua.globals().set("AWAIT_ERR_GATE", await_err_gate).unwrap();
             let fail_fn = lua
                 .load("return function() AWAIT_ERR_GATE() error('boom-task-err') end")
