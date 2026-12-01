@@ -640,7 +640,7 @@ pub(crate) fn sample_hash_from_file(file: &mut std::fs::File, len: u64) -> Optio
     Some(compute_sample_hash(len, &head[..n], tail_slice))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
     let mut file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path).ok()?;
     let len = file.metadata().ok()?.len();
