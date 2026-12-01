@@ -421,18 +421,19 @@ fn fresh_client() -> mlua::Result<reqwest::Client> {
 }
 
 /// `Retry-After` (seconds or an HTTP date) and `retry-after-ms`, in milliseconds. Past dates give
-/// 0; unparseable values give None.
+/// 0; unparseable values give None. Fractional delays round up, so a positive delay never becomes
+/// 0 ms or shrinks below what the server asked for.
 pub fn retry_after_ms(headers: &[(String, String)]) -> Option<u64> {
     let get = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.trim());
     if let Some(ms) = get("retry-after-ms").and_then(|v| v.parse::<f64>().ok())
         && ms.is_finite()
         && ms >= 0.0
     {
-        return Some(ms as u64);
+        return Some(ms.ceil() as u64);
     }
     let v = get("retry-after")?;
     if let Ok(secs) = v.parse::<f64>() {
-        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0) as u64);
+        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0).ceil() as u64);
     }
     let when = jiff::fmt::rfc2822::parse(v).ok()?;
     let ms = when.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond();

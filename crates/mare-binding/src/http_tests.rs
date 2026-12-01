@@ -46,7 +46,11 @@ async fn http_watched_reports_the_first_expired_timeout_and_prioritizes_cancel()
 fn retry_after_reads_ms_seconds_and_http_dates() {
     let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
     assert_eq!(retry_after_ms(&h("retry-after-ms", "250")), Some(250));
+    assert_eq!(retry_after_ms(&h("retry-after-ms", "250.5")), Some(251), "fractional ms rounds up");
+    assert_eq!(retry_after_ms(&h("retry-after-ms", "0.4")), Some(1), "sub-millisecond ms delay is 1");
     assert_eq!(retry_after_ms(&h("Retry-After", "2")), Some(2000));
+    assert_eq!(retry_after_ms(&h("Retry-After", "1.0005")), Some(1001), "fractional seconds round up");
+    assert_eq!(retry_after_ms(&h("Retry-After", "0.0001")), Some(1), "sub-millisecond second delay is 1");
     assert_eq!(retry_after_ms(&h("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")), Some(0), "past date");
     let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
     let v = jiff::fmt::rfc2822::to_string(&future.to_zoned_datetime(jiff::tz::TimeZone::UTC)).unwrap();
