@@ -37,6 +37,7 @@ impl App {
                     if self.show_reasoning != value {
                         self.show_reasoning = value;
                         self.transcript.invalidate_cache();
+                        self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
                 }
@@ -44,6 +45,7 @@ impl App {
                     if self.expand_all != value {
                         self.expand_all = value;
                         self.transcript.invalidate_cache();
+                        self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
                 }
@@ -207,6 +209,11 @@ impl App {
             }
             UiCmd::Clear => {
                 self.clear_count += 1;
+                self.last_key_select = None;
+                if self.select.active() {
+                    self.leave_select_mode();
+                }
+                self.held.clear();
                 self.image_hold.clear();
                 self.blocks.clear();
                 self.committed = 0;
@@ -256,18 +263,46 @@ impl App {
                 modal_id,
                 approval,
                 background,
+                preserve_selection,
             } => {
                 // a search given up front is a search: the first Esc clears it
                 let searching = allow_search && !filter.is_empty();
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
+                let has_tabs = !tabs.is_empty();
                 if let Some(t) = tabs.get_mut(tab) {
                     items = std::mem::take(&mut t.items);
                     selected = t.selected;
                 }
-                // never start on a group heading
-                selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
+                let reopened = match self.last_key_select.take() {
+                    Some(prev) if !preserve_selection && (kind == "confirm" || !allow_search) => {
+                        // Confirmation modal (e.g. Archive?/Delete?) before reopening the picker.
+                        self.last_key_select = Some(prev);
+                        None
+                    }
+                    Some(prev) if preserve_selection && prev.tab == tab && prev.filter == filter => {
+                        Some(super::select_update::resolve_selection(
+                            &prev.items,
+                            prev.selected,
+                            &prev.filter,
+                            &items,
+                            &filter,
+                        ))
+                    }
+                    _ => None,
+                };
+                selected = match reopened {
+                    Some(pos) => pos,
+                    None => {
+                        let visible = filter_items(&items, &filter);
+                        if has_tabs && !filter.is_empty() {
+                            selected = visible.iter().position(|&v| v == selected).unwrap_or(0);
+                        }
+                        // never start on a group heading
+                        skip_unselectable(&items, &visible, selected, true)
+                    }
+                };
                 let modal = Modal::Select {
                     title,
                     title_right,
@@ -433,7 +468,10 @@ impl App {
                     self.modal_stack.insert(0, info);
                 }
             }
-            UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
+            UiCmd::TranscriptView { title, node, keys } => {
+                self.last_key_select = None;
+                self.show_plugin_transcript(title, node, keys);
+            }
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
             _ => unreachable!("non-modal UiCmd routed to handle_modal_cmd"),
         }

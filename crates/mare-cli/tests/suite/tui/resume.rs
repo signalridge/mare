@@ -786,3 +786,281 @@ async fn resume_picker_navigates_with_ctrl_n_ctrl_p_and_filters_named_with_ctrl_
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_257_resume_picker_keeps_selection_near_archived_and_deleted_session() {
+    local(async {
+        let mut t = Term::build(
+            json!([]),
+            json!({}),
+            json!({}),
+            120,
+            30,
+            |env| {
+                let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+                std::fs::create_dir_all(&dir).unwrap();
+                let now = std::time::SystemTime::now();
+                for (file, id, text, age) in [
+                    ("2026-01-01T00-00-00_s1.jsonl", "s1", "session alpha one", 40),
+                    ("2026-01-02T00-00-00_s2.jsonl", "s2", "session beta two", 30),
+                    ("2026-01-03T00-00-00_s3.jsonl", "s3", "session gamma three", 20),
+                    ("2026-01-04T00-00-00_s4.jsonl", "s4", "session delta four", 10),
+                ] {
+                    let lines = [
+                        json!({ "type": "session", "version": mare_store::CURRENT_VERSION, "session_id": id, "cwd": env.cwd }),
+                        json!({ "type": "message", "entry_id": format!("{id}-1"), "parent_entry_id": null,
+                            "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
+                    ];
+                    let path = dir.join(file);
+                    std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+                    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                    f.set_modified(now - Duration::from_secs(age)).unwrap();
+                }
+            },
+        )
+        .await;
+
+        t.submit("/resume").await;
+        t.until("all 4 sessions listed (5 rows with heading)", |s| {
+            s.contains("session delta four")
+                && s.contains("session gamma three")
+                && s.contains("session beta two")
+                && s.contains("session alpha one")
+                && s.contains("2 of 5")
+        })
+        .await;
+
+        // Move from row 2 of 5 (s4) to row 4 of 5 (s2).
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("row 3 of 5", |s| s.contains("3 of 5")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("row 4 of 5", |s| s.contains("4 of 5")).await;
+
+        // Archive s2 (`Ctrl+X` + `y`): rebuilt picker has 4 rows and must stay near row 4 (on s1 at 4 of 4),
+        // not reset to the top (2 of 4).
+        t.ctrl('x');
+        t.until("archive confirmation", |s| s.contains("Archive session")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("picker rebuilt without s2", |s| {
+            s.contains("Resume session") && !s.contains("Archive session") && !s.contains("session beta two")
+        })
+        .await;
+        let after_archive = t.screen();
+        assert!(
+            after_archive.contains("4 of 4") && after_archive.contains("session alpha one"),
+            "archiving row 4 of 5 must keep selection near removed row (4 of 4 on s1), not reset to top:\n{after_archive}"
+        );
+
+        // Now we are on the last row (4 of 4, s1). Delete s1 (`Ctrl+D` + Down + Enter):
+        // rebuilt picker has 3 rows and must move to the previous valid session (3 of 3 on s3), not top (2 of 3).
+        t.ctrl('d');
+        t.until("delete confirmation", |s| s.contains("Delete session")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("picker rebuilt without s1", |s| {
+            s.contains("Resume session") && !s.contains("Delete session") && !s.contains("session alpha one")
+        })
+        .await;
+        let after_delete = t.screen();
+        assert!(
+            after_delete.contains("3 of 3") && after_delete.contains("session gamma three"),
+            "deleting last row 4 of 4 must stay on nearest previous row (3 of 3 on s3), not reset to top:\n{after_delete}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_257_filtered_resume_picker_keeps_selection_near_archived_and_deleted_session() {
+    local(async {
+        let mut t = Term::build(
+            json!([]),
+            json!({}),
+            json!({}),
+            120,
+            30,
+            |env| {
+                let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+                std::fs::create_dir_all(&dir).unwrap();
+                let now = std::time::SystemTime::now();
+                // Interleave non-matching sessions (`beta`, `gamma`) between `alpha` matches so
+                // unfiltered neighbor lookup would pick a non-matching session and fail under filter.
+                for (file, id, text, age) in [
+                    ("2026-01-01T00-00-00_a1.jsonl", "a1", "alpha first item", 60),
+                    ("2026-01-02T00-00-00_b1.jsonl", "b1", "unrelated beta row", 50),
+                    ("2026-01-03T00-00-00_a2.jsonl", "a2", "alpha second item", 40),
+                    ("2026-01-04T00-00-00_g1.jsonl", "g1", "unrelated gamma row", 30),
+                    ("2026-01-05T00-00-00_a3.jsonl", "a3", "alpha third item", 20),
+                    ("2026-01-06T00-00-00_a4.jsonl", "a4", "alpha fourth item", 10),
+                ] {
+                    let lines = [
+                        json!({ "type": "session", "version": mare_store::CURRENT_VERSION, "session_id": id, "cwd": env.cwd }),
+                        json!({ "type": "message", "entry_id": format!("{id}-1"), "parent_entry_id": null,
+                            "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
+                    ];
+                    let path = dir.join(file);
+                    std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+                    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                    f.set_modified(now - Duration::from_secs(age)).unwrap();
+                }
+            },
+        )
+        .await;
+
+        t.submit("/resume").await;
+        t.until("all 6 sessions loaded", |s| s.contains("alpha fourth item") && s.contains("unrelated beta row")).await;
+
+        // Filter to `alpha` -> 4 matching rows: a4 (1 of 4), a3 (2 of 4), a2 (3 of 4), a1 (4 of 4).
+        t.vt.type_str("alpha");
+        t.until("filtered to 4 alpha sessions", |s| {
+            s.contains("alpha fourth item")
+                && s.contains("alpha first item")
+                && !s.contains("unrelated beta row")
+                && s.contains("1 of 4")
+        })
+        .await;
+
+        // Select item #2 (a3, "alpha third item", 2 of 4) and archive it (`Ctrl+X` + `y`).
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("filtered row 2 of 4", |s| s.contains("2 of 4")).await;
+        t.ctrl('x');
+        t.until("archive confirmation", |s| s.contains("Archive session")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("filtered picker rebuilt without a3", |s| {
+            s.contains("Resume session") && !s.contains("Archive session") && !s.contains("alpha third item")
+        })
+        .await;
+        let after_archive = t.screen();
+        assert!(
+            after_archive.contains("2 of 3") && after_archive.contains("alpha second item"),
+            "archiving filtered item #2 must advance to next matching row (2 of 3 on a2), not snap to 1 of 3:\n{after_archive}"
+        );
+
+        // Delete item #2 (a2, "alpha second item", 2 of 3) via `Ctrl+D` + Down + Enter.
+        t.ctrl('d');
+        t.until("delete confirmation", |s| s.contains("Delete session")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("filtered picker rebuilt without a2", |s| {
+            s.contains("Resume session") && !s.contains("Delete session") && !s.contains("alpha second item")
+        })
+        .await;
+        let after_delete = t.screen();
+        assert!(
+            after_delete.contains("2 of 2") && after_delete.contains("alpha first item"),
+            "deleting filtered item #2 must move to next matching row (2 of 2 on a1), not snap to 1 of 2:\n{after_delete}"
+        );
+    })
+    .await
+}
+
+/// Regression (#257): `last_key_select` only restores selection when a select explicitly opts in
+/// via `preserve_selection = true`. Reopening a searchable select with the same title and an
+/// explicit `selected = 1` (without `preserve_selection`) must NOT be overridden.
+#[tokio::test]
+async fn searchable_select_without_preserve_selection_keeps_explicit_selected() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                SEL_FIRST = { mare.ui.select({ title = "SharedPicker", items = { "one", "two", "three" }, keys = { "ctrl+k" } }) }
+                SEL_SECOND = { mare.ui.select({ title = "SharedPicker", items = { "one", "two", "three" }, selected = 1 }) }
+            end)"#,
+        )
+        .await;
+        t.until("first SharedPicker open", |s| s.contains("SharedPicker") && s.contains("1 of 3")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("moved to item 2", |s| s.contains("2 of 3")).await;
+        t.ctrl('k');
+        t.until("second SharedPicker open", |s| s.contains("SharedPicker") && s.contains(" of 3")).await;
+        let second_screen = t.screen();
+        assert!(
+            second_screen.contains("1 of 3"),
+            "explicit selected = 1 without preserve_selection must not be overridden by last_key_select:\n{second_screen}"
+        );
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("second SharedPicker closed", |s| !s.contains("SharedPicker")).await;
+        let first_idx: Option<i64> = eval(&t.vt.host, "return SEL_FIRST[1]").await;
+        let second_idx: Option<i64> = eval(&t.vt.host, "return SEL_SECOND[1]").await;
+        assert_eq!(first_idx, Some(2));
+        assert_eq!(second_idx, Some(1));
+    })
+    .await
+}
+
+/// Regression (#257): pressing `Ctrl+F` (named-only toggle) in `/resume` does NOT opt into
+/// `preserve_selection`, so it uses the picker's explicit `selected` instead of `last_key_select`.
+#[tokio::test]
+async fn resume_ctrl_f_named_filter_not_overridden_by_last_key_select() {
+    local(async {
+        let mut t = Term::build(
+            json!([]),
+            json!({ "plugins": { "session": { "picker_fields": "title,id" } } }),
+            json!({}),
+            120,
+            30,
+            |env| {
+                let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+                std::fs::create_dir_all(&dir).unwrap();
+                let now = std::time::SystemTime::now();
+                // Order newest -> oldest: named_two (row 1), named_one (row 2), unnamed_old (row 3).
+                let specs = [
+                    ("2026-01-01T00-00-00_u1.jsonl", "u1", None, "unnamed oldest item", 30),
+                    ("2026-01-02T00-00-00_n1.jsonl", "n1", Some("Named One"), "named older msg", 20),
+                    ("2026-01-03T00-00-00_n2.jsonl", "n2", Some("Named Two"), "named newest msg", 10),
+                ];
+                for (file, id, title, text, age) in specs {
+                    let mut lines = vec![json!({
+                        "type": "session",
+                        "version": mare_store::CURRENT_VERSION,
+                        "session_id": id,
+                        "cwd": env.cwd
+                    })];
+                    if let Some(name) = title {
+                        lines.push(json!({ "type": "name", "name": name }));
+                    }
+                    lines.push(json!({
+                        "type": "message",
+                        "entry_id": format!("{id}-1"),
+                        "parent_entry_id": null,
+                        "message": { "role": "user", "content": [{ "type": "text", "text": text }] }
+                    }));
+                    let path = dir.join(file);
+                    std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+                    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                    f.set_modified(now - Duration::from_secs(age)).unwrap();
+                }
+            },
+        )
+        .await;
+
+        t.submit("/resume").await;
+        t.until("all 3 sessions loaded", |s| {
+            s.contains("Named Two") && s.contains("Named One") && s.contains("unnamed oldest item")
+        })
+        .await;
+
+        // Move down twice onto `unnamed oldest item` (row 4 of 4, counting the Today header at index 1),
+        // then press Ctrl+F (`named only`). Without `u1` in the named-only list, `picker_ui.lua` picks
+        // the first named session (`2 of 3`, Named Two). If `last_key_select` leaked into Ctrl+F,
+        // `resolve_selection` would clamp to `3 of 3`.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selected row 4 of 4", |s| s.contains("4 of 4")).await;
+        t.ctrl('f');
+        t.until("named-only picker rebuilt", |s| {
+            s.contains("Resume session")
+                && s.contains("Named Two")
+                && s.contains(" of 3")
+                && !s.contains("unnamed oldest item")
+        })
+        .await;
+        let after_ctrl_f = t.screen();
+        assert!(
+            after_ctrl_f.contains("2 of 3"),
+            "Ctrl+F must start at first named session (2 of 3), not be clamped by last_key_select:\n{after_ctrl_f}"
+        );
+    })
+    .await
+}

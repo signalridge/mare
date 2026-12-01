@@ -244,7 +244,7 @@ impl App {
         self.pending_prefix = None;
         self.transcript.frame.clear();
         if !self.transcript.is_open() && !mare_tui::modes::handed_off() {
-            self.renderer.erase();
+            self.erase_live_area(app_now());
         }
         mare_tui::modes::set_alt_screen(true);
         mare_tui::modes::set_wheel_mouse(true);
@@ -367,7 +367,7 @@ impl App {
         }
         mare_tui::modes::set_wheel_mouse(false);
         mare_tui::modes::set_alt_screen(false);
-        self.renderer.invalidate();
+        self.invalidate_live_area(app_now());
         self.invalidate_cpr();
         self.sync_position_known();
     }

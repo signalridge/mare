@@ -7,7 +7,7 @@ use crate::app::*;
 /// If the controlling terminal is lost while stopped, quit cleanly instead of re-entering.
 pub(in crate::app) fn suspend(app: &mut App, guard: &TermGuard) {
     if !app.transcript.is_open() {
-        app.renderer.erase();
+        app.erase_live_area(app_now());
     }
     app.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);
     if !suspend_terminal(guard) {

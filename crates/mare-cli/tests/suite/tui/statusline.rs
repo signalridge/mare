@@ -3169,3 +3169,83 @@ async fn smaller_usage_with_trailing_empty_usage_stays_consistent_between_status
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_212_external_statusline_refreshes_on_terminal_resize() {
+    local(async {
+        let env = TestEnv::new().await;
+        let run_log = env.cwd.join("ext-runs.log");
+        let script = env.cwd.join("ext-status.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nw=$(sed -n 's/.*\"width\":\\([0-9]*\\).*/\\1/p')\nprintf '%s\\n' \"$w\" >> '{}'\nif [ -f '{}' ]; then sleep 0.12; fi\nprintf 'EXT_W=%s' \"$w\"\n",
+                run_log.display(),
+                env.cwd.join("slow-burst").display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+        }
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"
+                mare.setup {{
+                    model = "faux/echo",
+                    logo = false,
+                    plugins = {{
+                        onboarding = {{ plugins = false }},
+                        statusline = {{
+                            command = {:?},
+                            command_replaces = true,
+                        }},
+                    }},
+                }}
+                "#,
+                script.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let mut b = env.host().user_config(true).no_session();
+        b.opts.mode = Mode::Tui;
+        let vt = OwnedVt::new(env, b.opts, 120, 20).await;
+        let mut t = Term::from_vt(vt, vt100::Parser::new(nz(20), nz(120), 2000));
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.until("initial external width 120", |s| s.contains("EXT_W=120")).await;
+
+        // Resize while idle: external statusline must re-run with the new width.
+        t.resize(70, 20).await;
+        t.until("external statusline refreshed after resize to 70", |s| s.contains("EXT_W=70")).await;
+
+        // Burst of resizes while idle: coalesces through the existing external-run scheduling
+        // (`running` / `rerun`) rather than spawning one external process per resize event.
+        std::fs::write(t._env.cwd.join("slow-burst"), "1").unwrap();
+        let runs_before_burst = std::fs::read_to_string(&run_log).unwrap_or_default().lines().count();
+        for w in [90u16, 85, 80, 75, 64] {
+            t.parser.screen_mut().set_size(nz(20), nz(w));
+            t.vt.resize(w, 20);
+        }
+        t.until("external statusline settled on final burst width 64", |s| s.contains("EXT_W=64")).await;
+        let runs_after_burst: Vec<String> = std::fs::read_to_string(&run_log)
+            .unwrap_or_default()
+            .lines()
+            .skip(runs_before_burst)
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            runs_after_burst.len() <= 2,
+            "5 rapid consecutive resizes must coalesce through running/rerun (<= 2 spawns, got {}): {runs_after_burst:?}",
+            runs_after_burst.len()
+        );
+        assert_eq!(runs_after_burst.last().map(String::as_str), Some("64"), "burst must settle on 64: {runs_after_burst:?}");
+    })
+    .await
+}

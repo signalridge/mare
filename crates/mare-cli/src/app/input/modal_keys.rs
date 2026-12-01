@@ -226,6 +226,12 @@ impl App {
                 {
                     let vis = filter_cache.get(items, *tab, filter);
                     send_select_reply(reply, items, &vis, (*selected, *tab), filter, Some(ch), *multi);
+                    self.last_key_select = Some(KeyReopenSelect {
+                        items: std::mem::take(items),
+                        selected: *selected,
+                        tab: *tab,
+                        filter: filter.clone(),
+                    });
                 }
                 self.pop_modal_or_promote_delayed();
             } else {

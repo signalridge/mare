@@ -102,19 +102,22 @@ impl App {
 
         // 0. captured external output: at most 8 lines a frame, above everything else
         let mut commit = self.take_external_output(&theme);
+        let ext_count = commit.len();
 
         // 1. commit finished leading blocks & streaming answer into scrollback
         let committed_before = self.committed;
         self.commit_finished_blocks(&mut commit, w, &theme, frame);
+        let committed_after = self.committed;
         let partial_before =
             (self.committed < self.blocks.len()).then(|| (self.committed, self.blocks[self.committed].partial));
         let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
-        let partial_held =
-            partial_before.filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before);
+        let partial_held = partial_before
+            .filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before)
+            .map(|(idx, before)| (idx, before, self.blocks[idx].partial));
 
         // 1c. `ui/commit-before` may rewrite or append to the lines (held until it answers;
         //     they stay visible in the live area meanwhile, and commits keep their order)
-        let commit = self.route_commit(commit, committed_before, partial_held);
+        let commit = self.route_commit(commit, ext_count, committed_before, committed_after, partial_held);
 
         // 2. stacked regions in configured order (`ui.layout`)
         // notifications: expire old cards (drawn later in overlay z-order)

@@ -219,6 +219,7 @@ async fn send_select(
         modal_id,
         approval: false,
         background: false,
+        preserve_selection: false,
     });
     if !ok {
         return Err(StepError::Unavailable);

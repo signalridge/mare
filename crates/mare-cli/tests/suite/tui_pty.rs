@@ -2233,3 +2233,34 @@ fn issue219_229_250_287_pty_tui_enhancements() {
     });
     p.wait_screen("back on main screen", |s| s.contains(INPUT_BOX));
 }
+
+/// Real-binary PTY verification for #284: width resize replays history and redraws the live area
+/// within the same synchronized update (`\x1b[?2026h ... \x1b[3J ... LIVE_PTY_DRAFT ... \x1b[?2026l`).
+#[cfg(unix)]
+#[test]
+fn pty_resize_reflow_combines_history_and_live_area_in_single_sync_update() {
+    let mut p = start_pty(json!([{ "text": "PTY_HISTORY_MARKER" }]), false, "", "", &[]);
+    p.wait_text("startup UI", |s| s.contains(INPUT_BOX));
+    p.prompt("hello", "committed history", |s| s.contains("PTY_HISTORY_MARKER"));
+    p.send(b"LIVE_PTY_DRAFT");
+    p.wait_text("live draft visible before resize", |s| s.contains("LIVE_PTY_DRAFT"));
+
+    let before_screen = p.screen();
+    assert!(before_screen.contains("PTY_HISTORY_MARKER") && before_screen.contains("LIVE_PTY_DRAFT"));
+    let mark = p.bytes().len();
+
+    p.resize(60, 24);
+    p.wait_raw("resize rebuild + live redraw in same sync block", |bytes| {
+        let post = String::from_utf8_lossy(&bytes[mark..]);
+        let Some(replay_pos) = post.find("\x1b[3J") else { return false };
+        let Some(sync_start) = post[..replay_pos].rfind("\x1b[?2026h") else { return false };
+        let Some(sync_end) = post[replay_pos..].find("\x1b[?2026l").map(|r| replay_pos + r) else {
+            return false;
+        };
+        let sync_block = &post[sync_start..sync_end];
+        sync_block.contains("PTY_HISTORY_MARKER") && sync_block.contains("LIVE_PTY_DRAFT")
+    });
+    p.wait_text("resized screen keeps history and draft", |s| {
+        s.contains("PTY_HISTORY_MARKER") && s.contains("LIVE_PTY_DRAFT")
+    });
+}

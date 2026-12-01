@@ -50,6 +50,7 @@ impl App {
                 // scrollback (via debounced reflow) and live blocks.
                 self.expand_all = !self.expand_all;
                 self.transcript.invalidate_cache();
+                self.refresh_held_commits();
                 self.reflow.force_invalidated(app_now());
                 let mode = if self.expand_all { "expanded" } else { "compact" };
                 self.push_notice_with_id(
@@ -337,6 +338,7 @@ impl App {
             return;
         }
         let ks = key_to_string(&key);
+        self.last_key_select = None;
         // The interrupt binding leaves select mode; other keys leave it and keep their normal action.
         let select_active = self.select.active();
         if select_active {

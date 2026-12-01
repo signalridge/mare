@@ -2979,3 +2979,47 @@ async fn repro_239_tui_prompt_history_bounds_startup_and_pages_older() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_256_clear_transcript_ends_live_text_selection() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.action("select-mode");
+        t.step().await;
+        assert!(t.vt.selecting(), "select-mode must activate selection");
+
+        let screen = t.screen();
+        let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains("Ask mare")).expect("input box");
+        let col = line.find("Ask mare").map(|b| line[..b].chars().count()).unwrap() as u16;
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Down(mare_tui::tty::MouseButton::Left), col, row as u16);
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Drag(mare_tui::tty::MouseButton::Left), col + 7, row as u16);
+        t.step().await;
+        assert!(t.vt.selecting(), "active drag keeps select mode enabled");
+
+        let _ = t.vt.output();
+        exec(&t.vt.host, "mare.ui.clear()").await;
+        t.vt.frame().await;
+        let clear_bytes = t.vt.output();
+        t.parser.process(&clear_bytes);
+        let clear_out = String::from_utf8_lossy(&clear_bytes);
+
+        assert!(!t.vt.selecting(), "mare.ui.clear() must exit live select mode");
+        assert!(
+            clear_out.contains("\x1b[?1002l"),
+            "mare.ui.clear() must disable mouse reporting when ending selection: {clear_out:?}"
+        );
+
+        // A mouse release after clearing/switching sessions must never copy stale text.
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Up(mare_tui::tty::MouseButton::Left), col + 7, row as u16);
+        let release_out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        t.step().await;
+        assert!(
+            !release_out.contains("\x1b]52;") && !t.screen().contains("Selection sent"),
+            "mouse release after clear must not copy stale selection: release={release_out:?}\n{}",
+            t.screen()
+        );
+    })
+    .await
+}

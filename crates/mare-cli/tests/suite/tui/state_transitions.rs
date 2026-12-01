@@ -540,6 +540,7 @@ async fn renderer_top_reanchors_after_height_only_resize() {
         t.vt.wait_startup_settled().await;
         // Settle any pending startup theme reflow at 80x20 before testing a pure height-only resize.
         t.vt.resize(80, 20);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -619,6 +620,146 @@ async fn reflow_during_held_commit_before_does_not_duplicate_block() {
     .await
 }
 
+#[tokio::test]
+async fn repro_433_held_commit_before_respects_expand_toggle() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            _G.__commit_calls = 0
+            _G.__allow_release = { false, false }
+            _G.__commit_before_seen = {}
+            _G.__committed_after_lines = nil
+            mare.on("ui/commit-before", function(ev)
+                _G.__commit_calls = _G.__commit_calls + 1
+                local idx = _G.__commit_calls
+                _G.__commit_before_seen[idx] = table.concat(ev.lines or {}, "\n")
+                while not _G.__allow_release[idx] do
+                    mare.task.sleep(10)
+                end
+                return ev
+            end)
+            mare.on("ui/commit-after", function(ev)
+                _G.__committed_after_lines = table.concat(ev.lines or {}, "\n")
+            end)
+            local id = mare.ui.push("tool", {
+                node = "COMPACT_HELD_MARKER",
+                expanded = "EXPANDED_HELD_MARKER",
+            })
+            mare.ui.finish(id)
+            "#,
+        )
+        .await;
+        // First frame moves the finished block into `held` and starts call #1 of `ui/commit-before`.
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.__commit_calls").await < 1 {
+            assert!(Instant::now() < deadline, "timed out waiting for initial ui/commit-before call");
+            t.step().await;
+        }
+        assert!(eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await);
+
+        // Toggle expand (`Ctrl+O`) while call #1 is still pending: must re-render held lines and
+        // spawn call #2 with the expanded state.
+        t.ctrl('o');
+        t.step().await;
+        assert!(t.vt.expand_all(), "Ctrl+O must enable expand_all");
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.__commit_calls").await < 2 {
+            assert!(Instant::now() < deadline, "timed out waiting for refreshed ui/commit-before call #2");
+            t.step().await;
+        }
+
+        // Release stale call #1 first: its CommitReady(old_id) must be ignored (nothing committed yet).
+        exec(&t.vt.host, "_G.__allow_release[1] = true").await;
+        t.step().await;
+        t.step().await;
+        assert!(
+            eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await,
+            "stale pre-toggle CommitReady must be ignored and not committed to scrollback"
+        );
+
+        // Release refreshed call #2: now scrollback receives the expanded commit.
+        let _ = t.vt.output();
+        exec(&t.vt.host, "_G.__allow_release[2] = true").await;
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/commit-after");
+            t.step().await;
+        }
+        t.step().await;
+
+        let committed: String = eval(&t.vt.host, "return _G.__committed_after_lines or ''").await;
+        assert!(
+            committed.contains("EXPANDED_HELD_MARKER") && !committed.contains("COMPACT_HELD_MARKER"),
+            "ui/commit-after scrollback commit must contain post-toggle EXPANDED_HELD_MARKER: {committed:?}"
+        );
+
+        // Also clear the live area (Ctrl+O live notice etc.) by checking raw scrollback output:
+        // the committed block in scrollback above the live area must show EXPANDED_HELD_MARKER.
+        let scrollback_text = t.history();
+        assert!(
+            scrollback_text.contains("EXPANDED_HELD_MARKER") && !scrollback_text.contains("COMPACT_HELD_MARKER"),
+            "scrollback must contain EXPANDED_HELD_MARKER, not COMPACT_HELD_MARKER:\n{scrollback_text}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_435_clear_screen_drops_pending_held_commits() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            _G.__commit_before_done = false
+            mare.on("ui/commit-before", function(ev)
+                mare.task.sleep(120)
+                _G.__commit_before_done = true
+                return ev
+            end)
+            local id = mare.ui.push("notice", { node = "OLD_SESSION_HELD_ROW" })
+            mare.ui.finish(id)
+            "#,
+        )
+        .await;
+        // First frame moves the block into `held` awaiting `ui/commit-before`.
+        t.step().await;
+        assert!(!eval::<bool>(&t.vt.host, "return _G.__commit_before_done == true").await);
+
+        // Clear the screen (session transition) while `ui/commit-before` is still pending.
+        exec(&t.vt.host, "mare.ui.clear()").await;
+        t.step().await;
+        assert!(
+            !t.screen().contains("OLD_SESSION_HELD_ROW"),
+            "clear must immediately remove pending held rows from live screen:\n{}",
+            t.screen()
+        );
+
+        // Once the in-flight `ui/commit-before` resolves later, stale held rows must not leak into the new session.
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while !eval::<bool>(&t.vt.host, "return _G.__commit_before_done == true").await {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/commit-before");
+            t.step().await;
+            tokio::task::yield_now().await;
+        }
+        t.step().await;
+        t.step().await;
+
+        let hist = t.history();
+        assert!(
+            !hist.contains("OLD_SESSION_HELD_ROW") && !t.screen().contains("OLD_SESSION_HELD_ROW"),
+            "stale held commit from before clear must not leak into new session scrollback:\n{hist}"
+        );
+    })
+    .await
+}
+
 /// A CPR reply queried before a commit frame shifts the live area down on a non-full screen
 /// carries a stale cursor row and must be discarded rather than anchoring `Renderer.top` too high.
 #[tokio::test]
@@ -627,6 +768,7 @@ async fn stale_cpr_after_commit_frame_is_rejected_on_non_full_screen() {
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -723,6 +865,7 @@ async fn split_inband_osc11_and_cpr_replies_route_cleanly_in_event_loop() {
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -1084,6 +1227,7 @@ async fn stale_inband_cpr_through_step_loop_is_not_reanchored_by_probe_fallback(
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -1704,6 +1848,7 @@ async fn resize_while_cpr_pending_discards_stale_reply_before_requerying() {
         t.vt.wait_startup_settled().await;
         // Settle any pending startup theme reflow at 80x40 before testing height-only resizes.
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let init_out = t.vt.output();
         t.parser.process(&init_out);
         assert!(t.vt.scroll_insert_ready(), "initial renderer should be anchored before testing resize CPR race");

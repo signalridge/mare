@@ -630,6 +630,7 @@ mod tests {
             modal_id: 0,
             approval: false,
             background: false,
+            preserve_selection: false,
         });
         assert!(p.answer("1,2"));
         let answer = rx.await.unwrap().unwrap();
@@ -675,6 +676,7 @@ mod tests {
             modal_id: 1,
             approval: false,
             background: false,
+            preserve_selection: false,
         });
         // Plain mode ignores SelectUpdate; typing "1" must still carry the original item's item_id.
         p.handle(UiCmd::SelectUpdate {
@@ -795,6 +797,7 @@ mod tests {
                     modal_id: 0,
                     approval: false,
                     background: false,
+                    preserve_selection: false,
                 })
                 .unwrap();
                 let mut out = Vec::new();

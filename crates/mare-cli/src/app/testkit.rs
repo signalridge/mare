@@ -269,7 +269,7 @@ impl Vt {
         while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
             match due {
                 mare_tui::reflow::Due::Rebuild => self.app.rebuild_history_from_reflow(),
-                mare_tui::reflow::Due::Repaint => self.app.renderer.erase(),
+                mare_tui::reflow::Due::Repaint => self.app.renderer.stage_erase(),
             }
         }
     }

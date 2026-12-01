@@ -121,6 +121,13 @@ pub(in crate::app) struct StatusSegment {
     pub(super) has_anim: bool,
 }
 
+pub(in crate::app) struct KeyReopenSelect {
+    pub(super) items: Vec<SelectItem>,
+    pub(super) selected: usize,
+    pub(super) tab: usize,
+    pub(super) filter: String,
+}
+
 struct App {
     /// commits held for `ui/commit-before`
     held: std::collections::VecDeque<HeldCommit>,
@@ -144,6 +151,9 @@ struct App {
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)
     modal_stack: Vec<Modal>,
+    /// Prior searchable `Modal::Select` closed via a custom action key (e.g. Ctrl+X / Ctrl+D),
+    /// preserved across confirmation dialogs so reopening retains item identity or visible position.
+    last_key_select: Option<KeyReopenSelect>,
     /// Last time the user typed, edited, submitted, or pasted into the main editor.
     last_editor_activity: Option<Instant>,
     /// True between emitting `input/queue-edit` and receiving the initial editor load from
@@ -449,6 +459,26 @@ impl App {
         changed
     }
 
+    pub(in crate::app) fn requeue_dropped_replay(
+        &mut self,
+        dropped: Option<mare_tui::reflow::RebuildTrigger>,
+        now: Instant,
+    ) {
+        if let Some(trigger) = dropped {
+            self.reflow.requeue(trigger, now);
+        }
+    }
+
+    pub(in crate::app) fn erase_live_area(&mut self, now: Instant) {
+        let dropped = self.renderer.erase();
+        self.requeue_dropped_replay(dropped, now);
+    }
+
+    pub(in crate::app) fn invalidate_live_area(&mut self, now: Instant) {
+        let dropped = self.renderer.invalidate();
+        self.requeue_dropped_replay(dropped, now);
+    }
+
     /// Single entry point for terminal dimension updates (resize event, post-handoff sync).
     pub(in crate::app) fn apply_terminal_size(&mut self, cols: u16, rows: u16, now: Instant) {
         let lw = self.layout_width(cols);
@@ -459,9 +489,10 @@ impl App {
         if self.transcript.is_open() {
             self.renderer.width = cols as usize;
             self.renderer.height = (rows as usize).max(1);
-            self.renderer.invalidate();
+            self.invalidate_live_area(now);
         } else {
-            self.renderer.resize(cols as usize, rows as usize);
+            let dropped = self.renderer.stage_resize(cols as usize, rows as usize);
+            self.requeue_dropped_replay(dropped, now);
         }
         self.invalidate_cpr();
         self.sync_position_known();
@@ -472,7 +503,7 @@ impl App {
     /// Unified post-handoff terminal reacquisition (`SIGCONT` and external editor return).
     pub(in crate::app) fn reacquire_terminal(&mut self, now: Instant) {
         self.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);
-        self.renderer.invalidate();
+        self.invalidate_live_area(now);
         self.cpr_pending = false;
         self.cpr_stale_replies = 0;
         self.sync_position_known();

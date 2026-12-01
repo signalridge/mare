@@ -120,6 +120,10 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 			return P.session_preview(a.session, true, P.short_id(a.session.session_id))
 		end,
 	}
+	if st.preserve_selection then
+		spec.preserve_selection = true
+		st.preserve_selection = false
+	end
 	if #tabs > 1 then
 		spec.tabs, spec.tab = tabs, st.tab
 	else
@@ -218,10 +222,14 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		return true
 	elseif key == "ctrl+x" and a.session then
 		if P.archive_session(a.session) then
+			st.preserve_selection = true
+			st.sel_id = nil
 			remove_fixed(opts, a.session)
 		end
 	elseif key == "ctrl+d" and a.session then
 		if P.delete_session(a.session) then
+			st.preserve_selection = true
+			st.sel_id = nil
 			P.tail_cache[a.session.path] = nil
 			remove_fixed(opts, a.session)
 		end

@@ -86,7 +86,7 @@ impl App {
         }
         drop(file);
         if !self.transcript.is_open() {
-            self.renderer.erase();
+            self.erase_live_area(app_now());
         }
         // Focus reporting turns off during handoff (`?1004l`): treat focus as unknown until a new report arrives.
         self.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);

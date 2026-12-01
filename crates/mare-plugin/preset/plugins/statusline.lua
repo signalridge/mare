@@ -368,6 +368,7 @@ return {
 		end
 		if cfg.command then
 			ctx:on("status/changed", run_external)
+			ctx:on("ui/resize", run_external)
 			ctx.ui:status("external", {
 				align = "left",
 				order = 100,

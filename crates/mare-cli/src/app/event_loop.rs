@@ -809,9 +809,10 @@ pub(crate) async fn step_loop(
             if reflow_pending && now >= reflow_at {
                 match app.reflow.take_due(now, app.width) {
                     Some(mare_tui::reflow::Due::Rebuild) => app.rebuild_history_from_reflow(),
-                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.erase(),
+                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.stage_erase(),
                     None => {}
                 }
+                state.urgent = true;
                 state.dirty = true;
             }
             if delayed_prompt_at.is_some_and(|at| now >= at) && app.maybe_show_delayed_prompts(now) {

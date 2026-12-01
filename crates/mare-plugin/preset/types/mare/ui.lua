@@ -365,8 +365,9 @@ function ui.notification_history() end
 --- Dismissal returns `nil, "cancelled"`; Ctrl+C returns `nil, "interrupted"`. A `cancel` token
 --- returns `nil, "cancelled"`. When no UI responder is available, returns `nil, "unavailable"`.
 --- `background = true` (default `false`) queues the dialog behind any active modal instead of preempting focus.
+--- `preserve_selection = true` (default `false`) retains selection across a key-triggered reopen when tab and filter match.
 --- Ctrl+C cannot be declared in `keys`.
----@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, multi?: boolean, accept_label?: string, allow_search?: boolean, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, background?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle), wait_kind?: string, wait_title?: string}
+---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, multi?: boolean, accept_label?: string, allow_search?: boolean, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, background?: boolean, preserve_selection?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle), wait_kind?: string, wait_title?: string}
 ---@return integer|integer[]|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter, string|nil item_id
 function ui.select(t) end
 

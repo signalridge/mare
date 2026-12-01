@@ -420,6 +420,8 @@ pub enum UiCmd {
         /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
         /// stealing focus.
         background: bool,
+        /// Opt-in selection retention across a key-triggered reopen (e.g. delete/archive in `/resume`).
+        preserve_selection: bool,
     },
     /// replace the items of the open select `token` in place, keeping its search text, searching
     /// state and highlighted item (by id, else label); `tabs` non-empty: every tab's items
