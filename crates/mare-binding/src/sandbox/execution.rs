@@ -241,7 +241,7 @@ impl Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Session {
     pub(super) fn set_stderr_task_for_test(&mut self, task: tokio::task::JoinHandle<std::io::Result<()>>) {
         self.stderr_task = Some(task);
