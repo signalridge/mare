@@ -529,6 +529,7 @@ pub(crate) async fn serve_with_io<R>(
                         Ok((res, acts)) => (res, acts),
                         Err(e) => (Err(e), Vec::new()),
                     };
+                    let mut shutdown_ok = false;
                     if !c.closed.get() && c.flush_events().await {
                         let has_pending_registration =
                             activations.iter().any(|act| matches!(act, PendingActivation::RegistrationNotes(_)));
@@ -579,6 +580,7 @@ pub(crate) async fn serve_with_io<R>(
                                 let _ = c.send(&Message::rpc_error(Some(id.clone()), err));
                             } else if !c.closed.get() {
                                 c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                                shutdown_ok = is_shutdown && outcome.is_ok();
                                 trace.finish(&outcome, activations.len());
                                 let reply_ok = outcome.is_ok();
                                 let reply = match outcome {
@@ -596,14 +598,16 @@ pub(crate) async fn serve_with_io<R>(
                                 }
                             } else {
                                 c.abort_activations(activations).await;
+                                shutdown_ok = is_shutdown && outcome.is_ok();
                                 trace.finish(&outcome, 0);
                             }
                         }
                     } else {
                         c.abort_activations(activations).await;
+                        shutdown_ok = is_shutdown && outcome.is_ok();
                         trace.finish(&outcome, 0);
                     }
-                    if is_shutdown {
+                    if shutdown_ok {
                         c.shutdown.set(true);
                         c.shutdown_notify.notify_one();
                     }

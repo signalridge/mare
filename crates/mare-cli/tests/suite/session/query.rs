@@ -365,7 +365,9 @@ async fn session_refresh_reconcile_bounds_pending_retry_wait() {
                  calls = calls + 1
                  return { files = 1, updated = 0, removed = 0, failed = 0, pending = 1 }
                end
+               local orig_notice_async = mare.store.index_notice_async
                mare.store.index_notice = function() return nil end
+               mare.store.index_notice_async = function() return nil end
                local refresh = require("session.refresh")
                local r = refresh({ spawn = function(_, fn) fn() end }, function() end)
                local _, outcome = mare.task.select(
@@ -380,6 +382,7 @@ async fn session_refresh_reconcile_bounds_pending_retry_wait() {
                )
                mare.store.index_reconcile = orig_reconcile
                mare.store.index_notice = orig_notice
+               mare.store.index_notice_async = orig_notice_async
                return outcome == "done", calls"#,
         )
         .await;

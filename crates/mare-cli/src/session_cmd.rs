@@ -252,20 +252,33 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
             .and_then(|r| r.title.as_deref().or(r.preview.as_deref()))
             .or_else(|| entry.get("name").and_then(J::as_str))
             .map(mare_store::index::normalize_title)
+            .map(|t| mare_shared::ansi::label(&t, usize::MAX))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "(untitled)".to_string());
         if all {
             let entry_cwd = entry.get("cwd").and_then(J::as_str).or_else(|| row.map(|r| r.cwd.as_str())).unwrap_or("");
-            if entry_cwd.is_empty() {
-                println!("{short}  {updated}  {title}");
-            } else {
-                println!("{short}  {updated}  {title}  {entry_cwd}");
-            }
+            let entry_cwd = mare_shared::ansi::label(entry_cwd, usize::MAX);
+            println!("{}", format_session_list_line(short, &updated, &title, &entry_cwd, true));
         } else {
-            println!("{short}  {updated}  {title}");
+            println!("{}", format_session_list_line(short, &updated, &title, "", false));
         }
     }
     Ok(0)
+}
+
+fn format_session_list_line(short: &str, updated: &str, raw_title: &str, raw_cwd: &str, all: bool) -> String {
+    let title = mare_shared::ansi::label(raw_title, usize::MAX);
+    let title = if title.is_empty() { "(untitled)" } else { title.as_str() };
+    if all {
+        let cwd = mare_shared::ansi::label(raw_cwd, usize::MAX);
+        if cwd.is_empty() {
+            format!("{short}  {updated}  {title}")
+        } else {
+            format!("{short}  {updated}  {title}  {cwd}")
+        }
+    } else {
+        format!("{short}  {updated}  {title}")
+    }
 }
 
 async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result<i32> {
@@ -289,20 +302,20 @@ async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result
 }
 
 async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
-    let target = session.to_string();
+    let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, false, |host, path| async move {
         let _ = call_service(&host, "session", "archive", vec![J::String(path)]).await?;
-        println!("archived {target}");
+        println!("archived {shown}");
         Ok(0)
     })
     .await
 }
 
 async fn session_unarchive(cwd: &Path, session: &str) -> Result<i32> {
-    let target = session.to_string();
+    let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, true, |host, path| async move {
         let _ = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
-        println!("unarchived {target}");
+        println!("unarchived {shown}");
         Ok(0)
     })
     .await
@@ -316,7 +329,8 @@ fn confirm_delete(session: &str, yes: bool) -> Result<Option<i32>> {
         eprintln!("mare: session delete requires --yes when stdin is not a terminal");
         return Ok(Some(2));
     }
-    eprint!("Delete session `{session}`? [y/N] ");
+    let shown = mare_shared::ansi::label(session, usize::MAX);
+    eprint!("Delete session `{shown}`? [y/N] ");
     std::io::stderr().flush()?;
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
@@ -330,12 +344,13 @@ fn confirm_delete(session: &str, yes: bool) -> Result<Option<i32>> {
 
 async fn session_delete(cwd: &Path, session: &str, yes: bool) -> Result<i32> {
     let target = session.to_string();
+    let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, true, |host, path| async move {
         if let Some(code) = confirm_delete(&target, yes)? {
             return Ok(code);
         }
         let _ = call_service(&host, "session", "delete", vec![J::String(path)]).await?;
-        println!("deleted {target}");
+        println!("deleted {shown}");
         Ok(0)
     })
     .await
@@ -402,5 +417,22 @@ mod tests {
         // Confirm the unrelated workspace/archived rows were NOT stat-swept or removed.
         let index = ix.lock().unwrap();
         assert_eq!(index.session_ids().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn session_list_human_sanitizes_control_and_bidi_sequences() {
+        let evil_title = "\x1b[31mred\x1b[0m \x1b]0;pwn\x07\u{202E}txt\u{202C}\nnewline";
+        let evil_cwd = "/tmp/\x1b[2Jclear/\u{200B}proj";
+        let line = format_session_list_line("abcd1234", "2026-01-01", evil_title, evil_cwd, true);
+        assert!(!line.contains('\x1b'), "{line:?}");
+        assert!(!line.contains('\x07'), "{line:?}");
+        assert!(!line.contains('\u{202E}'), "{line:?}");
+        assert!(!line.contains('\u{200B}'), "{line:?}");
+        assert!(!line.contains('\n'), "{line:?}");
+        assert!(line.contains("red txt newline"), "{line:?}");
+        assert!(line.contains("/tmp/clear/proj"), "{line:?}");
+
+        let only_escapes = format_session_list_line("abcd1234", "2026-01-01", "\x1b]0;title\x07\u{202E}", "", false);
+        assert_eq!(only_escapes, "abcd1234  2026-01-01  (untitled)");
     }
 }

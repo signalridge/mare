@@ -117,7 +117,7 @@ fn update_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, stash: bool, l
             Some(o2) => {
                 log(format!("  ⎿ {} → {}", short(o2), short(&commit)));
                 for c in new_commits(o, &dir, o2, &commit) {
-                    log(format!("    {c}"));
+                    log(format!("    {}", mare_shared::ansi::label(&c, usize::MAX)));
                 }
             }
             None => log(format!("  ⎿ {}", short(&commit))),
@@ -452,5 +452,47 @@ mod tests {
         for i in 0..n {
             assert!(stored.entries.iter().any(|e| e.name == format!("me/pkg-{i}")));
         }
+    }
+
+    #[test]
+    fn commit_logs_sanitize_terminal_escape_and_bidi_sequences() {
+        let _g = crate::tests::TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+        let url = "https://example.com/me/evil-log.git";
+        let dir = crate::checkout_dir(url);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_git(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "1").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "\x1b[31mfeat\x1b[0m \x1b]0;pwn\x07\u{202E}bad"]);
+
+        let cfg = serde_json::json!({
+            "packages": [{ "name": "me/evil-log", "url": url }]
+        });
+        let mut lines = Vec::new();
+        crate::ops::report::log_of(&cfg, "me/evil-log", &mut |l| lines.push(l)).unwrap();
+        assert!(!lines.is_empty());
+        let combined = lines.join("\n");
+        assert!(!combined.contains('\x1b'), "{combined:?}");
+        assert!(!combined.contains('\x07'), "{combined:?}");
+        assert!(!combined.contains('\u{202E}'), "{combined:?}");
+        assert!(combined.contains("feat bad"), "{combined:?}");
     }
 }

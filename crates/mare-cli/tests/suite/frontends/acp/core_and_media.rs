@@ -67,6 +67,7 @@ fn acp_capabilities_authenticate_and_config_options() {
     assert!(caps["sessionCapabilities"]["list"].is_object(), "{init}");
     assert!(caps["sessionCapabilities"]["resume"].is_object(), "{init}");
     assert!(caps["sessionCapabilities"]["close"].is_object(), "{init}");
+    assert!(caps["sessionCapabilities"]["additionalDirectories"].is_object(), "{init}");
 
     let auth = rpc.call_raw("authenticate", json!({ "methodId": "none" }), |_| json!(null));
     assert!(auth.get("result").is_some(), "{auth}");

@@ -218,7 +218,7 @@ async fn handle_pinned_proxy_conn(
             return Ok(());
         }
     };
-    let mut out = format!("{method} {origin_path} HTTP/1.1\r\n");
+    let mut out = format!("{method} {origin_path} HTTP/1.1\r\n").into_bytes();
     let mut has_conn = false;
     for h in req.headers.iter() {
         if h.name.eq_ignore_ascii_case("proxy-connection") || h.name.eq_ignore_ascii_case("proxy-authorization") {
@@ -226,20 +226,19 @@ async fn handle_pinned_proxy_conn(
         }
         if h.name.eq_ignore_ascii_case("connection") {
             has_conn = true;
-            out.push_str("Connection: close\r\n");
+            out.extend_from_slice(b"Connection: close\r\n");
             continue;
         }
-        let val = String::from_utf8_lossy(h.value);
-        out.push_str(h.name);
-        out.push_str(": ");
-        out.push_str(&val);
-        out.push_str("\r\n");
+        out.extend_from_slice(h.name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(h.value);
+        out.extend_from_slice(b"\r\n");
     }
     if !has_conn {
-        out.push_str("Connection: close\r\n");
+        out.extend_from_slice(b"Connection: close\r\n");
     }
-    out.push_str("\r\n");
-    up.write_all(out.as_bytes()).await?;
+    out.extend_from_slice(b"\r\n");
+    up.write_all(&out).await?;
     if !leftover.is_empty() {
         up.write_all(&leftover).await?;
     }
@@ -439,5 +438,76 @@ mod tests {
             basic_auth: None,
         };
         assert!(build_reqwest_proxy(&rp_bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn handle_pinned_proxy_conn_preserves_non_utf8_header_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_head(sock: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> Vec<u8> {
+            let mut tmp = [0u8; 1024];
+            loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    let head = buf[..end].to_vec();
+                    buf.drain(..end);
+                    return head;
+                }
+                let n = sock.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    return std::mem::take(buf);
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+        }
+
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let connect_head = read_head(&mut sock, &mut buf).await;
+            assert!(
+                connect_head.starts_with(b"CONNECT "),
+                "expected upstream CONNECT handshake, got: {connect_head:?}"
+            );
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
+
+            let tunneled_head = read_head(&mut sock, &mut buf).await;
+            let _ = seen_tx.send(tunneled_head);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            let _ = sock.shutdown().await;
+        });
+
+        let shim = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shim_port = shim.local_addr().unwrap().port();
+        let rp = ResolvedProxy {
+            url: format!("http://{upstream_addr}/"),
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port: upstream_addr.port(),
+            basic_auth: None,
+        };
+        let srv = tokio::spawn(async move {
+            let (client, _) = shim.accept().await.unwrap();
+            handle_pinned_proxy_conn(client, &rp, "target.test", 8080, &[upstream_addr]).await.unwrap();
+        });
+
+        let mut cli = tokio::net::TcpStream::connect(("127.0.0.1", shim_port)).await.unwrap();
+        let mut req = b"GET http://target.test:8080/p HTTP/1.1\r\nHost: target.test:8080\r\nX-Opaque: ".to_vec();
+        req.extend_from_slice(&[0xff, 0xfe, 0x80]);
+        req.extend_from_slice(b"\r\n\r\n");
+        cli.write_all(&req).await.unwrap();
+        cli.shutdown().await.unwrap();
+        let mut resp = Vec::new();
+        let _ = cli.read_to_end(&mut resp).await;
+        srv.await.unwrap();
+
+        let forwarded = seen_rx.await.unwrap();
+        assert!(
+            forwarded.windows(13).any(|w| w == b"X-Opaque: \xff\xfe\x80"),
+            "non-UTF-8 header bytes must be preserved across pinned proxy forwarding: {forwarded:?}"
+        );
     }
 }

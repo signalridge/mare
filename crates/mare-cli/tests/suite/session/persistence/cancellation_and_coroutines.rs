@@ -26,14 +26,19 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
         global(&h, "NESTED", nested);
         let (queued_record, queued_child, running_closed, delivered_closed): (i64, i64, bool, bool) = eval(&h, r#"
             local open = mare.store.open
+            local open_async = mare.store.open_async
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
-            mare.store.open = function(path, opts)
-              if opts and opts.auxiliary and path:find('001%-running') then
-                entered_tx:send(true); release_rx:recv()
+            local function wrap_open(open_fn)
+              return function(path, opts)
+                if opts and opts.auxiliary and path:find('001%-running') then
+                  entered_tx:send(true); release_rx:recv()
+                end
+                return open_fn(path, opts)
               end
-              return open(path, opts)
             end
+            mare.store.open = wrap_open(open)
+            mare.store.open_async = wrap_open(open_async)
             local function launch(id, fn)
               assert(type(S:record_tool_state({tool_call_id=id, name='probe', state='started', durable=true})) == 'string')
               return mare.task.spawn(function()
@@ -56,6 +61,7 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
             release_tx:send(true)
             mare.task.sleep(50)
             mare.store.open = open
+            mare.store.open_async = open_async
             local list = S:children('cancel')
             local running_closed, queued_child = true, 0
             for _, c in ipairs(list) do

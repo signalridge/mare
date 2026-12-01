@@ -7,15 +7,30 @@ mare.state = {}
 --- The whole state (`{}` when missing); nil + error when the file is corrupt.
 ---@return table|nil state, string|nil err
 function mare.state.read() end
+--- Non-blocking counterpart to `mare.state.read()` for yieldable coroutines.
+---@async
+---@return table|nil state, string|nil err
+function mare.state.read_async() end
 --- `fn(state)` edits the table in place or returns a replacement; must not yield. Existing JSON
 --- nulls are passed as `mare.json.null` so unchanged values survive an update.
 ---@param fn fun(state: table): table|nil
 ---@return table
 function mare.state.update(fn) end
+--- Non-blocking counterpart to `mare.state.update(fn)`: acquires lock and disk I/O off the
+--- reactor while executing the synchronous `fn(state)` transform in Lua; must not yield.
+---@async
+---@param fn fun(state: table): table|nil
+---@return table
+function mare.state.update_async(fn) end
 --- Set (nil removes) one key.
 ---@param key string
 ---@param value any
 function mare.state.set(key, value) end
+--- Non-blocking counterpart to `mare.state.set(key, value)` for yieldable coroutines.
+---@async
+---@param key string
+---@param value any
+function mare.state.set_async(key, value) end
 
 ---@class (exact) mare.StateSnapshot
 ---@field namespace string

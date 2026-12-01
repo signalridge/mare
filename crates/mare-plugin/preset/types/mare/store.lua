@@ -40,12 +40,15 @@ mare.store.format_version = 0
 ---@field flush fun(self: mare.SessionFile): boolean
 ---@field flush_async async fun(self: mare.SessionFile): boolean
 ---@field close fun(self: mare.SessionFile)
+---@field close_async async fun(self: mare.SessionFile)
 ---@field discard fun(self: mare.SessionFile) release the journal without writing a checkpoint (prepared target rollback)
+---@field discard_async async fun(self: mare.SessionFile) release the journal asynchronously without writing a checkpoint
 ---@field path fun(self: mare.SessionFile): string
 ---@field matches_path fun(self: mare.SessionFile, path: string): boolean false proves a missing/different file or lock identity; other IO failures and poisoned writers raise
 ---@field checkpoint async fun(self: mare.SessionFile): boolean
 ---@field stats fun(self: mare.SessionFile): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}
 ---@field install_staged_attachments fun(self: mare.SessionFile, stage: mare.AttachmentStage) install only into a newly created session's exclusive directory
+---@field install_staged_attachments_async async fun(self: mare.SessionFile, stage: mare.AttachmentStage) non-blocking counterpart to `install_staged_attachments`
 
 ---@class mare.SnapshotRevision
 --- Opaque in-memory file identity, stamp and journal generation. Cannot be serialized or
@@ -77,12 +80,18 @@ mare.store.format_version = 0
 --- { ack = tool_call_id })` (also supported by `append_batch`) requires a matching entry with
 --- `type = "tool_state"`, `state = "started"`, and `tool_call_id = tool_call_id`; it implies `sync`.
 --- The host admits that call into `mare.exec.run` once after the write and fsync succeed.
----@param path string
 --- `defer_activation = true` opens an ordinary journal without activating it, even when it is the first.
 --- `create_new = true` refuses an existing path and creates atomically.
+---@param path string
 ---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
 ---@return mare.SessionFile
 function mare.store.open(path, opts) end
+--- Non-blocking counterpart to `mare.store.open(path, opts)` for yieldable coroutines.
+---@async
+---@param path string
+---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
+---@return mare.SessionFile
+function mare.store.open_async(path, opts) end
 --- Read a path-bound snapshot (optionally lenient), retaining the identity of the observed
 --- source rather than reopening it after selection. Refused inside a tool call.
 ---@async
@@ -129,6 +138,11 @@ function mare.store.snapshot_matches(file, revision) end
 ---@param path string unpublished session path (the attachment directory is derived by the host)
 ---@return mare.AttachmentStage
 function mare.store.reserve_staging_attachments(path) end
+--- Non-blocking counterpart to `mare.store.reserve_staging_attachments(path)` for yieldable coroutines.
+---@async
+---@param path string unpublished session path (the attachment directory is derived by the host)
+---@return mare.AttachmentStage
+function mare.store.reserve_staging_attachments_async(path) end
 
 --- Read a session attachment constrained to `<session>.attachments/` without following
 --- directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name.
@@ -272,6 +286,10 @@ function mare.store.compress_cold(opts) end
 --- change), once; nil when it wasn't or the reason was handed out.
 ---@return string? reason
 function mare.store.index_notice() end
+--- Non-blocking counterpart to `mare.store.index_notice()` for yieldable coroutines.
+---@async
+---@return string? reason
+function mare.store.index_notice_async() end
 ---@async
 ---@param path string
 ---@param query string

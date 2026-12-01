@@ -107,7 +107,10 @@ local function begin_switch(st)
 	return setmetatable(lease, {
 		__close = function(self)
 			if not self.transferred then
-				if self.identity_switch then
+				if self.committed then
+					poison("session publication was interrupted")
+					self.identity_switch = nil
+				elseif self.identity_switch then
 					pcall(self.identity_switch.abort, self.identity_switch)
 					self.identity_switch = nil
 				end
@@ -330,33 +333,47 @@ local function retire_deferred_old(st, lease, deferred_old)
 	local checked, bound = pcall(function()
 		return deferred_old:matches_path(deferred_old:path())
 	end)
+	local use_async = require("session.load_helpers").is_userdata(deferred_old) and coroutine.isyieldable()
+	local close_method = (use_async and type(deferred_old.close_async) == "function") and deferred_old.close_async
+		or deferred_old.close
+	local discard_method = (use_async and type(deferred_old.discard_async) == "function") and deferred_old.discard_async
+		or deferred_old.discard
 	local marked, marker_err, retire
 	if not checked or type(bound) ~= "boolean" then
 		marked = false
 		marker_err = "old session binding could not be verified: " .. tostring(bound)
-		retire = deferred_old.discard
+		retire = discard_method
 	elseif not bound then
 		-- The validated snapshot has already been installed. A detached writer
 		-- cannot publish another marker or checkpoint at its former path.
-		marked, retire = true, deferred_old.discard
+		marked, retire = true, discard_method
 		lease.retirement_warning =
 			"Previous session file or lock changed externally; continuing from the captured snapshot"
 	else
-		marked, marker_err = pcall(
-			st.checked_call,
-			deferred_old.append,
-			deferred_old,
-			{ type = "state", state = "closed", created_at_ms = require("mare_lib").to_epoch_ms(mare.task.now()) },
-			{ sync = true }
-		)
-		retire = deferred_old.close
+		local entry = {
+			type = "state",
+			state = "closed",
+			created_at_ms = require("mare_lib").to_epoch_ms(mare.task.now()),
+		}
+		if use_async and type(deferred_old.append_batch_async) == "function" then
+			marked, marker_err = pcall(
+				st.checked_call,
+				deferred_old.append_batch_async,
+				deferred_old,
+				{ entry },
+				{ sync = true }
+			)
+		else
+			marked, marker_err = pcall(st.checked_call, deferred_old.append, deferred_old, entry, { sync = true })
+		end
+		retire = close_method
 	end
 	local retired, retire_err = pcall(st.checked_call, retire, deferred_old)
 	if not marked or not retired then
 		local fallback_error
 		if not retired then
 			local discarded, err = pcall(function()
-				st.checked_call(deferred_old.discard, deferred_old)
+				st.checked_call(discard_method, deferred_old)
 			end)
 			if not discarded then
 				fallback_error = err
@@ -405,8 +422,9 @@ end
 
 -- Commit is non-yielding: agent adoption is a synchronous service contract, then
 -- the journal and the shared session table are handed over in the same Lua turn.
+-- Old writer retirement and discarded reservations run asynchronously right after.
 local function publish(st, lease, snapshot, rev, messages)
-	return call_sync(function()
+	local deferred_old, discard_target = call_sync(function()
 		local agent = verify_active_revision(st, lease, rev)
 		local target = snapshot.file
 		if not target_matches(lease, snapshot, target) or not source_matches(lease) then
@@ -478,22 +496,27 @@ local function publish(st, lease, snapshot, rev, messages)
 		end
 		st.S.started = true
 		local confirmed_retired = (not reused_writer) and (not had_open_writer or close_outcome == "retired")
-		if deferred_old then
-			retire_deferred_old(st, lease, deferred_old)
-			confirmed_retired = true
-		end
-		-- Keep the source lock until the new live state is installed, then discard
-		-- its inactive reservation before completion can fail to start.
-		if lease.discard_target and lease.target and lease.target ~= target then
-			local discarded, discard_err = pcall(st.checked_call, lease.target.discard, lease.target)
-			if not discarded then
-				poison("session publication failed: target discard failed: " .. tostring(discard_err))
-				error("session publication failed: target discard failed: " .. tostring(discard_err), 0)
-			end
-		end
+		lease.deferred_old = deferred_old
+		lease.deferred_ended_snapshot = (deferred_old and not reused_writer) and prev_ended or nil
+		lease.discard_handle = (lease.discard_target and lease.target and lease.target ~= target) and lease.target
+			or nil
 		lease.ended_snapshot = confirmed_retired and prev_ended or nil
 		lease.target = nil
 	end)
+end
+
+local function release_pending_handles(lease)
+	if lease.discard_handle then
+		local dh = lease.discard_handle
+		lease.discard_handle = nil
+		pcall(dh.discard, dh)
+	end
+	if lease.deferred_old then
+		local old = lease.deferred_old
+		lease.deferred_old = nil
+		lease.deferred_ended_snapshot = nil
+		pcall(old.discard or old.close, old)
+	end
 end
 
 local function finish_switch(st, lease, fn)
@@ -508,6 +531,7 @@ local function finish_switch(st, lease, fn)
 		local sent = false
 		if poison_reason() then
 			lease.completion_token = nil
+			release_pending_handles(lease)
 			if lease.identity_switch then
 				pcall(lease.identity_switch.abort, lease.identity_switch)
 				lease.identity_switch = nil
@@ -521,6 +545,7 @@ local function finish_switch(st, lease, fn)
 			__close = function()
 				lease.completion_task = nil
 				lease.completion_token = nil
+				release_pending_handles(lease)
 				if lease.identity_switch then
 					pcall(lease.identity_switch.abort, lease.identity_switch)
 					lease.identity_switch = nil
@@ -547,14 +572,47 @@ local function finish_switch(st, lease, fn)
 				failure = failure or err
 			end
 		end
-		if lease.ended_snapshot then
-			local ended_snap = lease.ended_snapshot
-			lease.ended_snapshot = nil
+		if lease.deferred_old then
+			local deferred_old = lease.deferred_old
+			local deferred_ended = lease.deferred_ended_snapshot
+			lease.deferred_old = nil
+			lease.deferred_ended_snapshot = nil
 			attempt(function()
-				st.ctx.bus:emit("session/closed", ended_snap)
-			end)
+				retire_deferred_old(st, lease, deferred_old)
+				lease.ended_snapshot = lease.ended_snapshot or deferred_ended
+			end, true)
+		else
+			lease.deferred_ended_snapshot = nil
 		end
-		local result = table.pack(pcall(fn, attempt))
+		if lease.discard_handle then
+			local discard_target = lease.discard_handle
+			lease.discard_handle = nil
+			attempt(function()
+				local discard_fn = require("session.load_helpers").session_io_fn(
+					discard_target,
+					discard_target.discard_async,
+					discard_target.discard
+				)
+				local discarded, discard_err = pcall(st.checked_call, discard_fn, discard_target)
+				if not discarded then
+					error("session publication failed: target discard failed: " .. tostring(discard_err), 0)
+				end
+			end, true)
+		end
+		local result
+		if not failure then
+			if lease.ended_snapshot then
+				local ended_snap = lease.ended_snapshot
+				lease.ended_snapshot = nil
+				attempt(function()
+					st.ctx.bus:emit("session/closed", ended_snap)
+				end)
+			end
+			result = table.pack(pcall(fn, attempt))
+		else
+			lease.ended_snapshot = nil
+			result = table.pack(false, "session committed but completion failed: " .. tostring(failure))
+		end
 		if result[1] and failure then
 			result = table.pack(false, "session committed but completion failed: " .. tostring(failure))
 		elseif not result[1] then
@@ -577,6 +635,7 @@ local function finish_switch(st, lease, fn)
 	end)
 	if not ok then
 		lease.completion_token = nil
+		release_pending_handles(lease)
 		if lease.identity_switch then
 			pcall(lease.identity_switch.abort, lease.identity_switch)
 			lease.identity_switch = nil

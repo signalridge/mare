@@ -186,6 +186,23 @@ pub(super) fn install_index_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         let why = ix.lock().unwrap_or_else(|e| e.into_inner()).take_notice();
         Ok(why)
     })?;
+    reg::set_async_fn(lua, t, "mare.store", "index_notice_async", |lua, ()| {
+        let allowed = host_only(&lua, "index_notice_async");
+        async move {
+            allowed?;
+            if crate::exec_gate::poison_reason(&lua).is_some() {
+                return Ok(None);
+            }
+            let root = sessions_root();
+            crate::blocking::spawn(&lua, move || -> anyhow::Result<Option<String>> {
+                let ix = mare_store::index::shared(&root)?;
+                Ok(ix.lock().unwrap_or_else(|e| e.into_inner()).take_notice())
+            })?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)
+        }
+    })?;
     // index_rebuild() -> row count: every row re-derived from the session files (order and
     // checkpoints kept)
     reg::set_async_fn(lua, t, "mare.store", "index_rebuild", |lua, ()| {

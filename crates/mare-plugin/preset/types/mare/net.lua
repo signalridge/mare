@@ -217,6 +217,7 @@ local WebSocket = {}
 ---@async
 ---@param text string
 function WebSocket:send(text) end
+--- Receive the next text frame; unexpected binary frames close the connection and raise `malformed_response:`.
 ---@async
 ---@param opts? {idle_ms?: number, cancel?: mare.Token}
 ---@return string|nil text, string|nil reason

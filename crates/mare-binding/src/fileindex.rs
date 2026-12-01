@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
@@ -44,27 +44,6 @@ struct Dir {
     ignores: Vec<(&'static str, Option<SystemTime>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PolicyReadSig {
-    restrict_read: bool,
-    reads_pinned: bool,
-    readable: Vec<PathBuf>,
-    writable: Vec<PathBuf>,
-    deny_read: Vec<crate::ossandbox::DenyReadPath>,
-}
-
-impl PolicyReadSig {
-    fn from_policy(p: &crate::ossandbox::Policy) -> Self {
-        Self {
-            restrict_read: p.restrict_read,
-            reads_pinned: p.reads_pinned,
-            readable: p.readable.clone(),
-            writable: p.writable.clone(),
-            deny_read: p.deny_read.clone(),
-        }
-    }
-}
-
 #[derive(Default)]
 struct State {
     /// directory (relative, "" = root) → its listing
@@ -73,7 +52,7 @@ struct State {
     checked: Option<Instant>,
     entries: usize,
     truncated: bool,
-    policy_sig: Option<PolicyReadSig>,
+    policy_sig: Option<crate::ossandbox::PolicyReadSig>,
 }
 
 fn is_racy(mtime: Option<SystemTime>, listed: Option<SystemTime>, listed_at: Option<Instant>) -> bool {
@@ -92,6 +71,9 @@ pub struct Index {
     root: PathBuf,
     opts: Opts,
     state: Arc<Mutex<State>>,
+    snapshot: RwLock<Arc<Vec<String>>>,
+    #[cfg(test)]
+    before_scan_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn mtime_of(p: &Path) -> Option<SystemTime> {
@@ -108,10 +90,38 @@ fn rel_of(root: &Path, p: &Path) -> String {
 
 impl Index {
     pub fn new(root: PathBuf, opts: Opts) -> Self {
-        Self { root, opts, state: Arc::default() }
+        Self {
+            root,
+            opts,
+            state: Arc::default(),
+            snapshot: RwLock::new(Arc::new(Vec::new())),
+            #[cfg(test)]
+            before_scan_hook: Mutex::default(),
+        }
+    }
+
+    fn collect_files(&self, st: &State) -> Vec<String> {
+        let mut out = Vec::with_capacity(st.entries.min(self.opts.limit));
+        for d in st.dirs.values() {
+            if self.opts.dirs {
+                out.extend(d.subdirs.iter().map(|s| format!("{s}/")));
+            }
+            out.extend(d.files.iter().cloned());
+        }
+        out.truncate(self.opts.limit);
+        out
+    }
+
+    fn publish_snapshot(&self, st: &State) {
+        let next = Arc::new(self.collect_files(st));
+        *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
     fn walker(&self, from: &Path, depth: Option<usize>, policy: Option<&crate::ossandbox::Policy>) -> ignore::Walk {
+        #[cfg(test)]
+        if let Some(hook) = self.before_scan_hook.lock().unwrap().take() {
+            hook();
+        }
         // parents(true) (the default): rules of the directories above `from` still apply
         crate::fs::walk_builder(from, self.opts.hidden, self.opts.gitignore, depth, policy).build()
     }
@@ -244,7 +254,7 @@ impl Index {
 
     fn refresh_with_policy(&self, min_interval: Duration, policy: Option<&crate::ossandbox::Policy>) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let sig = policy.map(PolicyReadSig::from_policy);
+        let sig = policy.map(crate::ossandbox::Policy::read_sig);
         if st.checked.is_none() || st.policy_sig != sig {
             st.dirs.clear();
             st.entries = 0;
@@ -253,6 +263,7 @@ impl Index {
             self.walk_into(&mut st, "", policy);
             st.generation += 1;
             st.checked = Some(Instant::now());
+            self.publish_snapshot(&st);
             return st.generation;
         }
         if st.checked.is_some_and(|t| t.elapsed() < min_interval) {
@@ -292,21 +303,13 @@ impl Index {
         }
         if changed {
             st.generation += 1;
+            self.publish_snapshot(&st);
         }
         st.generation
     }
 
     fn files(&self) -> Vec<String> {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::with_capacity(st.entries.min(self.opts.limit));
-        for d in st.dirs.values() {
-            if self.opts.dirs {
-                out.extend(d.subdirs.iter().map(|s| format!("{s}/")));
-            }
-            out.extend(d.files.iter().cloned());
-        }
-        out.truncate(self.opts.limit);
-        out
+        Arc::clone(&*self.snapshot.read().unwrap_or_else(|e| e.into_inner())).as_ref().clone()
     }
 
     #[cfg(test)]
@@ -606,5 +609,45 @@ mod tests {
         let unignored = sorted(idx_no_ig.files());
         assert!(unignored.contains(&"debug.log".to_string()), "{unignored:?}");
         assert!(unignored.contains(&"generated/bundle.js".to_string()), "{unignored:?}");
+    }
+
+    #[tokio::test]
+    async fn files_snapshot_does_not_block_behind_active_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("initial.txt"), "").unwrap();
+        settle(root);
+
+        let lua_idx = LuaIndex(Arc::new(Index::new(root.to_path_buf(), opts())));
+        assert_eq!(lua_idx.0.refresh(Duration::ZERO), 1);
+        assert_eq!(lua_idx.0.files(), vec!["initial.txt"]);
+
+        // Add a new file and install a blocking hook inside the next scan.
+        std::fs::write(root.join("added.txt"), "").unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *lua_idx.0.before_scan_hook.lock().unwrap() = Some(Box::new(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+        }));
+
+        let idx_bg = lua_idx.0.clone();
+        let refresh_handle = tokio::task::spawn_blocking(move || idx_bg.refresh(Duration::ZERO));
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("refresh must enter scan");
+
+        // Synchronous snapshot read must complete immediately while the scan is held.
+        let (snap_tx, snap_rx) = std::sync::mpsc::channel();
+        let idx_read = lua_idx.0.clone();
+        std::thread::spawn(move || {
+            let _ = snap_tx.send(idx_read.files());
+        });
+        let during_refresh =
+            snap_rx.recv_timeout(Duration::from_millis(150)).expect("files() stalled behind active refresh");
+        assert_eq!(during_refresh, vec!["initial.txt"]);
+
+        release_tx.send(()).unwrap();
+        let gen2 = refresh_handle.await.unwrap();
+        assert_eq!(gen2, 2);
+        assert_eq!(sorted(lua_idx.0.files()), vec!["added.txt", "initial.txt"]);
     }
 }

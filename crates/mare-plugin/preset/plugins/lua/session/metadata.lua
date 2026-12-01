@@ -95,7 +95,8 @@ return function(D)
 	end
 
 	local function annotate(path, entry)
-		local okf, f = pcall(mare.store.open, path, { existing = true, auxiliary = true })
+		local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+		local okf, f = pcall(open_fn, path, { existing = true, auxiliary = true })
 		if not okf then
 			if tostring(f):find("session locked", 1, true) then
 				return nil, "the session is open in another window"
@@ -103,8 +104,18 @@ return function(D)
 			return nil, tostring(f)
 		end
 		local actual_path = f:path()
-		local ok, err = pcall(f.append, f, entry, { sync = true })
-		pcall(f.close, f)
+		local ok, err
+		if
+			require("session.load_helpers").is_userdata(f)
+			and type(f.append_batch_async) == "function"
+			and coroutine.isyieldable()
+		then
+			ok, err = pcall(f.append_batch_async, f, { entry }, { sync = true })
+		else
+			ok, err = pcall(f.append, f, entry, { sync = true })
+		end
+		local close_fn = require("session.load_helpers").session_io_fn(f, f.close_async, f.close)
+		pcall(close_fn, f)
 		if not ok then
 			return nil, tostring(err)
 		end

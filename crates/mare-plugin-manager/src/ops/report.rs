@@ -110,7 +110,8 @@ pub fn list(cfg: &serde_json::Value, log: Log) -> Result<()> {
             "installed"
         };
         let commit = s.commit.as_deref().or(s.locked.as_deref()).map(short).unwrap_or("-");
-        log(format!("{:<36} {:<14} {}", s.display, commit, state));
+        let display = mare_shared::ansi::label(&s.display, usize::MAX);
+        log(format!("{:<36} {:<14} {}", display, commit, state));
     }
     Ok(())
 }
@@ -132,6 +133,7 @@ pub fn log_of(cfg: &serde_json::Value, name: &str, log: Log) -> Result<()> {
     for l in out.lines() {
         let (full, rest) = l.split_once(' ').unwrap_or((l, ""));
         let mark = if locked.as_deref() == Some(full) { " ← lock" } else { "" };
+        let rest = mare_shared::ansi::label(rest, usize::MAX);
         log(format!("{rest}{mark}"));
     }
     Ok(())
@@ -150,7 +152,7 @@ pub fn diff_of(cfg: &serde_json::Value, name: &str, log: Log) -> Result<()> {
     let local = o.git(Some(&dir), &["diff", "--stat", "--no-color", "--end-of-options", "HEAD", "--"])?;
     if !local.is_empty() {
         log("local changes:".into());
-        local.lines().for_each(|l| log(format!("  {l}")));
+        local.lines().for_each(|l| log(format!("  {}", mare_shared::ansi::label(l, usize::MAX))));
     }
     let entry = lock.packages.get(name);
     let current = head(&o, &dir);
@@ -163,7 +165,7 @@ pub fn diff_of(cfg: &serde_json::Value, name: &str, log: Log) -> Result<()> {
             let d = o
                 .git(Some(&dir), &["diff", "--stat", "--no-color", "--end-of-options", &range, "--"])
                 .unwrap_or_default();
-            d.lines().for_each(|l| log(format!("  {l}")));
+            d.lines().for_each(|l| log(format!("  {}", mare_shared::ansi::label(l, usize::MAX))));
         }
     }
     match (entry, current) {

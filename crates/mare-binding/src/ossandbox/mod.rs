@@ -188,6 +188,27 @@ pub struct Policy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyReadSig {
+    restrict_read: bool,
+    reads_pinned: bool,
+    readable: Vec<PathBuf>,
+    writable: Vec<PathBuf>,
+    deny_read: Vec<DenyReadPath>,
+}
+
+impl Policy {
+    pub(crate) fn read_sig(&self) -> PolicyReadSig {
+        PolicyReadSig {
+            restrict_read: self.restrict_read,
+            reads_pinned: self.reads_pinned,
+            readable: self.readable.clone(),
+            writable: self.writable.clone(),
+            deny_read: self.deny_read.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DenyReadPath {
     pub input: PathBuf,
     pub target: PathBuf,

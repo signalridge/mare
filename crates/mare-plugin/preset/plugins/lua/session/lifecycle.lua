@@ -497,7 +497,8 @@ return function(D)
 			opened, f = true, S.file
 		else
 			-- `existing`: a missing path never creates a new headerless session.
-			opened, f = pcall(mare.store.open, path, { existing = true, defer_activation = true })
+			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+			opened, f = pcall(open_fn, path, { existing = true, defer_activation = true })
 			if opened then
 				path = f:path()
 				lease.target = f

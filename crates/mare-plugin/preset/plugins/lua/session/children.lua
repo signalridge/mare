@@ -50,7 +50,8 @@ return function(D)
 				return nil, "session writer request was cancelled or its owner changed"
 			end
 			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
-			local ok_open, file = pcall(mare.store.open, path, { auxiliary = true, create_new = true })
+			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
 			if not ok_open then
 				local msg = tostring(file)
 				if msg:lower():find("already exists", 1, true) then
@@ -62,23 +63,32 @@ return function(D)
 				error(file, 0)
 			end
 			local id = mare.crypto.uuid()
-			local _, header_lossy = file:append({
+			local lib = require("mare_lib")
+			local header_entry = {
 				type = "session",
 				version = mare.store.format_version,
 				session_id = id,
 				cwd = mare.cwd,
-				created_at_ms = require("mare_lib").to_epoch_ms(mare.task.now()),
+				created_at_ms = lib.to_epoch_ms(mare.task.now()),
 				parent_session_id = owner.id,
 				run_id = run_id,
 				label = original_label,
 				meta = meta,
-			}, { sync = true })
+			}
+			local running_entry =
+				{ type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
+			local _, header_lossy
+			if
+				require("session.load_helpers").is_userdata(file)
+				and type(file.append_batch_async) == "function"
+				and coroutine.isyieldable()
+			then
+				_, header_lossy = file:append_batch_async({ header_entry, running_entry }, { sync = true })
+			else
+				_, header_lossy = file:append(header_entry, { sync = true })
+				file:append(running_entry, { sync = true })
+			end
 			D.store.warn_lossy_utf8(header_lossy)
-			local lib = require("mare_lib")
-			file:append(
-				{ type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) },
-				{ sync = true }
-			)
 			local last
 			local seen = {}
 			local h = { path = path, session_id = id }
@@ -101,7 +111,16 @@ return function(D)
 					end
 					entry.parent_entry_id = entry.parent_entry_id == nil and last or entry.parent_entry_id
 					entry.created_at_ms = entry.created_at_ms or lib.to_epoch_ms(mare.task.now())
-					local _, lossy = file:append(entry, { sync = sync })
+					local _, lossy
+					if
+						require("session.load_helpers").is_userdata(file)
+						and type(file.append_batch_async) == "function"
+						and coroutine.isyieldable()
+					then
+						_, lossy = file:append_batch_async({ entry }, { sync = sync })
+					else
+						_, lossy = file:append(entry, { sync = sync })
+					end
 					D.store.warn_lossy_utf8(lossy)
 					seen[entry.entry_id] = true
 					last = entry.entry_id
@@ -129,13 +148,23 @@ return function(D)
 					local f = file
 					file = nil
 					if f then
-						pcall(
-							f.append,
-							f,
-							{ type = "state", state = "closed", created_at_ms = lib.to_epoch_ms(mare.task.now()) },
-							{ sync = true }
-						)
-						pcall(f.close, f)
+						local entry = {
+							type = "state",
+							state = "closed",
+							created_at_ms = lib.to_epoch_ms(mare.task.now()),
+						}
+						if require("session.load_helpers").is_userdata(f) and coroutine.isyieldable() then
+							if type(f.append_batch_async) == "function" then
+								pcall(f.append_batch_async, f, { entry }, { sync = true })
+							else
+								pcall(f.append, f, entry, { sync = true })
+							end
+							local close_fn = type(f.close_async) == "function" and f.close_async or f.close
+							pcall(close_fn, f)
+						else
+							pcall(f.append, f, entry, { sync = true })
+							pcall(f.close, f)
+						end
 					end
 				end)
 			end

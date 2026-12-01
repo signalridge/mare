@@ -389,7 +389,7 @@ mod tests {
 
     fn fwd(head: &str) -> (String, u16, String, Body) {
         match parse_request(head.as_bytes()) {
-            Ok(Request::Forward { host, port, head, body }) => (host, port, head, body),
+            Ok(Request::Forward { host, port, head, body }) => (host, port, String::from_utf8(head).unwrap(), body),
             r => panic!("{r:?}"),
         }
     }

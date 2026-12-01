@@ -374,13 +374,20 @@ pub fn model_shell_with_login(
     find_shell_with_login(shell_path, env, login)
 }
 
-/// `C:\Users\me\x` → `/mnt/c/Users/me/x` (only the default `/mnt/<drive>` mount root).
+/// `C:\Users\me\x` or `C:` → `/mnt/c/Users/me/x` or `/mnt/c` (only the default `/mnt/<drive>`
+/// mount root); nonempty drive-relative paths (`C:foo`) and non-drive paths return `None`.
 pub fn to_wsl_path(p: &str) -> Option<String> {
     let b = p.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        let rest = p[2..].replace('\\', "/");
-        let rest = rest.trim_start_matches('/');
         let drive = (b[0] as char).to_ascii_lowercase();
+        if b.len() == 2 {
+            return Some(format!("/mnt/{drive}"));
+        }
+        if !matches!(b[2], b'\\' | b'/') {
+            return None;
+        }
+        let rest = p[3..].replace('\\', "/");
+        let rest = rest.trim_start_matches('/');
         return Some(if rest.is_empty() { format!("/mnt/{drive}") } else { format!("/mnt/{drive}/{rest}") });
     }
     None
@@ -947,7 +954,12 @@ mod tests {
     #[test]
     fn wsl_paths() {
         assert_eq!(to_wsl_path(r"C:\Users\me\x y").as_deref(), Some("/mnt/c/Users/me/x y"));
+        assert_eq!(to_wsl_path("C:/Users/me").as_deref(), Some("/mnt/c/Users/me"));
+        assert_eq!(to_wsl_path(r"C:\").as_deref(), Some("/mnt/c"));
         assert_eq!(to_wsl_path("D:").as_deref(), Some("/mnt/d"));
+        assert_eq!(to_wsl_path("C:foo"), None);
+        assert_eq!(to_wsl_path(r"C:dir\file"), None);
+        assert_eq!(to_wsl_path("C:."), None);
         assert_eq!(to_wsl_path("/home/me"), None);
         assert_eq!(from_wsl_path("/mnt/c/Users/me").as_deref(), Some(r"C:\Users\me"));
         assert_eq!(from_wsl_path("/mnt/d").as_deref(), Some(r"D:\"));

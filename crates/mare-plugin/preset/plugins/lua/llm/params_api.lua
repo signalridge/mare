@@ -62,7 +62,8 @@ return function(D)
 	--- remember(ref, name, value, opts?): state.json `model_params[ref][name]`; never from a child
 	local function remember(ref, name, value, opts)
 		if mare.mode ~= "child" and not (type(opts) == "table" and opts.memory_only == true) then
-			local ok, err = pcall(mare.state.update, function(st)
+			local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+			local ok, err = pcall(update_fn, function(st)
 				st.model_params = type(st.model_params) == "table" and st.model_params or {}
 				st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
 				st.model_params[ref][name] = value
@@ -91,7 +92,8 @@ return function(D)
 			return
 		end
 		if mare.mode ~= "child" then
-			local ok, err = pcall(mare.state.update, function(st)
+			local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+			local ok, err = pcall(update_fn, function(st)
 				st.scoped_model_params = type(st.scoped_model_params) == "table" and st.scoped_model_params or {}
 				if value == nil then
 					if

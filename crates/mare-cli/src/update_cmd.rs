@@ -298,7 +298,8 @@ pub(crate) async fn run(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> 
         let p_out = update_plugins(cfg.value, args.stash, args.json).await?;
         if let Some(err) = &p_out.error {
             if !args.json {
-                eprintln!("plugin update failed: {err}");
+                let shown = mare_shared::ansi::label(err, usize::MAX);
+                eprintln!("plugin update failed: {shown}");
             }
             exit_code = 1;
         }

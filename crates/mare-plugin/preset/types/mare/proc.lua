@@ -50,7 +50,7 @@ function mare.proc.powershell() end
 ---@return string|nil input
 ---@return table<string,string>|nil env
 function mare.proc.shell_script(cfg, script) end
---- `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths.
+--- `C:\x\y` or `C:` → `/mnt/c/x/y` or `/mnt/c` (default WSL mount root only); nil for drive-relative `C:x` and other paths.
 ---@param p string
 ---@return string|nil
 function mare.proc.wsl_path(p) end

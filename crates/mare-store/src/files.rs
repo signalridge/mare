@@ -215,15 +215,26 @@ pub fn delete_session(path: &Path) -> Result<()> {
     drop(child_guards);
     drop(guard);
     let _ = std::fs::remove_file(&lock);
+    let mut removed_agents_dir = false;
     if let Some(agents) = agents_dir_for(&plain)
         && std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir())
     {
         for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
             let _ = std::fs::remove_dir(run.path()); // only empty run directories
         }
-        let _ = std::fs::remove_dir(agents); // only when it became empty
+        if std::fs::remove_dir(&agents).is_ok() {
+            removed_agents_dir = true;
+        }
     }
-    sync_dir(&plain)?;
+    if plain.parent().is_none_or(|p| p.as_os_str().is_empty() || p.exists()) {
+        sync_dir(&plain)?;
+    } else if let Some(agents) = agents_dir_for(&plain) {
+        if !removed_agents_dir && agents.exists() {
+            sync_dir(&agents.join("dir-sync-marker"))?;
+        } else {
+            sync_dir(&agents)?;
+        }
+    }
     if !failed.is_empty() {
         anyhow::bail!("could not delete: {}", failed.join(", "));
     }

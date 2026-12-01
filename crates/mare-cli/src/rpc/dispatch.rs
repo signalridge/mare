@@ -394,6 +394,7 @@ async fn handle(
         )
         .map_err(|e| internal(e.into())),
         methods::SHUTDOWN => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
             conn.cancel_pending(None, "shutdown");
             conn.shutdown_requested.set(true);
             Ok(ok())
@@ -433,6 +434,7 @@ async fn handle(
             Ok(serde_json::to_value(res).unwrap_or(J::Null))
         }
         methods::PEER_INFO => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
                 name: me.get("name").and_then(J::as_str).unwrap_or("mare").to_string(),
@@ -454,7 +456,10 @@ async fn handle(
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
-        methods::FLAGS_LIST => Ok(super::packages::flags_list(&anchor)),
+        methods::FLAGS_LIST => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
+            Ok(super::packages::flags_list(&anchor))
+        }
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
         methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p, activations).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,

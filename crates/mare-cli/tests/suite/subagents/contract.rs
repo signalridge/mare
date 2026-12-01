@@ -3357,45 +3357,51 @@ async fn subagent_fork_attachment_snapshot_failure_paths_clean_jsonl_attachments
             local lib = require("mare_lib")
             local parent_info = S:info()
             local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
             local results = {}
             for _, mode in ipairs({ "install_fail", "append_fail", "close_fail" }) do
                 local captured_path = nil
                 local saw_attachments_before_fail = false
-                mare.store.open = function(path, opts)
-                    local real = orig_open(path, opts)
-                    captured_path = path
-                    return {
-                        install_staged_attachments = function(_, stage)
-                            local res = real:install_staged_attachments(stage)
-                            local att = lib.attachments_dir(path)
-                            saw_attachments_before_fail = mare.fs.stat(att) ~= nil
-                            if mode == "install_fail" then
-                                error("injected post-install pre-append failure", 0)
-                            end
-                            return res
-                        end,
-                        append_batch = function(_, batch, aopts)
-                            return real:append_batch(batch, aopts)
-                        end,
-                        append = function(_, entry, aopts)
-                            if mode == "append_fail" then
-                                error("injected f.append failure", 0)
-                            end
-                            return real:append(entry, aopts)
-                        end,
-                        close = function(_)
-                            if mode == "close_fail" then
-                                error("injected f.close failure", 0)
-                            end
-                            return real:close()
-                        end,
-                        discard = function(_)
-                            return real:discard()
-                        end,
-                    }
+                local function wrap_open(open_fn)
+                    return function(path, opts)
+                        local real = open_fn(path, opts)
+                        captured_path = path
+                        return {
+                            install_staged_attachments = function(_, stage)
+                                local res = real:install_staged_attachments(stage)
+                                local att = lib.attachments_dir(path)
+                                saw_attachments_before_fail = mare.fs.stat(att) ~= nil
+                                if mode == "install_fail" then
+                                    error("injected post-install pre-append failure", 0)
+                                end
+                                return res
+                            end,
+                            append_batch = function(_, batch, aopts)
+                                return real:append_batch(batch, aopts)
+                            end,
+                            append = function(_, entry, aopts)
+                                if mode == "append_fail" then
+                                    error("injected f.append failure", 0)
+                                end
+                                return real:append(entry, aopts)
+                            end,
+                            close = function(_)
+                                if mode == "close_fail" then
+                                    error("injected f.close failure", 0)
+                                end
+                                return real:close()
+                            end,
+                            discard = function(_)
+                                return real:discard()
+                            end,
+                        }
+                    end
                 end
+                mare.store.open = wrap_open(orig_open)
+                mare.store.open_async = wrap_open(orig_open_async)
                 local ok, err = pcall(S.snapshot, S, { session_id = parent_info.session_id })
                 mare.store.open = orig_open
+                mare.store.open_async = orig_open_async
                 local att = captured_path and lib.attachments_dir(captured_path) or ""
                 results[#results + 1] = {
                     mode = mode,
@@ -3642,6 +3648,7 @@ async fn subagent_fork_lock_refused_snapshot_cleanup_preserves_files_and_skips_t
             local lib = require("mare_lib")
             local parent_id = assert(S:info().session_id, "parent session_id required")
             local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
             local orig_idx_append = mare.store.index_append
             local orig_log = mare.log
             local warn_logs = {}
@@ -3656,34 +3663,39 @@ async fn subagent_fork_lock_refused_snapshot_cleanup_preserves_files_and_skips_t
             -- handle holds the session open -> `cleanup_committed_snapshot` must respect
             -- `mare.store.delete` refusal, leave all files intact, and propagate the refusal.
             local snap_path_a, held_a
-            mare.store.open = function(path, opts)
-                local real = orig_open(path, opts)
-                if type(opts) == "table" and opts.create_new then
-                    snap_path_a = path
-                    return {
-                        install_staged_attachments = function(_, stage)
-                            return real:install_staged_attachments(stage)
-                        end,
-                        append_batch = function(_, batch, aopts)
-                            return real:append_batch(batch, aopts)
-                        end,
-                        append = function(_, entry, aopts)
-                            return real:append(entry, aopts)
-                        end,
-                        close = function(_)
-                            real:close()
-                            held_a = orig_open(path, { existing = true, auxiliary = true })
-                            error("injected post-close failure", 0)
-                        end,
-                        discard = function(_)
-                            return real:discard()
-                        end,
-                    }
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    local real = open_fn(path, opts)
+                    if type(opts) == "table" and opts.create_new then
+                        snap_path_a = path
+                        return {
+                            install_staged_attachments = function(_, stage)
+                                return real:install_staged_attachments(stage)
+                            end,
+                            append_batch = function(_, batch, aopts)
+                                return real:append_batch(batch, aopts)
+                            end,
+                            append = function(_, entry, aopts)
+                                return real:append(entry, aopts)
+                            end,
+                            close = function(_)
+                                real:close()
+                                held_a = orig_open(path, { existing = true, auxiliary = true })
+                                error("injected post-close failure", 0)
+                            end,
+                            discard = function(_)
+                                return real:discard()
+                            end,
+                        }
+                    end
+                    return real
                 end
-                return real
             end
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
             local ok_a, err_a = pcall(S.snapshot, S, { session_id = parent_id })
             mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
 
             local att_a = lib.attachments_dir(snap_path_a)
             local a_jsonl = mare.fs.stat(snap_path_a) ~= nil

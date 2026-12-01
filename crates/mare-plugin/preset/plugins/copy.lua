@@ -320,7 +320,8 @@ return {
 				return nil
 			end
 			if key == "ctrl+a" then
-				pcall(mare.state.set, "copy_always_full", true) -- locked, atomic; never over a corrupt file
+				local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
+				pcall(set_fn, "copy_always_full", true) -- locked, atomic; never over a corrupt file
 				ui.notify(
 					"From now on /copy copies the full response (mare.o.copy = { always_full = false } undoes it)"
 				)

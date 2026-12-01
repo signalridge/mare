@@ -351,13 +351,15 @@ pub(super) fn inherit_approval_gates(lua: &Lua, spec: &mut serde_json::Value) ->
 /// Effective sandbox policy for spawning or resyncing a child: intersects any active frozen tool
 /// context with the parent VM's live policy and inherited ceiling so an in-flight tool call cannot
 /// smuggle a pre-tightening sandbox to a newly created descendant.
-fn effective_parent_policy(lua: &Lua) -> mlua::Result<Option<mare_binding::ossandbox::Policy>> {
-    let active = mare_binding::exec_ctx::active(lua)?.map(|a| a.policy);
+fn effective_parent_policy(
+    lua: &Lua,
+    active: Option<mare_binding::ossandbox::Policy>,
+) -> Option<mare_binding::ossandbox::Policy> {
     let live = mare_binding::ossandbox::enforce_ceiling(lua, mare_binding::ossandbox::current(lua));
-    Ok(match (active, live) {
+    match (active, live) {
         (Some(a), Some(b)) => Some(a.intersect(&b)),
         (a, b) => a.or(b),
-    })
+    }
 }
 
 /// Whether a child spawned with raw caller `spec` inherits the parent's live preset rather than
@@ -377,7 +379,8 @@ pub(super) fn parent_permission_sync(
     child_scope: &crate::agent_tree::Scope,
 ) -> mlua::Result<crate::agent_registry::PermissionSync> {
     let expected_tighten_seq = child_scope.tighten_seq();
-    let parent_policy = effective_parent_policy(lua)?;
+    let active = mare_binding::exec_ctx::active(lua)?.map(|a| a.policy);
+    let parent_policy = effective_parent_policy(lua, active);
     let inherited_preset = preset_for_policy(parent_policy.as_ref());
     let mut tmp = serde_json::json!({});
     inherit_permissions(lua, &mut tmp, inherited_preset)?;
@@ -389,10 +392,11 @@ pub(super) fn parent_permission_sync(
 pub(super) fn apply_inheritance(
     lua: &Lua,
     spec: &mut serde_json::Value,
+    pre_await_active_policy: Option<mare_binding::ossandbox::Policy>,
 ) -> mlua::Result<(Option<mare_binding::ossandbox::Policy>, serde_json::Value, mare_shared::carry::Carried)> {
     // the sandbox in force for this call intersected with the parent VM's live policy/ceiling:
     // the child starts inside both and its ceiling never exceeds either.
-    let parent_policy = effective_parent_policy(lua)?;
+    let parent_policy = effective_parent_policy(lua, pre_await_active_policy);
     let inherited_preset = preset_for_policy(parent_policy.as_ref());
     inherit_permissions(lua, spec, inherited_preset)?;
     inherit_approval_gates(lua, spec)?;

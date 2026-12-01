@@ -218,6 +218,10 @@ impl std::fmt::Display for OrchestratorError {
 
 impl std::error::Error for OrchestratorError {}
 
+async fn read_header_async(path: PathBuf) -> Option<J> {
+    tokio::task::spawn_blocking(move || mare_store::read_header(&path)).await.ok().flatten()
+}
+
 /// Frontend / transport extension hooks for [`SessionOrchestrator`].
 ///
 /// Implemented in `mare-cli` (`rpc/session_ext.rs`) so connection state, capability bindings,
@@ -1969,7 +1973,7 @@ impl SessionOrchestrator {
             let mut sw = serde_json::Map::new();
             sw.insert("kind".into(), J::String("load".into()));
             if by_path {
-                let header = mare_store::read_header(Path::new(&selector));
+                let header = read_header_async(PathBuf::from(&selector)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
                     OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -1977,7 +1981,7 @@ impl SessionOrchestrator {
                 sw.insert("path".into(), J::String(selector));
             } else if !caller.allow_path || !caller.unrestricted {
                 let resolved_path = ext.resolve_selector(anchor, caller, &selector, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
                     OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -2005,7 +2009,7 @@ impl SessionOrchestrator {
             return Ok(snap);
         }
         let resolved_path = ext.resolve_selector(anchor, caller, &selector, false).await?;
-        let header = mare_store::read_header(Path::new(&resolved_path));
+        let header = read_header_async(PathBuf::from(&resolved_path)).await;
         let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
         self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
             OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -2156,7 +2160,7 @@ impl SessionOrchestrator {
             }
             if (!caller.allow_path || !caller.unrestricted) && active_id.as_deref() != Some(sid.as_str()) {
                 let resolved_path = self.ext().resolve_selector(anchor, caller, &sid, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.fork", &anchor.cwd, header_cwd, || {
                     OrchestratorError::unknown_session(format!("no session matches `{sid}`"))
@@ -2214,7 +2218,7 @@ impl SessionOrchestrator {
             }
             None => {
                 let resolved_path = ext.resolve_selector(anchor, caller, &sid, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.fork", &anchor.cwd, header_cwd, || {
                     OrchestratorError::unknown_session(format!("no session matches `{sid}`"))
@@ -2390,7 +2394,7 @@ impl SessionOrchestrator {
                     Ok(path) => path,
                     Err(_) => return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}"))),
                 };
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_sid = header.as_ref().and_then(|v| v.get("session_id")).and_then(J::as_str);
                 if header_sid != Some(sid.as_str()) {
                     return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}")));

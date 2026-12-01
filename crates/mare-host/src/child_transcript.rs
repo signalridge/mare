@@ -1,28 +1,101 @@
 //! Host-owned child transcript. The caller never supplies its identity or writer.
-use std::{cell::RefCell, collections::HashSet, path::Path, rc::Rc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use crate::Host;
 use mare_shared::lua::{lua_to_json, rt_err};
 use mlua::Value;
 use serde_json::{Value as Json, json};
 
-pub struct Transcript {
-    pub id: String,
-    path: std::path::PathBuf,
+struct TranscriptState {
     file: Option<mare_store::SessionFile>,
     last: Option<String>,
     seen_ids: HashSet<String>,
     wrote_new_message: bool,
 }
 
+impl TranscriptState {
+    fn append(&mut self, id: &str, message: Json, external_id: Option<String>) -> anyhow::Result<String> {
+        let entry_id = match external_id {
+            Some(eid) => {
+                if eid.is_empty() {
+                    anyhow::bail!("child transcript entry id must be non-empty");
+                }
+                if self.seen_ids.contains(&eid) {
+                    anyhow::bail!("duplicate child transcript entry id: {eid}");
+                }
+                eid
+            }
+            None => loop {
+                let cand = uuid::Uuid::new_v4().to_string();
+                if !self.seen_ids.contains(&cand) {
+                    break cand;
+                }
+            },
+        };
+        self.file
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?
+            .append(&message_entry(&entry_id, &self.last, message), true)?;
+        self.seen_ids.insert(entry_id.clone());
+        self.last = Some(entry_id.clone());
+        self.wrote_new_message = true;
+        let _ = id;
+        Ok(entry_id)
+    }
+
+    fn finish_run(&mut self, id: &str) -> anyhow::Result<()> {
+        if self.wrote_new_message
+            && let Some(leaf) = &self.last
+        {
+            self.file.as_mut().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?.append(
+                &json!({"type":"custom", "kind":"agent/run-end", "data":{
+                    "session_id":id, "run_id":"child", "leaf_entry_id":leaf
+                }}),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, id: &str, ok: bool) -> anyhow::Result<()> {
+        self.finish_run(id)?;
+        let mut file = self.file.take().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?;
+        file.append(
+            &json!({"type":"state", "state":"closed", "ok":ok,
+                "created_at_ms":mare_binding::task::now_ms() as i64}),
+            true,
+        )
+    }
+}
+
+struct TranscriptInner {
+    op_gate: tokio::sync::Mutex<()>,
+    state: Arc<std::sync::Mutex<TranscriptState>>,
+}
+
+#[derive(Clone)]
+pub struct Transcript {
+    pub id: String,
+    path: std::path::PathBuf,
+    inner: Arc<TranscriptInner>,
+}
+
+pub struct PreparedTranscript {
+    pub id: String,
+    path: std::path::PathBuf,
+    entries: Vec<Json>,
+    last: Option<String>,
+    seen_ids: HashSet<String>,
+}
+
 impl Transcript {
-    pub(crate) fn create(
+    pub(crate) fn prepare(
         children_dir: &str,
         parent: &str,
         cwd: &Path,
         spec: &Json,
         seed: Option<&crate::agent::ForkSeed>,
-    ) -> mlua::Result<Self> {
+    ) -> mlua::Result<PreparedTranscript> {
         let id = uuid::Uuid::new_v4().to_string();
         let origin = seed
             .map(|seed| {
@@ -63,11 +136,6 @@ impl Transcript {
                 turn_ends.push(index);
             }
         }
-        // The UUID makes paths independent of labels and repeated run/seq metadata.
-        if path.exists() {
-            return Err(rt_err("child transcript identity collision"));
-        }
-        let mut file = mare_store::SessionFile::create_new(&path).map_err(rt_err)?;
         let now = mare_binding::task::now_ms();
         let seed_ids: Vec<_> = messages.into_iter().flatten().map(|_| uuid::Uuid::new_v4().to_string()).collect();
         let completed_ids: Vec<_> = turn_ends.iter().map(|index| seed_ids[index - 1].clone()).collect();
@@ -112,71 +180,201 @@ impl Transcript {
                 "session_id":id, "run_id":format!("inherited-{i}"), "leaf_entry_id":leaf
             }}));
         }
+        Ok(PreparedTranscript { id, path, entries, last, seen_ids })
+    }
+
+    fn finish_create(prepared: PreparedTranscript) -> Result<Self, String> {
+        let PreparedTranscript { id, path, entries, last, seen_ids } = prepared;
+        // The UUID makes paths independent of labels and repeated run/seq metadata.
+        if path.exists() {
+            return Err("child transcript identity collision".to_string());
+        }
+        let mut file = mare_store::SessionFile::create_new(&path).map_err(|e| e.to_string())?;
         if let Err(err) = file.append_batch(&entries, true) {
             drop(file);
             return match mare_store::delete_session(&path) {
-                Ok(()) => Err(rt_err(err)),
-                Err(cleanup) => Err(rt_err(format!("{err}; incomplete child {} could not be removed: {cleanup}", id))),
+                Ok(()) => Err(err.to_string()),
+                Err(cleanup) => Err(format!("{err}; incomplete child {} could not be removed: {cleanup}", id)),
             };
         }
-        Ok(Self { id, path, file: Some(file), last, seen_ids, wrote_new_message: false })
+        Ok(Self {
+            id,
+            path,
+            inner: Arc::new(TranscriptInner {
+                op_gate: tokio::sync::Mutex::new(()),
+                state: Arc::new(std::sync::Mutex::new(TranscriptState {
+                    file: Some(file),
+                    last,
+                    seen_ids,
+                    wrote_new_message: false,
+                })),
+            }),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create(
+        children_dir: &str,
+        parent: &str,
+        cwd: &Path,
+        spec: &Json,
+        seed: Option<&crate::agent::ForkSeed>,
+    ) -> mlua::Result<Self> {
+        let prepared = Self::prepare(children_dir, parent, cwd, spec, seed)?;
+        Self::finish_create(prepared).map_err(rt_err)
+    }
+
+    pub async fn create_from_prepared_async(prepared: PreparedTranscript) -> Result<Self, String> {
+        Self::create_from_prepared_async_inner(
+            prepared,
+            #[cfg(test)]
+            None,
+        )
+        .await
+    }
+
+    async fn create_from_prepared_async_inner(
+        prepared: PreparedTranscript,
+        #[cfg(test)] mut hook: Option<tests::CreateRaceHook>,
+    ) -> Result<Self, String> {
+        struct PendingCreate {
+            aborted: bool,
+            created: Option<Transcript>,
+        }
+
+        struct CreateAbortGuard {
+            pending: Arc<std::sync::Mutex<PendingCreate>>,
+            completed: bool,
+        }
+
+        impl Drop for CreateAbortGuard {
+            fn drop(&mut self) {
+                if self.completed {
+                    return;
+                }
+                let created = {
+                    let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    state.aborted = true;
+                    state.created.take()
+                };
+                if let Some(transcript) = created {
+                    let path = transcript.release_and_take_path();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn_blocking(move || {
+                            let _ = delete_unpublished_sync(&path);
+                        });
+                    } else {
+                        let _ = delete_unpublished_sync(&path);
+                    }
+                }
+            }
+        }
+
+        let pending = Arc::new(std::sync::Mutex::new(PendingCreate { aborted: false, created: None }));
+        let mut guard = CreateAbortGuard { pending: Arc::clone(&pending), completed: false };
+        let worker_pending = Arc::clone(&pending);
+        let worker_res = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let _worker_done = hook.as_mut().and_then(|h| h.take_done_guard());
+            #[cfg(test)]
+            if let Some(h) = &hook {
+                h.pause_before_create();
+            }
+            if worker_pending.lock().unwrap_or_else(|e| e.into_inner()).aborted {
+                return Err("child transcript create cancelled".to_string());
+            }
+            let transcript = Self::finish_create(prepared)?;
+            #[cfg(test)]
+            if let Some(h) = &hook {
+                h.pause_after_create();
+            }
+            let mut state = worker_pending.lock().unwrap_or_else(|e| e.into_inner());
+            if state.aborted {
+                drop(state);
+                let path = transcript.release_and_take_path();
+                let _ = delete_unpublished_sync(&path);
+                return Err("child transcript create cancelled".to_string());
+            }
+            state.created = Some(transcript);
+            drop(state);
+            #[cfg(test)]
+            if let Some(h) = &hook {
+                h.pause_after_publish();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("child transcript create task failed: {e}"))?;
+        guard.completed = true;
+        match worker_res {
+            Ok(()) => pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .created
+                .take()
+                .ok_or_else(|| "child transcript create cancelled".to_string()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn release_and_take_path(self) -> std::path::PathBuf {
+        let path = self.path.clone();
+        let file = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).file.take();
+        drop(file);
+        drop(self);
+        path
+    }
+
+    /// Close and unlink a newly created transcript that was never published to `ChildBindings`,
+    /// `ChildEvents`, `AgentRegistry`, or a child runtime thread.
+    pub(crate) async fn discard_unpublished(self) -> Result<(), String> {
+        let path = self.release_and_take_path();
+        tokio::task::spawn_blocking(move || delete_unpublished_sync(&path))
+            .await
+            .map_err(|e| format!("child transcript discard task failed: {e}"))?
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn append(&mut self, message: Json, external_id: Option<String>) -> anyhow::Result<String> {
-        let id = match external_id {
-            Some(id) => {
-                if id.is_empty() {
-                    anyhow::bail!("child transcript entry id must be non-empty");
-                }
-                if self.seen_ids.contains(&id) {
-                    anyhow::bail!("duplicate child transcript entry id: {id}");
-                }
-                id
-            }
-            None => loop {
-                let cand = uuid::Uuid::new_v4().to_string();
-                if !self.seen_ids.contains(&cand) {
-                    break cand;
-                }
-            },
-        };
-        self.file
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?
-            .append(&message_entry(&id, &self.last, message), true)?;
-        self.seen_ids.insert(id.clone());
-        self.last = Some(id.clone());
-        self.wrote_new_message = true;
-        Ok(id)
+    #[cfg(test)]
+    fn append(&self, message: Json, external_id: Option<String>) -> anyhow::Result<String> {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).append(&self.id, message, external_id)
     }
 
-    fn finish_run(&mut self) -> anyhow::Result<()> {
-        if self.wrote_new_message
-            && let Some(leaf) = &self.last
-        {
-            self.file.as_mut().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?.append(
-                &json!({"type":"custom", "kind":"agent/run-end", "data":{
-                    "session_id":self.id, "run_id":"child", "leaf_entry_id":leaf
-                }}),
-                true,
-            )?;
-        }
-        Ok(())
+    pub async fn append_async(&self, message: Json, external_id: Option<String>) -> anyhow::Result<String> {
+        let _gate = self.inner.op_gate.lock().await;
+        let state = Arc::clone(&self.inner.state);
+        let id = self.id.clone();
+        tokio::task::spawn_blocking(move || {
+            state.lock().unwrap_or_else(|e| e.into_inner()).append(&id, message, external_id)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("child transcript append task failed: {e}"))?
     }
 
-    pub fn close(&mut self, ok: bool) -> anyhow::Result<()> {
-        self.finish_run()?;
-        let mut file = self.file.take().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?;
-        file.append(
-            &json!({"type":"state", "state":"closed", "ok":ok,
-                "created_at_ms":mare_binding::task::now_ms() as i64}),
-            true,
-        )
+    pub fn close(&self, ok: bool) -> anyhow::Result<()> {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).close(&self.id, ok)
     }
+
+    pub async fn close_async(&self, ok: bool) -> anyhow::Result<()> {
+        let _gate = self.inner.op_gate.lock().await;
+        let state = Arc::clone(&self.inner.state);
+        let id = self.id.clone();
+        tokio::task::spawn_blocking(move || state.lock().unwrap_or_else(|e| e.into_inner()).close(&id, ok))
+            .await
+            .map_err(|e| anyhow::anyhow!("child transcript close task failed: {e}"))?
+    }
+}
+
+fn delete_unpublished_sync(path: &Path) -> Result<(), String> {
+    if let Err(err) = mare_store::delete_session(path) {
+        let msg = format!("failed to delete unpublished child transcript {}: {err}", path.display());
+        tracing::warn!("{msg}");
+        return Err(msg);
+    }
+    Ok(())
 }
 
 fn message_entry(id: &str, parent: &Option<String>, message: Json) -> Json {
@@ -193,30 +391,32 @@ fn message_entry(id: &str, parent: &Option<String>, message: Json) -> Json {
 /// overriding the child VM's own ephemeral recorder so child messages always land in the host
 /// transcript instead of listening on deleted bus events.
 /// This transcript does not register a durable-start journal or provide tool recovery.
-pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result<()> {
+pub fn install(host: &Host, transcript: Transcript) -> mlua::Result<()> {
     let lua = host.lua();
-    let f = mare_shared::lua::reg::internal_sync_fn(lua, move |lua, args: mlua::Variadic<Value>| {
-        mare_shared::session_barrier::barrier(lua).check()?;
-        let ev = match args.len() {
-            0 => Value::Nil,
-            1 => args[0].clone(),
-            _ => args[args.len() - 1].clone(),
-        };
-        let saved = (|| -> anyhow::Result<String> {
+    let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: mlua::Variadic<Value>| {
+        let transcript = transcript.clone();
+        let parsed = (|| -> anyhow::Result<(Json, Option<String>)> {
+            mare_shared::session_barrier::barrier(&lua).check()?;
+            let ev = match args.len() {
+                0 => Value::Nil,
+                1 => args[0].clone(),
+                _ => args[args.len() - 1].clone(),
+            };
             let Value::Table(ev) = ev else { anyhow::bail!("record is not a table") };
             let external_id = match ev.raw_get::<Value>("entry_id")? {
                 Value::Nil => None,
                 Value::String(s) => Some(s.to_str()?.to_owned()),
                 _ => anyhow::bail!("child transcript entry id must be a non-empty string"),
             };
-            let message = lua_to_json(lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
-            let mut transcript =
-                transcript.try_borrow_mut().map_err(|_| anyhow::anyhow!("transcript writer is busy"))?;
-            transcript.append(message, external_id)
+            let message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
+            Ok((message, external_id))
         })();
-        match saved {
-            Ok(id) => Ok(Value::String(lua.create_string(&id)?)),
-            Err(e) => Err(rt_err(format!("child transcript write failed: {e:#}"))),
+        async move {
+            let (message, external_id) = parsed.map_err(|e| rt_err(format!("child transcript write failed: {e:#}")))?;
+            match transcript.append_async(message, external_id).await {
+                Ok(id) => Ok(Value::String(lua.create_string(&id)?)),
+                Err(e) => Err(rt_err(format!("child transcript write failed: {e:#}"))),
+            }
         }
     })?;
     let Some(session_table) = host.service_table(mare_shared::SESSION_SERVICE_NAME) else {
@@ -231,6 +431,210 @@ mod tests {
     use super::*;
     use crate::test_utils::TempDir;
 
+    pub(super) struct GateWaiter {
+        entered_tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    pub(super) struct GateController {
+        entered_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+        release_tx: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl GateWaiter {
+        fn pause(&self) {
+            if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+
+    impl GateController {
+        fn new() -> (Self, Arc<GateWaiter>) {
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let controller = Self { entered_rx: Some(entered_rx), release_tx: Some(release_tx) };
+            let waiter = Arc::new(GateWaiter {
+                entered_tx: std::sync::Mutex::new(Some(entered_tx)),
+                release: std::sync::Mutex::new(Some(release_rx)),
+            });
+            (controller, waiter)
+        }
+
+        async fn wait_entered(&mut self) {
+            let rx = self.entered_rx.take().expect("GateController::wait_entered called more than once");
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+                .await
+                .expect("timed out waiting for gate entry")
+                .expect("gate sender dropped before pause");
+        }
+
+        fn release(&mut self) {
+            if let Some(tx) = self.release_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl Drop for GateController {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    pub(super) struct WorkerDoneGuard(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for WorkerDoneGuard {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    pub(super) struct CreateRaceHook {
+        before_create: Option<Arc<GateWaiter>>,
+        after_create: Option<Arc<GateWaiter>>,
+        after_publish: Option<Arc<GateWaiter>>,
+        done_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl CreateRaceHook {
+        pub(super) fn take_done_guard(&mut self) -> Option<WorkerDoneGuard> {
+            self.done_tx.take().map(|tx| WorkerDoneGuard(Some(tx)))
+        }
+        pub(super) fn pause_before_create(&self) {
+            if let Some(g) = &self.before_create {
+                g.pause();
+            }
+        }
+        pub(super) fn pause_after_create(&self) {
+            if let Some(g) = &self.after_create {
+                g.pause();
+            }
+        }
+        pub(super) fn pause_after_publish(&self) {
+            if let Some(g) = &self.after_publish {
+                g.pause();
+            }
+        }
+    }
+
+    async fn wait_until_gone(path: &Path) {
+        let lock_path = std::path::PathBuf::from(format!("{}.lock", path.display()));
+        for _ in 0..200 {
+            if !path.exists() && !lock_path.exists() {
+                return;
+            }
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("unpublished transcript files still exist: {} (lock={})", path.exists(), lock_path.exists());
+    }
+
+    #[tokio::test]
+    async fn create_from_prepared_async_drop_cleans_up_in_all_race_windows() {
+        let dir = TempDir::new("mare-child-transcript-drop-test");
+        let root = dir.path().to_str().unwrap();
+
+        // Window 1: dropped while paused before `finish_create` -> never creates file.
+        let (mut gate1, waiter1) = GateController::new();
+        let (done_tx1, done_rx1) = tokio::sync::oneshot::channel();
+        let prep1 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let path1 = prep1.path.clone();
+        let hook1 = CreateRaceHook {
+            before_create: Some(waiter1),
+            after_create: None,
+            after_publish: None,
+            done_tx: Some(done_tx1),
+        };
+        let mut fut1 = Box::pin(Transcript::create_from_prepared_async_inner(prep1, Some(hook1)));
+        tokio::select! {
+            _ = &mut fut1 => panic!("should pause before create"),
+            _ = gate1.wait_entered() => {}
+        }
+        drop(fut1);
+        gate1.release();
+        tokio::time::timeout(std::time::Duration::from_secs(2), done_rx1)
+            .await
+            .expect("timed out waiting for Window 1 worker exit")
+            .expect("Window 1 worker done channel failed");
+        assert!(!path1.exists(), "Window 1 must not create transcript file");
+        assert!(
+            !std::path::PathBuf::from(format!("{}.lock", path1.display())).exists(),
+            "Window 1 must not create lock file"
+        );
+
+        // Window 2: dropped after `finish_create` created the file, before publishing `created` -> worker cleans up.
+        let (mut gate2, waiter2) = GateController::new();
+        let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
+        let prep2 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let path2 = prep2.path.clone();
+        let hook2 = CreateRaceHook {
+            before_create: None,
+            after_create: Some(waiter2),
+            after_publish: None,
+            done_tx: Some(done_tx2),
+        };
+        let mut fut2 = Box::pin(Transcript::create_from_prepared_async_inner(prep2, Some(hook2)));
+        tokio::select! {
+            _ = &mut fut2 => panic!("should pause after create"),
+            _ = gate2.wait_entered() => {}
+        }
+        assert!(path2.exists(), "finish_create should have created file before pause");
+        drop(fut2);
+        gate2.release();
+        tokio::time::timeout(std::time::Duration::from_secs(2), done_rx2)
+            .await
+            .expect("timed out waiting for Window 2 worker exit")
+            .expect("Window 2 worker done channel failed");
+        assert!(!path2.exists(), "Window 2 worker must delete unpublished file");
+        assert!(
+            !std::path::PathBuf::from(format!("{}.lock", path2.display())).exists(),
+            "Window 2 worker must delete lock file"
+        );
+
+        // Window 3: dropped after `state.created = Some(transcript)` before outer future resumes -> guard Drop cleans up.
+        let (mut gate3, waiter3) = GateController::new();
+        let (done_tx3, done_rx3) = tokio::sync::oneshot::channel();
+        let prep3 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let path3 = prep3.path.clone();
+        let hook3 = CreateRaceHook {
+            before_create: None,
+            after_create: None,
+            after_publish: Some(waiter3),
+            done_tx: Some(done_tx3),
+        };
+        let mut fut3 = Box::pin(Transcript::create_from_prepared_async_inner(prep3, Some(hook3)));
+        tokio::select! {
+            _ = &mut fut3 => panic!("should pause after publish"),
+            _ = gate3.wait_entered() => {}
+        }
+        assert!(path3.exists(), "created file should exist before drop");
+        drop(fut3);
+        gate3.release();
+        tokio::time::timeout(std::time::Duration::from_secs(2), done_rx3)
+            .await
+            .expect("timed out waiting for Window 3 worker exit")
+            .expect("Window 3 worker done channel failed");
+        wait_until_gone(&path3).await;
+    }
+
+    #[tokio::test]
+    async fn discard_unpublished_closes_and_deletes_transcript_and_lock() {
+        let dir = TempDir::new("mare-child-transcript-discard-test");
+        let prep = Transcript::prepare(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), None).unwrap();
+        let path = prep.path.clone();
+        let transcript = Transcript::create_from_prepared_async(prep).await.unwrap();
+        assert!(path.exists());
+        transcript.discard_unpublished().await.unwrap();
+        assert!(!path.exists());
+        assert!(!std::path::PathBuf::from(format!("{}.lock", path.display())).exists());
+    }
+
     #[test]
     fn forked_transcript_persists_the_snapshot_model_and_effort_before_messages() {
         let dir = TempDir::new("mare-child-transcript-test");
@@ -242,9 +646,9 @@ mod tests {
             source_model: Some("faux/echo".into()),
             source_effort: Some("high".into()),
         };
-        let mut transcript =
+        let transcript =
             Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed)).unwrap();
-        let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
+        let entries = transcript.inner.state.lock().unwrap().file.as_mut().unwrap().read_snapshot(None).unwrap();
         let (model_index, model) = entries
             .iter()
             .enumerate()
@@ -268,15 +672,14 @@ mod tests {
                 {"role": "assistant", "content": "two"}
             ]
         });
-        let mut transcript =
-            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
+        let transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
         assert_eq!(
-            transcript.file.as_ref().unwrap().durable_syncs(),
+            transcript.inner.state.lock().unwrap().file.as_ref().unwrap().durable_syncs(),
             1,
             "child transcript startup must batch header, state, and forked messages into one durable sync"
         );
         let path = dir.path().join("agents/run-1").join(format!("002-{}.jsonl", transcript.id));
-        let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
+        let entries = transcript.inner.state.lock().unwrap().file.as_mut().unwrap().read_snapshot(None).unwrap();
         assert_eq!(entries.len(), 4);
         assert_eq!(entries[0]["type"], "session");
         assert_eq!(entries[1]["type"], "state");
@@ -288,7 +691,7 @@ mod tests {
         assert_eq!(entries[3]["type"], "message");
         assert_eq!(entries[3]["parent_entry_id"], entries[2]["entry_id"]);
         assert_eq!(entries[3]["message"]["content"], "two");
-        assert_eq!(transcript.last.as_deref(), entries[3]["entry_id"].as_str());
+        assert_eq!(transcript.inner.state.lock().unwrap().last.as_deref(), entries[3]["entry_id"].as_str());
 
         let three_id = transcript.append(json!({"role": "user", "content": "three"}), Some("ext-3".into())).unwrap();
         assert_eq!(three_id, "ext-3");

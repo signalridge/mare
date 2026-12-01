@@ -90,41 +90,46 @@ fn names(item: &Value, key: &str) -> Vec<String> {
 /// One line per row: `id  origin  status  details`. Status is the fiber state, `disabled`, or
 /// `refused`; details name what a PENDING plugin waits for, what a refused one conflicts with, and
 /// the layer an override replaced.
+fn clean_label(s: &str) -> String {
+    mare_shared::ansi::label(s, usize::MAX)
+}
+
 pub(crate) fn render(dump: &Value) -> String {
     let rows = dump.as_array().cloned().unwrap_or_default();
-    let width = rows.iter().map(|r| text(r, "id").len()).max().unwrap_or(0).max(6);
+    let width = rows.iter().map(|r| clean_label(text(r, "id")).len()).max().unwrap_or(0).max(6);
     let mut out = String::new();
     for r in &rows {
-        let refused = text(r, "refused");
+        let id = clean_label(text(r, "id"));
+        let origin = clean_label(text(r, "origin"));
+        let refused = clean_label(text(r, "refused"));
         let disabled = r.get("disabled").and_then(Value::as_bool).unwrap_or(false);
         let status = if !refused.is_empty() {
             "refused".to_string()
         } else if disabled {
             "disabled".to_string()
         } else {
-            text(r, "state").to_lowercase()
+            clean_label(text(r, "state")).to_lowercase()
         };
         let mut details = vec![];
-        let missing = names(r, "missing");
+        let missing: Vec<String> = names(r, "missing").into_iter().map(|m| clean_label(&m)).collect();
         if !missing.is_empty() {
             details.push(format!("waits for {}", missing.join(", ")));
         }
         if !refused.is_empty() {
-            details.push(refused.to_string());
+            details.push(refused);
         }
-        let overrides = text(r, "overrides");
+        let overrides = clean_label(text(r, "overrides"));
         if !overrides.is_empty() {
             details.push(format!("overrides {overrides}"));
         }
-        let path = text(r, "path");
+        let path = clean_label(text(r, "path"));
         if !path.is_empty() {
-            details.push(path.to_string());
+            details.push(path);
         }
         for s in r.get("stalled").and_then(Value::as_array).into_iter().flatten() {
-            details.push(text(s, "summary").to_string());
+            details.push(clean_label(text(s, "summary")));
         }
-        let line =
-            format!("{:<width$}  {:<8}  {:<8}  {}", text(r, "id"), text(r, "origin"), status, details.join("; "));
+        let line = format!("{:<width$}  {:<8}  {:<8}  {}", id, origin, status, details.join("; "));
         out.push_str(line.trim_end());
         out.push('\n');
     }
@@ -184,5 +189,31 @@ mod tests {
                 "dup     user      refused   provides llm already provided by llm (<builtin>)\n",
             )
         );
+    }
+
+    #[test]
+    fn render_sanitizes_control_and_bidi_sequences() {
+        let dump = json!([
+            {
+                "id": "\x1b[31mevil\x1b[0m\u{202E}",
+                "origin": "user\x1b]0;t\x07",
+                "state": "PENDING",
+                "disabled": false,
+                "missing": ["dep\x1b[2J"],
+                "overrides": "ov\u{200B}err",
+                "path": "/tmp/\x1b[33mp\x1b[0m/init.lua",
+                "stalled": [{ "summary": "stalled \x1b]8;;x\x07msg\x1b]8;;\x07" }]
+            }
+        ]);
+        let out = render(&dump);
+        assert!(!out.contains('\x1b'), "{out:?}");
+        assert!(!out.contains('\x07'), "{out:?}");
+        assert!(!out.contains('\u{202E}'), "{out:?}");
+        assert!(!out.contains('\u{200B}'), "{out:?}");
+        assert!(out.contains("evil"), "{out:?}");
+        assert!(out.contains("waits for dep"), "{out:?}");
+        assert!(out.contains("overrides overr"), "{out:?}");
+        assert!(out.contains("/tmp/p/init.lua"), "{out:?}");
+        assert!(out.contains("stalled msg"), "{out:?}");
     }
 }

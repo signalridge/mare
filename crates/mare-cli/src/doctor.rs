@@ -40,6 +40,10 @@ impl Report {
             j.push(v);
             return;
         }
+        println!("{}", Self::format_line(self.color, ok, warn, name, detail));
+    }
+
+    fn format_line(color_out: bool, ok: bool, warn: bool, name: &str, detail: &str) -> String {
         let mark = if warn {
             "!"
         } else if ok {
@@ -47,7 +51,11 @@ impl Report {
         } else {
             "✗"
         };
-        if self.color {
+        let indent_len = name.len() - name.trim_start_matches(' ').len();
+        let indent = &name[..indent_len];
+        let clean_name = format!("{indent}{}", mare_shared::ansi::label(&name[indent_len..], usize::MAX));
+        let clean_detail = mare_shared::ansi::label(detail, usize::MAX);
+        if color_out {
             let color = if warn {
                 "33"
             } else if ok {
@@ -55,9 +63,9 @@ impl Report {
             } else {
                 "31"
             };
-            println!("\x1b[{color}m{mark}\x1b[0m {name:<22} \x1b[2m{detail}\x1b[0m");
+            format!("\x1b[{color}m{mark}\x1b[0m {clean_name:<22} \x1b[2m{clean_detail}\x1b[0m")
         } else {
-            println!("{mark} {name:<22} {detail}");
+            format!("{mark} {clean_name:<22} {clean_detail}")
         }
     }
 }
@@ -896,5 +904,23 @@ mod tests {
         let perm_missing = checks_missing.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(perm_missing.2, "NotFound path should remain OK: {perm_missing:?}");
         assert_eq!(perm_missing.1, "credentials and sessions are private");
+    }
+
+    #[test]
+    fn report_human_sanitizes_ansi_and_bidi_while_json_stays_raw() {
+        let mut r = Report { failures: 0, color: false, json: Some(vec![]) };
+        let raw_name = "  plugin";
+        let raw_detail = "\x1b[31mbad\x1b[0m \x1b]8;;https://evil.example\x07link\x1b]8;;\x07\u{202E}spoof";
+        r.check(true, false, raw_name, raw_detail);
+        let json = r.json.expect("json enabled");
+        assert_eq!(json[0]["name"], "plugin");
+        assert_eq!(json[0]["detail"], raw_detail);
+
+        let line = Report::format_line(false, true, false, raw_name, raw_detail);
+        assert!(line.starts_with("✓   plugin"), "leading indent must stay intact: {line:?}");
+        assert!(!line.contains('\x1b'), "{line:?}");
+        assert!(!line.contains('\x07'), "{line:?}");
+        assert!(!line.contains('\u{202E}'), "{line:?}");
+        assert!(line.contains("bad linkspoof"), "{line:?}");
     }
 }

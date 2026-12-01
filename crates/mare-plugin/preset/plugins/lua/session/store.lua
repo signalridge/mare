@@ -182,6 +182,31 @@ return function(D)
 		local f = S.file
 		S.file = nil
 		if f and f.close then
+			local use_async = require("session.load_helpers").is_userdata(f) and coroutine.isyieldable()
+			if use_async and type(f.append_batch_async) == "function" then
+				local batch = {}
+				if extra_entries then
+					for _, entry in ipairs(extra_entries) do
+						batch[#batch + 1] = entry
+					end
+				end
+				batch[#batch + 1] =
+					{ type = "state", state = "closed", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
+				local ok_append, appended, append_err = pcall(f.append_batch_async, f, batch, { sync = true })
+				local close_fn = type(f.close_async) == "function" and f.close_async or f.close
+				local ok_close, closed, close_err = pcall(close_fn, f)
+				if not ok_append or appended == false or (appended == nil and append_err ~= nil) then
+					S.close_failed = true
+					return nil,
+						"old session close marker failed: " .. tostring(ok_append and append_err or appended),
+						"failed"
+				end
+				if not ok_close or closed == false or (closed == nil and close_err ~= nil) then
+					S.close_failed = true
+					return nil, "old session close failed: " .. tostring(ok_close and close_err or closed), "failed"
+				end
+				return true, nil, "retired"
+			end
 			if extra_entries then
 				for _, entry in ipairs(extra_entries) do
 					local ok_extra, extra_ok, extra_err = pcall(f.append, f, entry, { sync = true })
@@ -202,7 +227,8 @@ return function(D)
 				{ type = "state", state = "closed", created_at_ms = lib.to_epoch_ms(mare.task.now()) },
 				{ sync = true }
 			)
-			local ok_close, closed, close_err = pcall(f.close, f)
+			local close_fn = (use_async and type(f.close_async) == "function") and f.close_async or f.close
+			local ok_close, closed, close_err = pcall(close_fn, f)
 			if not ok_append or appended == false or (appended == nil and append_err ~= nil) then
 				S.close_failed = true
 				return nil,
@@ -387,7 +413,8 @@ return function(D)
 		if S.file or disabled then
 			return
 		end
-		local f = mare.store.open(S.planned)
+		local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+		local f = open_fn(S.planned)
 		if valid and not valid() then
 			pcall(f.close, f)
 			error("session writer request was cancelled or its owner changed", 0)
@@ -420,10 +447,12 @@ return function(D)
 			batch[#batch + 1] = stored
 		end
 		batch[#batch + 1] = { type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
-		local ok, err, lossy = pcall(f.append_batch, f, batch, { sync = true })
+		local append_fn = require("session.load_helpers").session_io_fn(f, f.append_batch_async, f.append_batch)
+		local ok, err, lossy = pcall(append_fn, f, batch, { sync = true })
 		if not ok then
 			S.path = nil
-			pcall(f.close, f)
+			local close_fn = require("session.load_helpers").session_io_fn(f, f.close_async, f.close)
+			pcall(close_fn, f)
 			error(err, 0)
 		end
 		local active, activation_error = pcall(f.activate, f)
@@ -556,7 +585,9 @@ return function(D)
 			error("session attachment directory already exists: " .. att_dir, 0)
 		end
 		if has_images then
-			lease.stage = mare.store.reserve_staging_attachments(stage)
+			local reserve_fn = coroutine.isyieldable() and mare.store.reserve_staging_attachments_async
+				or mare.store.reserve_staging_attachments
+			lease.stage = reserve_fn(stage)
 		end
 		local batch = {
 			{
@@ -574,17 +605,22 @@ return function(D)
 		batch[#batch + 1] = { type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
 		-- All yielding attachment writes target the private staging directory. Reserve the final
 		-- JSONL and attachment directory only after staging, then install and publish without yield.
-		local f = mare.store.open(
-			snapshot.planned,
-			{ create_new = true, auxiliary = auxiliary, defer_activation = not auxiliary }
-		)
+		local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+		local f =
+			open_fn(snapshot.planned, { create_new = true, auxiliary = auxiliary, defer_activation = not auxiliary })
 		lease.target = f
 		if has_images then
-			f:install_staged_attachments(lease.stage)
+			local install_fn = require("session.load_helpers").session_io_fn(
+				f,
+				f.install_staged_attachments_async,
+				f.install_staged_attachments
+			)
+			install_fn(f, lease.stage)
 			lease.stage:close()
 			lease.stage = nil
 		end
-		local _, lossy = f:append_batch(batch, { sync = true })
+		local append_fn = require("session.load_helpers").session_io_fn(f, f.append_batch_async, f.append_batch)
+		local _, lossy = append_fn(f, batch, { sync = true })
 		warn_lossy_utf8(lossy)
 		snapshot.file = f
 	end
@@ -778,7 +814,7 @@ return function(D)
 					local async_append = file and file.append_batch_async
 					local use_async_io = persisting
 						and file
-						and type(file) == "userdata"
+						and require("session.load_helpers").is_userdata(file)
 						and type(async_append) == "function"
 						and coroutine.isyieldable()
 					if use_async_io then

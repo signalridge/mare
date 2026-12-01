@@ -227,6 +227,13 @@ impl WorkspaceState {
         mare_config::trust::set(&self.id.cwd, trusted)
     }
 
+    pub async fn save_trust_async(&self, trusted: bool) -> Result<()> {
+        let cwd = self.id.cwd.clone();
+        tokio::task::spawn_blocking(move || mare_config::trust::set(&cwd, trusted))
+            .await
+            .map_err(|e| anyhow::anyhow!("trust persistence task failed: {e}"))?
+    }
+
     pub fn summarize_resources(&self) -> Vec<(&'static str, usize)> {
         mare_config::trust::summarize(&self.id.cwd)
     }
@@ -423,7 +430,10 @@ impl WorkspaceRegistry {
             return Ok(false);
         }
         if persist {
-            mare_config::trust::set(&workspace_id.cwd, trusted)?;
+            let cwd = workspace_id.cwd.clone();
+            tokio::task::spawn_blocking(move || mare_config::trust::set(&cwd, trusted))
+                .await
+                .map_err(|e| anyhow::anyhow!("trust persistence task failed: {e}"))??;
         }
         {
             let mut entries = self.entries.borrow_mut();

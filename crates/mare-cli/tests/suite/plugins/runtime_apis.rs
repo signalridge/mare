@@ -453,14 +453,17 @@ async fn builtin_implementation_modules_load_on_first_use() {
             &h,
             r#"local lib = require("mare_lib")
             local read = mare.state.read
+            local read_async = mare.state.read_async
             local out = {}
             for _, bad in ipairs({ function() return nil, "corrupt" end, function() error("io") end }) do
               mare.state.read = bad
+              mare.state.read_async = bad
               local ok, whole = pcall(lib.load_state, nil)
               out[#out + 1] = tostring(ok and type(whole) == "table" and next(whole) == nil)
               out[#out + 1] = tostring(lib.load_state(nil, "split_probe", 5))
             end
             mare.state.read = read
+            mare.state.read_async = read_async
             return table.concat(out, ",")"#,
         )
         .await;

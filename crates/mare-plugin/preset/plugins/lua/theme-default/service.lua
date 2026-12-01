@@ -542,7 +542,8 @@ return function(ctx, cfg, defaults)
 		-- resolved() raises theme.unknown_theme for a name it does not know (as preview does)
 		resolved(name)
 		if opts and opts.save then
-			mare.state.set("flavor", name)
+			local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
+			set_fn("flavor", name)
 		end
 		pending_preference = nil
 		preview_owner = nil

@@ -15,25 +15,30 @@ use std::process::Stdio;
 /// A store double (as in session/metadata_and_transitions.rs:905): writing the record that saves
 /// approval policy `never` fails, every other write goes through.
 const FAIL_NEVER_SAVE: &str = r#"
-local open = mare.store.open
-mare.store.open = function(path, opts)
-  local f = open(path, opts)
-  if not f then return f end
-  return setmetatable({}, { __index = function(_, k)
-    if k == "append" or k == "append_batch" then
-      return function(_, entry, o)
-        local ok, s = pcall(mare.json.encode, entry)
-        if ok and s:find("approval/policy", 1, true) and s:find('"never"', 1, true) then
-          error("injected policy save failure", 0)
+local orig_open = mare.store.open
+local orig_open_async = mare.store.open_async
+local function wrap_open(open_fn)
+  return function(path, opts)
+    local f = open_fn(path, opts)
+    if not f then return f end
+    return setmetatable({}, { __index = function(_, k)
+      if k == "append" or k == "append_batch" then
+        return function(_, entry, o)
+          local ok, s = pcall(mare.json.encode, entry)
+          if ok and s:find("approval/policy", 1, true) and s:find('"never"', 1, true) then
+            error("injected policy save failure", 0)
+          end
+          return f[k](f, entry, o)
         end
-        return f[k](f, entry, o)
       end
-    end
-    local v = f[k]
-    if type(v) == "function" then return function(_, ...) return v(f, ...) end end
-    return v
-  end })
+      local v = f[k]
+      if type(v) == "function" then return function(_, ...) return v(f, ...) end end
+      return v
+    end })
+  end
 end
+mare.store.open = wrap_open(orig_open)
+mare.store.open_async = wrap_open(orig_open_async)
 "#;
 
 /// A plugin whose option is applied live and refused on apply when set to "no"; "leak" is refused

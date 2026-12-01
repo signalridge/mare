@@ -412,7 +412,7 @@ pub(super) struct ChildTrust {
     pub(super) approve_mcps: bool,
 }
 
-fn resolve_child_trust(lua: &Lua, child_cwd: &std::path::Path) -> ChildTrust {
+async fn resolve_child_trust(lua: &Lua, child_cwd: &std::path::Path) -> ChildTrust {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else {
         return ChildTrust { project_trusted: false, trust_arg: None, trust_source: None, approve_mcps: false };
     };
@@ -427,10 +427,17 @@ fn resolve_child_trust(lua: &Lua, child_cwd: &std::path::Path) -> ChildTrust {
     let child_root = dunce::canonicalize(subject).unwrap_or_else(|_| subject.to_path_buf());
     let same_ws = child_root == host.workspace_root();
     let cli_trust = host.startup_cli_trust();
+    let host_trusted = host.is_project_trusted();
+    let no_user_plugins = host.no_user_plugins();
     let project_trusted = if same_ws {
-        cli_trust != Some(false) && host.is_project_trusted()
+        cli_trust != Some(false) && host_trusted
     } else {
-        crate::resolve_workspace_trust(child_cwd, false, host.is_project_trusted(), cli_trust, host.no_user_plugins())
+        let child_cwd = child_cwd.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            crate::resolve_workspace_trust(&child_cwd, false, host_trusted, cli_trust, no_user_plugins)
+        })
+        .await
+        .unwrap_or(false)
     };
     if cli_trust == Some(false) {
         return ChildTrust {
@@ -995,6 +1002,13 @@ fn validate_start_spec_shape(spec: &serde_json::Value) -> Result<ForkSelection, 
 /// start{prompt, model, effort, system, cwd, config = {plugins = {...}}, tools = {"read",...},
 ///       messages = {...} | fork = "none"|"all"|integer, plugins_only = bool}
 async fn start_raw(lua: Lua, opts: Value) -> mlua::Result<(bool, Value)> {
+    let caller = StartCallerSnapshot {
+        peer_source: peer_caller_source(&lua),
+        in_tool: mare_shared::exec_ctx::current(&lua).is_some(),
+        active_policy: mare_binding::exec_ctx::active(&lua)?.map(|a| a.policy),
+        exec_cancel: None,
+        run_cancel: None,
+    };
     let Value::Table(opts) = opts else {
         return coded_result(&lua, "invalid_arguments", "start requires an options table");
     };
@@ -1008,6 +1022,7 @@ async fn start_raw(lua: Lua, opts: Value) -> mlua::Result<(bool, Value)> {
         Err(StartError::Other(err)) => return Err(err),
     };
     let (initiating_call, exec_cancel, run_cancel) = extract_exec_fork_context(&lua);
+    let caller = StartCallerSnapshot { exec_cancel, run_cancel, ..caller };
     let prepared = if fork != ForkSelection::None {
         if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
             && let Some(session) = host.service_table(crate::frontend::SESSION_SERVICE)
@@ -1046,8 +1061,8 @@ async fn start_raw(lua: Lua, opts: Value) -> mlua::Result<(bool, Value)> {
             &parent,
             fork,
             initiating_call.as_deref(),
-            exec_cancel.as_ref(),
-            run_cancel.as_ref(),
+            caller.exec_cancel.as_ref(),
+            caller.run_cancel.as_ref(),
         )
         .await
         {
@@ -1071,20 +1086,67 @@ async fn start_raw(lua: Lua, opts: Value) -> mlua::Result<(bool, Value)> {
             warn_lua_or_tracing(&lua, &cleanup_err);
         }
     }
-    if fork != ForkSelection::None && is_fork_cancelled(exec_cancel.as_ref(), run_cancel.as_ref()) {
+    if fork != ForkSelection::None && is_fork_cancelled(caller.exec_cancel.as_ref(), caller.run_cancel.as_ref()) {
         return coded_result(&lua, "cancelled", "subagent preparation was cancelled");
     }
-    match start_prepared(&lua, spec, seed) {
+    match start_prepared(&lua, spec, seed, caller).await {
         Ok((handle, _)) => Ok((true, Value::UserData(lua.create_userdata(handle)?))),
         Err(StartError::Coded(code, msg)) => coded_result(&lua, &code, &msg),
         Err(StartError::Other(err)) => Err(err),
     }
 }
 
-fn start_prepared(
+#[derive(Default)]
+struct StartCallerSnapshot {
+    peer_source: Option<String>,
+    in_tool: bool,
+    active_policy: Option<mare_binding::ossandbox::Policy>,
+    exec_cancel: Option<CancellationToken>,
+    run_cancel: Option<CancellationToken>,
+}
+
+fn ensure_start_still_valid(
+    lua: &Lua,
+    expected_scope: Option<&(String, String)>,
+    scope: &crate::agent_tree::Scope,
+    exec_cancel: Option<&CancellationToken>,
+    run_cancel: Option<&CancellationToken>,
+) -> Result<(), StartError> {
+    if is_fork_cancelled(exec_cancel, run_cancel) {
+        return Err(StartError::coded("cancelled", "subagent start was cancelled"));
+    }
+    if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+        && let Some(session) = host.service_table(crate::frontend::SESSION_SERVICE)
+        && session
+            .get::<Option<mlua::Function>>("switching")?
+            .map(|f| f.call::<bool>(session.clone()))
+            .transpose()?
+            .unwrap_or(false)
+    {
+        return Err(StartError::coded(
+            "subagent.tree_closed",
+            "cannot start a subagent while the session is switching",
+        ));
+    }
+    let session_scope = lua.app_data_ref::<SessionScope>().ok_or_else(|| rt_err("agent tree unavailable"))?;
+    let (draining, active_cancelled) = {
+        let state = session_scope.0.lock().unwrap();
+        (state.draining, state.active.cancel.is_cancelled())
+    };
+    if draining || active_cancelled || scope.cancel.is_cancelled() {
+        return Err(StartError::coded("subagent.tree_closed", "agent_tree_closed"));
+    }
+    if current_session_scope(lua)?.as_ref() != expected_scope {
+        return Err(StartError::coded("subagent.tree_closed", "cannot start a subagent after switching sessions"));
+    }
+    Ok(())
+}
+
+async fn start_prepared(
     lua: &Lua,
     mut spec: serde_json::Value,
     mut seed: Option<ForkSeed>,
+    caller: StartCallerSnapshot,
 ) -> Result<(AgentHandle, AgentInfo), StartError> {
     // Validate arguments first so refusal precedence is deterministic:
     // arguments -> tree state -> duplicate name -> capacity/depth.
@@ -1100,7 +1162,7 @@ fn start_prepared(
     if let Some(seed_ref) = &seed {
         spec["messages"] = serde_json::Value::Array(seed_ref.messages.clone());
     }
-    if let Some(src) = peer_caller_source(lua) {
+    if let Some(src) = caller.peer_source {
         if let Some(obj) = spec.as_object_mut() {
             obj.insert("source".into(), serde_json::Value::String(src));
         } else {
@@ -1325,6 +1387,7 @@ fn start_prepared(
         state.active.clone()
     };
     drop(session_scope);
+    let expected_scope = current_session_scope(lua)?;
     let registry = registry(lua)?;
     let name_reservation = registry
         .reserve_name(requested_name.as_deref())
@@ -1334,19 +1397,40 @@ fn start_prepared(
         "agent_depth_limit" | "agent_capacity_limit" => StartError::coded("subagent.limit_reached", reason),
         other => StartError::Other(rt_err(other)),
     })?;
+    ensure_start_still_valid(
+        lua,
+        expected_scope.as_ref(),
+        &scope,
+        caller.exec_cancel.as_ref(),
+        caller.run_cancel.as_ref(),
+    )?;
     let cwd = resolve_cwd(lua, &spec);
     let inherits_preset = inherits_parent_preset(&spec);
-    let trust = resolve_child_trust(lua, &cwd);
-    let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec)?;
+    let trust = resolve_child_trust(lua, &cwd).await;
+    ensure_start_still_valid(
+        lua,
+        expected_scope.as_ref(),
+        &scope,
+        caller.exec_cancel.as_ref(),
+        caller.run_cancel.as_ref(),
+    )?;
+    let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec, caller.active_policy)?;
     let (history_model, history_effort) = validate_and_resolve_history_model(lua, &spec, seed.as_ref())?;
 
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::SESSION_LOG_CAPACITY);
     let (res_tx, res_rx) = watch::channel(None);
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
-    let parent_session = parent_session_identity(lua)?;
-    let transcript = match &parent_session {
-        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::create(
+    let parent_session = parent_session_identity(lua, caller.in_tool).await?;
+    ensure_start_still_valid(
+        lua,
+        expected_scope.as_ref(),
+        &scope,
+        caller.exec_cancel.as_ref(),
+        caller.run_cancel.as_ref(),
+    )?;
+    let prepared_transcript = match &parent_session {
+        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::prepare(
             parent.children_dir.as_deref().unwrap(),
             &parent.id,
             &cwd,
@@ -1356,6 +1440,33 @@ fn start_prepared(
         _ => None,
     };
     let _ = seed.take();
+    // Materialize the child transcript off-reactor BEFORE emitting ChildEvent::Start or
+    // spawning the child thread so listeners (`subagent/started`) and immediate cancellations
+    // never race with initial `.jsonl` creation.
+    let transcript = match prepared_transcript {
+        Some(prepared) => Some(
+            crate::child_transcript::Transcript::create_from_prepared_async(prepared)
+                .await
+                .map_err(|e| StartError::Other(rt_err(e)))?,
+        ),
+        None => None,
+    };
+    #[cfg(test)]
+    tests::run_after_transcript_create_hook();
+    if let Err(err) = ensure_start_still_valid(
+        lua,
+        expected_scope.as_ref(),
+        &scope,
+        caller.exec_cancel.as_ref(),
+        caller.run_cancel.as_ref(),
+    ) {
+        if let Some(transcript) = transcript
+            && let Err(cleanup_err) = transcript.discard_unpublished().await
+        {
+            warn_lua_or_tracing(lua, &cleanup_err);
+        }
+        return Err(err);
+    }
     let session_id = transcript.as_ref().map(|t| t.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let child_bindings = lua.app_data_ref::<ChildBindings>().map(|b| b.clone());
     if let (Some(parent), Some(bindings)) = (&parent_session, &child_bindings) {
@@ -2547,6 +2658,188 @@ mod tests {
                     .await
                     .expect("Drop fallback must delete snapshot when finish_and_cleanup is dropped mid-delete");
                 assert_eq!(deleted.lock().unwrap().as_slice(), &["snap-drop-del-1"]);
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    std::thread_local! {
+        static AFTER_TRANSCRIPT_CREATE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn run_after_transcript_create_hook() {
+        if let Some(hook) = AFTER_TRANSCRIPT_CREATE_HOOK.with(|cell| cell.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    struct AfterTranscriptHookGuard;
+    impl Drop for AfterTranscriptHookGuard {
+        fn drop(&mut self) {
+            AFTER_TRANSCRIPT_CREATE_HOOK.with(|cell| {
+                cell.borrow_mut().take();
+            });
+        }
+    }
+
+    fn count_jsonl_and_lock_files(dir: &std::path::Path) -> usize {
+        fn walk(dir: &std::path::Path, count: &mut usize) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(&p, count);
+                } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "jsonl" || e == "lock") {
+                    *count += 1;
+                }
+            }
+        }
+        let mut count = 0;
+        walk(dir, &mut count);
+        count
+    }
+
+    #[tokio::test]
+    async fn start_prepared_discards_unpublished_transcript_when_cancelled_post_create() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let children_root = crate::test_utils::TempDir::new("mare-post-create-cancel-test");
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let children_dir_str = children_root.path().to_str().unwrap().to_owned();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+                let info_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, _svc: Table| {
+                    let t = lua.create_table()?;
+                    t.set("session_id", "parent-cancel-test")?;
+                    t.set("children_dir", children_dir_str.as_str())?;
+                    t.set("path", "/tmp/parent-cancel-test.jsonl")?;
+                    t.set("ephemeral", false)?;
+                    t.set("readonly", false)?;
+                    Ok(Some(t))
+                })
+                .unwrap();
+                session_svc.set("info", info_fn).unwrap();
+
+                let exec_tok = CancellationToken::new();
+                let exec_tok_for_hook = exec_tok.clone();
+                let children_root_for_hook = children_root.path().to_path_buf();
+                let _hook_guard = AfterTranscriptHookGuard;
+                AFTER_TRANSCRIPT_CREATE_HOOK.with(|cell| {
+                    *cell.borrow_mut() = Some(Box::new(move || {
+                        assert_eq!(
+                            count_jsonl_and_lock_files(&children_root_for_hook),
+                            2,
+                            "child transcript and lock file must exist before post-create cancel hook fires"
+                        );
+                        exec_tok_for_hook.cancel();
+                    }));
+                });
+
+                let res = start_prepared(
+                    &lua,
+                    serde_json::json!({ "prompt": "hello", "name": "cancel-after-create" }),
+                    None,
+                    StartCallerSnapshot { exec_cancel: Some(exec_tok), ..Default::default() },
+                )
+                .await;
+                match res {
+                    Err(StartError::Coded(code, _)) => assert_eq!(code, "cancelled"),
+                    Err(StartError::Other(err)) => panic!("expected cancelled error, got other error: {err}"),
+                    Ok(_) => panic!("expected cancelled error, got Ok"),
+                }
+                assert_eq!(
+                    count_jsonl_and_lock_files(children_root.path()),
+                    0,
+                    "cancelled start_prepared must discard unpublished transcript and lock files"
+                );
+                assert!(
+                    registry(&lua).unwrap().list().is_empty(),
+                    "cancelled start_prepared must not insert registry entry"
+                );
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn start_prepared_aborts_on_session_switch_during_prepare_children_await() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let children_root = crate::test_utils::TempDir::new("mare-post-await-switch-test");
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let children_dir_str = children_root.path().to_str().unwrap().to_owned();
+                let current_id = std::sync::Arc::new(std::sync::Mutex::new("parent-before-switch".to_string()));
+                let current_id_info = current_id.clone();
+                let current_id_prepare = current_id.clone();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+                let info_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, _svc: Table| {
+                    let t = lua.create_table()?;
+                    let id = current_id_info.lock().unwrap().clone();
+                    t.set("session_id", id.as_str())?;
+                    t.set("children_dir", children_dir_str.as_str())?;
+                    t.set("ephemeral", false)?;
+                    t.set("readonly", false)?;
+                    Ok(Some(t))
+                })
+                .unwrap();
+                let prepare_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, _svc: Table| {
+                    let current_id_prepare = current_id_prepare.clone();
+                    async move {
+                        *current_id_prepare.lock().unwrap() = "parent-after-switch".to_string();
+                        Ok((true, Value::Nil))
+                    }
+                })
+                .unwrap();
+                session_svc.set("info", info_fn).unwrap();
+                session_svc.set("prepare_children", prepare_fn).unwrap();
+
+                let res = start_prepared(
+                    &lua,
+                    serde_json::json!({ "prompt": "hello", "name": "switch-during-await" }),
+                    None,
+                    StartCallerSnapshot::default(),
+                )
+                .await;
+                match res {
+                    Err(StartError::Coded(code, _)) => assert_eq!(code, "subagent.tree_closed"),
+                    Err(StartError::Other(err)) => {
+                        panic!("expected subagent.tree_closed on session switch, got other error: {err}")
+                    }
+                    Ok(_) => panic!("expected subagent.tree_closed on session switch, got Ok"),
+                }
+                assert_eq!(
+                    count_jsonl_and_lock_files(children_root.path()),
+                    0,
+                    "session switch during parent_session_identity must not create a child transcript"
+                );
+                assert!(
+                    registry(&lua).unwrap().list().is_empty(),
+                    "session switch abort must not insert registry entry"
+                );
                 let _ = host.shutdown().await;
             })
             .await;

@@ -836,7 +836,8 @@ end
 --- never an error here: it is logged through `ctx` (when given) and the default comes back
 --- (`{}` for the whole table), so a plugin starts with its own default.
 function M.load_state(ctx, key, default)
-	local ok, st, err = pcall(mare.state.read)
+	local read_fn = (coroutine.isyieldable() and mare.state.read_async) or mare.state.read
+	local ok, st, err = pcall(read_fn)
 	if not ok or type(st) ~= "table" then
 		if ctx then
 			pcall(ctx.log, ctx, "warn", "state.json: " .. tostring(ok and err or st))
@@ -863,7 +864,8 @@ function M.save_state(ctx, key, value, notify)
 	if mare.mode == "child" then
 		return
 	end
-	local ok, err = pcall(mare.state.set, key, value)
+	local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
+	local ok, err = pcall(set_fn, key, value)
 	if not ok then
 		mare.log("warn", "state.json: " .. tostring(err))
 		if notify and mare.ui.connected() then

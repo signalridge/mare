@@ -50,6 +50,20 @@ fn filter_ws_addrs(
     Ok(loopback)
 }
 
+fn normalize_ws_url(url: &str) -> Result<(url::Url, bool), String> {
+    let parsed = url::Url::parse(url).map_err(|e| redact_str(&format!("websocket: invalid url {url}: {e}")))?;
+    let is_tls = match parsed.scheme() {
+        "ws" => false,
+        "wss" => true,
+        other => {
+            return Err(redact_str(&format!(
+                "websocket: unsupported url scheme `{other}` in {url} (expected ws:// or wss://)"
+            )));
+        }
+    };
+    Ok((parsed, is_tls))
+}
+
 /// Connect: the handshake's HTTP status (when the server answered) is part of the error so the
 /// caller can tell "not supported" (e.g. 404/426) from a network failure.
 async fn connect(
@@ -61,8 +75,11 @@ async fn connect(
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err("aborted".to_string());
     }
-    crate::http::check_offline_url(url)?;
-    let mut req = url.into_client_request().map_err(|e| redact_str(&format!("websocket: invalid url {url}: {e}")))?;
+    let (parsed, is_tls) = normalize_ws_url(url)?;
+    let normalized = parsed.as_str();
+    crate::http::check_offline_url(normalized)?;
+    let mut req =
+        normalized.into_client_request().map_err(|e| redact_str(&format!("websocket: invalid url {url}: {e}")))?;
     for (k, v) in headers {
         let name =
             HeaderName::from_bytes(k.as_bytes()).map_err(|e| redact_str(&format!("websocket: header {k}: {e}")))?;
@@ -76,8 +93,8 @@ async fn connect(
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    let port = req.uri().port_u16().unwrap_or(if req.uri().scheme_str() == Some("wss") { 443 } else { 80 });
-    let connector = if url.starts_with("wss:") { Some(Connector::Rustls(tls_config()?)) } else { None };
+    let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+    let connector = if is_tls { Some(Connector::Rustls(tls_config()?)) } else { None };
     let fut = async {
         let raw_addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
             .await
@@ -122,7 +139,8 @@ impl UserData for Ws {
             Ok(())
         });
         // recv({idle_ms?, cancel?}) -> text | nil, reason: the next text frame. Pings are
-        // answered; a close frame or EOF returns nil + reason (the connection is gone); the idle
+        // answered; unexpected binary frames close the connection and raise `malformed_response:`;
+        // a close frame or EOF returns nil + reason (the connection is gone); the idle
         // watchdog raises a retryable `transport:` error, a cancel raises "aborted".
         reg::async_method(m, "mare.WebSocket", "recv", |_, this, opts: Option<Table>| async move {
             let idle =
@@ -144,7 +162,10 @@ impl UserData for Ws {
                 };
                 match msg {
                     Some(Ok(Message::Text(t))) => return Ok((Some(t.to_string()), None)),
-                    Some(Ok(Message::Binary(b))) => return Ok((Some(String::from_utf8_lossy(&b).into_owned()), None)),
+                    Some(Ok(Message::Binary(_))) => {
+                        *g = None;
+                        return Err(rt_err("malformed_response: unexpected binary websocket frame"));
+                    }
                     Some(Ok(Message::Ping(p))) => {
                         if let Err(e) = s.send(Message::Pong(p)).await {
                             *g = None;
@@ -521,6 +542,68 @@ mod tests {
                     elapsed < Duration::from_millis(1500),
                     "cancelled ws connect must return promptly instead of waiting for timeout_ms=5000 (elapsed={elapsed:?})"
                 );
+                srv.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn ws_normalizes_uppercase_schemes_and_rejects_binary_frames() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let srv = tokio::spawn(async move {
+                    // Connection 1: uppercase WS:// echo
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    if let Some(Ok(msg)) = ws.next().await {
+                        let _ = ws.send(msg).await;
+                    }
+                    // Connection 2: server sends unexpected Binary frame
+                    let (tcp2, _) = listener.accept().await.unwrap();
+                    let mut ws2 = tokio_tungstenite::accept_async(tcp2).await.unwrap();
+                    let _ = ws2.send(Message::Binary(vec![0xff, 0x00, 0x61].into())).await;
+                });
+
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let http = lua.create_table().unwrap();
+                crate::task::install(&lua, &mare).unwrap();
+                install(&lua, &http).unwrap();
+                mare.set("http", http).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                // Uppercase WS:// and WSS:// normalize consistently; non-ws schemes are rejected.
+                let (wss_url, wss_tls) = normalize_ws_url("WSS://127.0.0.1/chat").unwrap();
+                assert!(wss_tls && wss_url.scheme() == "wss");
+                let (ws_url, ws_tls) = normalize_ws_url("Ws://127.0.0.1/chat").unwrap();
+                assert!(!ws_tls && ws_url.scheme() == "ws");
+                let bad_scheme =
+                    connect("http://127.0.0.1:80/", vec![], Duration::from_secs(2), None).await.unwrap_err();
+                assert!(bad_scheme.contains("scheme"), "{bad_scheme}");
+
+                let (echo, bin_ok, bin_err, closed_after_bin): (Option<String>, bool, String, bool) = lua
+                    .load(format!(
+                        r#"
+                        local c1 = mare.http.websocket({{ url = "WS://127.0.0.1:{port}/" }})
+                        c1:send("hello")
+                        local echo = c1:recv({{ idle_ms = 1000 }})
+                        c1:close()
+
+                        local c2 = mare.http.websocket({{ url = "ws://127.0.0.1:{port}/" }})
+                        local ok, err = pcall(c2.recv, c2, {{ idle_ms = 1000 }})
+                        return echo, ok, tostring(err), c2:is_closed()
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+
+                assert_eq!(echo.as_deref(), Some("hello"));
+                assert!(!bin_ok, "binary frame must be rejected per text-frame contract");
+                assert!(bin_err.contains("malformed_response:"), "expected malformed_response error, got: {bin_err}");
+                assert!(closed_after_bin, "connection must close after unexpected binary frame");
                 srv.abort();
             })
             .await;

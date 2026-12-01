@@ -260,11 +260,14 @@ impl Host {
         let revoking_pending = self.pending_session_trust_revoke.get();
         if revoking_pending {
             self.workspace.set_trusted(false);
+            let cwd = self.cwd.clone();
+            let has_decision = tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd).is_some())
+                .await
+                .unwrap_or(false);
             if let Ok(mare) = self.lua().globals().get::<mlua::Table>("mare") {
                 let _ = mare.set("trusted", false);
                 if let Ok(Some(args)) = mare.get::<Option<mlua::Table>>("args") {
-                    let arg_value =
-                        if mare_config::trust::decision(&self.cwd).is_none() { "undecided" } else { "untrusted" };
+                    let arg_value = if has_decision { "untrusted" } else { "undecided" };
                     let _ = args.set("trust", arg_value);
                     let _ = args.set("trust_pending", false);
                 }

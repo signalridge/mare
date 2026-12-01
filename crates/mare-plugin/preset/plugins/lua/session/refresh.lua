@@ -14,7 +14,8 @@ return function(ctx, warn_unsupported)
 	--- missing): the first reconcile after the open — at startup or when the session list is
 	--- opened — hands it out, nobody after. doctor keeps reporting it.
 	function M.announce()
-		local ok, why = pcall(mare.store.index_notice)
+		local notice_fn = coroutine.isyieldable() and mare.store.index_notice_async or mare.store.index_notice
+		local ok, why = pcall(notice_fn)
 		if ok and why then
 			ui.notify(("session index rebuilt (%s)"):format(why), "info")
 		end

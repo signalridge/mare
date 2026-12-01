@@ -68,7 +68,8 @@ pub(crate) async fn dispatch(
                     subject
                 }
             };
-            println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, target.display());
+            let shown = mare_shared::ansi::label(&target.display().to_string(), usize::MAX);
+            println!("{} {shown}", if *revoke { "untrusted" } else { "trusted" });
             Ok(Some(0))
         }
         Cmd::Session { action } => Ok(Some(crate::session_cmd::run(action, cwd, cli.name.clone()).await?)),
@@ -218,8 +219,11 @@ async fn plugin_cli(action: &PluginCmd, cli: &Cli, cwd: &Path) -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&rows)?);
                 } else {
                     for row in rows {
-                        log(format!("{}: {} ({} behind)", row.name, row.status, row.behind_count));
+                        let name = mare_shared::ansi::label(&row.name, usize::MAX);
+                        let status = mare_shared::ansi::label(row.status, usize::MAX);
+                        log(format!("{name}: {status} ({} behind)", row.behind_count));
                         if let Some(err) = row.error {
+                            let err = mare_shared::ansi::label(&err, usize::MAX);
                             log(format!("  {err}"));
                         }
                     }

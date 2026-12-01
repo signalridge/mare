@@ -133,13 +133,14 @@ async fn pre_spawn_failure_failed_and_cancelled_tasks_reach_terminal_status() {
                 "#,
             )
             .await;
-            if active_n == 0 {
-                let parsed: serde_json::Value = serde_json::from_str(&statuses_json).unwrap();
-                assert_eq!(parsed["err-worker"], "failed", "{statuses_json}");
-                assert_eq!(parsed["cancel-worker"], "cancelled", "{statuses_json}");
+            let parsed: serde_json::Value = serde_json::from_str(&statuses_json).unwrap();
+            if active_n == 0 && parsed["err-worker"] == "failed" && parsed["cancel-worker"] == "cancelled" {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "active tasks stuck: {statuses_json}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tasks did not reach expected terminal status (active={active_n}): {statuses_json}"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         h.shutdown().await;

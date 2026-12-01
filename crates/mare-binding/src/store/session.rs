@@ -1,15 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use tokio::sync::watch;
 
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, lua_to_json_lossy_bounded, reg, rt_err};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
-use super::attachments::{AttachmentStage, StagingDir, attachment_dir, install_staged_attachments};
+use super::attachments::{
+    AttachmentStage, StagingDir, attachment_dir, finish_staged_attachment_sync, install_staged_attachments,
+    prepare_and_move_staged_attachments, run_before_attachment_directory_sync_hook,
+};
 use super::{check_handle_read, closed, host_only, sessions_root};
 
 #[cfg(debug_assertions)]
@@ -20,22 +24,104 @@ pub fn before_close_marker(hook: impl FnOnce() + Send + 'static) {
     *BEFORE_CLOSE_MARKER.lock().unwrap() = Some(Box::new(hook));
 }
 
+#[cfg(debug_assertions)]
+static BEFORE_DISCARD_CLOSE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn before_discard_close(hook: impl FnOnce() + Send + 'static) {
+    *BEFORE_DISCARD_CLOSE.lock().unwrap() = Some(Box::new(hook));
+}
+
+#[cfg(test)]
+pub(super) static BEFORE_FINISH_CLOSE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+static PENDING_CLOSES: Mutex<Vec<(PathBuf, watch::Receiver<bool>)>> = Mutex::new(Vec::new());
+
+pub(super) async fn await_pending_closes(path: &Path) {
+    let fname = path.file_name();
+    let pending: Vec<watch::Receiver<bool>> = {
+        let mut guard = PENDING_CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(_, rx)| !*rx.borrow());
+        guard
+            .iter()
+            .filter(|(p, _)| p == path || (fname.is_some() && p.file_name() == fname))
+            .map(|(_, rx)| rx.clone())
+            .collect()
+    };
+    for mut rx in pending {
+        let _ = rx.wait_for(|done| *done).await;
+    }
+}
+
 pub(super) struct SessionState {
     pub(super) file: Mutex<Option<SessionFile>>,
     closed: AtomicBool,
     pub(super) generation: AtomicU64,
     root: PathBuf,
+    close_path: PathBuf,
     blocking: crate::blocking::Scope,
+    pub(super) close_tx: watch::Sender<bool>,
+    pub(super) close_rx: watch::Receiver<bool>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static BEFORE_CLOSE_SIGNAL: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn signal_close_done(close_tx: &watch::Sender<bool>) {
+    #[cfg(test)]
+    BEFORE_CLOSE_SIGNAL.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+    let _ = close_tx.send(true);
+}
+
+pub(super) fn finish_close_file(
+    file: Option<SessionFile>,
+    root: &Path,
+    checkpoint: bool,
+    close_tx: &watch::Sender<bool>,
+) {
+    struct CloseDone(watch::Sender<bool>);
+    impl Drop for CloseDone {
+        fn drop(&mut self) {
+            signal_close_done(&self.0);
+        }
+    }
+    let _done = CloseDone(close_tx.clone());
+    {
+        let mut file = file;
+        #[cfg(test)]
+        if checkpoint
+            && let Some(hook) = BEFORE_FINISH_CLOSE_CHECKPOINT.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            hook();
+        }
+        if let Some(f) = file.as_mut()
+            && checkpoint
+            && !matches!(record_checkpoint(f, root), Ok(true))
+        {
+            let _ = f.flush();
+        }
+    }
 }
 
 impl SessionState {
     pub(super) fn new(file: SessionFile, root: PathBuf, blocking: crate::blocking::Scope) -> Self {
+        let close_path = file.path().to_path_buf();
+        let (close_tx, close_rx) = watch::channel(false);
         Self {
             file: Mutex::new(Some(file)),
             closed: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             root,
+            close_path,
             blocking,
+            close_tx,
+            close_rx,
         }
     }
 
@@ -51,40 +137,97 @@ impl SessionState {
         Ok(guard)
     }
 
-    fn close(self: &Arc<Self>, checkpoint: bool) {
+    fn register_pending_close(&self) -> watch::Receiver<bool> {
+        let rx = self.close_rx.clone();
+        let mut guard = PENDING_CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(_, r)| !*r.borrow());
+        guard.push((self.close_path.clone(), rx.clone()));
+        rx
+    }
+
+    pub(super) fn close(self: &Arc<Self>, checkpoint: bool) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let root = self.root.clone();
-        let finish = move |mut file: Option<SessionFile>| {
-            let Some(f) = file.as_mut() else {
-                return;
-            };
-            if checkpoint && !matches!(record_checkpoint(f, &root), Ok(true)) {
-                let _ = f.flush();
-            }
-        };
+        // Uncontended sync close / Drop releases the handle immediately; only spawn a
+        // blocking worker when an in-flight I/O task currently holds the session mutex.
         match self.file.try_lock() {
-            Ok(mut guard) => finish(guard.take()),
-            Err(TryLockError::WouldBlock) => {
-                // Non-cancellable blocking tasks retain the file lock. Keep their session exclusively
-                // owned through checkpointing, without blocking Lua's cancellation cleanup.
-                let state = Arc::clone(self);
-                let token = match self.blocking.token() {
-                    Ok(token) => token,
-                    Err(error) => {
-                        tracing::error!("session close after blocking scope shutdown: {error}");
-                        return;
-                    }
-                };
-                std::thread::spawn(move || {
-                    let _token = token;
-                    let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    finish(file);
-                });
+            Ok(mut guard) => {
+                let file = guard.take();
+                drop(guard);
+                finish_close_file(file, &self.root, checkpoint, &self.close_tx);
             }
-            Err(TryLockError::Poisoned(e)) => finish(e.into_inner().take()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let _rx = self.register_pending_close();
+                let state = Arc::clone(self);
+                let finish = move || {
+                    let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    finish_close_file(file, &state.root, checkpoint, &state.close_tx);
+                };
+                if let Ok(token) = self.blocking.token() {
+                    std::thread::spawn(move || {
+                        let _token = token;
+                        finish();
+                    });
+                } else if tokio::runtime::Handle::try_current().is_err() {
+                    finish();
+                } else {
+                    tracing::error!("contended session close deferred until handle drop after blocking scope shutdown");
+                }
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                let file = e.into_inner().take();
+                finish_close_file(file, &self.root, checkpoint, &self.close_tx);
+            }
         }
+    }
+
+    pub(super) async fn close_async(self: &Arc<Self>, checkpoint: bool) {
+        let mut rx = self.close_rx.clone();
+        if self.closed.swap(true, Ordering::AcqRel) {
+            if !*rx.borrow() {
+                let _ = rx.wait_for(|done| *done).await;
+            }
+            return;
+        }
+        self.register_pending_close();
+        let state = Arc::clone(self);
+        let spawn_res = self.blocking.spawn(move || {
+            #[cfg(debug_assertions)]
+            if !checkpoint && let Some(hook) = BEFORE_DISCARD_CLOSE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                hook();
+            }
+            let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+            finish_close_file(file, &state.root, checkpoint, &state.close_tx);
+        });
+        if let Err(error) = spawn_res {
+            tracing::error!("session close_async after blocking scope shutdown: {error}");
+            match self.file.try_lock() {
+                Ok(mut guard) => {
+                    let file = guard.take();
+                    drop(guard);
+                    finish_close_file(file, &self.root, checkpoint, &self.close_tx);
+                }
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    let file = e.into_inner().take();
+                    finish_close_file(file, &self.root, checkpoint, &self.close_tx);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    // Contended while the blocking scope is closed: keep close_tx unsignaled
+                    // until SessionState drops rather than waiting on a dead pool or signaling early.
+                    return;
+                }
+            }
+        }
+        let _ = rx.wait_for(|done| *done).await;
+    }
+}
+
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        let file = self.file.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        drop(file);
+        signal_close_done(&self.close_tx);
     }
 }
 
@@ -275,6 +418,26 @@ impl UserData for LuaSessionFile {
             this.file.close(!this.journal.is_poisoned());
             Ok(())
         });
+        reg::async_method(m, "mare.SessionFile", "close_async", |lua, this, ()| {
+            let allowed = host_only(&lua, "close");
+            let file = Arc::clone(&this.file);
+            let checkpoint = !this.journal.is_poisoned();
+            #[cfg(debug_assertions)]
+            let injected_fail = crate::exec_gate::take_close_failure(&lua);
+            #[cfg(not(debug_assertions))]
+            let injected_fail = false;
+            if allowed.is_ok() && !injected_fail {
+                this.journal.release();
+            }
+            async move {
+                allowed?;
+                if injected_fail {
+                    return Err(rt_err("injected journal close failure"));
+                }
+                file.close_async(checkpoint).await;
+                Ok(())
+            }
+        });
         // A prepared target never became the active journal; do not write its checkpoint.
         reg::sync_method(m, "mare.SessionFile", "discard", |lua, this, ()| {
             host_only(lua, "close")?;
@@ -290,6 +453,32 @@ impl UserData for LuaSessionFile {
             }
             Ok(())
         });
+        reg::async_method(m, "mare.SessionFile", "discard_async", |lua, this, ()| {
+            let allowed = host_only(&lua, "close");
+            #[cfg(debug_assertions)]
+            let before_fail = crate::exec_gate::take_discard_before_release_failure(&lua);
+            #[cfg(not(debug_assertions))]
+            let before_fail = false;
+            #[cfg(debug_assertions)]
+            let close_fail = crate::exec_gate::take_close_failure(&lua);
+            #[cfg(not(debug_assertions))]
+            let close_fail = false;
+            let file = Arc::clone(&this.file);
+            if allowed.is_ok() && !before_fail {
+                this.journal.release();
+            }
+            async move {
+                allowed?;
+                if before_fail {
+                    return Err(rt_err("injected discard failure before release"));
+                }
+                file.close_async(false).await;
+                if close_fail {
+                    return Err(rt_err("injected target discard failure"));
+                }
+                Ok(())
+            }
+        });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
         reg::sync_method(m, "mare.SessionFile", "install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
             host_only(lua, "install_staged_attachments")?;
@@ -298,8 +487,8 @@ impl UserData for LuaSessionFile {
             }
             let stage = stage.borrow::<AttachmentStage>()?.acquire()?;
             let guard = this.file.lock().map_err(rt_err)?;
-            let path = guard.as_ref().ok_or_else(closed)?.path();
             let file = guard.as_ref().ok_or_else(closed)?;
+            let path = file.path();
             if !file.matches_path_checked(path).map_err(rt_err)? {
                 return Err(rt_err("session attachment target changed before installation"));
             }
@@ -309,6 +498,59 @@ impl UserData for LuaSessionFile {
             }
             Ok(())
         });
+        reg::async_method(
+            m,
+            "mare.SessionFile",
+            "install_staged_attachments_async",
+            |lua, this, stage: mlua::AnyUserData| {
+                let allowed = host_only(&lua, "install_staged_attachments");
+                let created_new = this.created_new;
+                let file_state = Arc::clone(&this.file);
+                let acquired = if allowed.is_ok() && created_new {
+                    Some(stage.borrow::<AttachmentStage>().and_then(|s| s.acquire()))
+                } else {
+                    None
+                };
+                async move {
+                    allowed?;
+                    if !created_new {
+                        return Err(rt_err("attachments can only be installed for a newly created session"));
+                    }
+                    let stage = acquired.transpose()?.ok_or_else(|| rt_err("missing attachment stage"))?;
+                    let stage_phase1 = Arc::clone(&stage);
+                    let file_phase1 = Arc::clone(&file_state);
+                    let (path, publication) = crate::blocking::spawn(&lua, move || -> mlua::Result<_> {
+                        let guard = file_phase1.lock().map_err(rt_err)?;
+                        let file = guard.as_ref().ok_or_else(closed)?;
+                        let path = file.path().to_path_buf();
+                        if !file.matches_path_checked(&path).map_err(rt_err)? {
+                            return Err(rt_err("session attachment target changed before installation"));
+                        }
+                        let publication = prepare_and_move_staged_attachments(&stage_phase1, &path).map_err(rt_err)?;
+                        Ok((path, publication))
+                    })?
+                    .await
+                    .map_err(rt_err)??;
+
+                    run_before_attachment_directory_sync_hook(&lua, &path).map_err(rt_err)?;
+
+                    let stage_phase2 = Arc::clone(&stage);
+                    let file_phase2 = Arc::clone(&file_state);
+                    crate::blocking::spawn(&lua, move || -> mlua::Result<()> {
+                        finish_staged_attachment_sync(publication, &stage_phase2).map_err(rt_err)?;
+                        let guard = file_phase2.lock().map_err(rt_err)?;
+                        let file = guard.as_ref().ok_or_else(closed)?;
+                        if !file.matches_path_checked(&path).map_err(rt_err)? {
+                            return Err(rt_err("session attachment target changed during installation"));
+                        }
+                        Ok(())
+                    })?
+                    .await
+                    .map_err(rt_err)??;
+                    Ok(())
+                }
+            },
+        );
         // stats() -> {scanned_from, checkpoint_mismatch, torn_bytes}: how open validated the file
         reg::sync_method(m, "mare.SessionFile", "stats", |lua, this, ()| {
             check_handle_read(lua, this)?;
@@ -462,6 +704,53 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             })
         },
     )?;
+    reg::set_async_fn(lua, t, "mare.store", "open_async", |lua, (p, opts): (String, Option<Table>)| {
+        let allowed = host_only(&lua, "open");
+        let parsed = (|| -> mlua::Result<(bool, bool, bool, bool)> {
+            let existing =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
+            let auxiliary =
+                opts.as_ref().map(|o| o.get::<Option<bool>>("auxiliary")).transpose()?.flatten().unwrap_or(false);
+            let create_new =
+                opts.as_ref().map(|o| o.get::<Option<bool>>("create_new")).transpose()?.flatten().unwrap_or(false);
+            if existing && create_new {
+                return Err(rt_err("store.open: existing and create_new are mutually exclusive"));
+            }
+            let defer_activation = opts
+                .as_ref()
+                .map(|o| o.get::<Option<bool>>("defer_activation"))
+                .transpose()?
+                .flatten()
+                .unwrap_or(false);
+            Ok((existing, auxiliary, create_new, defer_activation))
+        })();
+        async move {
+            allowed?;
+            let (existing, auxiliary, create_new, defer_activation) = parsed?;
+            await_pending_closes(Path::new(&p)).await;
+            let path = PathBuf::from(&p);
+            let f = crate::blocking::spawn(&lua, move || {
+                // a matching checkpoint lets open validate only what was appended after it
+                let cp = read_checkpoint(&path);
+                if create_new {
+                    SessionFile::create_new(&path)
+                } else if existing {
+                    SessionFile::open_existing(&path, cp.as_ref())
+                } else {
+                    SessionFile::open_with(&path, cp.as_ref())
+                }
+            })?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+            let file = Arc::new(SessionState::new(f, sessions_root(), crate::blocking::scope(&lua)));
+            Ok(LuaSessionFile {
+                file,
+                journal: crate::exec_gate::JournalHold::new(&lua, auxiliary, defer_activation)?,
+                created_new: create_new,
+            })
+        }
+    })?;
     // A private, exclusively-created staging directory for a not-yet-published fork.
     reg::set_sync_fn(lua, t, "mare.store", "reserve_staging_attachments", |lua, path: String| {
         host_only(lua, "reserve_staging_attachments")?;
@@ -470,6 +759,21 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         lua.create_userdata(AttachmentStage {
             inner: Mutex::new(Some(Arc::new(StagingDir::capture(path).map_err(rt_err)?))),
         })
+    })?;
+    reg::set_async_fn(lua, t, "mare.store", "reserve_staging_attachments_async", |lua, path: String| {
+        let allowed = host_only(&lua, "reserve_staging_attachments");
+        async move {
+            allowed?;
+            let path = attachment_dir(Path::new(&path));
+            let staged = crate::blocking::spawn(&lua, move || -> std::io::Result<StagingDir> {
+                mare_shared::private::create_dir_new(&path)?;
+                StagingDir::capture(path)
+            })?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+            lua.create_userdata(AttachmentStage { inner: Mutex::new(Some(Arc::new(staged))) })
+        }
     })?;
     // Read an attachment for `journal` by directory-handle constraint, refusing symlinked
     // attachment directories/files and verifying content sha256 against the attachment name.
@@ -518,6 +822,7 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         let allowed = host_only(&lua, "delete");
         async move {
             allowed?;
+            await_pending_closes(Path::new(&p)).await;
             let r = crate::blocking::spawn(&lua, move || mare_store::delete_session(Path::new(&p)))?
                 .await
                 .map_err(rt_err)?;

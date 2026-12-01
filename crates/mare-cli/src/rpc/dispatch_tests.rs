@@ -356,3 +356,220 @@ async fn workspace_host_methods_work_from_lua_and_wire_bridge() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn empty_params_methods_reject_invalid_params_without_shutting_down() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = crate::rpc::rpc_harness::HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: false,
+            })
+            .await
+            .unwrap();
+
+            let mut rpc = crate::rpc::rpc_harness::TestRpc::connect(host.clone());
+            let init = rpc.call_id(1, "initialize", json!({ "protocol_version": "3.0" })).await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            let mut next_id = 2u64;
+            for method in [methods::SHUTDOWN, methods::PEER_INFO, methods::FLAGS_LIST] {
+                for bad_params in [json!({ "unexpected": 1 }), json!([1]), json!("bad")] {
+                    let resp = rpc.call_id(next_id, method, bad_params).await;
+                    next_id += 1;
+                    assert_eq!(resp["error"]["code"], json!(-32602), "expected -32602 for {method}: {resp}");
+                }
+            }
+
+            // Connection must remain open and healthy after failed `shutdown` attempts.
+            let peer = rpc.call_id(next_id, methods::PEER_INFO, json!({})).await;
+            next_id += 1;
+            assert!(peer.get("error").is_none(), "peer.info should succeed with empty object: {peer}");
+            let flags = rpc.call_id(next_id, methods::FLAGS_LIST, json!(null)).await;
+            next_id += 1;
+            assert!(flags.get("error").is_none(), "flags.list should succeed with null: {flags}");
+
+            let shutdown = rpc.call_id(next_id, methods::SHUTDOWN, json!({})).await;
+            assert!(shutdown.get("error").is_none(), "valid shutdown failed: {shutdown}");
+
+            let server = rpc.disconnect();
+            server.await.unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_latency_p95_p99_stays_low_during_index_storage_and_trust_activity() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = crate::rpc::rpc_harness::HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({}),
+                no_user_plugins: false,
+            })
+            .await
+            .unwrap();
+
+            let mut rpc = crate::rpc::rpc_harness::TestRpc::connect(host.clone());
+            let init = rpc.call_id(1, "initialize", json!({ "protocol_version": "3.0" })).await;
+            assert!(init.get("error").is_none(), "{init}");
+
+            // Drive continuous store open_async/append/close_async, index_notice_async,
+            // state.set_async, and trust persistence on the host LocalSet while measuring
+            // both RPC roundtrip latencies and LocalSet input-path responsiveness.
+            let stop = std::rc::Rc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_lua = std::rc::Rc::clone(&stop);
+            let bg_iters = std::rc::Rc::new(std::sync::atomic::AtomicUsize::new(0));
+            let bg_iters_task = std::rc::Rc::clone(&bg_iters);
+            let bg_host = host.clone();
+            let bg_task = tokio::task::spawn_local(async move {
+                let sess_path = mare_shared::paths::sessions_dir().join("lat-probe.jsonl");
+                std::fs::create_dir_all(sess_path.parent().unwrap()).unwrap();
+                {
+                    let mut init_f = mare_store::SessionFile::create_new(&sess_path).unwrap();
+                    init_f
+                        .append(
+                            &json!({
+                                "type": "session",
+                                "version": mare_store::CURRENT_VERSION,
+                                "session_id": "lat-probe",
+                                "cwd": dir.path().to_string_lossy(),
+                                "created_at_ms": 1
+                            }),
+                            true,
+                        )
+                        .unwrap();
+                }
+                let ws_svc = bg_host.kernel.service("workspace").expect("workspace service");
+                let script: mlua::Function = bg_host
+                    .lua()
+                    .load(
+                        r#"
+                        local path, ws, iter = ...
+                        local _ = mare.store.index_notice_async()
+                        mare.state.set_async('latency_iter', iter)
+                        local f = mare.store.open_async(path, { auxiliary = true })
+                        f:append_batch_async({ { type = 'custom', kind = 'probe', data = { i = iter } } }, { sync = true })
+                        f:close_async()
+                        -- Keep `trusted = true` so every iteration still exercises `save_trust_async`
+                        -- (disk write + fsync on spawn_blocking) without triggering full Lua plugin reloads.
+                        ws:set_trust(true, true)
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                let mut iter = 0usize;
+                while !stop_lua.load(std::sync::atomic::Ordering::Relaxed) {
+                    iter += 1;
+                    script
+                        .call_async::<()>((sess_path.to_string_lossy().into_owned(), ws_svc.clone(), iter))
+                        .await
+                        .expect("background Lua storage/index/trust iteration failed");
+                    bg_iters_task.store(iter, std::sync::atomic::Ordering::Release);
+                    tokio::task::yield_now().await;
+                }
+            });
+
+            // Synchronize with the background loop so latency sampling strictly overlaps live load.
+            let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while bg_iters.load(std::sync::atomic::Ordering::Acquire) < 1 {
+                assert!(
+                    std::time::Instant::now() < ready_deadline,
+                    "background storage/index/trust loop never completed its warmup iteration"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            let iters_before = bg_iters.load(std::sync::atomic::Ordering::Acquire);
+
+            let input_dispatch_fn: mlua::Function = host
+                .lua()
+                .load("local seq = ...; return seq")
+                .into_function()
+                .unwrap();
+
+            const SAMPLES: usize = 100;
+            let mut rpc_latencies_us = Vec::with_capacity(SAMPLES);
+            let mut local_latencies_us = Vec::with_capacity(SAMPLES);
+            for i in 0..SAMPLES {
+                let rpc_start = std::time::Instant::now();
+                let resp = rpc.call_id(10 + i as u64, methods::FLAGS_LIST, json!({})).await;
+                assert!(resp.get("error").is_none(), "flags.list failed: {resp}");
+                rpc_latencies_us.push(rpc_start.elapsed().as_micros());
+
+                // Measure LocalSet input-path responsiveness (local task wake + lightweight Lua dispatch).
+                let local_start = std::time::Instant::now();
+                let (wake_tx, wake_rx) = tokio::sync::oneshot::channel::<usize>();
+                tokio::task::spawn_local(async move {
+                    let _ = wake_tx.send(i);
+                });
+                let seq = wake_rx.await.unwrap();
+                let echoed: usize = input_dispatch_fn.call_async(seq).await.unwrap();
+                assert_eq!(echoed, i);
+                local_latencies_us.push(local_start.elapsed().as_micros());
+
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+
+            let iters_after = bg_iters.load(std::sync::atomic::Ordering::Acquire);
+            assert!(
+                iters_after > iters_before,
+                "expected background loop to progress during sampling (before={iters_before}, after={iters_after})"
+            );
+
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            bg_task.await.unwrap();
+
+            rpc_latencies_us.sort_unstable();
+            local_latencies_us.sort_unstable();
+            let pct = |samples: &[u128], p: usize| -> u128 {
+                let idx = (samples.len() * p / 100).min(samples.len() - 1);
+                samples[idx]
+            };
+            let (rpc_p50, rpc_p95, rpc_p99, rpc_max) = (
+                pct(&rpc_latencies_us, 50),
+                pct(&rpc_latencies_us, 95),
+                pct(&rpc_latencies_us, 99),
+                *rpc_latencies_us.last().unwrap(),
+            );
+            let (loc_p50, loc_p95, loc_p99, loc_max) = (
+                pct(&local_latencies_us, 50),
+                pct(&local_latencies_us, 95),
+                pct(&local_latencies_us, 99),
+                *local_latencies_us.last().unwrap(),
+            );
+            eprintln!(
+                "rpc latency under load (n={SAMPLES}, bg_iters={}..{}, us): p50={rpc_p50} p95={rpc_p95} p99={rpc_p99} max={rpc_max}",
+                iters_before, iters_after
+            );
+            eprintln!(
+                "localset input latency under load (n={SAMPLES}, us): p50={loc_p50} p95={loc_p95} p99={loc_p99} max={loc_max}"
+            );
+            assert!(rpc_p99 < 150_000, "p99 RPC latency too high under background storage I/O: {rpc_p99} us");
+            assert!(loc_p99 < 150_000, "p99 LocalSet input latency too high under background storage I/O: {loc_p99} us");
+
+            let server = rpc.disconnect();
+            server.await.unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}

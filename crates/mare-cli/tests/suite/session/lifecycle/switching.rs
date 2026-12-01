@@ -2184,3 +2184,266 @@ async fn multi_runtime_delete_keeps_writes_during_failed_drain() {
     })
     .await;
 }
+
+/// Cancelling a caller switching sessions while `retire_deferred_old` is paused inside
+/// `finish_switch` must NOT abort `lease.identity_switch` prematurely (because `publish()`
+/// has zero yields after `call_sync` and `finish_switch` adopts `identity_switch` + arms
+/// `finish <close>` before `retire_deferred_old` / `discard_target`). And if completion itself
+/// errors during `retire_deferred_old`, `finish <close>` / `attempt(..., true)` poisons cleanly.
+#[tokio::test]
+async fn cancelled_caller_during_retire_deferred_old_keeps_reservation_and_failure_poisons() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target_file = env.write_session("retire-cancel-target.jsonl", &[msg("m1", None, "user", "hello")]);
+        let target_sid = {
+            let first_line = std::fs::read_to_string(&target_file).unwrap().lines().next().unwrap().to_string();
+            let header: Value = serde_json::from_str(&first_line).unwrap();
+            header["session_id"].as_str().unwrap().to_string()
+        };
+
+        let mgr = mare_host::HostManager::new();
+        let opts = || mare_host::HostOptions {
+            cwd: env.cwd.clone(),
+            mode: mare_shared::ui::Mode::Print,
+            config: json!({
+                "model": "faux/echo",
+                "shutdown_grace_ms": 50,
+                "plugins": {
+                    "preset": "minimal",
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "script_json": "[]" }
+                }
+            }),
+            load_init: false,
+            project_trusted: true,
+            args: json!({}),
+            no_user_plugins: true,
+        };
+        let s1 = mgr.create_session(opts()).await.unwrap();
+        let s2 = mgr.create_session(opts()).await.unwrap();
+        expose(&s1.host);
+        expose(&s2.host);
+
+        // Wrap `mare.task.spawn_completion` and reload `session` BEFORE seeding a live writer
+        // so `session.store_switch` captures the wrapper while preserving the open `S.file`
+        // created by the subsequent prompt.
+        exec(
+            &s1.host,
+            r#"
+            RETIRE_PAUSED_TX, RETIRE_PAUSED_RX = mare.task.channel()
+            RETIRE_RESUME_TX, RETIRE_RESUME_RX = mare.task.channel()
+            ARM_RETIRE_PAUSE = false
+            IN_COMPLETION = false
+            local orig_spawn = mare.task.spawn_completion
+            mare.task.spawn_completion = function(ctx, fn)
+                return orig_spawn(ctx, function()
+                    IN_COMPLETION = true
+                    fn()
+                end)
+            end
+            local orig_now = mare.task.now
+            mare.task.now = function()
+                if ARM_RETIRE_PAUSE and IN_COMPLETION then
+                    ARM_RETIRE_PAUSE = false
+                    RETIRE_PAUSED_TX:send(true)
+                    local action = RETIRE_RESUME_RX:recv()
+                    if action == "fail" then
+                        error("injected failure during retire_deferred_old")
+                    end
+                end
+                return orig_now()
+            end
+            package.loaded["session.store_switch"] = nil
+            C.cordis:get("kernel"):reload("session")
+            S = C.cordis:get("session")
+            "#,
+        )
+        .await;
+
+        // Prompt once on s1 so `S.file` is open and switching triggers `retire_deferred_old`.
+        s1.host.prompt("seed writer before switch", json!({})).await.unwrap();
+        exec(&s1.host, "ARM_RETIRE_PAUSE = true").await;
+
+        global(&s1.host, "TARGET_PATH", target_file.to_string_lossy().to_string());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let h1 = s1.host.clone();
+        let cancel_call = cancel.clone();
+        let switch_task = tokio::task::spawn_local(async move {
+            let fut = h1.lua().load("S:switch({ kind = 'load', path = TARGET_PATH })").exec_async();
+            tokio::select! {
+                _ = cancel_call.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        let paused: bool =
+            eval(&s1.host, "return mare.task.timeout(5000, function() return RETIRE_PAUSED_RX:recv() end)").await;
+        assert!(paused, "finish_switch must reach retire_deferred_old inside completion task");
+
+        // Cancel caller coroutine and force GC while `retire_deferred_old` is paused:
+        // `identity_switch` is already adopted by the completion task, so `s2` must still be blocked.
+        cancel.cancel();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), switch_task).await.unwrap().unwrap();
+        assert!(matches!(res, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        exec(&s1.host, "collectgarbage('collect'); mare.task.sleep(10)").await;
+        global(&s2.host, "TARGET_SID", target_sid.clone());
+        let blocked_code: String = eval(
+            &s2.host,
+            r#"
+            local ok, err = pcall(function()
+                return C.cordis:get("kernel"):begin_session_switch({ session_id = TARGET_SID })
+            end)
+            assert(not ok, "completion task must retain target_sid reservation during retire_deferred_old after caller cancel")
+            return type(err) == "table" and tostring(err.code) or tostring(err)
+            "#,
+        )
+        .await;
+        assert_eq!(blocked_code, "session.already_loaded");
+
+        // Trigger a failure inside `retire_deferred_old`: `attempt(..., true)` must poison the session
+        // and release `identity_switch` cleanly on completion exit.
+        exec(&s1.host, r#"RETIRE_RESUME_TX:send("fail"); mare.task.sleep(30)"#).await;
+        let poison_err: String = eval(&s1.host, "return tostring(mare.task.session_error() or '')").await;
+        assert!(
+            poison_err.contains("injected failure during retire_deferred_old"),
+            "failure inside retire_deferred_old must poison the session: {poison_err:?}"
+        );
+        assert!(s1.host.prompt("blocked after poison", json!({})).await.is_err());
+
+        mgr.shutdown_all().await;
+    })
+    .await;
+}
+
+/// Cancelling a caller switching into a readonly session while `finish_switch` completion is
+/// yielded inside `discard_target:discard_async()` must preserve `identity_switch` reservation
+/// until `discard_async` finishes, then unlock cleanly without poisoning `s1`.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn cancelled_caller_during_discard_async_keeps_reservation_until_completion() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let target_file = env.write_session("discard-cancel-target.jsonl", &[msg("m1", None, "user", "readonly")]);
+        let body = std::fs::read_to_string(&target_file).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&target_file, &body).unwrap();
+        let target_sid = {
+            let first_line = body.lines().next().unwrap();
+            let header: Value = serde_json::from_str(first_line).unwrap();
+            header["session_id"].as_str().unwrap().to_string()
+        };
+        let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+        let checkpoint_before = ix.lock().unwrap().checkpoint(&target_file).unwrap();
+
+        let mgr = mare_host::HostManager::new();
+        let opts = || mare_host::HostOptions {
+            cwd: env.cwd.clone(),
+            mode: mare_shared::ui::Mode::Print,
+            config: json!({
+                "model": "faux/echo",
+                "shutdown_grace_ms": 50,
+                "plugins": {
+                    "preset": "minimal",
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "script_json": "[]" }
+                }
+            }),
+            load_init: false,
+            project_trusted: true,
+            args: json!({}),
+            no_user_plugins: true,
+        };
+        let s1 = mgr.create_session(opts()).await.unwrap();
+        let s2 = mgr.create_session(opts()).await.unwrap();
+        expose(&s1.host);
+        expose(&s2.host);
+        fake_ui(&s1.host).await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel::<()>();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        mare_binding::store::before_discard_close(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        global(&s1.host, "TARGET_PATH", target_file.to_string_lossy().to_string());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let h1 = s1.host.clone();
+        let cancel_wait = cancel.clone();
+        let mut load_task = tokio::task::spawn_local(async move {
+            let fut = h1
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.select = function() return 3 end
+                    return S:switch({ kind = "load", path = TARGET_PATH })
+                    "#,
+                )
+                .exec_async();
+            tokio::select! {
+                _ = cancel_wait.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("finish_switch must enter discard_async").unwrap();
+            }
+            early = &mut load_task => {
+                panic!("S:load exited before entering discard_async: {:?}", early);
+            }
+        }
+
+        // Cancel caller coroutine and force GC while `discard_async` is still paused off-reactor.
+        cancel.cancel();
+        let load_res = tokio::time::timeout(std::time::Duration::from_secs(3), load_task)
+            .await
+            .expect("cancelled S:load must return promptly")
+            .unwrap();
+        assert!(matches!(load_res, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        exec(&s1.host, "collectgarbage('collect'); mare.task.sleep(10)").await;
+        global(&s2.host, "TARGET_SID", target_sid.clone());
+        let blocked_code: String = eval(
+            &s2.host,
+            r#"
+            local ok, err = pcall(function()
+                return C.cordis:get("kernel"):begin_session_switch({ session_id = TARGET_SID })
+            end)
+            assert(not ok, "completion task must keep target_sid reservation during discard_async after caller cancel")
+            return type(err) == "table" and tostring(err.code) or tostring(err)
+            "#,
+        )
+        .await;
+        assert_eq!(blocked_code, "session.already_loaded");
+        assert!(
+            mare_store::SessionFile::open_existing(&target_file, None).is_err(),
+            "target lock must still be held while discard_async is paused"
+        );
+
+        resume_tx.send(()).unwrap();
+        wait_until(5, "discard_async completes and unlocks target", || {
+            let h1 = s1.host.clone();
+            let path = target_file.clone();
+            async move { !h1.is_session_switching() && mare_store::SessionFile::open_existing(&path, None).is_ok() }
+        })
+        .await;
+
+        let (readonly, has_err): (bool, bool) =
+            eval(&s1.host, "return S:info().readonly == true, mare.task.session_error() ~= nil").await;
+        assert!(readonly, "s1 must have switched into readonly mode");
+        assert!(!has_err, "caller cancel during discard_async must not poison the session");
+        assert_eq!(std::fs::read_to_string(&target_file).unwrap(), body);
+        assert_eq!(ix.lock().unwrap().checkpoint(&target_file).unwrap(), checkpoint_before);
+
+        mgr.shutdown_all().await;
+    })
+    .await;
+}

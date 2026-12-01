@@ -8,6 +8,28 @@ local function one_line_err(err)
 end
 M.one_line_err = one_line_err
 
+--- True when `v` is a native userdata (not a Lua test-double proxy table), avoiding
+--- inline `type(v) == "userdata"` checks that narrow typed contracts to `userdata` in LuaLS.
+---@param v any
+---@return boolean
+function M.is_userdata(v)
+	return type(v) == "userdata"
+end
+
+--- Choose `async_fn` when `file` is a native userdata, `async_fn` is callable, and the
+--- current coroutine can yield; otherwise fall back to `sync_fn`.
+---@generic F
+---@param file any
+---@param async_fn F|nil
+---@param sync_fn F
+---@return F
+function M.session_io_fn(file, async_fn, sync_fn)
+	if M.is_userdata(file) and type(async_fn) == "function" and coroutine.isyieldable() then
+		return async_fn
+	end
+	return sync_fn
+end
+
 --- Prompt or fail when opening a locked or corrupt session file that could not be opened directly.
 function M.resolve_unopened_mode(D, path, known, f)
 	local msg = one_line_err(f)

@@ -95,6 +95,73 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
     res
 }
 
+struct LockedStateGuard(Option<std::fs::File>);
+
+impl LockedStateGuard {
+    fn unlock(mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = f.unlock();
+        }
+    }
+}
+
+impl Drop for LockedStateGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = f.unlock();
+        }
+    }
+}
+
+async fn update_async(lua: &Lua, path: PathBuf, check_res: mlua::Result<()>, f: Function) -> mlua::Result<Value> {
+    check_res?;
+    let read_path = path.clone();
+    let (guard, cur) = crate::blocking::spawn(lua, move || -> mlua::Result<_> {
+        let guard = LockedStateGuard(Some(lock(&read_path).map_err(rt_err)?));
+        let cur = read(&read_path).map_err(|e| rt_err(corrupt_error(&read_path, e)))?.unwrap_or_default();
+        Ok((guard, cur))
+    })?
+    .await
+    .map_err(rt_err)??;
+
+    let prepared = (|| -> mlua::Result<(Value, serde_json::Value)> {
+        let t = json_to_lua_lossless(lua, &serde_json::Value::Object(cur))?;
+        let ret: Value = f.call(t.clone())?;
+        let next = match ret {
+            Value::Table(_) => ret,
+            _ => t,
+        };
+        let mut j = strict_lua_to_json(lua, next.clone())?;
+        let Some(obj) = j.as_object_mut() else {
+            return Err(rt_err("mare.state.update: the state must be a table with string keys"));
+        };
+        if obj.contains_key("version") {
+            return Err(rt_err("mare.state.update: 'version' is reserved for the state file format"));
+        }
+        obj.insert("version".into(), mare_config::state::VERSION.into());
+        Ok((next, j))
+    })();
+
+    let (next, j) = match prepared {
+        Ok(v) => v,
+        Err(err) => {
+            if let Ok(handle) = crate::blocking::spawn(lua, move || guard.unlock()) {
+                let _ = handle.await;
+            }
+            return Err(err);
+        }
+    };
+
+    crate::blocking::spawn(lua, move || -> mlua::Result<()> {
+        let res = write_json_atomic(&path, &j).map_err(rt_err);
+        guard.unlock();
+        res
+    })?
+    .await
+    .map_err(rt_err)??;
+    Ok(next)
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     use mare_shared::lua::reg;
     let t = lua.create_table()?;
@@ -109,8 +176,27 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Err(e) => nil_err(lua, e),
         }
     })?;
+    reg::set_async_fn(lua, &t, "mare.state", "read_async", |lua, ()| {
+        let path = mare_shared::paths::state_file();
+        let check_res = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+        async move {
+            check_res?;
+            let read_res = crate::blocking::spawn(&lua, move || read(&path))?.await.map_err(rt_err)?;
+            match read_res {
+                Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
+                    &lua,
+                    &serde_json::Value::Object(m.unwrap_or_default()),
+                )?])),
+                Err(e) => nil_err(&lua, e),
+            }
+        }
+    })?;
     reg::set_sync_fn(lua, &t, "mare.state", "update", |lua, f: Function| {
         update(lua, mare_shared::paths::state_file(), f)
+    })?;
+    reg::set_async_fn(lua, &t, "mare.state", "update_async", |lua, f: Function| {
+        let check_res = crate::exec_ctx::refuse_deny_read(&lua, "mare.state.update");
+        async move { update_async(&lua, mare_shared::paths::state_file(), check_res, f).await }
     })?;
     reg::set_sync_fn(lua, &t, "mare.state", "set", |lua, (key, value): (String, Value)| {
         if key == "version" {
@@ -122,6 +208,21 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?;
         update(lua, mare_shared::paths::state_file(), f)?;
         Ok(())
+    })?;
+    reg::set_async_fn(lua, &t, "mare.state", "set_async", |lua, (key, value): (String, Value)| {
+        let check_res = crate::exec_ctx::refuse_deny_read(&lua, "mare.state.update");
+        async move {
+            check_res?;
+            if key == "version" {
+                return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
+            }
+            let f = reg::internal_sync_fn(&lua, move |_, t: Table| {
+                t.set(key.as_str(), value.clone())?;
+                Ok(())
+            })?;
+            update_async(&lua, mare_shared::paths::state_file(), Ok(()), f).await?;
+            Ok(())
+        }
     })?;
     t.set("path", mare_shared::paths::state_file().to_string_lossy().into_owned())?;
     crate::state_namespace::install(lua, &t)?;
@@ -197,5 +298,54 @@ mod tests {
         }
         #[cfg(windows)]
         assert_eq!(mare_shared::private::check(&p), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn state_async_methods_do_not_block_concurrent_reactor_tasks() {
+        use std::sync::atomic::Ordering;
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let path = mare_shared::paths::state_file();
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                // Hold the cross-process statefile lock on an OS thread for 150ms.
+                let lock_guard = lock(&path).unwrap();
+                let ticks = std::rc::Rc::new(std::sync::atomic::AtomicUsize::new(0));
+                let ticks_bg = std::rc::Rc::clone(&ticks);
+                let stopper = std::rc::Rc::new(std::sync::atomic::AtomicBool::new(false));
+                let stop_bg = std::rc::Rc::clone(&stopper);
+                let ticker = tokio::task::spawn_local(async move {
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        ticks_bg.fetch_add(1, Ordering::Relaxed);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+
+                let (rel_tx, rel_rx) = std::sync::mpsc::channel::<()>();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = lock_guard.unlock();
+                    let _ = rel_tx.send(());
+                });
+
+                let set_fn: Function =
+                    lua.load("mare.state.set_async('async_probe', 42); return mare.state.read_async().async_probe").into_function().unwrap();
+                let val: i64 = set_fn.call_async(()).await.unwrap();
+                let _ = rel_rx.recv();
+                stopper.store(true, Ordering::Relaxed);
+                ticker.await.unwrap();
+
+                assert_eq!(val, 42);
+                let observed_ticks = ticks.load(Ordering::Relaxed);
+                assert!(
+                    observed_ticks >= 10,
+                    "expected concurrent LocalSet ticker to advance >= 10 times while lock was contended, got {observed_ticks}"
+                );
+            })
+            .await;
     }
 }

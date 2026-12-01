@@ -95,7 +95,10 @@ impl Host {
         mare.set("trusted", false)?;
         let _ = crate::agent::drain_session_as(&lua, "trust_revoked", self.shutdown_grace()).await;
         if let Some(a) = mare.get::<Option<Table>>("args")? {
-            let arg_value = if mare_config::trust::decision(&self.cwd).is_none() { "undecided" } else { "untrusted" };
+            let cwd = self.cwd.clone();
+            let decided =
+                tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd)).await.ok().flatten().is_some();
+            let arg_value = if !decided { "undecided" } else { "untrusted" };
             a.set("trust", arg_value)?;
             a.set("trust_pending", false)?;
         }
@@ -230,7 +233,7 @@ impl Host {
         let mare: Table = lua.globals().get("mare")?;
         let args: Option<Table> = mare.get("args")?;
         if save {
-            self.workspace.save_trust(trusted)?;
+            self.workspace.save_trust_async(trusted).await?;
         }
         let saved = save || already_saved;
         let session_only = trusted && !saved && source == Some(mare_shared::SESSION_TRUST_SOURCE);
@@ -291,10 +294,14 @@ impl Host {
         if let Some(a) = &args {
             let arg_value = if effective {
                 if session_only { mare_shared::SESSION_TRUST_SOURCE } else { "trusted" }
-            } else if source == Some(mare_shared::SESSION_TRUST_SOURCE)
-                && mare_config::trust::decision(&self.cwd).is_none()
-            {
-                "undecided"
+            } else if source == Some(mare_shared::SESSION_TRUST_SOURCE) {
+                let cwd = self.cwd.clone();
+                let undecided = tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none();
+                if undecided { "undecided" } else { "untrusted" }
             } else {
                 "untrusted"
             };

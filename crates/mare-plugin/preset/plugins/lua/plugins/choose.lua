@@ -2,7 +2,8 @@
 local M = {}
 local extras_list = require("plugins.extras_list")
 local function record(result, tries)
-	mare.state.update(function(state)
+	local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+	update_fn(function(state)
 		state.onboarding = state.onboarding or {}
 		state.onboarding.plugins = { v = 1, result = result, tries = tries, at = os.time() }
 	end)
@@ -13,7 +14,8 @@ end
 --- plugins.json exists: plugins were chosen some other way), "answered", or nil when the state
 --- cannot be read. The second result is the recorded step.
 local function offer_status()
-	local state = mare.state.read()
+	local read_fn = (coroutine.isyieldable() and mare.state.read_async) or mare.state.read
+	local state = read_fn()
 	if not state then
 		return nil
 	end

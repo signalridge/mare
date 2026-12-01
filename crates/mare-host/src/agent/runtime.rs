@@ -27,7 +27,7 @@ pub(super) fn current_session_scope(lua: &Lua) -> mlua::Result<Option<(String, S
     Ok(Some((info.get("session_id")?, session_epoch)))
 }
 
-pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
+pub(super) async fn parent_session_identity(lua: &Lua, in_tool: bool) -> mlua::Result<Option<ParentSession>> {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
     let Some(svc) = host.service_table(mare_shared::SESSION_SERVICE_NAME) else { return Ok(None) };
     let Some(info) = host.session_info()? else { return Ok(None) };
@@ -35,13 +35,14 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
         || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
     let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
     if children_dir.is_some() && info.get::<Option<String>>("path")?.is_none() {
-        if mare_binding::exec_ctx::active(lua)?.is_some() {
+        if in_tool {
             return Err(rt_err("parent session must be saved before starting a recorded child from a tool"));
         }
-        let (ok, reason): (Option<bool>, Option<String>) =
-            svc.get::<Function>("prepare_children")?
-                .call(svc.clone())
-                .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
+        let (ok, reason): (Option<bool>, Option<String>) = svc
+            .get::<Function>("prepare_children")?
+            .call_async(svc.clone())
+            .await
+            .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
         if ok != Some(true) {
             return Err(rt_err(format!(
                 "parent session must be saved before starting a recorded child: {}",
@@ -49,6 +50,12 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
             )));
         }
     }
+    // Re-read a coherent post-`.await` identity snapshot (`session_id`, `children_dir`, `session_epoch`)
+    // so concurrent session switches across `prepare_children().await` never mix old and new fields.
+    let Some(info) = host.session_info()? else { return Ok(None) };
+    let disabled = info.get::<Option<bool>>("ephemeral")?.unwrap_or(false)
+        || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
+    let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
     let (_, session_epoch) = host.kernel.event_log().session_identity();
     Ok(Some(ParentSession { id: info.get("session_id")?, session_epoch, children_dir }))
 }
@@ -166,7 +173,7 @@ struct ChildEndGuard {
     bindings: Option<super::ChildBindings>,
     lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     meta: Option<ChildEndMeta>,
-    transcript: Option<std::rc::Rc<std::cell::RefCell<Transcript>>>,
+    transcript: Option<Transcript>,
 }
 
 impl ChildEndGuard {
@@ -190,10 +197,8 @@ impl ChildEndGuard {
 impl Drop for ChildEndGuard {
     fn drop(&mut self) {
         if let Some(meta) = self.meta.take() {
-            if let Some(transcript) = self.transcript.take()
-                && let Ok(mut guard) = transcript.try_borrow_mut()
-            {
-                let _ = guard.close(false);
+            if let Some(transcript) = self.transcript.take() {
+                let _ = transcript.close(false);
             }
             emit_child_end(
                 &self.registry,
@@ -211,7 +216,11 @@ pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
     let failed_registry = args.registry.clone();
     let failed_bindings = args.bindings.clone();
     let failed_meta = args.meta.clone();
+    let failed_transcript = args.transcript.clone();
     std::thread::Builder::new().name("mare-agent".into()).spawn(move || run_child_thread(args)).map_err(|e| {
+        if let Some(transcript) = failed_transcript {
+            let _ = transcript.close(false);
+        }
         emit_child_end(
             &failed_registry,
             failed_bindings.as_ref(),
@@ -224,20 +233,22 @@ pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
     Ok(())
 }
 
-fn run_child_thread(mut args: ChildRuntimeArgs) {
+fn run_child_thread(args: ChildRuntimeArgs) {
     let _reservation = args.reservation;
     let child_id = args.meta.child_id;
     let session_id = args.meta.session_id.clone();
     let parent_session = args.meta.parent_session.clone();
     let registry_for_host = args.registry.clone();
+    let transcript = args.transcript;
     let mut end_guard = ChildEndGuard::new(args.registry, args.bindings, args.lifecycle.clone(), args.meta);
+    end_guard.transcript = transcript.clone();
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            let msg = e.to_string();
-            if let Some(mut transcript) = args.transcript.take() {
-                let _ = transcript.close(false);
+            if let Some(t) = transcript {
+                let _ = t.close(false);
             }
+            let msg = e.to_string();
             end_guard.finish(ChildEndOutcome::failed(msg.clone()));
             let _ = args.res_tx.send(Some(Err(super::ChildError::Failed(msg))));
             return;
@@ -245,8 +256,6 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
     };
     let local = tokio::task::LocalSet::new();
     let cleanup_scope = args.scope.clone();
-    let transcript = args.transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
-    end_guard.transcript = transcript.clone();
     let cleanup_transcript = transcript.clone();
     let (mut res, final_status) = local.block_on(
         &rt,
@@ -287,7 +296,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
     if let Some(t) = cleanup_transcript {
         end_guard.transcript = None;
         let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
-        if let Err(e) = t.borrow_mut().close(ok)
+        if let Err(e) = local.block_on(&rt, t.close_async(ok))
             && res.is_ok()
         {
             res = Err(super::ChildError::Failed(format!("closing child transcript: {e:#}")));
@@ -349,7 +358,7 @@ struct ChildHostArgs {
     scope: crate::agent_tree::Scope,
     parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
-    transcript: Option<std::rc::Rc<std::cell::RefCell<Transcript>>>,
+    transcript: Option<Transcript>,
     origin: serde_json::Value,
     shares_rules: bool,
     inherits_parent_preset: bool,
@@ -415,8 +424,7 @@ async fn run_child_host(
         child_args.insert("approve_mcps".into(), serde_json::Value::Bool(true));
     }
     if let Some(transcript) = &args.transcript {
-        child_args
-            .insert("recorded_session_path".into(), transcript.borrow().path().to_string_lossy().to_string().into());
+        child_args.insert("recorded_session_path".into(), transcript.path().to_string_lossy().to_string().into());
     }
     let cancel_scope = args.scope.clone();
     let progress_id = args.session_id.clone();
