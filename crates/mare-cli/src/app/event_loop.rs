@@ -362,6 +362,9 @@ fn drain_tty_events(
 ) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut ev = first_ev;
+    // Live TTY input (`EventSource::Tty`) already runs through `LiveDecoder` in `tty`, so only
+    // synthetic `EventSource::Channel` batches need `EscJoin` disambiguation here.
+    let use_esc_join = matches!(state.events, Some(EventSource::Channel { .. }));
     // handle every input event that is already available before the next frame,
     // so a burst of keys costs one redraw, not one per key
     loop {
@@ -376,11 +379,15 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                let joined = state.esc_join.push_with_replies(k, at);
-                for reply in joined.reply_bytes {
-                    super::term::probe::apply_inband_reply_bytes(app, guard, &reply);
-                }
-                for k in joined.keys {
+                if use_esc_join {
+                    let joined = state.esc_join.push_with_replies(k, at);
+                    for reply in joined.reply_bytes {
+                        super::term::probe::apply_inband_reply_bytes(app, guard, &reply);
+                    }
+                    for k in joined.keys {
+                        app.handle_key_at(k, at);
+                    }
+                } else {
                     app.handle_key_at(k, at);
                 }
             }

@@ -633,14 +633,13 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
         let question = find_subslice(&raw, b"Trust this folder?").expect("trust question");
         assert!(first_box < question, "the first frame (input box) must come before the question");
 
-        let before = raw.len();
         p.send(keys);
         let trust_file = home.join("state").join("trust.json");
         if expect_trust {
             let _saved = p.wait_file(&trust_file);
         } else {
-            p.wait_raw("trust overlay closed after dismiss", |r| {
-                r.len() > before && find_subslice(&r[before..], b"Ask mare anything").is_some()
+            p.wait_screen("trust overlay closed after dismiss", |s| {
+                !s.contains("Trust this folder?") && s.contains("Ask mare anything")
             });
             let after_close = p.bytes().len();
             p.send(b"zq7");

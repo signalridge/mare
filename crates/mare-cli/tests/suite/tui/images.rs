@@ -1150,13 +1150,8 @@ fn run_iterm2_pty_render_case(
     });
     let last_caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps_path).unwrap()).unwrap();
 
-    p.send(b"go\r");
-    let osc_prefix = b"\x1b]1337;File=";
-    p.wait_raw("OSC 1337 sequence", |bytes| {
-        bytes
-            .windows(osc_prefix.len())
-            .position(|w| w == osc_prefix)
-            .is_some_and(|start| bytes[start..].contains(&b'\x07'))
+    p.prompt("go", "OSC 1337 sequence", |text| {
+        text.find("\x1b]1337;File=").is_some_and(|start| text[start..].contains('\x07'))
     });
     let raw = String::from_utf8_lossy(&p.bytes()).into_owned();
     let start = raw.find("\x1b]1337;File=").unwrap();
