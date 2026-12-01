@@ -473,7 +473,7 @@ impl WebRegistry {
             }
             // Consistency rule across co-owners: block downgrade only when the incoming Lua
             // declaration origin/content differs AND comes from a strictly older definition revision.
-            // Identical Lua source content (Bug A) always allows fresh disk/manifest/provenance updates.
+            // Identical Lua source content always allows fresh disk/manifest/provenance updates.
             if !same_lua_source && input.def_revision < existing.authoritative_def_revision {
                 existing.owners.insert(input.host_id);
                 return Ok(existing.asset_id.clone());
@@ -489,7 +489,11 @@ impl WebRegistry {
             existing.owner_session_id = input.owner_session_id;
             existing.authoritative_from_lua = input.from_lua;
             existing.authoritative_lua_hash = input.lua_source_hash;
-            existing.authoritative_def_revision = input.def_revision;
+            existing.authoritative_def_revision = if same_lua_source {
+                existing.authoritative_def_revision.max(input.def_revision)
+            } else {
+                input.def_revision
+            };
             existing.dist_digest = dist_digest;
             existing.verified_index = input.verified_index;
             existing.security_panel_entries = input.security_panel_entries;
@@ -1968,5 +1972,76 @@ mod tests {
         assert_eq!(weak.strong_count(), 0);
         let _ = registry.reconcile_global_panels();
         assert_eq!(registry.tracked_host_count(), 0, "dropped weak kernel entry must be pruned");
+    }
+
+    #[test]
+    fn same_lua_source_upgrade_preserves_monotonic_authoritative_def_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist1 = dir.path().join("dist1");
+        let dist2 = dir.path().join("dist2");
+        std::fs::create_dir_all(&dist1).unwrap();
+        std::fs::create_dir_all(&dist2).unwrap();
+        std::fs::write(dist1.join("index.html"), "<html>1</html>").unwrap();
+        std::fs::write(dist2.join("index.html"), "<html>2</html>").unwrap();
+        let canon1 = dunce::canonicalize(&dist1).unwrap();
+        let canon2 = dunce::canonicalize(&dist2).unwrap();
+        let src_root = dunce::canonicalize(dir.path()).unwrap();
+
+        let registry = WebRegistry::new();
+        let sid = Rc::new(RefCell::new(None));
+        let lua_hash = Some([7u8; 32]);
+
+        let make_reg = |host_id: u64, canon: PathBuf, rev: u64, from_lua: bool, hash: Option<[u8; 32]>| {
+            PreparedMountRegistration {
+                prefix: "/plugins/mono".to_string(),
+                canonical_dir: canon,
+                raw_dir: "dist".to_string(),
+                index: Some("index.html"),
+                fallback: None,
+                host_id,
+                owner_session_id: sid.clone(),
+                plugin: Some("mono".to_string()),
+                declarative: true,
+                source_root: Some(src_root.clone()),
+                from_lua,
+                lua_source_hash: hash,
+                def_revision: rev,
+                verified_index: None,
+                security_panel_entries: BTreeSet::new(),
+                declared_panels: Vec::new(),
+                panels: Vec::new(),
+                content_hash: None,
+                content_hash_status: ContentHashStatus::Absent,
+                commit: None,
+                locked_commit: None,
+                branch: None,
+                local: Some(true),
+                dirty: None,
+                source_commit: None,
+                release_tag: None,
+                provenance_status: ProvenanceStatus::LocalDev,
+                integrity_error: None,
+            }
+        };
+
+        // Host 2 (rev 11) sets initial authoritative_def_revision = 11.
+        registry.insert_registered_asset(make_reg(2, canon1, 11, true, lua_hash)).unwrap();
+        let epoch_initial = registry.assets_snapshot()[0].asset_epoch.clone();
+
+        // Earlier-booted host 1 (rev 10, identical Lua source hash) upgrades dist/ -> succeeds AND
+        // keeps authoritative_def_revision monotonic at 11 (must not drop to 10).
+        registry.insert_registered_asset(make_reg(1, canon2.clone(), 10, true, lua_hash)).unwrap();
+        let after_upgrade = &registry.assets_snapshot()[0];
+        assert_ne!(after_upgrade.asset_epoch, epoch_initial);
+        assert_eq!(after_upgrade.canonical_dir, canon2);
+        assert_eq!(after_upgrade.authoritative_def_revision, 11);
+
+        // Stale different-hash declaration at rev 10 (< 11) must still be blocked!
+        registry
+            .insert_registered_asset(make_reg(3, dunce::canonicalize(&dist1).unwrap(), 10, true, Some([9u8; 32])))
+            .unwrap();
+        let after_stale = &registry.assets_snapshot()[0];
+        assert_eq!(after_stale.canonical_dir, canon2);
+        assert_eq!(after_stale.authoritative_def_revision, 11);
     }
 }
