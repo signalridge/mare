@@ -1128,9 +1128,7 @@ impl WebRegistry {
             .borrow()
             .iter()
             .filter(|rp| {
-                rp.active
-                    && (rp.asset_id.as_deref() == Some(asset_id)
-                        || (rp.asset_id.is_none() && plugin.is_some() && plugin == Some(rp.plugin.as_str())))
+                rp.asset_id.as_deref() == Some(asset_id) || (plugin.is_some() && plugin == Some(rp.plugin.as_str()))
             })
             .map(|rp| rp.spec.entry.clone())
             .collect()
@@ -3336,5 +3334,139 @@ mod tests {
             !registry.list_panels(Some(&k_unsynced), true).iter().any(|p| p.plugin == "def_plug"),
             "rejected/missing deferred mount after sync must suppress runtime panel"
         );
+    }
+
+    #[test]
+    fn suppressed_runtime_panel_retains_is_panel_entry_classification() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist_a = dir.path().join("dist-a");
+        let dist_b = dir.path().join("dist-b");
+        std::fs::create_dir_all(&dist_a).unwrap();
+        std::fs::create_dir_all(&dist_b).unwrap();
+        std::fs::write(dist_a.join("panel.html"), "<html>panel-a</html>").unwrap();
+        std::fs::write(dist_b.join("index.html"), "<html>bad-b</html>").unwrap();
+
+        let registry = WebRegistry::new();
+        let sid = Rc::new(RefCell::new(Some("sess-q".to_string())));
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+
+        let mount_a = registry
+            .register_assets(RegisterAssetsArgs {
+                prefix: "/plugins/quar-a",
+                dir: &dist_a,
+                root_guard: None,
+                index: Some("panel.html"),
+                fallback: None,
+                host_id: 1,
+                owner_session_id: sid.clone(),
+                plugin: Some("quar".to_string()),
+                declarative: false,
+            })
+            .unwrap();
+        let _reg = registry
+            .register_panel(
+                1,
+                Some(&kernel),
+                "quar",
+                panel_spec("q", "Quarantined", "sidebar", "panel.html", 1, false, vec![]),
+            )
+            .unwrap();
+        assert_eq!(registry.list_panels(Some(&kernel), true).len(), 1);
+
+        // Second mount for `quar` has `integrity_error` -> `reconcile_global_panels` suppresses `rp.active`.
+        let bad_b = registry
+            .insert_registered_asset(PreparedMountRegistration {
+                prefix: "/plugins/quar-b".to_string(),
+                canonical_dir: dunce::canonicalize(&dist_b).unwrap(),
+                raw_dir: dist_b.display().to_string(),
+                index: Some("index.html"),
+                fallback: None,
+                host_id: 2,
+                owner_session_id: sid.clone(),
+                plugin: Some("quar".to_string()),
+                declarative: true,
+                source_root: Some(dunce::canonicalize(&dist_b).unwrap()),
+                from_lua: true,
+                lua_source_hash: None,
+                def_revision: 1,
+                verified_index: None,
+                security_panel_entries: BTreeSet::new(),
+                declared_panels: Vec::new(),
+                panels: Vec::new(),
+                content_hash: None,
+                content_hash_status: ContentHashStatus::Absent,
+                commit: None,
+                locked_commit: None,
+                branch: None,
+                local: Some(true),
+                dirty: None,
+                source_commit: None,
+                release_tag: None,
+                provenance_status: ProvenanceStatus::LocalDev,
+                integrity_error: Some("bad manifest".to_string()),
+            })
+            .unwrap();
+        registry.reconcile_global_panels();
+        assert!(
+            registry.list_panels(Some(&kernel), true).is_empty(),
+            "suppressed runtime panel must not be listed while integrity_error exists"
+        );
+
+        // Healthy mount A still serves `panel.html` and MUST retain `is_panel_entry = true`.
+        match registry.resolve_asset("GET", "/plugins/quar-a/panel.html") {
+            AssetResolve::File { is_panel_entry, cache_control, .. } => {
+                assert!(is_panel_entry, "suppressed runtime panel must stay classified as panel entrypoint");
+                assert_eq!(cache_control, "no-store");
+            }
+            other => panic!("unexpected resolve result: {other:?}"),
+        }
+
+        // Replace mount B with a conflicting declarative panel declaration for `(quar, q)` (`mixed_conflict`)
+        // -> runtime panel remains suppressed (`rp.active == false`) AND mount A still classifies as panel entry.
+        registry.unregister_asset(&bad_b);
+        let conflict_spec = panel_spec("q", "Declarative Conflict", "main", "panel.html", 2, false, vec![]);
+        let _decl_c = registry
+            .insert_registered_asset(PreparedMountRegistration {
+                prefix: "/plugins/quar-c".to_string(),
+                canonical_dir: dunce::canonicalize(&dist_b).unwrap(),
+                raw_dir: dist_b.display().to_string(),
+                index: Some("index.html"),
+                fallback: None,
+                host_id: 2,
+                owner_session_id: sid,
+                plugin: Some("quar".to_string()),
+                declarative: true,
+                source_root: Some(dunce::canonicalize(&dist_b).unwrap()),
+                from_lua: true,
+                lua_source_hash: None,
+                def_revision: 1,
+                verified_index: None,
+                security_panel_entries: BTreeSet::new(),
+                declared_panels: vec![conflict_spec.clone()],
+                panels: vec![conflict_spec],
+                content_hash: None,
+                content_hash_status: ContentHashStatus::Absent,
+                commit: None,
+                locked_commit: None,
+                branch: None,
+                local: Some(true),
+                dirty: None,
+                source_commit: None,
+                release_tag: None,
+                provenance_status: ProvenanceStatus::LocalDev,
+                integrity_error: None,
+            })
+            .unwrap();
+        registry.reconcile_global_panels();
+        assert!(registry.list_panels(Some(&kernel), true).is_empty());
+        assert!(!registry.panel_conflicts().is_empty());
+        match registry.resolve_asset("GET", "/plugins/quar-a/panel.html") {
+            AssetResolve::File { is_panel_entry, cache_control, .. } => {
+                assert!(is_panel_entry, "mixed_conflict runtime panel must retain panel classification");
+                assert_eq!(cache_control, "no-store");
+            }
+            other => panic!("unexpected resolve result: {other:?}"),
+        }
+        assert!(registry.assets_snapshot().iter().any(|a| a.asset_id == mount_a));
     }
 }
