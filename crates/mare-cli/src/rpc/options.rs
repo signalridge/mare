@@ -64,37 +64,61 @@ pub(super) async fn options_set(
         }
     }
 
-    let _outcome = host_options::set_with_service_caller(
+    let set_res = host_options::set_with_service_caller(
         &host.kernel,
         &values,
         false,
         |service, method, value| service_set(conn, &rt.session_id, host, service, method, value),
         |e: &proto::RpcError| e.message().to_string(),
     )
-    .await
-    .map_err(|err| match err {
-        SetError::InvalidArguments(msg) => refuse(proto::ErrorCode::InvalidArguments, msg),
-        SetError::Internal(err) => super::failure(err),
-        SetError::Service(err) => err,
-    })?;
+    .await;
 
-    if sync_base {
+    let sync_keys = |allowed: Option<&[String]>| {
+        if !sync_base {
+            return;
+        }
         let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
-        for (k, v) in values {
+        for (k, v) in &values {
+            if let Some(keys) = allowed
+                && !keys.iter().any(|ak| ak == k)
+            {
+                continue;
+            }
             match k.as_str() {
-                "model" => defaults.model = (!v.is_null()).then_some(v),
-                "effort" => defaults.effort = (!v.is_null()).then_some(v),
+                "model" => defaults.model = (!v.is_null()).then_some(v.clone()),
+                "effort" => defaults.effort = (!v.is_null()).then_some(v.clone()),
                 _ => {
                     let prefix = format!("{k}.");
                     defaults.options.retain(|existing, _| !existing.starts_with(&prefix));
                     if v.is_null() {
-                        defaults.options.remove(&k);
+                        defaults.options.remove(k);
                     } else {
-                        defaults.options.insert(k, v);
+                        defaults.options.insert(k.clone(), v.clone());
                     }
                 }
             }
         }
+    };
+
+    match set_res {
+        Ok(_outcome) => {
+            sync_keys(None);
+            Ok(())
+        }
+        Err(SetError::InvalidArguments(msg)) => Err(refuse(proto::ErrorCode::InvalidArguments, msg)),
+        Err(SetError::ReloadFailed { message, data }) => {
+            match &data.committed {
+                host_options::CommittedOutcome::All(true) => sync_keys(None),
+                host_options::CommittedOutcome::All(false) => {}
+                host_options::CommittedOutcome::Keys(keys) => sync_keys(Some(keys)),
+            }
+            let wire = proto::RpcError::coded("options.reload_failed", message);
+            Err(match serde_json::to_value(&*data) {
+                Ok(val) => wire.with_data(val),
+                Err(_) => wire,
+            })
+        }
+        Err(SetError::Internal(err)) => Err(super::failure(err)),
+        Err(SetError::Service(err)) => Err(err),
     }
-    Ok(())
 }

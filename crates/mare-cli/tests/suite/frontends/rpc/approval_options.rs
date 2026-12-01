@@ -347,3 +347,122 @@ fn a_root_plugins_write_is_refused() {
     assert_eq!(get(&mut rpc, "plugins.alpha.extra"), "kept");
     finish(rpc);
 }
+
+#[test]
+fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_masked() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("coldplug.lua"),
+        r#"return {
+          name = "coldplug",
+          config_schema = {
+            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+          },
+          apply = function(_, cfg)
+            if cfg.mode == "boom" then error("coldplug rejected boom") end
+            mare._coldplug_mode = cfg.mode
+          end,
+        }"#,
+    )
+    .unwrap();
+    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo', border = 'rounded' }\n", true);
+    let sid = rpc.session_id();
+    let sub =
+        rpc.call_raw("events.subscribe", json!({ "scope": "all", "include": ["option/changed"] }), |_| json!(null));
+    assert!(sub.get("error").is_none(), "{sub}");
+
+    // 1. Pure plugin batch reload failure returns structured `options.reload_failed`.
+    let pure_err = set(&mut rpc, json!({ "plugins.coldplug.mode": "boom" }));
+    assert_eq!(pure_err["error"]["data"]["code"], "options.reload_failed", "{pure_err}");
+    assert_eq!(
+        pure_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": true,
+            "plugins": ["coldplug"]
+        }),
+        "{pure_err}"
+    );
+
+    // Wait for the initial commit's `option/changed` notification before testing retry.
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
+            assert_eq!(m["params"]["data"]["name"], "plugins.coldplug.mode", "{m}");
+            break;
+        }
+    }
+
+    // 2. Same-value retry surfaces `options.reload_failed` and emits NO duplicate `option/changed`.
+    let req_id =
+        rpc.request("options.set", json!({ "session_id": sid, "values": { "plugins.coldplug.mode": "boom" } }));
+    let mut retry_frames: Vec<Value> = vec![];
+    let retry_err = loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            retry_frames.push(m);
+            continue;
+        }
+        if m["id"] == req_id {
+            break m;
+        }
+    };
+    assert_eq!(retry_err["error"]["data"]["code"], "options.reload_failed", "{retry_err}");
+    assert_eq!(
+        retry_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": true,
+            "plugins": ["coldplug"]
+        }),
+        "{retry_err}"
+    );
+    // Sync events via options.get barrier.
+    let barrier_id = rpc.request("options.get", json!({ "session_id": sid, "keys": ["border"] }));
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            retry_frames.push(m);
+            continue;
+        }
+        if m["id"] == barrier_id {
+            break;
+        }
+    }
+    let changed_on_retry: Vec<&Value> =
+        retry_frames.iter().filter(|f| f["params"]["type"] == "option/changed").collect();
+    assert!(changed_on_retry.is_empty(), "same-value retry must not emit duplicate option/changed: {retry_frames:?}");
+
+    // 3. Mixed batch rolls back core/model/manager writes and reports exact key lists.
+    let mixed_err = set(
+        &mut rpc,
+        json!({
+            "model": "faux/echo2",
+            "border": "thick",
+            "plugins.concurrency": 8,
+            "plugins.coldplug.mode": "boom"
+        }),
+    );
+    assert_eq!(mixed_err["error"]["data"]["code"], "options.reload_failed", "{mixed_err}");
+    assert_eq!(
+        mixed_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": ["plugins.coldplug.mode"],
+            "plugins": ["coldplug"],
+            "rolled_back": ["border", "model", "plugins.concurrency"],
+            "unconfirmed": []
+        }),
+        "{mixed_err}"
+    );
+    assert_eq!(get(&mut rpc, "model"), "faux/echo");
+    assert_eq!(get(&mut rpc, "border"), "rounded");
+    assert_eq!(get(&mut rpc, "plugins.coldplug.mode"), "boom");
+
+    // 4. Fixing the option succeeds cleanly.
+    let ok = set(&mut rpc, json!({ "plugins.coldplug.mode": "ok" }));
+    assert!(ok.get("error").is_none(), "{ok}");
+    finish(rpc);
+}

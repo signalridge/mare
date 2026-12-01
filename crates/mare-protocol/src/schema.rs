@@ -189,11 +189,15 @@ fn rpc_event_schema() -> Value {
     base
 }
 
-/// Domain error codes returned by built-in protocol methods (`baseline.read`).
+/// Domain error codes returned by built-in protocol methods (`baseline.read`, `options.set`).
 pub const PROTOCOL_METHOD_ERRORS: &[(&str, &str)] = &[
     ("baseline.stale", "the baseline handle is unknown, expired, superseded, completed, or from another session epoch"),
     ("baseline.unknown_part", "the requested baseline part is not valid for this baseline"),
     ("baseline.item_too_large", "a single baseline item exceeds the page byte budget"),
+    (
+        "options.reload_failed",
+        "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards",
+    ),
 ];
 
 /// The whole protocol as one JSON document: version, host→mare methods (params/result),
@@ -203,6 +207,7 @@ pub fn schema() -> Value {
     let m = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str() });
     let m_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "errors": errors });
     let m_admin = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true });
+    let m_admin_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true, "errors": errors });
     let cb = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
     let mut catalog = serde_json::json!({
         "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
@@ -215,7 +220,7 @@ pub fn schema() -> Value {
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
             CONNECTION_SET_CAPABILITIES: m(s::<SetCapabilitiesParams>(), s::<SetCapabilitiesResult>(), MethodAccess::PeerDefault),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
-            OPTIONS_SET: m_admin(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary),
+            OPTIONS_SET: m_admin_errors(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary, &["options.reload_failed"]),
             CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>(), MethodAccess::Peer),
             STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
             STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Primary),

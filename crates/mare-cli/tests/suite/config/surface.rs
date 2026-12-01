@@ -134,7 +134,19 @@ return {
       local ok, err = pcall(function()
         ctx.options:set(req.values, req.opts)
       end)
-      return { ok = ok, err = ok and nil or tostring(err) }
+      if ok then
+        return { ok = true }
+      end
+      if type(err) == "table" then
+        return {
+          ok = false,
+          code = err.code,
+          message = err.message,
+          data = err.data,
+          err = tostring(err),
+        }
+      end
+      return { ok = false, err = tostring(err) }
     end)
   end,
 }
@@ -768,6 +780,190 @@ mare.ui.status("cfgbridge_status", {{
             (false, true),
             "setup.keys must hot-reload from <A-1> to <A-2>"
         );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_not_masked() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return {
+              name = "coldplug",
+              config_schema = {
+                mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                secret_token = { type = "string", sensitive = true, desc = "secret" },
+              },
+              apply = function(_, cfg)
+                if cfg.mode == "boom" then
+                  error("coldplug rejected boom (token=sk-proj-0123456789abcdefABCDEF0123456789)")
+                end
+                mare._coldplug_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/own.lua"), OWN_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo2', border = 'rounded' }\n")
+            .unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            mare._opt_changed = {}
+            C.cordis:on("option/changed", function(ev)
+              mare._opt_changed[#mare._opt_changed + 1] = { name = ev.name, value = ev.value, redacted = ev.redacted }
+            end)
+            "#,
+        )
+        .await;
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+        let opt_get = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/get', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        // 1. Pre-commit refusal raises `invalid_arguments` with no reload_failed data.
+        exec(&h, "C.cordis:emit('own/refuse', true)").await;
+        let pre_err = opt_set(json!({ "values": { "border": "thick", "plugins.own.num": 77 } })).await;
+        assert_eq!(pre_err["ok"], false, "{pre_err}");
+        assert_eq!(pre_err["code"], "invalid_arguments", "{pre_err}");
+        assert!(pre_err.get("data").is_none() || pre_err["data"].is_null(), "{pre_err}");
+        exec(&h, "C.cordis:emit('own/refuse', false)").await;
+
+        // 2. Pure plugin batch post-commit reload failure returns structured `options.reload_failed`.
+        exec(&h, "mare._opt_changed = {}").await;
+        let secret = "sk-secret-value-1234567890abcdef";
+        let pure_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.mode": "boom",
+                "plugins.coldplug.secret_token": secret,
+            }
+        }))
+        .await;
+        assert_eq!(pure_err["ok"], false, "{pure_err}");
+        assert_eq!(pure_err["code"], "options.reload_failed", "{pure_err}");
+        assert_eq!(
+            pure_err["data"],
+            json!({
+                "kind": "reload_failed",
+                "committed": true,
+                "plugins": ["coldplug"]
+            }),
+            "{pure_err}"
+        );
+        let pure_str = pure_err.to_string();
+        assert!(!pure_str.contains(secret), "secret must not leak in error: {pure_str}");
+        assert!(!pure_str.contains("sk-proj-"), "provider key pattern must be redacted: {pure_str}");
+
+        // 3. Same-value retry must NOT mask reload failure and must NOT emit duplicate option/changed.
+        exec(&h, "mare._opt_changed = {}").await;
+        let retry_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.mode": "boom",
+            }
+        }))
+        .await;
+        assert_eq!(retry_err["ok"], false, "same-value retry must surface reload failure: {retry_err}");
+        assert_eq!(retry_err["code"], "options.reload_failed", "{retry_err}");
+        assert_eq!(
+            retry_err["data"],
+            json!({
+                "kind": "reload_failed",
+                "committed": true,
+                "plugins": ["coldplug"]
+            }),
+            "{retry_err}"
+        );
+        let changed_on_retry: Value =
+            serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(mare._opt_changed)").await).unwrap();
+        assert!(
+            changed_on_retry == json!([]) || changed_on_retry == json!({}),
+            "same-value retry must not emit duplicate option/changed: {changed_on_retry}"
+        );
+
+        // 4. Touching a live option on the same plugin while reload is unresolved retries and surfaces failure.
+        let live_touch_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.live_flag": false,
+            }
+        }))
+        .await;
+        assert_eq!(live_touch_err["ok"], false, "{live_touch_err}");
+        assert_eq!(live_touch_err["code"], "options.reload_failed", "{live_touch_err}");
+
+        // 5. Mixed core + model + effort + manager + plugin batch rolls back earlier operations and reports exact keys.
+        let mixed_err = opt_set(json!({
+            "values": {
+                "model": "faux/echo",
+                "effort": "high",
+                "border": "thick",
+                "plugins.concurrency": 8,
+                "plugins.coldplug.mode": "boom",
+            }
+        }))
+        .await;
+        assert_eq!(mixed_err["ok"], false, "{mixed_err}");
+        assert_eq!(mixed_err["code"], "options.reload_failed", "{mixed_err}");
+        assert_eq!(
+            mixed_err["data"],
+            json!({
+                "kind": "reload_failed",
+                "committed": ["plugins.coldplug.mode"],
+                "plugins": ["coldplug"],
+                "rolled_back": ["border", "effort", "model", "plugins.concurrency"],
+                "unconfirmed": []
+            }),
+            "{mixed_err}"
+        );
+        let after_mixed = opt_get(json!({
+            "keys": ["model", "effort", "border", "plugins.concurrency", "plugins.coldplug.mode"]
+        }))
+        .await;
+        assert_eq!(after_mixed["model"], "faux/echo2", "{after_mixed}");
+        assert!(after_mixed.get("effort").is_none(), "unset effort must roll back: {after_mixed}");
+        assert_eq!(after_mixed["border"], "rounded", "{after_mixed}");
+        assert_eq!(after_mixed["plugins.coldplug.mode"], "boom", "{after_mixed}");
+
+        // 6. Fixing the option reloads cleanly and clears pending reload; subsequent same-value write succeeds.
+        let fixed = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
+        assert_eq!(fixed["ok"], true, "{fixed}");
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
+        let steady = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
+        assert_eq!(steady["ok"], true, "{steady}");
 
         h.shutdown().await;
     })

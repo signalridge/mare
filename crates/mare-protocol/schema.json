@@ -794,7 +794,10 @@
         "type": "object"
       },
       "access": "primary",
-      "admin": true
+      "admin": true,
+      "errors": [
+        "options.reload_failed"
+      ]
     },
     "config.describe": {
       "params": {
@@ -10231,6 +10234,10 @@
     "baseline.item_too_large": {
       "number": -32000,
       "meaning": "a single baseline item exceeds the page byte budget"
+    },
+    "options.reload_failed": {
+      "number": -32000,
+      "meaning": "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards"
     }
   }
 }

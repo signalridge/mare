@@ -7,7 +7,8 @@
 //! by the caller, so a caller that is cancelled only drops its reply channel. The core never
 //! branches on a plugin's name.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -25,10 +26,82 @@ struct Job {
     reply: Reply,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReloadItem {
+    name: String,
+    committed_rev: u64,
+    attempt: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingPluginReload {
+    committed_rev: u64,
+    latest_attempt: u64,
+    last_error: Option<String>,
+}
+
+#[derive(Default)]
+struct PendingReloads {
+    next_rev: u64,
+    next_attempt: u64,
+    plugins: BTreeMap<String, PendingPluginReload>,
+}
+
+impl PendingReloads {
+    /// Record committed non-live plugin changes and schedule retries for any touched plugin
+    /// with an unresolved pending reload from an earlier transaction.
+    fn record_commit(&mut self, reload: &[String], touched: &[String]) -> Vec<ReloadItem> {
+        let mut items = Vec::new();
+        let mut scheduled = BTreeSet::new();
+        for name in reload {
+            if !scheduled.insert(name.clone()) {
+                continue;
+            }
+            self.next_rev += 1;
+            let committed_rev = self.next_rev;
+            self.next_attempt += 1;
+            let attempt = self.next_attempt;
+            self.plugins
+                .insert(name.clone(), PendingPluginReload { committed_rev, latest_attempt: attempt, last_error: None });
+            items.push(ReloadItem { name: name.clone(), committed_rev, attempt });
+        }
+        for name in touched {
+            if scheduled.contains(name) {
+                continue;
+            }
+            if let Some(entry) = self.plugins.get_mut(name) {
+                scheduled.insert(name.clone());
+                self.next_attempt += 1;
+                let attempt = self.next_attempt;
+                entry.latest_attempt = attempt;
+                items.push(ReloadItem { name: name.clone(), committed_rev: entry.committed_rev, attempt });
+            }
+        }
+        items
+    }
+
+    /// Clear a pending reload only if no newer committed revision has superseded `committed_rev`.
+    fn mark_succeeded(&mut self, plugin: &str, committed_rev: u64) {
+        if self.plugins.get(plugin).is_some_and(|entry| entry.committed_rev == committed_rev) {
+            self.plugins.remove(plugin);
+        }
+    }
+
+    /// Record a reload failure only if it belongs to the latest revision and attempt for `plugin`.
+    fn mark_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
+        if let Some(entry) = self.plugins.get_mut(plugin)
+            && entry.committed_rev == committed_rev
+            && attempt >= entry.latest_attempt
+        {
+            entry.last_error = Some(err.to_owned());
+        }
+    }
+}
+
 /// Announcements of one finished write (or of a direct core option write), then its answer.
 struct Notice {
     notices: Vec<Table>,
-    reload: Vec<String>,
+    reload: Vec<ReloadItem>,
     reply: Option<(Reply, Vec<Value>)>,
 }
 
@@ -50,7 +123,7 @@ impl Notifier {
     }
 }
 
-fn start_notifier(host: Weak<Host>) -> Notifier {
+fn start_notifier(host: Weak<Host>, pending: Rc<RefCell<PendingReloads>>) -> Notifier {
     let (tx, mut rx) = mpsc::unbounded_channel::<Notice>();
     tokio::task::spawn_local(async move {
         while let Some(n) = rx.recv().await {
@@ -61,22 +134,24 @@ fn start_notifier(host: Weak<Host>) -> Notifier {
             // each batch in its own task, started in order: the notifier never waits on a
             // listener, so a listener that writes config and waits for it does not wait on the
             // notifier (its write's announcements start while the outer listener waits)
-            tokio::task::spawn_local(announce(lua, k, n));
+            tokio::task::spawn_local(announce(lua, k, pending.clone(), n));
         }
     });
     Notifier(tx)
 }
 
 /// Emit `option/changed`, reload affected plugins, and answer the writer (truthfully returning any
-/// reload error without rolling back the committed config).
-async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, n: Notice) {
+/// structured reload error without rolling back the committed plugin config).
+async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<PendingReloads>>, n: Notice) {
     for t in n.notices {
         k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
     }
     let definitions = k.def_names();
     let cfg = k.config();
-    let mut reload_err = None;
-    for name in &n.reload {
+    let mut failed_plugins: Vec<String> = Vec::new();
+    let mut failed_messages: Vec<String> = Vec::new();
+    for item in &n.reload {
+        let name = &item.name;
         let enabled = cfg
             .get(mare_shared::PLUGINS_KEY)
             .and_then(|p| p.get(name))
@@ -90,18 +165,44 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, n: Notice) {
                 Err(e) => Some(e.to_string()),
             };
             if let Some(err) = err {
-                if reload_err.is_none() {
-                    reload_err = Some(format!("plugin {name} reload failed: {err}"));
-                }
+                let redacted = mare_shared::redact::redact_str(&err);
+                pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
+                failed_plugins.push(name.clone());
+                failed_messages.push(format!("plugin {name} reload failed: {redacted}"));
                 if n.reply.is_none() {
-                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {err}"));
+                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {redacted}"));
                 }
+            } else {
+                pending.borrow_mut().mark_succeeded(name, item.committed_rev);
             }
+        } else {
+            pending.borrow_mut().mark_succeeded(name, item.committed_rev);
         }
     }
     if let Some((reply, values)) = n.reply {
-        if let Some(err) = reload_err {
-            let _ = reply.send(failure(&lua, &err));
+        if !failed_plugins.is_empty() {
+            failed_plugins.sort();
+            failed_plugins.dedup();
+            let mut unconfirmed: Vec<String> = Vec::new();
+            let mut prefix_msg: Option<String> = None;
+            if values.first().is_some_and(Value::is_nil) {
+                if let Some(Value::String(s)) = values.get(1)
+                    && let Ok(text) = s.to_str()
+                {
+                    prefix_msg = Some(text.to_owned());
+                }
+                if let Some(Value::Table(info)) = values.get(2)
+                    && let Ok(Some(list)) = info.get::<Option<Vec<String>>>("unconfirmed")
+                {
+                    unconfirmed = list;
+                }
+            }
+            let combined_raw = match prefix_msg {
+                Some(prev) => format!("{prev}; {}", failed_messages.join("; ")),
+                None => failed_messages.join("; "),
+            };
+            let combined = mare_shared::redact::redact_str(&combined_raw);
+            let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins, &unconfirmed));
         } else {
             let _ = reply.send(values);
         }
@@ -109,18 +210,25 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, n: Notice) {
 }
 
 pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifier> {
-    let notifier = start_notifier(Arc::downgrade(host));
+    let pending = Rc::new(RefCell::new(PendingReloads::default()));
+    let notifier = start_notifier(Arc::downgrade(host), pending.clone());
     let (jobs_tx, jobs_rx) = mpsc::unbounded_channel::<Job>();
     // the number of the transaction the worker is running (0: idle)
     let running = Rc::new(Cell::new(0u64));
-    let worker_rx = Rc::new(std::cell::RefCell::new(Some(jobs_rx)));
+    let worker_rx = Rc::new(RefCell::new(Some(jobs_rx)));
     {
         let (running, worker_rx, notifier, host) = (running.clone(), worker_rx, notifier.clone(), Arc::downgrade(host));
         mare_shared::lua::core::config::set_config_submit(
             lua,
             lua.create_async_function(move |lua, job: Value| {
-                let (running, worker_rx, notifier, host, jobs_tx) =
-                    (running.clone(), worker_rx.clone(), notifier.clone(), host.clone(), jobs_tx.clone());
+                let (running, worker_rx, notifier, host, jobs_tx, pending) = (
+                    running.clone(),
+                    worker_rx.clone(),
+                    notifier.clone(),
+                    host.clone(),
+                    jobs_tx.clone(),
+                    pending.clone(),
+                );
                 async move {
                     // a write from inside an owner's `option/apply` of the running write would wait
                     // on itself: refused at once (an expired number — that write already ended —
@@ -135,7 +243,7 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifie
                     }
                     // the worker starts with the first job (inside the local task set by then)
                     if let Some(rx) = worker_rx.borrow_mut().take() {
-                        start_worker(host, rx, running.clone(), notifier);
+                        start_worker(host, rx, running.clone(), notifier, pending);
                     }
                     let (tx, rx) = oneshot::channel();
                     let _ = jobs_tx.send(Job { job, reply: tx });
@@ -151,7 +259,13 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifie
     Ok(notifier)
 }
 
-fn start_worker(host: Weak<Host>, mut rx: mpsc::UnboundedReceiver<Job>, running: Rc<Cell<u64>>, notifier: Notifier) {
+fn start_worker(
+    host: Weak<Host>,
+    mut rx: mpsc::UnboundedReceiver<Job>,
+    running: Rc<Cell<u64>>,
+    notifier: Notifier,
+    pending: Rc<RefCell<PendingReloads>>,
+) {
     tokio::task::spawn_local(async move {
         let mut next = 0u64;
         while let Some(Job { job, reply }) = rx.recv().await {
@@ -170,17 +284,26 @@ fn start_worker(host: Weak<Host>, mut rx: mpsc::UnboundedReceiver<Job>, running:
                 Err(e) => Err(e),
             };
             running.set(0);
-            let (values, notices, reload) = match result {
+            let outcome = match result {
                 Ok(r) => match answer(&lua, &r) {
                     Ok(x) => x,
-                    Err(e) => (failure(&lua, &e.to_string()), vec![], vec![]),
+                    Err(e) => AnswerOutcome::err(failure(&lua, &e.to_string())),
                 },
-                Err(e) => (failure(&lua, &e.to_string()), vec![], vec![]),
+                Err(e) => AnswerOutcome::err(failure(&lua, &e.to_string())),
             };
-            if notices.is_empty() && reload.is_empty() {
-                let _ = reply.send(values);
+            let reload_items = if outcome.committed {
+                pending.borrow_mut().record_commit(&outcome.reload, &outcome.touched)
             } else {
-                let _ = notifier.0.send(Notice { notices, reload, reply: Some((reply, values)) });
+                Vec::new()
+            };
+            if outcome.notices.is_empty() && reload_items.is_empty() {
+                let _ = reply.send(outcome.values);
+            } else {
+                let _ = notifier.0.send(Notice {
+                    notices: outcome.notices,
+                    reload: reload_items,
+                    reply: Some((reply, outcome.values)),
+                });
             }
         }
     });
@@ -190,18 +313,59 @@ fn failure(lua: &mlua::Lua, msg: &str) -> Vec<Value> {
     vec![Value::Nil, lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil)]
 }
 
-/// `_config_run`'s result `{ ok, msg?, info?, notices?, reload? }` → the caller's answer, the
-/// announcements and the plugins to reload.
-fn answer(lua: &mlua::Lua, r: &Table) -> mlua::Result<(Vec<Value>, Vec<Table>, Vec<String>)> {
+fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String], unconfirmed: &[String]) -> Vec<Value> {
+    let msg_val = lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil);
+    let info = lua
+        .create_table()
+        .and_then(|t| {
+            t.set("kind", "reload_failed")?;
+            t.set("committed", true)?;
+            let plugins_tbl = lua.create_table()?;
+            for (idx, name) in plugins.iter().enumerate() {
+                plugins_tbl.raw_set(idx + 1, name.as_str())?;
+            }
+            t.set("plugins", plugins_tbl)?;
+            if !unconfirmed.is_empty() {
+                let unconfirmed_tbl = lua.create_table()?;
+                for (idx, key) in unconfirmed.iter().enumerate() {
+                    unconfirmed_tbl.raw_set(idx + 1, key.as_str())?;
+                }
+                t.set("unconfirmed", unconfirmed_tbl)?;
+            }
+            Ok(Value::Table(t))
+        })
+        .unwrap_or(Value::Nil);
+    vec![Value::Nil, msg_val, info]
+}
+
+struct AnswerOutcome {
+    values: Vec<Value>,
+    notices: Vec<Table>,
+    reload: Vec<String>,
+    touched: Vec<String>,
+    committed: bool,
+}
+
+impl AnswerOutcome {
+    fn err(values: Vec<Value>) -> Self {
+        Self { values, notices: vec![], reload: vec![], touched: vec![], committed: false }
+    }
+}
+
+/// `_config_run`'s result `{ ok, msg?, info?, notices?, reload?, touched? }` → the caller's answer,
+/// the announcements, the plugins to reload, and all touched plugins.
+fn answer(lua: &mlua::Lua, r: &Table) -> mlua::Result<AnswerOutcome> {
     let notices: Vec<Table> = r.get::<Option<Vec<Table>>>("notices")?.unwrap_or_default();
     let reload: Vec<String> = r.get::<Option<Vec<String>>>("reload")?.unwrap_or_default();
+    let touched: Vec<String> = r.get::<Option<Vec<String>>>("touched")?.unwrap_or_default();
     if r.get::<bool>("ok")? {
-        return Ok((vec![Value::Boolean(true)], notices, reload));
+        return Ok(AnswerOutcome { values: vec![Value::Boolean(true)], notices, reload, touched, committed: true });
     }
     let msg: Value = r.get("msg")?;
     let info: Value = r.get("info")?;
+    let committed = matches!(&info, Value::Table(t) if t.get::<Option<bool>>("committed").ok().flatten() == Some(true));
     let msg = if msg.is_nil() { Value::String(lua.create_string("config write failed")?) } else { msg };
-    Ok((vec![Value::Nil, msg, info], notices, reload))
+    Ok(AnswerOutcome { values: vec![Value::Nil, msg, info], notices, reload, touched, committed })
 }
 
 /// Primitives `config_txn.lua` uses inside a transaction.
@@ -310,15 +474,16 @@ mod tests {
 
         let ok_tbl = lua.create_table().unwrap();
         ok_tbl.set("ok", true).unwrap();
-        let (ok_vals, notices, reload) = answer(&lua, &ok_tbl).unwrap();
-        assert_eq!(ok_vals, vec![Value::Boolean(true)]);
-        assert!(notices.is_empty() && reload.is_empty());
+        let ok_outcome = answer(&lua, &ok_tbl).unwrap();
+        assert_eq!(ok_outcome.values, vec![Value::Boolean(true)]);
+        assert!(ok_outcome.notices.is_empty() && ok_outcome.reload.is_empty() && ok_outcome.committed);
 
         let err_tbl = lua.create_table().unwrap();
         err_tbl.set("ok", false).unwrap();
-        let (err_vals, _, _) = answer(&lua, &err_tbl).unwrap();
-        assert!(err_vals[0].is_nil());
-        assert_eq!(err_vals[1].as_string().unwrap().to_str().unwrap(), "config write failed");
+        let err_outcome = answer(&lua, &err_tbl).unwrap();
+        assert!(err_outcome.values[0].is_nil());
+        assert_eq!(err_outcome.values[1].as_string().unwrap().to_str().unwrap(), "config write failed");
+        assert!(!err_outcome.committed);
 
         let with_reload = lua.create_table().unwrap();
         with_reload.set("ok", true).unwrap();
@@ -326,8 +491,55 @@ mod tests {
         notice.set("message", "n1").unwrap();
         with_reload.set("notices", lua.create_sequence_from([notice]).unwrap()).unwrap();
         with_reload.set("reload", lua.create_sequence_from(["statusline"]).unwrap()).unwrap();
-        let (_, notices, reload) = answer(&lua, &with_reload).unwrap();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(reload, vec!["statusline"]);
+        with_reload.set("touched", lua.create_sequence_from(["statusline"]).unwrap()).unwrap();
+        let reload_outcome = answer(&lua, &with_reload).unwrap();
+        assert_eq!(reload_outcome.notices.len(), 1);
+        assert_eq!(reload_outcome.reload, vec!["statusline"]);
+        assert_eq!(reload_outcome.touched, vec!["statusline"]);
+
+        let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()], &[]);
+        assert!(rel_fail[0].is_nil());
+        assert_eq!(rel_fail[1].as_string().unwrap().to_str().unwrap(), "plugin statusline reload failed: boom");
+        let info = rel_fail[2].as_table().unwrap();
+        assert_eq!(info.get::<String>("kind").unwrap(), "reload_failed");
+        assert!(info.get::<bool>("committed").unwrap());
+        assert_eq!(info.get::<Vec<String>>("plugins").unwrap(), vec!["statusline"]);
+    }
+
+    #[test]
+    fn pending_reloads_tracks_revisions_and_blocks_stale_completions() {
+        let mut pending = PendingReloads::default();
+
+        // 1. Initial non-live change schedules rev 1 / attempt 1.
+        let r1 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
+        assert_eq!(r1, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 1 }]);
+        pending.mark_failed("coldplug", 1, 1, "rejected");
+        assert_eq!(
+            pending.plugins.get("coldplug"),
+            Some(&PendingPluginReload { committed_rev: 1, latest_attempt: 1, last_error: Some("rejected".into()) })
+        );
+
+        // 2. Same-value retry has empty `reload` from diff, but `touched` keeps `committed_rev = 1` and bumps attempt.
+        let r2 = pending.record_commit(&[], &["coldplug".into()]);
+        assert_eq!(r2, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 2 }]);
+
+        // Stale attempt 1 failure cannot overwrite attempt 2 once attempt 2 fails or succeeds.
+        pending.mark_failed("coldplug", 1, 2, "still rejected");
+        pending.mark_failed("coldplug", 1, 1, "stale err");
+        assert_eq!(pending.plugins["coldplug"].last_error.as_deref(), Some("still rejected"));
+
+        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 completion cannot clear it.
+        let r3 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
+        assert_eq!(r3, vec![ReloadItem { name: "coldplug".into(), committed_rev: 2, attempt: 3 }]);
+        pending.mark_succeeded("coldplug", 1);
+        assert!(pending.plugins.contains_key("coldplug"), "older rev 1 must not clear rev 2");
+        pending.mark_failed("coldplug", 1, 2, "stale fail");
+        assert_eq!(pending.plugins["coldplug"].last_error, None);
+
+        // 4. Matching rev 2 success clears pending state; late rev 1 failure cannot resurrect it.
+        pending.mark_succeeded("coldplug", 2);
+        assert!(!pending.plugins.contains_key("coldplug"));
+        pending.mark_failed("coldplug", 1, 1, "late");
+        assert!(!pending.plugins.contains_key("coldplug"));
     }
 }

@@ -11,7 +11,7 @@ local M = {}
 ---@return table<string, any>
 function M:get(keys, opts) end
 
---- Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>) with full rollback on refusal.
+--- Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps the committed plugin changes and raises options.reload_failed (rolling back earlier non-plugin writes in mixed batches).
 ---@param values table<string, any>
 ---@param opts? {validate_only?: boolean}
 ---@return table

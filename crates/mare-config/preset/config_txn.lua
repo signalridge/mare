@@ -324,16 +324,20 @@ function state.config_run(job)
 			end
 		end
 	end
-	-- 5: announce the changed leaves; reload a plugin with an option that is not applied live
-	local notices, reload, seen = {}, {}, {}
+	-- 5: announce the changed leaves; reload a plugin with a changed option that is not applied live
+	local notices, reload, touched, seen_reload, seen_touched = {}, {}, {}, {}, {}
 	for _, o in ipairs(ops) do
+		if not seen_touched[o.p] then
+			seen_touched[o.p] = true
+			touched[#touched + 1] = o.p
+		end
 		for _, leaf in ipairs(o.changes) do
 			-- announced redacted (the one redactor); the kernel copy and running cfg keep real values
 			local safe, redacted = mare.config_redact(leaf.path, copy(leaf.new.value))
 			notices[#notices + 1] = { name = leaf.path, value = safe, redacted = redacted or nil }
 		end
-		if not live(o.p, o.k) and not seen[o.p] then
-			seen[o.p] = true
+		if not live(o.p, o.k) and #o.changes > 0 and not seen_reload[o.p] then
+			seen_reload[o.p] = true
 			reload[#reload + 1] = o.p
 		end
 	end
@@ -344,14 +348,36 @@ function state.config_run(job)
 			info = { committed = true, unconfirmed = unconfirmed },
 			notices = notices,
 			reload = reload,
+			touched = touched,
 		}
 	end
-	return { ok = true, notices = notices, reload = reload }
+	return { ok = true, notices = notices, reload = reload, touched = touched }
 end
 
 -- the caller's error for a failed answer
 local function raise(msg, info)
 	local text = tostring(msg):gsub("\nstack traceback:.*", "")
+	if type(info) == "table" and info.kind == "reload_failed" then
+		local data = {
+			kind = "reload_failed",
+			committed = true,
+			plugins = info.plugins or {},
+		}
+		if type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
+			data.unconfirmed = info.unconfirmed
+		end
+		local err = {
+			code = "options.reload_failed",
+			message = text,
+			data = data,
+		}
+		setmetatable(err, {
+			__tostring = function(self)
+				return self.code .. ": " .. self.message
+			end,
+		})
+		error(err, 0)
+	end
 	if type(info) == "table" and type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
 		if not info.committed then
 			text = text .. "; owner state unconfirmed: " .. table.concat(info.unconfirmed, ", ")

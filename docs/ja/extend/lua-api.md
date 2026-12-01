@@ -390,7 +390,7 @@
 | | |
 |---|---|
 | `ctx.options:get(keys, opts)` | Read effective options (or descriptors when opts.describe is true) with live service overrides and shared sensitive-path redaction. |
-| `ctx.options:set(values, opts)` | Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;) with full rollback on refusal. |
+| `ctx.options:set(values, opts)` | Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps the committed plugin changes and raises options.reload_failed (rolling back earlier non-plugin writes in mixed batches). |
 
 ## ctx.permissions
 

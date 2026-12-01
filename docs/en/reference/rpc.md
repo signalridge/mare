@@ -1061,6 +1061,8 @@ Result: `object`
 
 Result: `EmptyResult`
 
+Errors: `options.reload_failed`
+
 ### peer
 
 #### `peer.info`
@@ -3314,3 +3316,4 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `baseline.stale` | `-32000` | the baseline handle is unknown, expired, superseded, completed, or from another session epoch |
 | `baseline.unknown_part` | `-32000` | the requested baseline part is not valid for this baseline |
 | `baseline.item_too_large` | `-32000` | a single baseline item exceeds the page byte budget |
+| `options.reload_failed` | `-32000` | the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards |
