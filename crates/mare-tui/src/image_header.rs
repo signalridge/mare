@@ -956,6 +956,7 @@ mod tests {
     #[test]
     fn negative_header_cache_recovers_on_overwrite_and_never_caches_transient_errors() {
         let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _wake_reset = crate::image::DelayedWakeResetGuard::new();
         let dir = tempfile::tempdir().unwrap();
         let timeout = Duration::from_secs(5);
 

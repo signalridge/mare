@@ -916,9 +916,16 @@ static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, RevalidateRes
 struct DelayedWakeState {
     deadlines: Vec<std::time::Instant>,
     active: bool,
+    #[cfg(test)]
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
-static DELAYED_WAKE: Mutex<DelayedWakeState> = Mutex::new(DelayedWakeState { deadlines: Vec::new(), active: false });
+static DELAYED_WAKE: Mutex<DelayedWakeState> = Mutex::new(DelayedWakeState {
+    deadlines: Vec::new(),
+    active: false,
+    #[cfg(test)]
+    handle: None,
+});
 static DELAYED_WAKE_CV: std::sync::Condvar = std::sync::Condvar::new();
 
 #[cfg(test)]
@@ -948,43 +955,77 @@ pub(crate) fn schedule_delayed_notify_at(target: std::time::Instant) {
         DELAYED_WAKE_CV.notify_one();
         return;
     }
-    st.active = true;
-    drop(st);
 
     #[cfg(test)]
     if FAIL_NEXT_DELAYED_WAKE_SPAWN.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
-        st.active = false;
         return;
     }
 
-    if std::thread::Builder::new()
-        .name("mare-image-wake".into())
-        .spawn(|| {
-            loop {
-                let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
-                let now = std::time::Instant::now();
-                if st.deadlines.iter().any(|&d| d <= now) {
-                    st.deadlines.retain(|&d| d > now);
-                    drop(st);
-                    notify_ready();
-                    #[cfg(test)]
-                    tests::emit_delayed_wake();
-                    continue;
-                }
-                let Some(next) = st.deadlines.iter().copied().min() else {
-                    st.active = false;
-                    return;
-                };
-                let wait = next.saturating_duration_since(now);
-                let (guard, _) = DELAYED_WAKE_CV.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
-                drop(guard);
+    // Hold `DELAYED_WAKE` across `spawn` so concurrent callers cannot observe `active == true`
+    // while a spawn attempt is failing and strand their deadlines without a wake thread.
+    if let Ok(handle) = std::thread::Builder::new().name("mare-image-wake".into()).spawn(|| {
+        loop {
+            let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            if st.deadlines.iter().any(|&d| d <= now) {
+                st.deadlines.retain(|&d| d > now);
+                drop(st);
+                notify_ready();
+                #[cfg(test)]
+                tests::emit_delayed_wake();
+                continue;
             }
-        })
-        .is_err()
-    {
+            let Some(next) = st.deadlines.iter().copied().min() else {
+                st.active = false;
+                return;
+            };
+            let wait = next.saturating_duration_since(now);
+            let (guard, _) = DELAYED_WAKE_CV.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
+            drop(guard);
+        }
+    }) {
+        st.active = true;
+        #[cfg(test)]
+        {
+            if let Some(prev) = st.handle.replace(handle) {
+                drop(st);
+                let _ = prev.join();
+            }
+        }
+        #[cfg(not(test))]
+        let _ = handle;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_delayed_wake_for_test() {
+    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(false, std::sync::atomic::Ordering::Release);
+    let handle = {
         let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
-        st.active = false;
+        st.deadlines.clear();
+        DELAYED_WAKE_CV.notify_all();
+        st.handle.take()
+    };
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct DelayedWakeResetGuard;
+
+#[cfg(test)]
+impl DelayedWakeResetGuard {
+    pub(crate) fn new() -> Self {
+        reset_delayed_wake_for_test();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for DelayedWakeResetGuard {
+    fn drop(&mut self) {
+        reset_delayed_wake_for_test();
     }
 }
 
@@ -1169,6 +1210,17 @@ fn cached_encoded_info(src: &Source, max_cols: usize, max_rows: usize, proto: Pr
         .and_then(|entry| entry.done.as_ref().ok().map(|enc| (enc.dims, enc.rows)))
 }
 
+fn sixel_scaled_height(w: u32, h: u32, tw: u32, th: u32) -> u32 {
+    if w == 0 || h == 0 {
+        return 1;
+    }
+    if tw >= w && th >= h {
+        return h;
+    }
+    let ratio = f64::min(f64::from(tw) / f64::from(w), f64::from(th) / f64::from(h));
+    (f64::from(h) * ratio).round().max(1.0) as u32
+}
+
 fn initial_reserved_rows(
     w: u32,
     h: u32,
@@ -1177,10 +1229,12 @@ fn initial_reserved_rows(
     proto: Protocol,
     (cw, ch): (u32, u32),
 ) -> usize {
-    let (_, rows) = fit_in(w, h, max_cols, max_rows, (cw, ch));
+    let (cols, rows) = fit_in(w, h, max_cols, max_rows, (cw, ch));
     if proto == Protocol::Sixel {
+        let tw = (cols as u32 * cw).min(w);
         let th = (rows as u32 * ch).min(h);
-        (th.div_ceil(ch) as usize).max(1)
+        let scaled_h = sixel_scaled_height(w, h, tw, th);
+        (scaled_h.div_ceil(ch) as usize).max(1)
     } else {
         rows
     }

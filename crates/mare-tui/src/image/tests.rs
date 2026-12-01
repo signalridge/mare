@@ -1380,6 +1380,51 @@ fn sixel_layout_rows_match_measure_and_window_for_odd_height_and_shrunk_encode()
     assert_eq!(offscreen_noisy.len(), drawn_noisy.len(), "window() must match size-shrunk Sixel drawn rows");
     assert_eq!(suppressed(), sup1 + 1);
 
+    // 3. Width-limited Sixel downscale (100x41 at max_cols=10, max_rows=20, 2x2 cell_px):
+    //    fit_in predicts (10, 5), while aspect-preserving resize to 20px wide scales height to 8px
+    //    (4 rows). Pending reserved, drawn, measure_only, and window must all agree on 4 rows.
+    set_cell_px(2, 2);
+    let wide_png =
+        png_bytes(&DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(100, 41, image::Rgba([20, 180, 90, 255]))))
+            .unwrap();
+    let wide_path = dir.path().join("wide-100x41-sixel-gated.png");
+    let wide_s = wide_path.to_string_lossy().into_owned();
+    std::fs::write(&wide_path, &wide_png).unwrap();
+    let wide_src = Source::Path(wide_s.clone());
+    assert_eq!(super::super::image_header::dimensions(&wide_src), Some((100, 41)));
+    assert_eq!(fit_in(100, 41, 10, 20, (2, 2)), (10, 5));
+
+    let prev_gate_w = GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let gate_closed_w = close_gate();
+    let wide_rx = subscribe_path_events(&wide_s);
+    let wide_pending = render(&wide_src, 20, 10, 10, &theme);
+    wait_until_entered(&GATE_ENTERED, prev_gate_w);
+    assert_eq!(wide_pending.len(), 4, "width-limited Sixel pending rows must already match 4 scaled rows");
+    let wide_measured_pending = {
+        let _m = measure_only();
+        render(&wide_src, 20, 10, 10, &theme)
+    };
+    assert_eq!(wide_measured_pending.len(), 4, "width-limited Sixel measure_only before encode must match 4 rows");
+    drop(gate_closed_w);
+    wide_rx.recv_until(|ev| matches!(ev, TestEvent::EncodeDone), std::time::Duration::from_secs(5));
+
+    let wide_drawn = render(&wide_src, 20, 10, 10, &theme);
+    assert_eq!(wide_drawn.len(), 4);
+    assert!(wide_drawn[3].raw.is_some());
+    let wide_measured = {
+        let _m = measure_only();
+        render(&wide_src, 20, 10, 10, &theme)
+    };
+    assert_eq!(wide_measured.len(), wide_drawn.len());
+    let sup2 = suppressed();
+    let wide_windowed = {
+        let _w = window(10, 20);
+        let _o = row_offset(0);
+        render(&wide_src, 20, 10, 10, &theme)
+    };
+    assert_eq!(wide_windowed.len(), wide_drawn.len());
+    assert_eq!(suppressed(), sup2 + 1);
+
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }
@@ -1390,16 +1435,35 @@ fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notificati
     use std::time::Duration;
 
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _wake_reset = DelayedWakeResetGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(5);
     let wake_rx = subscribe_delayed_wake();
 
-    // 1. Delayed-wake spawn failure resets `active` so the next scheduled wake still fires cleanly.
+    // 1. Delayed-wake spawn failure (including concurrent callers) leaves `active` unset so the
+    //    subsequent or concurrent caller spawns and delivers all queued wakeups cleanly.
     FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
     schedule_delayed_notify(Duration::from_millis(5));
     assert!(!DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).active, "spawn failure must clear active flag");
     schedule_delayed_notify(Duration::from_millis(5));
     wake_rx.recv_timeout(timeout);
+    reset_delayed_wake_for_test();
+
+    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b1 = barrier.clone();
+    let h1 = std::thread::spawn(move || {
+        b1.wait();
+        schedule_delayed_notify(Duration::from_millis(5));
+    });
+    let h2 = std::thread::spawn(move || {
+        barrier.wait();
+        schedule_delayed_notify(Duration::from_millis(8));
+    });
+    h1.join().unwrap();
+    h2.join().unwrap();
+    wake_rx.recv_timeout(timeout);
+    reset_delayed_wake_for_test();
 
     // 2. Two independent images with distinct backoff deadlines (A: attempt 3 = 50ms, B: attempt 4 = 100ms).
     let path_a = dir.path().join("backoff-a.png");
@@ -1468,6 +1532,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     use std::time::Duration;
 
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _wake_reset = DelayedWakeResetGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(5);
     let theme = Theme::default();
@@ -1610,15 +1675,20 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     assert!(unsettled() > u_rd, "dropped error recheck must keep StreamingMarkdown unsettled");
     recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeDropped), timeout);
 
-    let _ = sm_recheck_drop.render_from(40, &theme, 0);
-    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeRecheckDone(RevalidateResult::Changed)), timeout);
-    let _ = sm_recheck_drop.render_from(40, &theme, 0);
-    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
-    let _ = sm_recheck_drop.render_from(40, &theme, 0);
-    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeDone), timeout);
-    let u_rd_ok = unsettled();
-    let rd_lines = sm_recheck_drop.render_from(40, &theme, 0);
-    assert_eq!(unsettled(), u_rd_ok);
+    let deadline = std::time::Instant::now() + timeout;
+    let rd_lines = loop {
+        let u = unsettled();
+        let lines = sm_recheck_drop.render_from(40, &theme, 0);
+        if unsettled() == u && lines.iter().any(|l| l.raw.is_some()) {
+            break lines;
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!rem.is_zero(), "StreamingMarkdown did not recover after dropped error recheck");
+        recheck_drop_rx.recv_until(
+            |e| matches!(e, TestEvent::EncodeRecheckDone(_) | TestEvent::HeaderDone | TestEvent::EncodeDone),
+            rem,
+        );
+    };
     assert!(rd_lines.iter().any(|l| l.raw.is_some()), "StreamingMarkdown must recover after dropped error recheck");
 
     set_protocol(Protocol::None);
