@@ -91,6 +91,10 @@ return {
 				local errs = ensure_spec().errors
 				return errs and errs.image_unsupported and errs.image_unsupported(msg, code) or nil
 			end,
+			map = function(raw, api_err, body)
+				local errs = ensure_spec().errors
+				return errs and errs.map and errs.map(raw, api_err, body) or nil
+			end,
 		}
 		local function anthropic_v1_url(base, leaf)
 			local trimmed = tostring(base or ""):gsub("/+$", "")

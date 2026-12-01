@@ -201,6 +201,8 @@ function M.create(ctx, run)
 				preview = item.preview,
 				checked = item.checked,
 				disabled = disabled,
+				header = item.header,
+				lines = item.lines,
 			}
 		end
 		local chosen = mare.ui.select({

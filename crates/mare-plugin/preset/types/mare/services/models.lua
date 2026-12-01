@@ -199,6 +199,7 @@
 ---@field overflow? fun(msg: string, code?: any): boolean
 ---@field image_limit? fun(msg: string, code?: any): boolean
 ---@field image_unsupported? fun(msg: string, code?: any): boolean|nil
+---@field map? fun(raw: table, api_err?: any, body?: any): table|nil
 
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 

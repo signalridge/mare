@@ -232,7 +232,7 @@ return {
 							effort_map = { type = "object", additionalProperties = true },
 							max_request_body_bytes = { type = "integer", minimum = 1 },
 							unavailable = { oneOf = { string, boolean } },
-						}, { "model_id" }, true),
+						}, { "model_id" }),
 					},
 					replace = boolean,
 				}, { "provider" }),
@@ -375,6 +375,7 @@ return {
 					transport = "string",
 					cache_retention = "string",
 					max_request_body_bytes = "integer",
+					models = '({cache_retention?: "none"|"short"|"long", context_window?: number, context_window_measured?: boolean, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: string, effort_map?: table<string, any>, efforts?: string[], hidden?: boolean, input?: string[], max_output?: number, max_output_default?: boolean, max_request_body_bytes?: integer, model_id: string, name?: string, params?: table<string, any>, protocol?: string, reasoning?: boolean, route?: string, tool_update?: "addition_only"|false, truncation?: table<string, any>, unavailable?: string|boolean, [string]: any})[]',
 				},
 			},
 			register_providers = {

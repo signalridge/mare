@@ -35,7 +35,7 @@ return {
 		local lib = require("mare_lib")
 		-- the optional session and mcp services, read on each call
 		local svc = lib.followers(ctx, { "session", "mcp" })
-		---@alias cells.RunOptions { output_channel?: { close: fun() }, [any]: any }
+		---@alias cells.RunOptions { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string, output_channel?: { close: fun() }, [any]: any }
 		local active = {}
 		local executions = {}
 		---@type table<string, cells.RunOptions>
@@ -347,7 +347,7 @@ return {
 			return {}
 		end
 		lib.service(ctx, "cells", {
-			---@param options? { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string }
+			---@param options? table
 			start = function(_, caller, code, options)
 				local caller_id, owner = owned(caller)
 				ensure_not_resetting(owner)
@@ -374,15 +374,7 @@ return {
 						lib.fail("invalid_arguments", "state_owner must be non-empty and within 256 bytes with owner")
 					end
 				end
-				return cells.start(code, options and {
-					cell_id = options.cell_id,
-					yield_time_ms = options.yield_time_ms,
-					max_output_tokens = options.max_output_tokens,
-					cancel = options.cancel,
-					wait_cancel = options.wait_cancel,
-					timeout_ms = options.timeout_ms,
-					state_owner = options.state_owner,
-				} or nil, caller)
+				return cells.start(code, options, caller)
 			end,
 			---@param options? { terminate?: boolean, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token }
 			wait = function(_, caller, cell_id, options)

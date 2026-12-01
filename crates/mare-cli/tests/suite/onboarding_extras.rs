@@ -153,7 +153,9 @@ async fn onboarding_reports_when_two_sources_for_one_name_are_selected() {
                mare.ui.select = function(o)
                    local selected = {}
                    for i, item in ipairs(o.items) do
-                       if item.plugin and item.plugin.name == 'docs' then selected[#selected + 1] = i end
+                       if not item.header and type(item.item_id) == "string" and item.item_id:match('#docs$') then
+                           selected[#selected + 1] = i
+                       end
                    end
                    assert(#selected == 2)
                    return selected

@@ -110,7 +110,7 @@ return function(ctx, run)
 		end
 		return snapshot(cell, options)
 	end
-	---@param options? { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string }
+	---@param options? { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string, output_channel?: { close: fun() }, [any]: any }
 	local function start(code, options, caller)
 		options = table.copy(options or {})
 		options.yield_time_ms = integer(options.yield_time_ms, 10000, 600000)
