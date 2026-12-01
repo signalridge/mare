@@ -46,7 +46,7 @@ enum RecordStep {
     Disconnected,
 }
 
-trait ConfigWatcher {
+pub(super) trait ConfigWatcher {
     fn is_active(&self) -> bool;
     async fn changed(&mut self) -> bool;
     async fn flush(&mut self, force: bool) -> Vec<J>;
@@ -89,7 +89,7 @@ pub(super) struct ConfigSync {
 }
 
 impl ConfigSync {
-    pub(super) fn install(host: &Arc<Host>, initial_config: J, initial_commands: J, compaction_updates: bool) -> Self {
+    pub(super) fn install(host: &Arc<Host>, compaction_updates: bool) -> Self {
         let rx = (|| -> mlua::Result<tokio::sync::watch::Receiver<u64>> {
             let ctx = host.kernel.host_ctx()?;
             let owner = host.kernel.host_owner()?;
@@ -116,11 +116,16 @@ impl ConfigSync {
         Self {
             host: Arc::downgrade(host),
             rx,
-            last_config: initial_config,
-            last_commands: initial_commands,
+            last_config: J::Null,
+            last_commands: J::Null,
             cwd: host.cwd().to_path_buf(),
             compaction_updates,
         }
+    }
+
+    pub(super) fn set_baseline(&mut self, initial_config: J, initial_commands: J) {
+        self.last_config = initial_config;
+        self.last_commands = initial_commands;
     }
 }
 

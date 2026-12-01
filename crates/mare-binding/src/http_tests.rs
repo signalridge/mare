@@ -46,7 +46,11 @@ async fn http_watched_reports_the_first_expired_timeout_and_prioritizes_cancel()
 fn retry_after_reads_ms_seconds_and_http_dates() {
     let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
     assert_eq!(retry_after_ms(&h("retry-after-ms", "250")), Some(250));
+    assert_eq!(retry_after_ms(&h("retry-after-ms", "250.5")), Some(251));
+    assert_eq!(retry_after_ms(&h("retry-after-ms", "0.4")), Some(1));
     assert_eq!(retry_after_ms(&h("Retry-After", "2")), Some(2000));
+    assert_eq!(retry_after_ms(&h("Retry-After", "1.0005")), Some(1001));
+    assert_eq!(retry_after_ms(&h("retry-after", "0.0001")), Some(1));
     assert_eq!(retry_after_ms(&h("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")), Some(0), "past date");
     let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
     let v = jiff::fmt::rfc2822::to_string(&future.to_zoned_datetime(jiff::tz::TimeZone::UTC)).unwrap();
@@ -1022,4 +1026,160 @@ async fn listen_once_enforces_loopback_host_header_port_zero_and_concurrent_acce
             assert_eq!(tbl.get::<mlua::Table>("query").unwrap().get::<String>("code").unwrap(), "ok123");
         })
         .await;
+}
+
+#[tokio::test]
+async fn trusted_self_signed_ca_leaf_certificate_works_without_weakening_security() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn make_self_signed_ca_with_eku(
+        sans: &[&str],
+        expired: bool,
+        ekus: Vec<rcgen::ExtendedKeyUsagePurpose>,
+    ) -> (String, rustls::pki_types::CertificateDer<'static>, rustls::pki_types::PrivateKeyDer<'static>) {
+        let now = time::OffsetDateTime::now_utc();
+        let mut params = rcgen::CertificateParams::new(sans.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        params.distinguished_name.push(rcgen::DnType::CommonName, sans[0]);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyCertSign];
+        params.extended_key_usages = ekus;
+        if expired {
+            params.not_before = now - time::Duration::days(30);
+            params.not_after = now - time::Duration::days(1);
+        } else {
+            params.not_before = now - time::Duration::days(1);
+            params.not_after = now + time::Duration::days(30);
+        }
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let pem = cert.pem();
+        let der = cert.der().clone();
+        let pk = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+        (pem, der, pk)
+    }
+
+    fn make_self_signed_ca(
+        sans: &[&str],
+        expired: bool,
+    ) -> (String, rustls::pki_types::CertificateDer<'static>, rustls::pki_types::PrivateKeyDer<'static>) {
+        make_self_signed_ca_with_eku(sans, expired, vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth])
+    }
+
+    async fn spawn_https(
+        cert: rustls::pki_types::CertificateDer<'static>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let cfg = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(vec![cert], key).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else { break };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                    let mut buf = [0u8; 1024];
+                    let _ = tls.read(&mut buf).await;
+                    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        (port, handle)
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (valid_pem, valid_der, valid_key) = make_self_signed_ca(&["127.0.0.1", "localhost"], false);
+    let (untrusted_pem, untrusted_der, untrusted_key) = make_self_signed_ca(&["127.0.0.1", "localhost"], false);
+    let (wrong_host_pem, wrong_host_der, wrong_host_key) = make_self_signed_ca(&["other.internal.test"], false);
+    let (expired_pem, expired_der, expired_key) = make_self_signed_ca(&["127.0.0.1", "localhost"], true);
+    let (client_eku_pem, client_eku_der, client_eku_key) = make_self_signed_ca_with_eku(
+        &["127.0.0.1", "localhost"],
+        false,
+        vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+    );
+    let _ = untrusted_pem;
+
+    let valid_path = tmp.path().join("valid-ca.pem");
+    std::fs::write(&valid_path, &valid_pem).unwrap();
+    let wrong_host_path = tmp.path().join("wrong-host-ca.pem");
+    std::fs::write(&wrong_host_path, &wrong_host_pem).unwrap();
+    let expired_path = tmp.path().join("expired-ca.pem");
+    std::fs::write(&expired_path, &expired_pem).unwrap();
+    let client_eku_path = tmp.path().join("client-eku-ca.pem");
+    std::fs::write(&client_eku_path, &client_eku_pem).unwrap();
+
+    let (valid_port, valid_srv) = spawn_https(valid_der, valid_key).await;
+    let (untrusted_port, untrusted_srv) = spawn_https(untrusted_der, untrusted_key).await;
+    let (wrong_host_port, wrong_host_srv) = spawn_https(wrong_host_der, wrong_host_key).await;
+    let (expired_port, expired_srv) = spawn_https(expired_der, expired_key).await;
+    let (client_eku_port, client_eku_srv) = spawn_https(client_eku_der, client_eku_key).await;
+
+    // 1. Trusted self-signed CA:TRUE leaf cert succeeds via MARE_CA_CERTIFICATE.
+    let valid_env_path = valid_path.display().to_string();
+    let client_valid = build_client(
+        base_builder_with(&|k| (k == crate::cacerts::MARE_CA_VAR).then(|| valid_env_path.clone())).unwrap(),
+    )
+    .unwrap();
+    let resp = client_valid
+        .get(format!("https://127.0.0.1:{valid_port}/ok"))
+        .send()
+        .await
+        .expect("explicitly trusted self-signed CA:TRUE leaf cert must succeed");
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "ok");
+
+    // 2. Untrusted self-signed CA:TRUE leaf cert must still be rejected.
+    let err_untrusted = client_valid
+        .get(format!("https://127.0.0.1:{untrusted_port}/ok"))
+        .send()
+        .await
+        .expect_err("untrusted self-signed CA:TRUE leaf cert must fail");
+    let _ = err_untrusted;
+
+    // 3. Trusted self-signed CA:TRUE leaf cert for a different host must fail hostname verification.
+    let wrong_env_path = wrong_host_path.display().to_string();
+    let client_wrong_host = build_client(
+        base_builder_with(&|k| (k == crate::cacerts::MARE_CA_VAR).then(|| wrong_env_path.clone())).unwrap(),
+    )
+    .unwrap();
+    let err_wrong_host = client_wrong_host
+        .get(format!("https://127.0.0.1:{wrong_host_port}/ok"))
+        .send()
+        .await
+        .expect_err("trusted self-signed CA:TRUE cert with mismatched SAN must fail hostname check");
+    let _ = err_wrong_host;
+
+    // 4. Expired trusted self-signed CA:TRUE leaf cert must still fail validity verification.
+    let expired_env_path = expired_path.display().to_string();
+    let client_expired = build_client(
+        base_builder_with(&|k| (k == crate::cacerts::MARE_CA_VAR).then(|| expired_env_path.clone())).unwrap(),
+    )
+    .unwrap();
+    let err_expired = client_expired
+        .get(format!("https://127.0.0.1:{expired_port}/ok"))
+        .send()
+        .await
+        .expect_err("expired trusted self-signed CA:TRUE cert must fail validity check");
+    let _ = err_expired;
+
+    // 5. Trusted self-signed CA:TRUE leaf cert with EKU excluding ServerAuth must be rejected.
+    let client_eku_env_path = client_eku_path.display().to_string();
+    let client_non_server_eku = build_client(
+        base_builder_with(&|k| (k == crate::cacerts::MARE_CA_VAR).then(|| client_eku_env_path.clone())).unwrap(),
+    )
+    .unwrap();
+    let err_non_server_eku = client_non_server_eku
+        .get(format!("https://127.0.0.1:{client_eku_port}/ok"))
+        .send()
+        .await
+        .expect_err("trusted self-signed CA:TRUE cert without ServerAuth EKU must fail purpose check");
+    let _ = err_non_server_eku;
+
+    valid_srv.abort();
+    untrusted_srv.abort();
+    wrong_host_srv.abort();
+    expired_srv.abort();
+    client_eku_srv.abort();
 }

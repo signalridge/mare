@@ -849,3 +849,148 @@ fn acp_usage_updates_include_known_session_cost_and_omit_unknown_or_subscription
     assert!(usage3.get("cost").is_none(), "subscription-only usage_update must omit cost: {usage3}");
     rpc_sub.kill_and_wait();
 }
+
+#[test]
+fn repro_613_cold_acp_session_refreshes_dynamic_provider_catalog() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let models_hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&models_hits);
+    let stop_srv = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_srv);
+    // Hold `/v1/models` until `session/new` has returned so the test deterministically
+    // exercises async `config_option_update` delivery on a cold ACP session.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate_srv = Arc::clone(&gate);
+
+    listener.set_nonblocking(true).unwrap();
+    let srv_thread = std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                    let mut buf = [0u8; 4096];
+                    let n = match stream.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                            continue;
+                        }
+                        Err(_) => continue,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /v1/models ") {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        let (lock, cv) = &*gate_srv;
+                        let mut released = lock.lock().unwrap();
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        while !*released && !stop_flag.load(Ordering::Relaxed) {
+                            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            let (guard, _) = cv.wait_timeout(released, rem).unwrap();
+                            released = guard;
+                        }
+                        drop(released);
+                        let body = r#"{"data":[{"id":"cold-acp-model","name":"Cold ACP Model"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        format!(
+            r#"mare.setup {{
+    providers = {{
+        llm = {{ models_dev = false }},
+        openai = {{
+            base_url = "http://127.0.0.1:{port}/v1",
+            api_key = "test-cold-acp-key",
+            models = {{
+                {{ model_id = "seed-only-model", name = "Seed Only" }},
+            }},
+        }},
+    }},
+}}"#
+        ),
+    )
+    .unwrap();
+
+    let mut rpc = acp_in_home(
+        home.path(),
+        json!([{ "text": "ok" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    assert!(
+        !s["result"]["configOptions"].to_string().contains("openai/cold-acp-model"),
+        "initial session/new configOptions must not already contain gated model: {s}"
+    );
+
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    let mut saw_discovered = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Some(msg) = rpc.read_timeout(std::time::Duration::from_millis(100))
+            && msg["method"] == "session/update"
+            && msg["params"]["sessionId"] == sid
+            && msg["params"]["update"]["sessionUpdate"] == "config_option_update"
+            && msg["params"]["update"]["configOptions"].to_string().contains("openai/cold-acp-model")
+        {
+            saw_discovered = true;
+            break;
+        }
+    }
+
+    rpc.kill_and_wait();
+    stop_srv.store(true, Ordering::Relaxed);
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let _ = srv_thread.join();
+
+    assert!(
+        models_hits.load(Ordering::SeqCst) >= 1,
+        "cold ACP session must actively fetch /v1/models without ui/ready"
+    );
+    assert!(
+        saw_discovered,
+        "cold ACP session must surface dynamically discovered openai/cold-acp-model via config_option_update"
+    );
+}

@@ -452,22 +452,18 @@ impl reqwest::dns::Resolve for OAuthDns {
     }
 }
 
-fn ca_bundle_roots(ca: &str) -> Result<Vec<reqwest::Certificate>, String> {
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+
+pub(super) fn ca_bundle_certs(ca: &str) -> Result<Vec<CertificateDer<'static>>, String> {
     let pem = std::fs::read(ca).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
+    let certs = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
     if certs.is_empty() {
         return Err(format!("tls.ca_bundle {ca}: no certificates found"));
     }
     Ok(certs)
-}
-
-/// Add one server's `tls.ca_bundle` to a client builder (same roots and diagnostics as the
-/// Streamable HTTP transport).
-pub(super) fn add_ca_bundle(mut b: reqwest::ClientBuilder, ca: &str) -> Result<reqwest::ClientBuilder, String> {
-    for cert in ca_bundle_roots(ca)? {
-        b = b.add_root_certificate(cert);
-    }
-    Ok(b)
 }
 
 /// The OAuth HTTP client: mare's client settings (proxy variables, `MARE_CA_CERTIFICATE`,
@@ -528,14 +524,11 @@ fn oauth_client(
     redirect: reqwest::redirect::Policy,
 ) -> Result<reqwest::Client, String> {
     let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
-    let roots = ca_bundle.map(ca_bundle_roots).transpose()?.unwrap_or_default();
-    let mut b = crate::http::base_builder_with(env)?
+    let roots = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, roots)?
         .timeout(OAUTH_HTTP_TIMEOUT)
         .dns_resolver(Arc::new(OAuthDns { inner: crate::http::OfflineDnsResolver, policy }))
         .redirect(redirect);
-    for root in &roots {
-        b = b.add_root_certificate(root.clone());
-    }
     crate::http::build_client(b)
 }
 
@@ -628,10 +621,8 @@ async fn fetch_metadata(
         crate::http::check_offline_url(url)?;
         crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
-    let mut b = crate::http::base_builder_with(env)?;
-    if let Some(ca) = ca_bundle {
-        b = add_ca_bundle(b, ca)?;
-    }
+    let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?;
     let http = crate::http::build_client(b)?;
     let resp = http
         .get(url)
@@ -974,12 +965,10 @@ async fn probe_challenge(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
-    let mut b = crate::http::base_builder_with(env)?
+    let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DISCOVERY_PROBE_TIMEOUT);
-    if let Some(ca) = ca_bundle {
-        b = add_ca_bundle(b, ca)?;
-    }
     let http = crate::http::build_client(b)?;
     let resp = http
         .get(base.clone())

@@ -821,11 +821,10 @@ pub(super) async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> 
     // the same client setup as mare.http: proxies, NO_PROXY, system + custom CAs;
     // restrict redirects to the server's origin so custom headers (e.g. X-API-Key
     // from `headers` / `env_http_headers`) never follow cross-origin hops.
-    let mut b =
-        crate::http::base_builder()?.redirect(crate::http::same_origin_redirect_policy()).default_headers(headers);
-    if let Some(ca) = spec_ca_bundle(spec) {
-        b = super::oauth::add_ca_bundle(b, ca)?;
-    }
+    let extra_ca = spec_ca_bundle(spec).map(super::oauth::ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(&crate::cacerts::process_env, extra_ca)?
+        .redirect(crate::http::same_origin_redirect_policy())
+        .default_headers(headers);
     crate::http::build_client(b)
 }
 

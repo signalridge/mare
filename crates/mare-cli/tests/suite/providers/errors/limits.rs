@@ -1395,3 +1395,307 @@ async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_612_http_403_subscription_usage_limits_classify_as_quota() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let cmd_flag = env.cwd.join("cmd_auth_rerun.txt");
+        let cmd_script = format!("printf x >> '{}' && echo test-cmd-key", cmd_flag.display());
+
+        server.route(
+            "/compat",
+            vec![
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-hour usage limit"}}"#),
+                Resp::status(403, r#"{"error":{"message":"You've reached your usage limit for this billing cycle"}}"#),
+                Resp::status(403, r#"{"error":{"message":"Invalid API key"}}"#),
+            ],
+        );
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "compat": {
+                        "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 }
+                    }
+                },
+                "plugins": {
+                    "llm": { "retries": 2, "retry_base_ms": 1, "retry_max_ms": 2 }
+                }
+            }),
+        )
+        .await;
+
+        let five_hour = stream(&h, "compat/chat-model").await;
+        assert_eq!(five_hour["stop_reason"], "error", "{five_hour}");
+        assert_eq!(five_hour["error_kind"], "quota", "5-hour usage limit 403 must be quota: {five_hour}");
+
+        let cycle_reply = stream(&h, "compat/chat-model").await;
+        assert_eq!(cycle_reply["stop_reason"], "error", "{cycle_reply}");
+        assert_eq!(cycle_reply["error_kind"], "quota", "billing cycle usage limit 403 must be quota: {cycle_reply}");
+
+        // Neither quota 403 should trigger command-credential re-acquisition (1 initial run only).
+        assert_eq!(
+            std::fs::read_to_string(&cmd_flag).unwrap_or_default().len(),
+            1,
+            "403 quota errors must not re-run credential command"
+        );
+
+        // Real 403 auth failure still classifies as auth.
+        let real_auth = stream(&h, "compat/chat-model").await;
+        assert_eq!(real_auth["stop_reason"], "error", "{real_auth}");
+        assert_eq!(real_auth["error_kind"], "auth", "real 403 auth error must remain auth: {real_auth}");
+
+        assert_eq!(server.count("/compat"), 4, "quota 403s must not retry, real 403 retries once on cmd refresh");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_612_ambiguous_auth_and_short_window_usage_limit_not_misclassified_as_quota() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                Resp::status(403, r#"{"error":{"message":"You do not have permission to view usage limits"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"API key expired; rotate the key every 24 hours to avoid access limitations"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Permission denied: insufficient billing cycle permissions"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Usage limit resets in 5 hours; this endpoint is not available for your plan"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Your usage limit has not been reached; it resets in 5 hours"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Daily report generation failed because the deadline was exceeded. Check your usage limits."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your daily usage limit will be reached tomorrow"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: unless your daily usage limit is exhausted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: if your daily usage limit is exhausted, and your monthly quota is depleted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your per-minute quota (not your daily quota) is exhausted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Rate limit exceeded: per-minute limit"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit has not been reached."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Not sure whether your daily usage limit is reached."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"If your daily usage limit is exhausted: please wait."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"You've reached your daily usage limitation settings"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted? Contact support."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted only if your plan is active"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"If the following is true: your daily usage limit is exhausted, access may be denied."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit (per-second) has been reached"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Your daily usage limit (not) reached"}}"#),
+                Resp::status(403, r#"{"error":{"message":"Subscription allowance unavailable"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit has not been reached because your plan was renewed."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Your usage limit has not been reached because your plan was renewed."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"If access is denied because your daily usage limit is exhausted, contact support."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit (if the report is accurate) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your daily usage limit (if the report is accurate) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit (possibly) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Your daily usage limit (possibly) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your 5-minute usage limit has been reached"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-minute usage limit"}}"#),
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-second usage limit"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Subscription allowance unavailable"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Subscription allowance unavailable"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Subscription allowance unavailable. Do not retry."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Subscription allowance unavailable. Do not retry."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted, please check if your plan can be upgraded."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Request not permitted because your daily usage limit is exhausted."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your daily usage limit (may include burst requests) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"You have reached your 5-hour usage limit; resets in 5 minutes"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your 5-hour usage limit has been reached, reset in 10 seconds"}}"#,
+                ),
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Rate limit exceeded: 60 requests per minute"}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(fixture("openai-compat.sse")),
+            ],
+        );
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 }
+                }
+            }),
+        )
+        .await;
+
+        for (idx, msg) in [
+            "You do not have permission to view usage limits",
+            "API key expired; rotate the key every 24 hours to avoid access limitations",
+            "Permission denied: insufficient billing cycle permissions",
+            "Usage limit resets in 5 hours; this endpoint is not available for your plan",
+            "Your usage limit has not been reached; it resets in 5 hours",
+            "Daily report generation failed because the deadline was exceeded. Check your usage limits.",
+            "Access denied: your daily usage limit will be reached tomorrow",
+            "Access denied: unless your daily usage limit is exhausted",
+            "Access denied: if your daily usage limit is exhausted, and your monthly quota is depleted",
+            "Access denied: your per-minute quota (not your daily quota) is exhausted",
+            "Rate limit exceeded: per-minute limit (usage_limit_reached)",
+            "Your usage limit has not been reached. (usage_limit_reached)",
+            "Not sure whether your daily usage limit is reached. (usage_limit_reached)",
+            "If your daily usage limit is exhausted: please wait. (usage_limit_reached)",
+            "You've reached your daily usage limitation settings",
+            "Your daily usage limit is exhausted? Contact support.",
+            "Your daily usage limit is exhausted only if your plan is active",
+            "If the following is true: your daily usage limit is exhausted, access may be denied.",
+            "Your usage limit (per-second) has been reached (usage_limit_reached)",
+            "Your daily usage limit (not) reached",
+            "Subscription allowance unavailable (no code/type)",
+            "Your usage limit has not been reached because your plan was renewed. (code)",
+            "Your usage limit has not been reached because your plan was renewed. (type)",
+            "If access is denied because your daily usage limit is exhausted, contact support.",
+            "Your daily usage limit (if the report is accurate) has been reached (plain)",
+            "Your daily usage limit (if the report is accurate) has been reached (code)",
+            "Your daily usage limit (possibly) has been reached (plain)",
+            "Your daily usage limit (possibly) has been reached (type)",
+            "Your 5-minute usage limit has been reached (code)",
+            "You've reached your 5-minute usage limit",
+            "You've reached your 5-second usage limit",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "case {idx} ({msg}): {res}");
+            assert_eq!(
+                res["error_kind"], "auth",
+                "case {idx} ({msg}) must stay auth rather than quota: {res}"
+            );
+        }
+
+        for (idx, msg) in [
+            "code=usage_limit_reached with neutral Subscription allowance unavailable",
+            "type=usage_limit_reached with neutral Subscription allowance unavailable",
+            "code=usage_limit_reached with Subscription allowance unavailable. Do not retry.",
+            "type=usage_limit_reached with Subscription allowance unavailable. Do not retry.",
+            "exhausted with comma-separated advisory please check if upgrade",
+            "causal because: Request not permitted because your daily usage limit is exhausted.",
+            "403 daily usage limit with parenthetical modal (may include burst requests)",
+            "5-hour usage limit with resets in 5 minutes countdown",
+            "5-hour usage limit with reset in 10 seconds countdown",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "quota case {idx} ({msg}): {res}");
+            assert_eq!(
+                res["error_kind"], "quota",
+                "quota case {idx} ({msg}) must classify as quota: {res}"
+            );
+        }
+
+        let retried = stream(&h, "compat/chat-model").await;
+        assert_ne!(
+            retried["stop_reason"], "error",
+            "429 per-minute throttle with usage_limit_reached must retry as rate_limit: {retried}"
+        );
+
+        assert_eq!(server.count("/compat"), 42);
+        h.shutdown().await;
+    })
+    .await
+}

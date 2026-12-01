@@ -785,6 +785,19 @@ fn map_command_run_error(err: anyhow::Error) -> AcpErr {
     AcpErr::Internal(err.to_string())
 }
 
+async fn prepare_session_sync(host: &Arc<Host>, compaction_updates: bool) -> (Vec<SessionConfigOption>, J, ConfigSync) {
+    // Subscribe before reading the initial config/command snapshots so background catalog
+    // refreshes finishing mid-open cannot slip between the snapshot and the watch subscription.
+    let mut config_sync = ConfigSync::install(host, compaction_updates);
+    let cfg_opts = config_options(host).await;
+    let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
+    let cmds = available_commands(host).await;
+    let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
+    let cmds_update = available_commands_update(&cmds);
+    config_sync.set_baseline(cfg_json, cmds_json);
+    (cfg_opts, cmds_update, config_sync)
+}
+
 async fn open_session_forwarder(
     host: &Arc<Host>,
     session_id: &str,
@@ -794,14 +807,9 @@ async fn open_session_forwarder(
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
 ) -> (Vec<SessionConfigOption>, J) {
-    let cfg_opts = config_options(host).await;
-    let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
-    let cmds = available_commands(host).await;
-    let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
-    let cmds_update = available_commands_update(&cmds);
+    let (cfg_opts, cmds_update, config_sync) = prepare_session_sync(host, compaction_updates).await;
     let cursor = host.kernel.open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
     let projector = mare_shared::wire_projection::hook(host.lua());
-    let config_sync = ConfigSync::install(host, cfg_json, cmds_json, compaction_updates);
     forwarders.open(
         session_id,
         ForwarderTarget {
@@ -1679,5 +1687,76 @@ mod tests {
             assert_eq!(data["sessionId"], "s-1");
             assert_eq!(data["message"], msg);
         }
+    }
+
+    #[tokio::test]
+    async fn repro_613_config_sync_captures_provider_change_during_snapshot_open() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let ws = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: ws.path().to_path_buf(),
+                    mode: Mode::Acp,
+                    config: json!({
+                        "plugins": {
+                            "permissions": { "enabled": false }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let cmds = host.service_table("commands").expect("commands service");
+                let llm = host.service_table("llm").expect("llm service");
+                host.lua().globals().set("TEST_CMDS", cmds).unwrap();
+                host.lua().globals().set("TEST_LLM", llm).unwrap();
+                host.lua()
+                    .load(
+                        r#"
+                        local orig_list = TEST_CMDS.list
+                        local registered = false
+                        TEST_CMDS.list = function(self, opts)
+                            if not registered then
+                                registered = true
+                                TEST_LLM:register_provider({
+                                    provider = "mid-open",
+                                    no_key = true,
+                                    models = { { model_id = "fresh", name = "Mid-Open Fresh" } },
+                                    stream = function()
+                                        return { role = "assistant", content = { { type = "text", text = "ok" } }, stop_reason = "stop" }
+                                    end,
+                                })
+                            end
+                            return orig_list(self, opts)
+                        end
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+
+                let (cfg_opts, _cmds_update, mut config_sync) = prepare_session_sync(&host, false).await;
+                let initial_json = serde_json::to_string(&cfg_opts).unwrap();
+                assert!(
+                    !initial_json.contains("mid-open/fresh"),
+                    "initial configOptions snapshot must predate the mid-open provider registration: {initial_json}"
+                );
+
+                // `force = false`: emits an update only if ConfigSync's watch channel actually
+                // observed `llm/providers-changed` during the snapshot acquisition interval.
+                let updates = crate::acp::turns::ConfigWatcher::flush(&mut config_sync, false).await;
+                let updates_json = serde_json::to_string(&updates).unwrap();
+                assert!(
+                    updates_json.contains("config_option_update") && updates_json.contains("mid-open/fresh"),
+                    "ConfigSync must capture llm/providers-changed fired during snapshot acquisition: {updates_json}"
+                );
+
+                host.shutdown().await;
+            })
+            .await;
     }
 }

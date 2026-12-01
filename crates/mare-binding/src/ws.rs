@@ -30,23 +30,8 @@ type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// The rustls client config: aws-lc-rs (the provider reqwest uses) + the platform verifier,
 /// with the custom CA certificates of `crate::cacerts` added.
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let extra = crate::cacerts::load_from_env()?;
-    #[cfg(not(target_os = "android"))]
-    let verifier = if extra.is_empty() {
-        rustls_platform_verifier::Verifier::new(provider.clone())
-    } else {
-        rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider.clone())
-    }
-    .map_err(|e| e.to_string())?;
-    #[cfg(target_os = "android")]
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|e| e.to_string())?;
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+    let cfg = crate::cacerts::rustls_client_config(extra)?;
     Ok(Arc::new(cfg))
 }
 

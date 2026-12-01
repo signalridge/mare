@@ -431,6 +431,321 @@ local function matches_limit_word(msg, code_str, type_str)
 	return false
 end
 
+local CLAUSE_PREFIX_GUARD_PATS = {
+	"%f[%w]not%f[%W]",
+	"n't%f[%W]",
+	"%f[%w]never%f[%W]",
+	"%f[%w]if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+	"%f[%w]until%f[%W]",
+	"%f[%w]will%f[%W]",
+	"%f[%w]would%f[%W]",
+	"%f[%w]may%f[%W]",
+	"%f[%w]might%f[%W]",
+	"%f[%w]could%f[%W]",
+	"%f[%w]almost%f[%W]",
+	"%f[%w]nearly%f[%W]",
+	"%f[%w]expected%f[%W]",
+	"%f[%w]possibly%f[%W]",
+	"%f[%w]probably%f[%W]",
+	"%f[%w]perhaps%f[%W]",
+	"%f[%w]maybe%f[%W]",
+}
+
+local CLAUSE_SUFFIX_GUARD_PATS = {
+	"%?",
+	"%f[%w]if%f[%W]",
+	"%f[%w]only%s+if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+}
+
+local SUBSCRIPTION_403_PATS = {
+	"you'?ve%s+reached%s+your%s+[%w_%-%s]*usage%s+limit%f[%W]",
+	"you%s+have%s+reached%s+your%s+[%w_%-%s]*usage%s+limit%f[%W]",
+	"reached%s+your%s+%d+[%s%-]*hours?%s+usage%s+limit%f[%W]",
+	"reached%s+your%s+usage%s+limit%s+for%s+this%s+billing%s+cycle%f[%W]",
+}
+for _, v in ipairs({ "", "is%s+", "has%s+been%s+", "was%s+" }) do
+	for _, st in ipairs({ "reached", "exceeded", "exhausted", "depleted" }) do
+		SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "usage%s+limit%s+for%s+this%s+billing%s+cycle%s+"
+			.. v
+			.. st
+			.. "%f[%W]"
+		SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "usage%s+limit%s+"
+			.. v
+			.. st
+			.. "%s+for%s+this%s+billing%s+cycle%f[%W]"
+		for _, w in ipairs({ "%d+[%s%-]*hours?", "hourly", "daily", "weekly", "monthly", "billing[%s_%-]+cycle" }) do
+			SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "%f[%w]"
+				.. w
+				.. "%s+usage%s+limit%s+"
+				.. v
+				.. st
+				.. "%f[%W]"
+		end
+	end
+end
+
+local STRUCTURED_LIMIT_SUBJECT_WORDS = {
+	"usage",
+	"limit",
+	"limits",
+	"quota",
+	"allowance",
+	"cap",
+	"cycle",
+	"reached",
+	"exceeded",
+	"exhausted",
+	"depleted",
+}
+
+local function has_structured_limit_subject(text)
+	for _, w in ipairs(STRUCTURED_LIMIT_SUBJECT_WORDS) do
+		if text:find("%f[%w]" .. w .. "%f[%W]") ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function matches_any_pat(text, pats)
+	for _, pat in ipairs(pats) do
+		if text:find(pat) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function strip_advisory_if_tail(text)
+	for _, pat in ipairs({
+		",%s*please%s+[%a%s]*%f[%w]if%f[%W].*$",
+		"^%s*please%s+[%a%s]*%f[%w]if%f[%W].*$",
+		",%s*check%s+if%f[%W].*$",
+		"^%s*check%s+if%f[%W].*$",
+		",%s*see%s+if%f[%W].*$",
+		"^%s*see%s+if%f[%W].*$",
+		",%s*verify%s+if%f[%W].*$",
+		"^%s*verify%s+if%f[%W].*$",
+		",%s*confirm%s+if%f[%W].*$",
+		"^%s*confirm%s+if%f[%W].*$",
+		",%s*let%s+us%s+know%s+if%f[%W].*$",
+		"^%s*let%s+us%s+know%s+if%f[%W].*$",
+		",%s*contact%s+.-%f[%w]if%f[%W].*$",
+		",%s*reach%s+out%s+.-%f[%w]if%f[%W].*$",
+	}) do
+		local s = text:find(pat)
+		if s and text:sub(s):find("%f[%w]only%s+if%f[%W]") == nil then
+			return text:sub(1, s - 1)
+		end
+	end
+	return text
+end
+
+local function narrow_causal_clause(text)
+	local cut_start, cut_end = 0, 0
+	for _, conj in ipairs({ "because", "since" }) do
+		local pat = "%f[%w]" .. conj .. "%f[%W]"
+		local pos = 1
+		while true do
+			local cs, ce = text:find(pat, pos)
+			if not cs then
+				break
+			end
+			if ce > cut_end then
+				cut_start, cut_end = cs, ce
+			end
+			pos = ce + 1
+		end
+	end
+	if cut_end == 0 then
+		return text
+	end
+	local before_causal = text:sub(1, cut_start - 1)
+	if
+		before_causal:find("%?") ~= nil
+		or before_causal:find("%f[%w]if%f[%W]") ~= nil
+		or before_causal:find("%f[%w]unless%f[%W]") ~= nil
+		or before_causal:find("%f[%w]whether%f[%W]") ~= nil
+		or (has_structured_limit_subject(before_causal) and matches_any_pat(before_causal, CLAUSE_PREFIX_GUARD_PATS))
+	then
+		return text
+	end
+	return text:sub(cut_end + 1)
+end
+
+local function has_clause_guard(outer, s, e)
+	local c_start = 1
+	for i = s - 1, 1, -1 do
+		if outer:sub(i, i):match("[.;!\n]") then
+			c_start = i + 1
+			break
+		end
+	end
+	local c_end = #outer
+	for i = e + 1, #outer do
+		if outer:sub(i, i):match("[.;!\n]") then
+			c_end = i - 1
+			break
+		end
+	end
+	local prefix = narrow_causal_clause(outer:sub(c_start, s - 1)) .. outer:sub(s, e)
+	local suffix = strip_advisory_if_tail(outer:sub(e + 1, c_end))
+	return matches_any_pat(prefix, CLAUSE_PREFIX_GUARD_PATS) or matches_any_pat(suffix, CLAUSE_SUFFIX_GUARD_PATS)
+end
+
+local function split_causal_parts(clause)
+	local parts = {}
+	local start_pos = 1
+	local pos = 1
+	while pos <= #clause do
+		local best_s, best_e
+		for _, conj in ipairs({ "because", "since" }) do
+			local cs, ce = clause:find("%f[%w]" .. conj .. "%f[%W]", pos)
+			if cs and (not best_s or cs < best_s) then
+				best_s, best_e = cs, ce
+			end
+		end
+		if not best_s then
+			break
+		end
+		parts[#parts + 1] = clause:sub(start_pos, best_s - 1)
+		start_pos = best_e + 1
+		pos = best_e + 1
+	end
+	parts[#parts + 1] = clause:sub(start_pos)
+	return parts
+end
+
+local function has_structured_403_guard(outer)
+	for clause in outer:gmatch("[^.;!\n]+") do
+		local clean = strip_advisory_if_tail(clause)
+		if
+			clean:find("%?") ~= nil
+			or clean:find("%f[%w]if%f[%W]") ~= nil
+			or clean:find("%f[%w]unless%f[%W]") ~= nil
+			or clean:find("%f[%w]whether%f[%W]") ~= nil
+		then
+			return true
+		end
+		for _, sub in ipairs(split_causal_parts(clean)) do
+			if has_structured_limit_subject(sub) and matches_any_pat(sub, CLAUSE_PREFIX_GUARD_PATS) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function is_403_short_window(m)
+	local s = m:gsub("resets?%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("resets?%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("try%s+again%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("try%s+again%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("retry%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("retry%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("wait%s+for%s+%d+[%s%-]*%a+", " ")
+		:gsub("wait%s+%d+[%s%-]*%a+", " ")
+	if
+		s:find("per[%s_%-]*minute") ~= nil
+		or s:find("per[%s_%-]*second") ~= nil
+		or s:find("每分钟", 1, true) ~= nil
+		or s:find("每秒", 1, true) ~= nil
+		or s:find("allocated quota exceeded", 1, true) ~= nil
+		or s:find("%f[%w]%d+%-?minute%f[%W]") ~= nil
+		or s:find("%f[%w]%d+%-?second%f[%W]") ~= nil
+	then
+		return true
+	end
+	for _, unit in ipairs({ "minutes?", "seconds?", "mins?", "secs?" }) do
+		for _, noun in ipairs({ "limit", "quota", "cap", "window" }) do
+			if s:find("%f[%w]%d+[%s%-]*" .. unit .. "%s+[%w_%-%s]*" .. noun .. "s?%f[%W]") ~= nil then
+				return true
+			end
+			for _, prep in ipairs({ "for", "of", "every", "per" }) do
+				if s:find("%f[%w]" .. noun .. "s?%s+" .. prep .. "%s+%d*[%s%-]*" .. unit .. "%f[%W]") ~= nil then
+					return true
+				end
+			end
+		end
+	end
+	for _, w in ipairs({ "rpm", "tpm", "rps", "tps" }) do
+		if has_word(s, w) then
+			return true
+		end
+	end
+	return false
+end
+
+local PAREN_PRESERVE_PATS = {
+	"%?",
+	"%f[%w]not%f[%W]",
+	"n't%f[%W]",
+	"%f[%w]never%f[%W]",
+	"%f[%w]if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+	"%f[%w]only%f[%W]",
+	"%f[%w]until%f[%W]",
+	"%f[%w]possibly%f[%W]",
+	"%f[%w]probably%f[%W]",
+	"%f[%w]perhaps%f[%W]",
+	"%f[%w]maybe%f[%W]",
+	"%f[%w]might%f[%W]",
+	"%f[%w]could%f[%W]",
+	"%f[%w]almost%f[%W]",
+	"%f[%w]nearly%f[%W]",
+	"%f[%w]expected%f[%W]",
+}
+
+local function sanitize_403_parens(m)
+	return (
+		m:gsub("（", "(")
+			:gsub("）", ")")
+			:gsub("%b()", function(p)
+				if
+					is_403_short_window(p)
+					or matches_any_pat(p, PAREN_PRESERVE_PATS)
+					or (p:find("%f[%w]may%f[%W]") ~= nil and p:find("may%s+include%f[%W]") == nil)
+				then
+					return " " .. p:sub(2, -2) .. " "
+				end
+				return " "
+			end)
+			:gsub("%s+", " ")
+	)
+end
+
+local function is_403_subscription_quota(msg, code_str, type_str)
+	local m = string.lower(tostring(msg or ""))
+	local outer = sanitize_403_parens(m)
+	if is_403_short_window(outer) then
+		return false
+	end
+	local code_l = string.lower(tostring(code_str or ""))
+	local type_l = string.lower(tostring(type_str or ""))
+	if (code_l == "usage_limit_reached" or type_l == "usage_limit_reached") and not has_structured_403_guard(outer) then
+		return true
+	end
+	for _, pat in ipairs(SUBSCRIPTION_403_PATS) do
+		local pos = 1
+		while true do
+			local s, e = outer:find(pat, pos)
+			if not s then
+				break
+			end
+			if not has_clause_guard(outer, s, e) then
+				return true
+			end
+			pos = e + 1
+		end
+	end
+	return false
+end
+
 local NON_OVERFLOW_CODES = {
 	rate_limit_exceeded = true,
 	rate_limit = true,
@@ -554,6 +869,9 @@ local function classify(err, cancelled)
 		if m:find(lw, 1, true) or code_l:find(lw, 1, true) or type_l:find(lw, 1, true) then
 			return "quota", false
 		end
+	end
+	if t.status == 403 and is_403_subscription_quota(raw_msg, t.code, t.type) then
+		return "quota", false
 	end
 	if RETRY_KINDS[t.kind or ""] then
 		return t.kind, true
@@ -1063,7 +1381,10 @@ local function classify_raw(raw, opts, providers)
 			not mapped_kind
 			and err.kind == nil
 			and (matched_code == nil or matched_code == "invalid")
-			and matches_limit_word(msg_text, code_str, type_str)
+			and (
+				matches_limit_word(msg_text, code_str, type_str)
+				or (status == 403 and is_403_subscription_quota(msg_text, code_str, type_str))
+			)
 		then
 			err.kind = "quota"
 		elseif not mapped_kind and err.kind == nil and matched_code == "invalid" then

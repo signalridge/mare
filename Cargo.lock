@@ -2274,6 +2274,7 @@ dependencies = [
  "rmcp",
  "rrule",
  "rustls",
+ "rustls-native-certs",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
@@ -2298,6 +2299,7 @@ dependencies = [
  "vt100",
  "which",
  "windows-sys 0.61.2",
+ "x509-parser",
  "yaml-rust2",
 ]
 

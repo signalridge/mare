@@ -2442,3 +2442,75 @@ async fn oauth_discover_refuses_link_local_token_endpoint_for_a_loopback_resourc
     server.abort();
     assert!(err.contains("token_endpoint") && err.contains("not allowed"), "{err}");
 }
+
+#[tokio::test]
+async fn repro_610_mcp_ca_bundle_accepts_trusted_self_signed_ca_leaf() {
+    let now = time::OffsetDateTime::now_utc();
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+    params.distinguished_name.push(rcgen::DnType::CommonName, "127.0.0.1");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyCertSign];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = now + time::Duration::days(30);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key).unwrap();
+    let ca_pem = cert.pem();
+    let leaf = TestLeaf {
+        certs: vec![cert.der().clone()],
+        key: rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    };
+
+    let (port, server) = tls_server(
+        &leaf,
+        Arc::new(move |port, req| {
+            let origin = format!("https://127.0.0.1:{port}");
+            match (req.method, req.path) {
+                ("GET", "/mcp") => (
+                    "401 Unauthorized".to_string(),
+                    format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
+                    String::new(),
+                ),
+                ("GET", "/prm") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}"]}}"#),
+                ),
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                ("GET", "/health") => ("200 OK".to_string(), String::new(), r#"{"ok":true}"#.to_string()),
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ca_path = dir.path().join("self-signed-ca.pem");
+    std::fs::write(&ca_path, &ca_pem).unwrap();
+    let ca = ca_path.display().to_string();
+
+    // 1. OAuth discovery (`probe_challenge` + `fetch_metadata`) trusts the self-signed CA:TRUE leaf via tls.ca_bundle.
+    let opts =
+        OAuthOpts { client_id: Some("ca-leaf-client".into()), ca_bundle: Some(ca.clone()), ..Default::default() };
+    let login = begin(format!("https://127.0.0.1:{port}/mcp"), "ca-leaf".into(), opts).await;
+    let _login = login.expect("OAuth discovery must trust self-signed CA:TRUE leaf via tls.ca_bundle");
+
+    // 2. MCP transport `http_client` trusts the same self-signed CA:TRUE leaf via tls.ca_bundle.
+    let spec = crate::mcp::conn::Spec::parse(serde_json::json!({
+        "name": "ca-leaf",
+        "url": format!("https://127.0.0.1:{port}/mcp"),
+        "tls": { "ca_bundle": ca }
+    }))
+    .unwrap();
+    let client = crate::mcp::conn_transport::http_client(&spec).await.unwrap();
+    let resp = client.get(format!("https://127.0.0.1:{port}/health")).send().await;
+    server.abort();
+    let resp = resp.expect("MCP http_client must trust self-signed CA:TRUE leaf via tls.ca_bundle");
+    assert_eq!(resp.status(), 200);
+}

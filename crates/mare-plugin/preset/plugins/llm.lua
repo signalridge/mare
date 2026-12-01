@@ -473,19 +473,30 @@ return {
 			end
 		end
 
-		ctx:on("app/ready", mark_startup_done)
+		local catalog_refresh_started = false
+		local function start_catalog_refresh()
+			if catalog_refresh_started or mare.mode == "child" then
+				return
+			end
+			catalog_refresh_started = true
+			ctx:spawn(function()
+				D.catalog.ensure_loaded()
+				llm.refresh_catalog(llm, ctx, {})
+			end)
+		end
+
+		ctx:on("app/ready", function()
+			mark_startup_done()
+			if mare.mode == "acp" then
+				start_catalog_refresh()
+			end
+		end)
 
 		ctx:on("kernel/reloaded", mark_startup_done)
 
 		ctx:on("ui/ready", function()
 			mark_startup_done()
-			if mare.mode == "child" then
-				return
-			end
-			ctx:spawn(function()
-				D.catalog.ensure_loaded()
-				llm.refresh_catalog(llm, ctx, {})
-			end)
+			start_catalog_refresh()
 		end)
 
 		-- the selected model's readiness (the checks and their order are in

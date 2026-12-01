@@ -248,7 +248,7 @@ local function gemini_major_version(model_id)
 		return nil
 	end
 	local lower = string.lower(model_id)
-	local major = lower:match("^gemini%-live%-(%d+)") or lower:match("^gemini%-(%d+)")
+	local major = lower:match("gemini%-live%-(%d+)") or lower:match("gemini%-(%d+)")
 	return major and tonumber(major) or nil
 end
 

@@ -271,38 +271,50 @@ impl reqwest::dns::Resolve for OfflineDnsResolver {
 }
 
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
-/// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy) and a
-/// custom CA bundle.
-pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::ClientBuilder, String> {
+/// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy), and a
+/// custom CA bundle / preconfigured rustls verifier.
+pub(crate) fn base_builder_with_extra_ca(
+    env: &dyn Fn(&str) -> Option<String>,
+    extra_ca: Vec<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<reqwest::ClientBuilder, String> {
     crate::proxyenv::check_supported(env)?;
-    let mut b = reqwest::Client::builder()
+    let mut certs = custom_ca_ders(env)?;
+    certs.extend(extra_ca);
+    let has_custom = !certs.is_empty() || crate::cacerts::custom_ca_configured();
+    let mut tls = crate::cacerts::rustls_client_config(certs).map_err(|e| {
+        let mut msg = format!("could not set up the HTTP client: {e}");
+        if !has_custom {
+            msg.push_str(crate::cacerts::no_roots_hint());
+        }
+        msg
+    })?;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(reqwest::Client::builder()
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
         .dns_resolver(std::sync::Arc::new(OfflineDnsResolver))
-        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS));
-    for cert in custom_ca(env)? {
-        b = b.add_root_certificate(cert);
-    }
-    Ok(b)
+        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS))
+        .use_preconfigured_tls(tls))
+}
+
+pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::ClientBuilder, String> {
+    base_builder_with_extra_ca(env, Vec::new())
 }
 
 pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    base_builder_with(&env)
+    base_builder_with(&crate::cacerts::process_env)
 }
 
 /// The custom CA certificates (`crate::cacerts`: `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE` +
-/// `SSL_CERT_DIR`) as reqwest roots, read through the same `env` as the proxy settings.
-fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certificate>, String> {
+/// `SSL_CERT_DIR`) as DER certificates, read through the same `env` as the proxy settings.
+fn custom_ca_ders(
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
     let loaded = crate::cacerts::load(env)?;
     for warning in &loaded.warnings {
         tracing::warn!("{warning}");
     }
-    loaded
-        .certs
-        .iter()
-        .map(|der| reqwest::Certificate::from_der(der.as_ref()).map_err(|e| format!("custom CA certificate: {e}")))
-        .collect()
+    Ok(loaded.certs)
 }
 
 /// Build a client with an error a user can act on: reqwest only says "builder error"; the cause
@@ -428,11 +440,11 @@ pub fn retry_after_ms(headers: &[(String, String)]) -> Option<u64> {
         && ms.is_finite()
         && ms >= 0.0
     {
-        return Some(ms as u64);
+        return Some(ms.ceil() as u64);
     }
     let v = get("retry-after")?;
     if let Ok(secs) = v.parse::<f64>() {
-        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0) as u64);
+        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0).ceil() as u64);
     }
     let when = jiff::fmt::rfc2822::parse(v).ok()?;
     let ms = when.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond();
