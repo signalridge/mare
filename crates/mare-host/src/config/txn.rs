@@ -969,6 +969,18 @@ fn start_worker(
     notifier: Notifier,
     pending: Rc<RefCell<PendingReloads>>,
 ) {
+    struct ConfigTxnGuard {
+        running: Rc<Cell<u64>>,
+        kernel: mare_kernel::Kernel,
+        seq: u64,
+    }
+    impl Drop for ConfigTxnGuard {
+        fn drop(&mut self) {
+            self.running.set(0);
+            self.kernel.end_config_txn(self.seq);
+        }
+    }
+
     tokio::task::spawn_local(async move {
         let mut next = 0u64;
         while let Some(Job { job, reply, options_txn }) = rx.recv().await {
@@ -981,17 +993,22 @@ fn start_worker(
             drop(h);
             next += 1;
             running.set(next);
+            let tx_seq = k.begin_config_txn();
+            let txn_guard = ConfigTxnGuard { running: running.clone(), kernel: k.clone(), seq: tx_seq };
             let job_snapshot = job.clone();
             // fetched every time: a config reload reinstalls the config layer
             let run = mare_shared::lua::core::config::config_run(&lua);
             let result: mlua::Result<Table> = match run {
                 Ok(run) => {
-                    txn_scope::scope_options_txn(options_txn, txn_scope::scope(next, run.call_async::<Table>(job)))
-                        .await
+                    txn_scope::scope_config_txn(
+                        Some((k.id(), tx_seq)),
+                        txn_scope::scope_options_txn(options_txn, txn_scope::scope(next, run.call_async::<Table>(job))),
+                    )
+                    .await
                 }
                 Err(e) => Err(e),
             };
-            running.set(0);
+            drop(txn_guard);
             let mut outcome = match result {
                 Ok(r) => match answer(&lua, &r) {
                     Ok(x) => x,

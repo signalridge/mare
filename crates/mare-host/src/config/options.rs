@@ -559,11 +559,20 @@ where
         return Err(invalid("option update unavailable during config reload; retry afterwards".into()));
     }
 
-    if touches_core_or_llm
-        && mare_shared::txn_scope::current_options_txn()
-            .is_some_and(|(kid, seq)| kid == kernel.id() && seq != 0 && seq == kernel.active_options_batch())
-    {
-        return Err(invalid("nested options.set is not permitted".into()));
+    if touches_core_or_llm {
+        let in_active_options_batch = mare_shared::txn_scope::current_options_txn()
+            .is_some_and(|(kid, seq)| kid == kernel.id() && seq != 0 && seq == kernel.active_options_batch());
+        if in_active_options_batch {
+            return Err(invalid("nested options.set is not permitted".into()));
+        }
+        let in_active_config_txn = mare_shared::txn_scope::current_config_txn()
+            .is_some_and(|(kid, seq)| kid == kernel.id() && seq != 0 && seq == kernel.active_config_txn());
+        if in_active_config_txn {
+            return Err(invalid(
+                "options.set inside option/apply of an active config write is not permitted; do it from option/changed or after the write returns"
+                    .into(),
+            ));
+        }
     }
     // Pure `plugin_writes` batches carry no host/core rollback state and use `config_txn.lua` /
     // `PendingReloads` directly (which explicitly allow overlapping supersession & nested fail-fast).
@@ -2754,6 +2763,330 @@ mod tests {
                 }
                 assert_eq!(border_vals, vec!["lua-newer"]);
                 assert_eq!(host.kernel.config()["border"], json!("lua-newer"));
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pure_plugin_config_run_inside_worker_refuses_core_options_set_and_avoids_gate_deadlock() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-cfgtxn-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        inject = { "options" },
+                        config_schema = {
+                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                        },
+                        apply = function(ctx)
+                            ctx:on("option/apply", function(ev)
+                                if mare._probe_apply and ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
+                                    mare._probe_apply = false
+                                    mare._entered = true
+                                    while not mare._release do
+                                        mare.task.sleep(5)
+                                    end
+                                    local ok1, err1 = pcall(function()
+                                        return ctx.options:set({ border = "direct-in-apply" })
+                                    end)
+                                    local h_in = mare.task.spawn(function()
+                                        return pcall(function()
+                                            return ctx.options:set({ border = "spawn-in-apply" })
+                                        end)
+                                    end)
+                                    local ok2, err2 = h_in:wait()
+                                    mare._pure_apply_results = {
+                                        ok1 = ok1,
+                                        err1 = tostring(err1),
+                                        ok2 = ok2,
+                                        err2 = tostring(err2),
+                                    }
+                                    mare._after_handle = mare.task.spawn(function()
+                                        while not mare._release_after do
+                                            mare.task.sleep(5)
+                                        end
+                                        return pcall(function()
+                                            return ctx.options:set({ border = "after-write" })
+                                        end)
+                                    end)
+                                end
+                            end)
+                            ctx:on("option/changed", function(ev)
+                                if mare._test_changed_set and ev.name == "plugins.coldplug.live_flag" then
+                                    mare._test_changed_set = false
+                                    local ok3, err3 = pcall(function()
+                                        return ctx.options:set({ border = "from-changed" })
+                                    end)
+                                    mare._changed_result = { ok = ok3, err = tostring(err3) }
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', border = 'rounded' }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                host.lua().load("mare._probe_apply = true; mare._test_changed_set = true").exec().unwrap();
+
+                // Batch B: pure `plugin_writes` inside `start_worker` (`touches_core_or_llm == false`).
+                let k_b = host.kernel.clone();
+                let batch_b = tokio::task::spawn_local(async move {
+                    let values_b: Map<String, J> =
+                        serde_json::from_value(json!({ "plugins.coldplug.live_flag": false })).unwrap();
+                    set_with_service_caller(
+                        &k_b,
+                        &values_b,
+                        false,
+                        |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
+                        |e| e.to_string(),
+                    )
+                    .await
+                });
+
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    if host.lua().load("return mare._entered == true").eval::<bool>().unwrap() {
+                        break;
+                    }
+                    assert!(tokio::time::Instant::now() < deadline, "Batch B must enter option/apply");
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+
+                // Batch A: mixed batch acquiring `options_write_gate` and queuing behind Batch B in `config_submit`.
+                let k_a = host.kernel.clone();
+                let batch_a = tokio::task::spawn_local(async move {
+                    let values_a: Map<String, J> = serde_json::from_value(json!({
+                        "border": "mixed-a",
+                        "plugins.coldplug.live_flag": true,
+                    }))
+                    .unwrap();
+                    set_with_service_caller(
+                        &k_a,
+                        &values_a,
+                        false,
+                        |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
+                        |e| e.to_string(),
+                    )
+                    .await
+                });
+                tokio::task::yield_now().await;
+                assert!(!batch_a.is_finished(), "Batch A must be queued behind Batch B in config_submit");
+
+                // Release Batch B: its re-entrant core `options.set` calls must refuse immediately without
+                // deadlocking against Batch A's `options_write_gate`.
+                host.lua().load("mare._release = true").exec().unwrap();
+
+                let res_b = tokio::time::timeout(std::time::Duration::from_secs(5), batch_b)
+                    .await
+                    .expect("Batch B must finish without gate deadlock")
+                    .unwrap();
+                assert!(res_b.is_ok(), "Batch B must finish cleanly");
+                let res_a = tokio::time::timeout(std::time::Duration::from_secs(5), batch_a)
+                    .await
+                    .expect("Batch A must finish without gate deadlock")
+                    .unwrap();
+                assert!(res_a.is_ok(), "Batch A must commit cleanly");
+
+                let (ok1, err1, ok2, err2): (bool, String, bool, String) = host
+                    .lua()
+                    .load("return mare._pure_apply_results.ok1, mare._pure_apply_results.err1, mare._pure_apply_results.ok2, mare._pure_apply_results.err2")
+                    .eval()
+                    .unwrap();
+                assert!(!ok1, "direct core options.set inside pure-plugin option/apply must fail");
+                assert!(
+                    err1.contains("options.set inside option/apply of an active config write is not permitted"),
+                    "{err1}"
+                );
+                assert!(!ok2, "spawned core options.set inside pure-plugin option/apply must fail");
+                assert!(
+                    err2.contains("options.set inside option/apply of an active config write is not permitted"),
+                    "{err2}"
+                );
+
+                // `option/changed` callback (`announce`) is NOT inside `config_run`, so `options.set` succeeds.
+                let changed_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    if host.lua().load("return mare._changed_result ~= nil").eval::<bool>().unwrap() {
+                        break;
+                    }
+                    assert!(tokio::time::Instant::now() < changed_deadline, "option/changed callback must run");
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                let (changed_ok, changed_err): (bool, String) =
+                    host.lua().load("return mare._changed_result.ok, mare._changed_result.err").eval().unwrap();
+                assert!(changed_ok, "option/changed options.set must succeed: {changed_err}");
+
+                // Detached task spawned during `option/apply` runs cleanly after `config_run` exits.
+                let (after_ok, after_err): (bool, Value) = host
+                    .lua()
+                    .load("mare._release_after = true; return mare._after_handle:wait()")
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(after_ok, "post-write spawned options.set must succeed: {after_err:?}");
+                assert_eq!(host.kernel.config()["border"], json!("after-write"));
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_whole_plugins_and_manager_subfield_writes_supersede_rollback() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-plugins-root-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                        },
+                        apply = function(ctx)
+                            ctx:on("option/apply", function(ev)
+                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
+                                    if mare._mode == "subfield" then
+                                        mare.o.plugins.sources[1] = "concurrent/repo"
+                                        error("refuse after nested plugins.sources write")
+                                    elseif mare._mode == "whole" then
+                                        mare.o.plugins = { timeout = 99 }
+                                        error("refuse after whole plugins write")
+                                    end
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { timeout = 120, sources = { 'base/repo' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                // 1. Nested table-valued manager subfield write: `mare.o.plugins.sources[1] = ...`
+                //    must bump `write_seq["plugins.sources"]` so rollback does not clobber it.
+                host.lua().load("mare._mode = 'subfield'").exec().unwrap();
+                let values_sub: Map<String, J> = serde_json::from_value(json!({
+                    "plugins.sources": ["batch/repo"],
+                    "plugins.coldplug.live_flag": false,
+                }))
+                .unwrap();
+                let err_sub = set_with_service_caller(
+                    &host.kernel,
+                    &values_sub,
+                    false,
+                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
+                    |e| e.to_string(),
+                )
+                .await
+                .err()
+                .expect("subfield batch must fail");
+                match err_sub {
+                    SetError::InvalidArguments(msg) => {
+                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
+                        assert!(msg.contains("plugins.sources"), "{msg}");
+                    }
+                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
+                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                }
+                assert_eq!(
+                    host.lua().load("return mare.o.plugins.sources[1]").eval::<String>().unwrap(),
+                    "concurrent/repo"
+                );
+                assert_eq!(host.kernel.config()["plugins"]["sources"], json!(["concurrent/repo"]));
+
+                // 2. Whole-root `mare.o.plugins = { timeout = 99 }` must bump every manager `plugins.<k>`
+                //    write_seq so rollback of `plugins.timeout` does not clobber it.
+                host.lua().load("mare._mode = 'whole'").exec().unwrap();
+                let values_whole: Map<String, J> = serde_json::from_value(json!({
+                    "plugins.timeout": 60,
+                    "plugins.coldplug.live_flag": false,
+                }))
+                .unwrap();
+                let err_whole = set_with_service_caller(
+                    &host.kernel,
+                    &values_whole,
+                    false,
+                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
+                    |e| e.to_string(),
+                )
+                .await
+                .err()
+                .expect("whole batch must fail");
+                match err_whole {
+                    SetError::InvalidArguments(msg) => {
+                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
+                        assert!(msg.contains("plugins.timeout"), "{msg}");
+                    }
+                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
+                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                }
+                assert_eq!(host.lua().load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 99);
+                assert_eq!(host.kernel.config()["plugins"]["timeout"], json!(99));
 
                 host.shutdown().await;
                 match prev_home {

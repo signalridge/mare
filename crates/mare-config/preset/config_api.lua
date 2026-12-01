@@ -1003,6 +1003,15 @@ local function bump_write_seq(key)
 	state.write_seq[key] = (state.write_seq[key] or 0) + 1
 end
 
+local function bump_manager_write_seqs()
+	local mgr_defaults = mare.options and mare.options.plugins and mare.options.plugins.default
+	if type(mgr_defaults) == "table" then
+		for mk in pairs(mgr_defaults) do
+			bump_write_seq("plugins." .. tostring(mk))
+		end
+	end
+end
+
 --- mare.config_clear(path): clear one layer's override (`nil` cannot say
 --- "clear"). In a config file: the value at `path` (any depth) and its sources go, so the default or
 --- a later layer applies. At runtime: the runtime write of an option (`name` or
@@ -1042,12 +1051,7 @@ function mare.config_clear(path)
 	state.runtime_base[path] = nil
 	bump_write_seq(path)
 	if path == "plugins" then
-		local mgr_defaults = mare.options and mare.options.plugins and mare.options.plugins.default
-		if type(mgr_defaults) == "table" then
-			for mk in pairs(mgr_defaults) do
-				bump_write_seq("plugins." .. tostring(mk))
-			end
-		end
+		bump_manager_write_seqs()
 	end
 	if base.existed then
 		C[path] = deepcopy(base.value)
@@ -1233,6 +1237,16 @@ option_proxy = function(name, path)
 			record(full_key, state.layer_runtime or nil, where())
 			bump_write_seq(full_key)
 			bump_write_seq(name)
+			if
+				name == "plugins"
+				and #path >= 1
+				and mare.options
+				and mare.options.plugins
+				and type(mare.options.plugins.default) == "table"
+				and mare.options.plugins.default[path[1]] ~= nil
+			then
+				bump_write_seq("plugins." .. tostring(path[1]))
+			end
 			if state.option_changed then
 				state.option_changed(name, C[name])
 			end
@@ -1284,6 +1298,9 @@ mare.o = setmetatable({}, {
 		C[name] = sanitized
 		record(name, state.layer_runtime or nil, where())
 		bump_write_seq(name)
+		if name == "plugins" then
+			bump_manager_write_seqs()
+		end
 		if state.option_changed then
 			state.option_changed(name, sanitized)
 		end
