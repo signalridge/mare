@@ -677,6 +677,11 @@ pub(crate) fn fail_next_header_spawn_for_test() {
 }
 
 #[cfg(test)]
+pub(crate) fn wait_header_idle_for_test() {
+    HEADER_QUEUE.wait_idle();
+}
+
+#[cfg(test)]
 pub(crate) fn header_backoff_state(path: &str) -> Option<(u8, Duration)> {
     let (n, at) = TRANSIENT_BACKOFF.peek(&path.to_string())?;
     let rem = at.saturating_duration_since(Instant::now());

@@ -1600,6 +1600,7 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
     std::fs::write(&p2, tiny()).unwrap();
     let src2 = Source::Path(p2_s.clone());
     let rx2 = subscribe_path_events(&p2_s);
+    super::super::image_header::wait_header_idle_for_test();
     super::super::image_header::fail_next_header_spawn_for_test();
     {
         let _b = blocking();
@@ -1738,6 +1739,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     let mut sm_hdr_drop = super::super::markdown::StreamingMarkdown::new();
     sm_hdr_drop.push(&format!("![img]({drop_hdr_s})\n"));
 
+    super::super::image_header::wait_header_idle_for_test();
     super::super::image_header::fail_next_header_spawn_for_test();
     let u0 = unsettled();
     let _ = sm_hdr_drop.render_from(40, &theme, 0);
@@ -1806,6 +1808,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     enc_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
 
     // Drop encode job via QUEUE spawn failure: must stay unsettled (no frozen `"image worker unavailable"`).
+    QUEUE.wait_idle();
     QUEUE.fail_next_spawn();
     let u_drop = unsettled();
     let dropped_lines = sm_enc.render_from(40, &theme, 0);
@@ -1858,6 +1861,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     std::fs::write(&recheck_drop_path, &valid_png).unwrap();
     std::thread::sleep(CACHE_CHECK_COOLDOWN + Duration::from_millis(5));
 
+    SAMPLE_QUEUE.wait_idle();
     SAMPLE_QUEUE.fail_next_spawn();
     let mut sm_recheck_drop = super::super::markdown::StreamingMarkdown::new();
     sm_recheck_drop.push(&format!("![img]({recheck_drop_s})\n"));
