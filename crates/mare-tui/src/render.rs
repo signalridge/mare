@@ -76,8 +76,7 @@ pub fn render_node_with_expand_key(
     frame: usize,
     expand_key: Option<&str>,
 ) -> Vec<Line> {
-    let mut ctx = RenderCtx { block_id: None, md_ordinal: 0 };
-    render_inner(node, width, theme, frame, expand_key, &mut ctx)
+    render_inner(node, width, theme, frame, expand_key, RenderCtx::root(None))
 }
 
 /// Like [`render_node_with_expand_key`], binding a stable transcript `block_id` so rebuilt
@@ -90,27 +89,41 @@ pub fn render_node_for_block(
     expand_key: Option<&str>,
     block_id: u64,
 ) -> Vec<Line> {
-    let mut ctx = RenderCtx { block_id: Some(block_id), md_ordinal: 0 };
-    render_inner(node, width, theme, frame, expand_key, &mut ctx)
+    render_inner(node, width, theme, frame, expand_key, RenderCtx::root(Some(block_id)))
 }
 
+const TAG_LINES: u8 = 1;
+const TAG_ROW: u8 = 2;
+const TAG_SPLIT: u8 = 3;
+const TAG_DIFF_FOLD: u8 = 4;
+
+#[derive(Copy, Clone)]
 struct RenderCtx {
     block_id: Option<u64>,
-    md_ordinal: u32,
+    path_hash: u64,
 }
 
 impl RenderCtx {
-    fn next_md_doc_id(&mut self, node_doc_id: u32) -> u32 {
-        let ord = self.md_ordinal;
-        self.md_ordinal = self.md_ordinal.wrapping_add(1);
+    const fn root(block_id: Option<u64>) -> Self {
+        Self { block_id, path_hash: 0 }
+    }
+
+    fn child(self, tag: u8, index: usize) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.path_hash, tag, index).hash(&mut h);
+        Self { block_id: self.block_id, path_hash: h.finish() }
+    }
+
+    fn doc_id(self, node_doc_id: u32) -> u32 {
         if let Some(bid) = self.block_id {
-            use std::hash::{Hash, Hasher};
-            let mut h = rustc_hash::FxHasher::default();
-            (bid, ord).hash(&mut h);
-            let low = (h.finish() as u32) & ((1 << 30) - 1);
-            (1 << 30) | low.max(1)
+            markdown::doc_id_for_block(bid, self.path_hash)
         } else if node_doc_id != 0 {
-            node_doc_id
+            if self.path_hash == 0 {
+                node_doc_id
+            } else {
+                markdown::doc_id_for_block(u64::from(node_doc_id), self.path_hash)
+            }
         } else {
             next_md_doc_id()
         }
@@ -156,10 +169,13 @@ fn render_diff_fold_lines(
     theme: &Theme,
     frame: usize,
     expand_key: Option<&str>,
-    ctx: &mut RenderCtx,
+    ctx: RenderCtx,
 ) -> Vec<Line> {
-    let rendered: Vec<Vec<Line>> =
-        items.iter().map(|c| render_inner(c, width, theme, frame, expand_key, ctx)).collect();
+    let rendered: Vec<Vec<Line>> = items
+        .iter()
+        .enumerate()
+        .map(|(i, c)| render_inner(c, width, theme, frame, expand_key, ctx.child(TAG_DIFF_FOLD, i)))
+        .collect();
     let mut remaining = budget;
     let mut diffs_left = items.iter().filter(|c| is_diff_node(c)).count();
     let mut omitted_diff_lines = 0usize;
@@ -209,7 +225,7 @@ fn render_inner(
     theme: &Theme,
     frame: usize,
     expand_key: Option<&str>,
-    ctx: &mut RenderCtx,
+    ctx: RenderCtx,
 ) -> Vec<Line> {
     let width = width.max(4);
     match node {
@@ -239,14 +255,14 @@ fn render_inner(
         }
         Node::Lines(items) => {
             let mut lines = vec![];
-            for item in items {
+            for (i, item) in items.iter().enumerate() {
                 let _offset = super::image::row_offset(lines.len());
-                lines.extend(render_inner(item, width, theme, frame, expand_key, ctx));
+                lines.extend(render_inner(item, width, theme, frame, expand_key, ctx.child(TAG_LINES, i)));
             }
             lines
         }
         Node::Markdown { text, doc_id } => {
-            let eff_doc_id = ctx.next_md_doc_id(*doc_id);
+            let eff_doc_id = ctx.doc_id(*doc_id);
             if mare_shared::markdown::has_images(text) {
                 markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id)
             } else {
@@ -257,7 +273,7 @@ fn render_inner(
             }
         }
         Node::PresentedMarkdown { text, blocks, doc_id } => {
-            let eff_doc_id = ctx.next_md_doc_id(*doc_id);
+            let eff_doc_id = ctx.doc_id(*doc_id);
             markdown::render_presented_with_doc_id(text, width, theme, blocks, frame, eff_doc_id)
         }
         Node::Code { code, lang } => {
@@ -317,8 +333,10 @@ fn render_inner(
         }
         Node::Row(items) => {
             let mut l = Line::new(vec![]);
-            for n in items {
-                if let Some(first) = render_inner(n, width, theme, frame, expand_key, ctx).into_iter().next() {
+            for (i, n) in items.iter().enumerate() {
+                if let Some(first) =
+                    render_inner(n, width, theme, frame, expand_key, ctx.child(TAG_ROW, i)).into_iter().next()
+                {
                     l.spans.extend(first.spans);
                 }
             }
@@ -359,25 +377,27 @@ fn render_inner(
             frame::list_rows(&resolved, *selected, *focused, *height, width, theme).0
         }
         Node::Split { left, right, ratio, stack_below } => {
+            let l_ctx = ctx.child(TAG_SPLIT, 0);
+            let r_ctx = ctx.child(TAG_SPLIT, 1);
             if width < *stack_below {
-                let mut out = render_inner(left, width, theme, frame, expand_key, ctx);
+                let mut out = render_inner(left, width, theme, frame, expand_key, l_ctx);
                 let _offset = super::image::row_offset(out.len());
-                out.extend(render_inner(right, width, theme, frame, expand_key, ctx));
+                out.extend(render_inner(right, width, theme, frame, expand_key, r_ctx));
                 return out;
             }
             let lw = ((width as f32) * ratio.clamp(0.1, 0.9)) as usize;
             let rw = width.saturating_sub(lw + 1).max(4);
             frame::split(
-                render_inner(left, lw, theme, frame, expand_key, ctx),
-                render_inner(right, rw, theme, frame, expand_key, ctx),
+                render_inner(left, lw, theme, frame, expand_key, l_ctx),
+                render_inner(right, rw, theme, frame, expand_key, r_ctx),
                 1,
             )
         }
         Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
-            // content (an animated spinner inside can't be cached)
-            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id);
-            let mut clip = || {
+            // content and structural position (an animated spinner inside can't be cached)
+            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id, ctx.path_hash);
+            let clip = || {
                 let lines = render_inner(child, width, theme, frame, expand_key, ctx);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 && *omitted == 0 {
@@ -402,8 +422,8 @@ fn render_inner(
             }
         }
         Node::DiffFold { max, child } => {
-            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id);
-            let mut fold = || {
+            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id, ctx.path_hash);
+            let fold = || {
                 if let Node::Lines(items) = unwrap_shared(child)
                     && items.len() > 1
                     && items.iter().any(is_diff_node)
@@ -546,7 +566,7 @@ pub mod cache {
     }
 
     pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
-        node_preview_key(node, width, expand_key, "", None)
+        node_preview_key(node, width, expand_key, "", None, 0)
     }
 
     pub(super) fn node_preview_key(
@@ -555,10 +575,12 @@ pub mod cache {
         expand_key: Option<&str>,
         icons: &str,
         block_id: Option<u64>,
+        path_hash: u64,
     ) -> Option<u64> {
         let mut h = hasher();
         hash_node(node, &mut h)?;
         block_id.hash(&mut h);
+        path_hash.hash(&mut h);
         width.hash(&mut h);
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);

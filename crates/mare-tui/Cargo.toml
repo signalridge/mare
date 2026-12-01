@@ -21,6 +21,7 @@ percent-encoding.workspace = true
 nucleo-matcher.workspace = true
 mare-shared.workspace = true
 termina.workspace = true
+terminfo.workspace = true
 pulldown-cmark.workspace = true
 syntect = { workspace = true, features = ["plist-load"] }
 unicode-segmentation.workspace = true

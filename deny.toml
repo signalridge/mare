@@ -40,6 +40,8 @@ allow = [
     "BSL-1.0",
     # webpki-root-certs (rustls-platform-verifier): the Mozilla root store's data license
     "CDLA-Permissive-2.0",
+    # terminfo
+    "WTFPL",
 ]
 
 [bans]

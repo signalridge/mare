@@ -44,6 +44,16 @@ pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
     render_markdown_with_doc_id(src, width, theme, next_md_doc_id())
 }
 
+/// Map `(block_id, path_hash)` deterministically into a non-zero block-scoped document ID in
+/// `[(1 << 30) | 1, (1 << 31) - 1]`, disjoint from [`next_md_doc_id`].
+pub fn doc_id_for_block(block_id: u64, path_hash: u64) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    (block_id, path_hash).hash(&mut h);
+    let low = (h.finish() as u32) & ((1 << 30) - 1);
+    (1 << 30) | low.max(1)
+}
+
 /// Like [`render_markdown`], using a caller-supplied document ID so cached or image-layout
 /// re-renders of the same document keep identical OSC 8 `id=` values.
 pub fn render_markdown_with_doc_id(src: &str, width: usize, theme: &Theme, link_doc_id: u32) -> Vec<Line> {

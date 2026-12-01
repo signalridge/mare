@@ -186,10 +186,17 @@ pub fn line_end_margin(var: &dyn Fn(&str) -> Option<String>) -> usize {
 
 /// Whether the terminal supports both Background Color Erase (`bce` / `back_color_erase`) and
 /// Erase Characters (`ech` / `erase_chars` = `CSI Ps X`) so background-filled rows avoid emitting
-/// selectable trailing space padding (mirroring Neovim `tui.c:564,570,1321-1327`).
+/// selectable trailing space padding.
 ///
 /// Defaults conservatively to `false` when the terminal or capabilities are unknown.
 pub fn supports_bce_ech(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    supports_bce_ech_with_db(var, |term| terminfo::Database::from_name(term).ok())
+}
+
+fn supports_bce_ech_with_db(
+    var: &dyn Fn(&str) -> Option<String>,
+    lookup_db: impl Fn(&str) -> Option<terminfo::Database>,
+) -> bool {
     let var_non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
     if is_tmux(var) || is_screen(var) {
         return false;
@@ -202,106 +209,20 @@ pub fn supports_bce_ech(var: &dyn Fn(&str) -> Option<String>) -> bool {
         if term == "dumb" {
             return false;
         }
-        if let Some((bce, ech)) = terminfo_bce_ech(&term, &var_non_empty) {
-            return bce && ech;
+        if let Some(db) = lookup_db(&term) {
+            return db_supports_bce_ech(&db);
         }
     }
     detected.is_some_and(|c| c.bce && c.ech)
 }
 
-fn terminfo_bce_ech(term: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<(bool, bool)> {
-    if term.is_empty() || term.contains('/') || term.contains('\\') || term == "." || term == ".." {
-        return None;
-    }
-    let first_byte = *term.as_bytes().first()?;
-    let first_char = term.chars().next()?;
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(ti) = var("TERMINFO") {
-        dirs.push(std::path::PathBuf::from(ti));
-    } else {
-        if let Some(ti_dirs) = var("TERMINFO_DIRS") {
-            for entry in ti_dirs.split(':') {
-                let path = if entry.is_empty() { "/usr/share/terminfo" } else { entry };
-                dirs.push(std::path::PathBuf::from(path));
-            }
-        }
-        if let Some(home) = var("HOME") {
-            dirs.push(std::path::PathBuf::from(home).join(".terminfo"));
-        }
-        for sys in ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"] {
-            dirs.push(std::path::PathBuf::from(sys));
-        }
-    }
-    let char_sub = first_char.to_string();
-    let hex_sub = format!("{first_byte:02x}");
-    for dir in dirs {
-        for sub in [&char_sub, &hex_sub] {
-            let path = dir.join(sub).join(term);
-            if let Ok(bytes) = std::fs::read(&path) {
-                return parse_terminfo_bce_ech(&bytes);
-            }
-        }
-    }
-    None
-}
-
-/// Parse compiled ncurses terminfo binary (`term(5)`) for `back_color_erase` (bool 28) and
-/// `erase_chars` (`CSI ... X`, string 37).
-fn parse_terminfo_bce_ech(data: &[u8]) -> Option<(bool, bool)> {
-    const MAGIC_16: u16 = 0x011a; // octal 0432
-    const MAGIC_32: u16 = 0x021e; // octal 01036
-    const BOOL_BACK_COLOR_ERASE: usize = 28;
-    const STR_ERASE_CHARS: usize = 37;
-
-    let le_u16 = |off: usize| -> Option<u16> {
-        let b: [u8; 2] = data.get(off..off.checked_add(2)?)?.try_into().ok()?;
-        Some(u16::from_le_bytes(b))
-    };
-    let le_i16 = |off: usize| -> Option<i16> {
-        let b: [u8; 2] = data.get(off..off.checked_add(2)?)?.try_into().ok()?;
-        Some(i16::from_le_bytes(b))
-    };
-
-    let magic = le_u16(0)?;
-    let num_bytes = match magic {
-        MAGIC_16 => 2usize,
-        MAGIC_32 => 4usize,
-        _ => return None,
-    };
-    let names_sz = le_u16(2)? as usize;
-    let bool_cnt = le_u16(4)? as usize;
-    let num_cnt = le_u16(6)? as usize;
-    let str_cnt = le_u16(8)? as usize;
-    let str_tbl_sz = le_u16(10)? as usize;
-
-    let bool_start = 12usize.checked_add(names_sz)?;
-    let bools = data.get(bool_start..bool_start.checked_add(bool_cnt)?)?;
-    // `1` is present/true; `0` is false and `255` (`-1`) is cancelled/absent.
-    let bce = bools.get(BOOL_BACK_COLOR_ERASE).copied() == Some(1);
-
-    let mut pos = bool_start + bool_cnt;
-    if !pos.is_multiple_of(2) {
-        pos += 1;
-    }
-    pos = pos.checked_add(num_cnt.checked_mul(num_bytes)?)?;
-    let str_offs_start = pos;
-    let str_tbl_start = str_offs_start.checked_add(str_cnt.checked_mul(2)?)?;
-    let str_tbl = data.get(str_tbl_start..str_tbl_start.checked_add(str_tbl_sz)?)?;
-
-    let ech = if STR_ERASE_CHARS < str_cnt {
-        let off = le_i16(str_offs_start + STR_ERASE_CHARS * 2)?;
-        if off >= 0 {
-            let tail = str_tbl.get(off as usize..)?;
-            let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-            let seq = &tail[..end];
-            seq.starts_with(b"\x1b[") && seq.ends_with(b"X")
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    Some((bce, ech))
+fn db_supports_bce_ech(db: &terminfo::Database) -> bool {
+    let bce = db.get::<terminfo::capability::BackColorErase>().is_some_and(bool::from);
+    let ech = db
+        .get::<terminfo::capability::EraseChars>()
+        .and_then(|c| c.expand().count(1).to_vec().ok())
+        .is_some_and(|seq| seq == b"\x1b[1X");
+    bce && ech
 }
 
 #[cfg(test)]
@@ -387,51 +308,55 @@ mod tests {
     fn supports_bce_ech_checks_both_capabilities_and_defaults_conservatively() {
         let tmp = tempfile::tempdir().unwrap();
         let write_ti = |term: &str, magic: u16, bce: bool, ech: Option<&[u8]>| {
-            let sub = tmp.path().join(&term[..1]);
-            std::fs::create_dir_all(&sub).unwrap();
-            std::fs::write(sub.join(term), fake_terminfo_bytes(magic, bce, ech)).unwrap();
+            let path = tmp.path().join(term);
+            std::fs::write(&path, fake_terminfo_bytes(magic, bce, ech)).unwrap();
+            path
         };
-        write_ti("linux", 0x011a, true, Some(b"\x1b[%p1%dX"));
-        write_ti("xterm-256color", 0x021e, true, Some(b"\x1b[%p1%dX"));
-        write_ti("xterm-color", 0x011a, false, None);
-        write_ti("tmux-256color", 0x021e, false, None);
-        write_ti("bce-only", 0x011a, true, None);
-        write_ti("ech-only", 0x011a, false, Some(b"\x1b[%p1%dX"));
-        let ti = tmp.path().to_str().unwrap();
+        let linux_path = write_ti("linux", 0x011a, true, Some(b"\x1b[%p1%dX"));
+        let dbs: std::collections::HashMap<&str, terminfo::Database> = [
+            ("linux", terminfo::Database::from_path(&linux_path).unwrap()),
+            (
+                "xterm-256color",
+                terminfo::Database::from_buffer(fake_terminfo_bytes(0x021e, true, Some(b"\x1b[%p1%dX"))).unwrap(),
+            ),
+            ("xterm-color", terminfo::Database::from_buffer(fake_terminfo_bytes(0x011a, false, None)).unwrap()),
+            ("tmux-256color", terminfo::Database::from_buffer(fake_terminfo_bytes(0x021e, false, None)).unwrap()),
+            ("bce-only", terminfo::Database::from_buffer(fake_terminfo_bytes(0x011a, true, None)).unwrap()),
+            (
+                "ech-only",
+                terminfo::Database::from_buffer(fake_terminfo_bytes(0x011a, false, Some(b"\x1b[%p1%dX"))).unwrap(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let lookup = |term: &str| dbs.get(term).cloned();
 
         // Supported: both bce and ech verified
-        assert!(supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "linux")])));
-        assert!(supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "xterm-256color")])));
-        assert!(supports_bce_ech(&env(&[
-            ("TERMINFO", ti),
-            ("GHOSTTY_RESOURCES_DIR", "/r"),
-            ("TERM", "xterm-ghostty")
-        ])));
+        assert!(supports_bce_ech_with_db(&env(&[("TERM", "linux")]), lookup));
+        assert!(supports_bce_ech_with_db(&env(&[("TERM", "xterm-256color")]), lookup));
+        assert!(supports_bce_ech_with_db(&env(&[("GHOSTTY_RESOURCES_DIR", "/r"), ("TERM", "xterm-ghostty")]), lookup));
 
         // Missing either bce or ech -> false
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "bce-only")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "ech-only")])));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "bce-only")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "ech-only")]), lookup));
 
         // Unsupported / multiplexers -> false (even if outer terminal supports both)
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "xterm-color")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "tmux-256color")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "dumb")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "xterm-256color"), ("TMUX", "/tmp/x")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "xterm-256color"), ("STY", "123.pts-0")])));
-        assert!(!supports_bce_ech(&env(&[
-            ("TERMINFO", ti),
-            ("TERM", "xterm-256color"),
-            ("TERM_PROGRAM", "Apple_Terminal"),
-        ])));
-        assert!(!supports_bce_ech(&env(&[
-            ("TERMINFO", ti),
-            ("TERM", "xterm-256color"),
-            ("TERM_PROGRAM", "iTerm.app")
-        ])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "xterm-256color"), ("KITTY_WINDOW_ID", "1")])));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "xterm-color")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "tmux-256color")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "dumb")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "xterm-256color"), ("TMUX", "/tmp/x")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "xterm-256color"), ("STY", "123.pts-0")]), lookup));
+        assert!(!supports_bce_ech_with_db(
+            &env(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "Apple_Terminal")]),
+            lookup
+        ));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iTerm.app")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "xterm-256color"), ("KITTY_WINDOW_ID", "1")]), lookup));
 
         // Unknown / unset TERM -> conservatively false
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti), ("TERM", "unknown-custom-term")])));
-        assert!(!supports_bce_ech(&env(&[("TERMINFO", ti)])));
+        assert!(!supports_bce_ech_with_db(&env(&[("TERM", "unknown-custom-term")]), lookup));
+        assert!(!supports_bce_ech_with_db(&env(&[]), lookup));
+        assert!(!supports_bce_ech(&env(&[("TERM", "unknown-custom-term")])));
+        assert!(!supports_bce_ech(&env(&[])));
     }
 }

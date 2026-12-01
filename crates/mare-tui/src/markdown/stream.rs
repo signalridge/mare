@@ -140,9 +140,16 @@ impl Default for StreamingMarkdown {
 
 impl StreamingMarkdown {
     pub fn new() -> Self {
+        Self::with_doc_id(next_md_doc_id())
+    }
+
+    /// Construct a streaming renderer bound to a deterministic document ID (such as
+    /// [`super::doc_id_for_block`]) so OSC 8 link identity survives replacement and transition to
+    /// static `Node::Markdown` / `Node::PresentedMarkdown`.
+    pub fn with_doc_id(link_doc_id: u32) -> Self {
         Self {
             text: String::new(),
-            link_doc_id: next_md_doc_id(),
+            link_doc_id: if link_doc_id == 0 { next_md_doc_id() } else { link_doc_id },
             cache_src_len: 0,
             cache_width: 0,
             cache: Vec::new(),

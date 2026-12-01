@@ -110,6 +110,7 @@ tokio = { version = "1.54", features = ["full"] }
 mlua = { version = "0.12", features = ["lua55", "vendored", "async", "serde", "macros", "error-send", "userdata-wrappers", "anyhow"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "http2"] }
 termina = "0.4"
+terminfo = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 syntect = { version = "5.3", default-features = false, features = ["regex-fancy", "parsing", "dump-load", "default-syntaxes"] }
 unicode-width = "0.2"

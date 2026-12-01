@@ -38,12 +38,18 @@ impl Block {
             self.expanded = Some(e);
         }
         if let Some(m) = p.markdown {
-            let mut sm = StreamingMarkdown::new();
-            sm.set_text(&m);
-            self.md = Some(sm);
+            if let Some(md) = self.md.as_mut() {
+                md.set_text(&m);
+            } else {
+                let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
+                sm.set_text(&m);
+                self.md = Some(sm);
+            }
         }
         if let Some(a) = p.append {
-            self.md.get_or_insert_with(StreamingMarkdown::new).push(&a);
+            self.md
+                .get_or_insert_with(|| StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0)))
+                .push(&a);
         }
     }
 
@@ -237,5 +243,90 @@ mod tests {
         };
         assert!(!blk.has_images(false, false));
         assert!(blk.has_images(false, true), "show_reasoning must align has_images(false) with expanded render");
+    }
+
+    #[test]
+    fn block_apply_lifecycle_keeps_osc8_link_id_across_append_markdown_and_presented_node() {
+        let mut theme = Theme::default();
+        theme.md.osc8 = true;
+
+        let new_block = |id: u64| Block {
+            id,
+            kind: "assistant".into(),
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+        };
+        let osc8_id = |lines: &[Line]| -> String {
+            for line in lines {
+                let ansi = mare_shared::style::line_to_ansi(line, 80, mare_shared::style::ColorMode::TrueColor);
+                for part in ansi.split("\x1b]8;").skip(1) {
+                    if let Some((params, rest)) = part.split_once(';')
+                        && let Some(end) = rest.find("\x1b\\").or_else(|| rest.find('\x07'))
+                        && &rest[..end] == "https://example.com/doc"
+                    {
+                        return params.strip_prefix("id=").expect("OSC 8 id= parameter").to_string();
+                    }
+                }
+            }
+            panic!("missing OSC 8 sequence for https://example.com/doc in {lines:?}");
+        };
+
+        let mut blk = new_block(777);
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: None,
+            append: Some("See [doc](https://example.com/doc)".into()),
+            expanded: None,
+            kind: None,
+        });
+        let id_append = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: Some("See [doc](https://example.com/doc)\nupdated".into()),
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        let id_markdown = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+
+        blk.apply(BlockPatch {
+            node: Some(Node::presented_markdown(
+                "See [doc](https://example.com/doc)\nupdated",
+                std::collections::BTreeMap::new(),
+            )),
+            title: None,
+            markdown: None,
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        let id_presented = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+
+        assert_eq!(id_append, id_markdown, "append -> full markdown replace must keep OSC 8 id");
+        assert_eq!(id_markdown, id_presented, "markdown -> PresentedMarkdown transition must keep OSC 8 id");
+
+        let mut other = new_block(778);
+        other.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: None,
+            append: Some("See [doc](https://example.com/doc)".into()),
+            expanded: None,
+            kind: None,
+        });
+        let id_other = osc8_id(&other.render(80, &theme, 0, false, false, None));
+        assert_ne!(id_append, id_other, "distinct transcript blocks must get distinct OSC 8 ids");
     }
 }

@@ -512,30 +512,62 @@ fn repro_177_osc8_hyperlinks_preserve_identity_across_wraps_and_repeated_urls() 
     assert_eq!(b1_id, b1_cached_id, "cached block redraw must preserve OSC 8 id");
     assert_ne!(b1_id, b2_id, "distinct transcript blocks must get distinct OSC 8 ids");
 
-    // Streaming: a link's id stays stable across streaming appends, image-layout switches, and
-    // distinct streaming messages get distinct ids.
+    // Composite multi-child container (`Node::Lines([Node::Clip(Markdown), Markdown])`):
+    // child 0 and child 1 get distinct OSC 8 ids, and a second render hitting `PREVIEW` cache
+    // preserves both child 0 and child 1's exact ids.
+    let shared_md = mare_shared::ui::Node::markdown("[doc](https://example.com/doc)");
+    let composite = mare_shared::ui::Node::Lines(vec![
+        mare_shared::ui::Node::Clip { max: 5, tail: false, omitted: 0, child: Box::new(shared_md.clone()) },
+        shared_md,
+    ]);
+    let render_composite = |n: &mare_shared::ui::Node| -> (String, String) {
+        let out = crate::render::render_node_for_block(n, 80, &t, 0, None, 303);
+        let id0 = extract_osc8_ids(
+            &mare_shared::style::line_to_ansi(&out[0], 80, mare_shared::style::ColorMode::TrueColor),
+            "https://example.com/doc",
+        );
+        let id1 = extract_osc8_ids(
+            &mare_shared::style::line_to_ansi(out.last().unwrap(), 80, mare_shared::style::ColorMode::TrueColor),
+            "https://example.com/doc",
+        );
+        assert_eq!(id0.len(), 1);
+        assert_eq!(id1.len(), 1);
+        (id0.into_iter().next().unwrap(), id1.into_iter().next().unwrap())
+    };
+    let (miss_id0, miss_id1) = render_composite(&composite);
+    let (hit_id0, hit_id1) = render_composite(&composite);
+    assert_ne!(miss_id0, miss_id1, "child 0 (clipped) and child 1 must get distinct OSC 8 ids");
+    assert_eq!((&miss_id0, &miss_id1), (&hit_id0, &hit_id1), "PREVIEW cache hit must keep sibling ids identical");
+
+    // Streaming: include an actual Markdown image (`![img](missing.png)`) so `has_images` is true
+    // and the `image::measure_only()` fallback path executes; the link id stays stable across
+    // streaming appends and image-layout switches, while distinct messages get distinct ids.
     let mut sm1 = StreamingMarkdown::new();
-    sm1.push("See [doc](https://example.com/doc) ");
-    let first_line = sm1.render(80, &t).remove(0);
-    let layout_line = {
+    sm1.push("See [doc](https://example.com/doc) and ![img](missing.png) ");
+    let first_lines = sm1.render(80, &t);
+    let layout_lines = {
         let _measure = crate::image::measure_only();
-        sm1.render(80, &t).remove(0)
+        assert!(crate::image::layout_pass_active());
+        sm1.render(80, &t)
     };
     sm1.push("and more trailing text");
-    let second_line = sm1.render(80, &t).remove(0);
-    let extract_single = |line: &Line| -> String {
-        let a = mare_shared::style::line_to_ansi(line, 80, mare_shared::style::ColorMode::TrueColor);
-        let ids = extract_osc8_ids(&a, "https://example.com/doc");
-        assert_eq!(ids.len(), 1, "expected single OSC 8 open for doc in {a:?}");
+    let second_lines = sm1.render(80, &t);
+    let extract_single = |lines: &[Line]| -> String {
+        let mut ids = Vec::new();
+        for l in lines {
+            let a = mare_shared::style::line_to_ansi(l, 80, mare_shared::style::ColorMode::TrueColor);
+            ids.extend(extract_osc8_ids(&a, "https://example.com/doc"));
+        }
+        assert_eq!(ids.len(), 1, "expected single OSC 8 open for doc in {lines:?}");
         ids.into_iter().next().unwrap()
     };
-    let stream_id = extract_single(&first_line);
-    assert_eq!(stream_id, extract_single(&layout_line), "image-layout switch must preserve OSC 8 id");
-    assert_eq!(stream_id, extract_single(&second_line), "streaming append must preserve OSC 8 id");
+    let stream_id = extract_single(&first_lines);
+    assert_eq!(stream_id, extract_single(&layout_lines), "image-layout switch must preserve OSC 8 id");
+    assert_eq!(stream_id, extract_single(&second_lines), "streaming append must preserve OSC 8 id");
 
     let mut sm2 = StreamingMarkdown::new();
-    sm2.push("See [doc](https://example.com/doc)");
-    let other_msg = sm2.render(80, &t).remove(0);
+    sm2.push("See [doc](https://example.com/doc) and ![img](missing.png)");
+    let other_msg = sm2.render(80, &t);
     assert_ne!(stream_id, extract_single(&other_msg));
 }
 

@@ -191,5 +191,14 @@ mod tests {
         let highlighted_suffix: Vec<&str> =
             suffix_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
         assert_eq!(highlighted_suffix, vec!["x"], "{suffix_spans:?}");
+
+        // Real nucleo prefix-atom match (`"^ex"`) requires `"e"` at grapheme 0 and `"x"` right
+        // after it: only matches and highlights `"e\u{0301}x"` when both sides use grapheme-indexed Utf32Str.
+        let exact_prefix = filter_items(&items, "^ex");
+        assert_eq!(exact_prefix, vec![0]);
+        let exact_spans = mare_tui::frame::highlight_matches(&items[exact_prefix[0]].label, "^ex", base, hl);
+        let highlighted_exact: Vec<&str> =
+            exact_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
+        assert_eq!(highlighted_exact, vec!["e\u{0301}x"], "{exact_spans:?}");
     }
 }
