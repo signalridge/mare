@@ -36,10 +36,12 @@ impl JobHandle {
         Self { handle: Mutex::new(Some(raw as isize)), dead: AtomicBool::new(false) }
     }
 
+    #[cfg(test)]
     fn raw(&self) -> Option<isize> {
         *self.handle.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(test)]
     fn take_raw(&self) -> Option<isize> {
         self.dead.store(true, Ordering::Release);
         self.handle.lock().unwrap_or_else(|e| e.into_inner()).take()

@@ -496,7 +496,7 @@ pub(crate) fn tree_has_live_member(pid: u32) -> bool {
     false
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) fn tree_has_live_member(pid: u32) -> bool {
     platform::tree_alive(Some(pid))
 }
