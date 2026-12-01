@@ -17,6 +17,7 @@ pub struct Imp {
     exit_rx: ExitRx,
     exited: Arc<(Mutex<bool>, Condvar)>,
     wait_thread: Option<std::thread::JoinHandle<()>>,
+    _live: crate::trees::LiveGuard,
 }
 
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -115,6 +116,15 @@ fn cloexec_inherited() {
 #[cfg(test)]
 thread_local! {
     static FAIL_MASTER_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_WAIT_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn spawn_wait_thread(f: impl FnOnce() + Send + 'static) -> io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    if FAIL_WAIT_THREAD.with(|flag| flag.replace(false)) {
+        return Err(io::Error::other("injected PTY wait_thread failure"));
+    }
+    std::thread::Builder::new().name("mare-pty-wait".into()).spawn(f)
 }
 
 fn clone_master(master: &File) -> io::Result<File> {
@@ -191,10 +201,11 @@ impl Imp {
         drop(cmd);
         let pid = child.id();
         let identity = crate::trees::identity_for_registered_pid(pid);
+        let live_guard = crate::trees::LiveGuard::acquire(identity.clone());
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
         let exited_sig = exited.clone();
-        let wait_thread = match std::thread::Builder::new().name("mare-pty-wait".into()).spawn(move || {
+        let wait_thread = match spawn_wait_thread(move || {
             use std::os::unix::process::ExitStatusExt;
             let res =
                 child.wait().map(|s| (s.code().map(|c| c as u32), s.signal())).map_err(|e| (e.kind(), e.to_string()));
@@ -212,18 +223,31 @@ impl Imp {
                         libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
                     }
                 }
+                drop(live_guard);
                 crate::trees::unregister_failed_spawn(&identity);
                 return Err(e);
             }
         };
         Ok((
-            Self { master: Some(master), pid, identity, exit_rx, exited, wait_thread: Some(wait_thread) },
+            Self {
+                master: Some(master),
+                pid,
+                identity,
+                exit_rx,
+                exited,
+                wait_thread: Some(wait_thread),
+                _live: live_guard,
+            },
             Box::new(reader),
             Box::new(writer),
         ))
     }
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    #[cfg(test)]
+    pub(crate) fn set_pid_for_test(&mut self, pid: u32) {
+        self.pid = pid;
     }
     pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
         self.identity.clone()
@@ -408,5 +432,88 @@ mod failure_tests {
         assert!(Imp::spawn(command, None).is_err());
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!dir.path().join("continued").exists());
+    }
+
+    #[test]
+    fn wait_thread_failure_stops_child_and_cleans_up_live_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "sleep 1; touch continued".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        FAIL_WAIT_THREAD.with(|flag| flag.set(true));
+        assert!(Imp::spawn(command, None).is_err());
+        assert!(
+            crate::trees::live_snapshot().is_empty(),
+            "failed terminal wait_thread spawn must clean up LIVE registry"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(!dir.path().join("continued").exists());
+    }
+
+    #[test]
+    fn imp_kill_with_stale_identity_ignores_unrelated_pid() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "exit 0".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        let (mut term, _r, _w) = Imp::spawn(command, None).unwrap();
+        term.wait().unwrap();
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut unrelated = cmd.spawn().unwrap();
+        let unrelated_pid = unrelated.id();
+        let mut stdin = unrelated.stdin.take().unwrap();
+        let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim_end(), "READY");
+
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = KillOnDrop(unrelated);
+
+        // Reset exit_rx so Imp::kill() exercises identity verification rather than the cached exit fast-path.
+        let (_fresh_tx, fresh_rx) = tokio::sync::watch::channel(None);
+        term.exit_rx = fresh_rx;
+        term.pid = unrelated_pid;
+        term.kill().unwrap();
+
+        assert!(guard.0.try_wait().unwrap().is_none(), "Imp::kill terminated unrelated process");
+        writeln!(stdin, "PING").unwrap();
+        stdin.flush().unwrap();
+        let mut ack = String::new();
+        stdout.read_line(&mut ack).unwrap();
+        assert_eq!(ack.trim_end(), "ACK:PING", "Imp::kill must not signal unrelated PID");
+    }
+
+    #[test]
+    fn terminal_drop_without_tree_cleans_up_live_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        let (term, _r, _w) = Imp::spawn(command, None).unwrap();
+        let pid = term.pid();
+        assert!(crate::trees::live_snapshot().contains(&pid), "spawned Terminal must be registered in LIVE");
+        drop(term);
+        assert!(
+            crate::trees::live_snapshot().is_empty(),
+            "dropping standalone Terminal without outer Tree must unregister LIVE and stop child"
+        );
     }
 }

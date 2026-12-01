@@ -323,7 +323,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     // registered until the tree is gone: a run abandoned midway (its task aborted,
     // the runtime shutting down) ends the whole tree, not only the root
     let tree = super::super::trees::Tree::new(pid, Some(super::super::trees::Owner::of(&lua)));
-    let monitor = attach_monitor(monitor, &mut child)?;
+    let monitor = attach_monitor(monitor, &mut child, tree.identity())?;
     if let (Some(inp), Some(mut w)) = (ro.input, child.stdin.take()) {
         let data = inp.as_bytes().to_vec();
         tokio::spawn(async move {

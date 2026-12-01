@@ -86,16 +86,27 @@ pub use netns::{NETNS_ARG, NetnsBridge, probe as net_proxy_probe};
 pub use netns_inner::netns_main;
 pub(crate) use policy::root_protected_subpaths;
 pub(crate) use prepared::ProtectionMonitor;
-/// Whether a failed spawn still has a live process in its original group. On Linux procfs lets
-/// us exclude zombies; when inspection is unavailable retain the conservative platform check.
-pub(crate) fn failed_spawn_tree_alive(pid: Option<u32>) -> bool {
+/// Whether a failed spawn still has a live process in its verified original tree. On Linux
+/// procfs lets us exclude zombies; recycled/unknown identities always return `false`.
+pub(crate) fn failed_spawn_tree_alive_identity(id: Option<&crate::trees::TreeIdentity>) -> bool {
+    let Some(id) = id else { return false };
+    #[cfg(unix)]
+    match id.identity_status() {
+        crate::trees::IdentityStatus::RecycledOrDead | crate::trees::IdentityStatus::Unknown => return false,
+        crate::trees::IdentityStatus::RootPresent | crate::trees::IdentityStatus::RootGone => {}
+    }
     #[cfg(target_os = "linux")]
-    if let Some(pid) = pid
-        && let Ok(live) = bwrap_guard::group_has_live_processes(pid)
-    {
+    if let Ok(live) = bwrap_guard::group_has_live_processes(id.pid()) {
+        #[cfg(unix)]
+        if matches!(
+            id.identity_status(),
+            crate::trees::IdentityStatus::RecycledOrDead | crate::trees::IdentityStatus::Unknown
+        ) {
+            return false;
+        }
         return live;
     }
-    crate::platform::tree_alive(pid)
+    id.tree_alive()
 }
 
 #[cfg(unix)]

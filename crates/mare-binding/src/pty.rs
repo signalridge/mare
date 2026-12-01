@@ -633,14 +633,19 @@ where
 
 /// Never return a failed PTY initialization while its child is still running.
 fn stop_failed_terminal(term: &mut Terminal) {
-    let pid = Some(term.pid());
     let tree_id = term.tree_identity();
     super::trees::signal_tree_identity(Some(&tree_id), platform::Signal::Kill);
     let _ = term.kill();
+    let deadline = std::time::Instant::now() + super::proc::REAP_TIMEOUT;
     loop {
-        if matches!(term.try_wait(), Ok(Some(_))) && !super::ossandbox::failed_spawn_tree_alive(pid) {
+        if matches!(term.try_wait(), Ok(Some(_))) && !super::ossandbox::failed_spawn_tree_alive_identity(Some(&tree_id))
+        {
             break;
         }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        super::trees::signal_tree_identity(Some(&tree_id), platform::Signal::Kill);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     super::trees::unregister_failed_spawn(&tree_id);

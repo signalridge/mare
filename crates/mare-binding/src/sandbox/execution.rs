@@ -107,7 +107,19 @@ impl Session {
         self.diagnostics.lock().unwrap().clone()
     }
     pub async fn close(&mut self, grace: std::time::Duration, drain: std::time::Duration) -> (bool, bool) {
+        self.close_with_stop_flag(grace, drain, || {}).await
+    }
+
+    pub async fn close_with_stop_flag(
+        &mut self,
+        grace: std::time::Duration,
+        drain: std::time::Duration,
+        on_stopped: impl FnOnce(),
+    ) -> (bool, bool) {
         let stopped = crate::proc::stop_tree(&mut self.worker.child, self.worker.tree.identity(), grace).await.1;
+        if stopped {
+            on_stopped();
+        }
         let drained = if let Some(mut task) = self.stderr_task.take() {
             match tokio::time::timeout(drain, &mut task).await {
                 Ok(Ok(Ok(()))) => true,
@@ -230,12 +242,36 @@ impl Session {
 }
 
 #[cfg(test)]
+impl Session {
+    pub(super) fn set_stderr_task_for_test(&mut self, task: tokio::task::JoinHandle<std::io::Result<()>>) {
+        self.stderr_task = Some(task);
+    }
+
+    pub(super) fn prequeued_done_session_for_test() -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>, Self)
+    {
+        let mut cmd = tokio::process::Command::new("cat");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        <crate::platform::Process as crate::platform::ProcessBackend>::isolate(&mut cmd);
+        let child = crate::platform::spawn(&mut cmd).unwrap();
+        let (tx, reader, stderr_reader, mut session) = tests::test_session(child, 1);
+        tx.try_send(Ok(Response::Done { value: None, error: None, terminated: false })).unwrap();
+        std::mem::forget(tx);
+        let slow_drain = mare_shared::txn_scope::spawn_local(async {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            Ok(())
+        });
+        session.set_stderr_task_for_test(slow_drain);
+        (reader, stderr_reader, session)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sandbox::{limits::Limits, output::Ledger, wire::Capability};
     use tokio::task::JoinHandle;
 
-    fn test_session(
+    pub(super) fn test_session(
         mut child: Child,
         capacity: usize,
     ) -> (mpsc::Sender<std::io::Result<Response>>, JoinHandle<()>, JoinHandle<()>, Session) {
@@ -429,6 +465,41 @@ mod tests {
                 assert!(
                     !crate::trees::live_snapshot().contains(&pid),
                     "dropping closed sandbox Session must unregister worker pid {pid} from LIVE"
+                );
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn close_with_stop_flag_disarms_before_drain_completes() {
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let (_r, _sr, mut session) = Session::prequeued_done_session_for_test();
+                let pid = session.worker.child.id().expect("worker pid");
+                let stopped_before_drain = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = stopped_before_drain.clone();
+
+                let mut close_fut = Box::pin(session.close_with_stop_flag(
+                    std::time::Duration::from_secs(2),
+                    std::time::Duration::from_secs(10),
+                    move || {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                ));
+                tokio::select! {
+                    _ = &mut close_fut => panic!("slow stderr drain should keep close_with_stop_flag pending"),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+                }
+                assert!(
+                    stopped_before_drain.load(std::sync::atomic::Ordering::SeqCst),
+                    "on_stopped must fire immediately after stop_tree confirms stopped, before drain finishes"
+                );
+                drop(close_fut);
+                drop(session);
+                assert!(
+                    !crate::trees::live_snapshot().contains(&pid),
+                    "dropping drain-aborted Session must unregister pid {pid} from LIVE"
                 );
             })
             .await;

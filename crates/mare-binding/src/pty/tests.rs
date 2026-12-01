@@ -296,7 +296,9 @@ async fn finished_confined_tty_job_retains_sandbox_report_after_pty_release() {
 
 #[tokio::test]
 async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::process::CommandExt;
+
     let lua = setup();
     lua.load("p = mare.pty.spawn { cmd = 'sh', args = { '-c', 'exit 0' } }").exec_async().await.unwrap();
     let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
@@ -306,10 +308,20 @@ async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    let mut cmd = std::process::Command::new("sleep");
-    cmd.arg("30").process_group(0);
-    let unrelated = cmd.spawn().unwrap();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let mut unrelated = cmd.spawn().unwrap();
     let pid = unrelated.id();
+    let mut stdin = unrelated.stdin.take().unwrap();
+    let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim_end(), "READY");
+
     struct KillOnDrop(std::process::Child);
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
@@ -317,14 +329,22 @@ async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
             let _ = self.0.wait();
         }
     }
-    let _guard = KillOnDrop(unrelated);
+    let mut guard = KillOnDrop(unrelated);
 
-    let actual_start = crate::peers::start_time(pid).expect("sleep start_time");
+    let actual_start = crate::peers::start_time(pid).expect("responsive child start_time");
     let stale = crate::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
     {
         let mut pty = p_ud.borrow_mut::<Pty>().unwrap();
+        if let Inner::Native(native) = &pty.inner {
+            native.term().lock().unwrap().set_pid_for_test(pid);
+        }
         pty.tree_id = Some(stale);
         pty.kill().unwrap();
     }
-    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "Pty::kill must not signal recycled PID");
+    assert!(guard.0.try_wait().unwrap().is_none(), "Pty::kill terminated unrelated process");
+    writeln!(stdin, "PING").unwrap();
+    stdin.flush().unwrap();
+    let mut ack = String::new();
+    stdout.read_line(&mut ack).unwrap();
+    assert_eq!(ack.trim_end(), "ACK:PING", "Pty::kill must not signal recycled PID");
 }

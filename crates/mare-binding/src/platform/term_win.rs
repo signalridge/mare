@@ -25,6 +25,7 @@ pub struct Imp {
     hpc: HPCON,
     process: HANDLE,
     pid: u32,
+    identity: Option<crate::trees::TreeIdentity>,
 }
 
 // the handles are owned by this value alone and usable from any thread
@@ -135,7 +136,7 @@ impl Imp {
                 return Err(io::Error::other(format!("CreatePseudoConsole failed: HRESULT {hr:#x}")));
             }
             // from here on dropping `this` closes the console (and the process once set)
-            let mut this = Self { hpc, process: null, pid: 0 };
+            let mut this = Self { hpc, process: null, pid: 0, identity: None };
             // the attribute list carrying the pseudoconsole
             let mut size = 0usize;
             InitializeProcThreadAttributeList(null, 1, 0, &mut size);
@@ -190,11 +191,15 @@ impl Imp {
             let adopted = super::win::adopt(pi.dwProcessId, pi.hProcess, Some(pi.hThread));
             CloseHandle(pi.hThread);
             adopted?; // on failure the process was ended before it ran
+            this.identity = Some(crate::trees::TreeIdentity::capture(pi.dwProcessId));
             Ok((this, Box::new(output), Box::new(input)))
         }
     }
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
+        self.identity.clone().unwrap_or_else(|| crate::trees::TreeIdentity::capture(self.pid))
     }
     pub fn exit_status(&mut self) -> io::Result<Option<super::TerminalExitStatus>> {
         Ok(self.try_wait()?.map(|code| (Some(code), None)))

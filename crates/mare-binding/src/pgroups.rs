@@ -16,13 +16,14 @@
 #[cfg(target_os = "macos")]
 mod imp {
     use crate::peers::start_time;
+    use crate::trees::TreeIdentity;
     use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    /// pgid → leader start time, for this process's registry file
-    static LIVE: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+    /// pgid → bound tree identity, for this process's registry file
+    static LIVE: Mutex<BTreeMap<u32, TreeIdentity>> = Mutex::new(BTreeMap::new());
 
     /// Tests: registries go to a temp dir instead of the real state dir.
     #[cfg(test)]
@@ -41,7 +42,7 @@ mod imp {
         unsafe { libc::kill(-(pgid as i32), 0) == 0 }
     }
 
-    fn write(dir: &Path, live: &BTreeMap<u32, u64>) {
+    fn write(dir: &Path, live: &BTreeMap<u32, TreeIdentity>) {
         let me = std::process::id();
         let path = dir.join(me.to_string());
         if live.is_empty() {
@@ -50,8 +51,10 @@ mod imp {
         }
         let Some(own) = start_time(me) else { return };
         let mut text = format!("owner {me} {own}\n");
-        for (pgid, start) in live {
-            let _ = writeln!(text, "{pgid} {start}");
+        for (pgid, id) in live {
+            if let Some(start) = id.start_time() {
+                let _ = writeln!(text, "{pgid} {start}");
+            }
         }
         if mare_shared::private::create_dir_all(dir).is_err() {
             return;
@@ -60,11 +63,27 @@ mod imp {
     }
 
     pub fn set(pgid: u32, live: bool) {
+        if live {
+            let id = TreeIdentity::capture(pgid);
+            set_identity(&id, true);
+        } else {
+            let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if g.remove(&pgid).is_some() {
+                write(&dir(), &g);
+            }
+        }
+    }
+
+    pub fn set_identity(id: &TreeIdentity, live: bool) {
         let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         if live {
-            let Some(start) = start_time(pgid) else { return };
-            g.insert(pgid, start);
-        } else if g.remove(&pgid).is_none() {
+            if id.start_time().is_none() {
+                return;
+            }
+            g.insert(id.pid(), id.clone());
+        } else if g.get(&id.pid()).is_some_and(|existing| existing.matches_identity(id)) {
+            g.remove(&id.pid());
+        } else {
             return;
         }
         write(&dir(), &g);
@@ -135,6 +154,14 @@ pub fn set(pgid: u32, live: bool) {
     imp::set(pgid, live);
     #[cfg(not(target_os = "macos"))]
     let _ = (pgid, live);
+}
+
+/// Record (`live = true`) or drop (`live = false`) a background process group matched by [`TreeIdentity`].
+pub(crate) fn set_identity(id: &crate::trees::TreeIdentity, live: bool) {
+    #[cfg(target_os = "macos")]
+    imp::set_identity(id, live);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (id, live);
 }
 
 /// Remove this process's registry (normal exit, after its groups were killed).
@@ -276,6 +303,38 @@ mod tests {
         assert!(unconfirmed.is_empty(), "expected clean stop, got {unconfirmed:?}");
         assert!(!file.exists(), "end_all_graceful must clear the crash-recovery registry file before returning");
         let _ = child.wait();
+        *TEST_DIR.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn set_identity_ignores_mismatched_unregister_for_same_pgid() {
+        let dir = tempfile::tempdir().unwrap();
+        *TEST_DIR.lock().unwrap() = Some(dir.path().to_path_buf());
+        let file = dir.path().join(std::process::id().to_string());
+
+        let mut old_child = group_child();
+        let mut new_child = group_child();
+        let pgid = new_child.id();
+        let new_start = start_time(pgid).unwrap();
+        let _ = old_child.kill();
+        let _ = old_child.wait();
+
+        let id_old = crate::trees::TreeIdentity::with_start_time_for_test(pgid, Some(new_start.wrapping_add(1)));
+        let id_new = crate::trees::TreeIdentity::capture(pgid);
+        super::set_identity(&id_new, true);
+        assert!(file.exists());
+
+        // Dropping an older identity at the same PGID must not remove the live replacement.
+        super::set_identity(&id_old, false);
+        assert!(
+            std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&format!("{pgid} {new_start}"))),
+            "mismatched set_identity(false) must preserve newer live group"
+        );
+
+        let _ = new_child.kill();
+        let _ = new_child.wait();
+        super::set_identity(&id_new, false);
+        assert!(!file.exists());
         *TEST_DIR.lock().unwrap() = None;
     }
 }

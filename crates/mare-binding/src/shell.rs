@@ -491,7 +491,7 @@ pub fn script_command(
     let chunks = script_chunks(script);
     let names: Vec<String> = (0..chunks.len()).map(|i| format!("{prefix}_{i}")).collect();
     let env = names.iter().cloned().zip(chunks).collect();
-    let runner = if kind == "powershell" { powershell_runner(&names) } else { bash_runner(&names) };
+    let runner = if kind == "powershell" { powershell_runner(&names) } else { bash_runner(kind, &names) };
     if let Some(limit) = argv_limit {
         // the runner replaces the script on the command line: it has to fit the same budget
         let mut line = args.clone();
@@ -536,10 +536,12 @@ fn script_chunks(script: &str) -> Vec<String> {
     out
 }
 
-/// `bash -c <runner>`: join the chunks, drop them from the environment (so the command and its
-/// children do not inherit the script), then run the script. `${name?}` fails loudly when a caller
-/// appended the script to argv instead of passing it in the environment.
-fn bash_runner(names: &[String]) -> String {
+/// `bash -c <runner>` / `sh -c <runner>`: join the chunks, drop them from the environment (so the
+/// command and its children do not inherit the script), then run the script. `${name?}` fails
+/// loudly when a caller appended the script to argv instead of passing it in the environment.
+/// Bash and zsh accept `eval --`, while strict POSIX `sh` (`dash`) executes `--` as a command name
+/// and instead takes a leading space `" $__mare_command"` so leading `-`/`+` cannot act as `eval` options.
+fn bash_runner(kind: &str, names: &[String]) -> String {
     use std::fmt::Write as _;
     let mut join = String::new();
     let mut unset = String::from("unset");
@@ -548,7 +550,11 @@ fn bash_runner(names: &[String]) -> String {
         unset.push(' ');
         unset.push_str(name);
     }
-    format!("__mare_command=\"{join}\"; {unset}; eval -- \"$__mare_command\"")
+    if kind == "sh" {
+        format!("__mare_command=\"{join}\"; {unset}; eval \" $__mare_command\"")
+    } else {
+        format!("__mare_command=\"{join}\"; {unset}; eval -- \"$__mare_command\"")
+    }
 }
 
 /// `powershell -Command <runner>`: the same over `$env:`; `Invoke-Expression` parses the joined
@@ -1303,33 +1309,62 @@ mod tests {
             let unix_opt = script_command("/bin/bash", "bash", &bash, Transport::Argv, None, script).unwrap();
             assert_eq!(unix_opt.args, ["-c", "--", script]);
         }
+
+        // Strict POSIX `sh` runner avoids `eval --` (dash exits 127 on `eval --`) while guarding options.
+        let sh_opt = script_command(
+            r"C:\Program Files\Git\bin\sh.exe",
+            "sh",
+            &bash,
+            Transport::Argv,
+            Some(budget),
+            "-x_nonexistent; echo sh-ok",
+        )
+        .unwrap();
+        assert!(
+            sh_opt.args.last().is_some_and(|a| a.ends_with("eval \" $__mare_command\"")),
+            "sh runner must avoid `eval --` for POSIX dash compatibility: {sh_opt:?}"
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn leading_dash_and_backslash_scripts_execute_through_bash_runner() {
-        for script in
-            ["-x_nonexistent; printf '%s\\n' 'C:\\Users\\name\\file'", "-x_nonexistent; printf '%s' 'a\\\"b\\\\c\\'"]
+        for (shell_path, kind, flag) in
+            [("/bin/bash", "bash", "-c"), ("/bin/bash", "bash", "-lc"), ("/bin/sh", "sh", "-c")]
         {
-            let c = script_command(
-                r"C:\Program Files\Git\bin\bash.exe",
-                "bash",
-                &["-c".to_string()],
-                Transport::Argv,
-                Some(WINDOWS_BASH_ARGV_LIMIT),
-                script,
-            )
-            .unwrap();
-            let out = std::process::Command::new("/bin/bash")
-                .args(&c.args)
-                .envs(c.env.iter().map(|(k, v)| (k, v)))
-                .stdin(std::process::Stdio::null())
-                .output()
+            for (script, expected) in [
+                (r"printf '%s' 'C:\Users\name\file'", r"C:\Users\name\file"),
+                (r#"printf '%s' 'a\"b\\c\'"#, r#"a\"b\\c\"#),
+                (r"printf '%s' 'trailing\'", r"trailing\"),
+                (r"-x_nonexistent; printf '%s' 'dash\ok'", r"dash\ok"),
+                (r"+x; printf '%s' 'plus\ok'", r"plus\ok"),
+                (r"printf '%s' 'x'\''y'", "x'y"),
+            ] {
+                let c = script_command(
+                    r"C:\Program Files\Git\bin\bash.exe",
+                    kind,
+                    &[flag.to_string()],
+                    Transport::Argv,
+                    Some(WINDOWS_BASH_ARGV_LIMIT),
+                    script,
+                )
                 .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(!stderr.contains("eval: -x"), "eval must not parse leading '-' as an option: {stderr:?}");
-            assert!(!stdout.is_empty(), "expected stdout, got stderr={stderr:?}");
+                let out = std::process::Command::new(shell_path)
+                    .args(&c.args)
+                    .envs(c.env.iter().map(|(k, v)| (k, v)))
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "{shell_path} {flag} failed for {script:?}: status={:?} stderr={stderr:?}",
+                    out.status
+                );
+                assert_eq!(stdout, expected, "{shell_path} {flag} script={script:?} stderr={stderr:?}");
+                assert!(!stderr.contains("invalid option"), "{shell_path} {flag} script={script:?} stderr={stderr:?}");
+            }
         }
     }
 
@@ -1343,24 +1378,72 @@ mod tests {
         if bash.transport != Transport::Argv {
             return;
         }
-        for (script, expected) in [
-            (r"printf '%s' 'C:\Users\name\file'", r"C:\Users\name\file"),
-            (r#"printf '%s' 'a\"b\\c\'"#, r#"a\"b\\c\"#),
-            (r"printf '%s' 'trailing\'", r"trailing\"),
-            (r"-x_nonexistent; printf '%s' 'dash\ok'", r"dash\ok"),
-        ] {
-            let c = script_command(&bash.path, bash.kind, &bash.args, bash.transport, bash.argv_limit, script).unwrap();
-            assert!(!c.env.is_empty(), "{}: expected env transport for {script:?}", bash.path);
+        for flag in ["-c", "-lc"] {
+            for (script, expected) in [
+                (r"printf '%s' 'C:\Users\name\file'", r"C:\Users\name\file"),
+                (r#"printf '%s' 'a\"b\\c\'"#, r#"a\"b\\c\"#),
+                (r"printf '%s' 'trailing\'", r"trailing\"),
+                (r"-x_nonexistent; printf '%s' 'dash\ok'", r"dash\ok"),
+                (r"+x; printf '%s' 'plus\ok'", r"plus\ok"),
+                ("IFS=,;printf${IFS}%s${IFS}'a*b?c[d]'", "a*b?c[d]"),
+                ("IFS=,;printf${IFS}%s${IFS}x{1,2}", "x1x2"),
+                ("(IFS=,;printf${IFS}%s${IFS}paren)", "paren"),
+                ("@echo;~user", ""),
+            ] {
+                if script == "@echo;~user" {
+                    // Assert env transport is selected for unquoted leading `@` / `~` without failing on missing commands.
+                    let c = script_command(
+                        &bash.path,
+                        bash.kind,
+                        &[flag.to_string()],
+                        bash.transport,
+                        bash.argv_limit,
+                        script,
+                    )
+                    .unwrap();
+                    assert!(!c.env.is_empty(), "{}: expected env transport for {script:?}", bash.path);
+                    continue;
+                }
+                let c =
+                    script_command(&bash.path, bash.kind, &[flag.to_string()], bash.transport, bash.argv_limit, script)
+                        .unwrap();
+                assert!(!c.env.is_empty(), "{}: expected env transport for {script:?}", bash.path);
+                let out = std::process::Command::new(&bash.path)
+                    .args(&c.args)
+                    .envs(c.env.iter().map(|(k, v)| (k, v)))
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "{} {flag} failed for {script:?}: status={:?} stderr={stderr:?}",
+                    bash.path,
+                    out.status
+                );
+                assert_eq!(stdout, expected, "flag={flag} script={script:?} stderr={stderr:?}");
+                assert!(!stderr.contains("eval: -x"), "flag={flag} script={script:?} stderr={stderr:?}");
+            }
+            // Verify unquoted `@` and `~` tokens actually roundtrip cleanly through MSYS2/Git Bash without `@file` expansion.
+            let unquoted_ok = "printf %s @literal";
+            let c = script_command(
+                &bash.path,
+                bash.kind,
+                &[flag.to_string()],
+                bash.transport,
+                bash.argv_limit,
+                unquoted_ok,
+            )
+            .unwrap();
             let out = std::process::Command::new(&bash.path)
                 .args(&c.args)
                 .envs(c.env.iter().map(|(k, v)| (k, v)))
                 .stdin(std::process::Stdio::null())
                 .output()
                 .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(stdout, expected, "script={script:?} stderr={stderr:?}");
-            assert!(!stderr.contains("eval: -x"), "script={script:?} stderr={stderr:?}");
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "@literal");
         }
     }
 }

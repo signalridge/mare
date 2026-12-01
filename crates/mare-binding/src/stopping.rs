@@ -17,8 +17,8 @@ use crate::trees::{TreeIdentity, signal_tree_identity};
 const FORCE_WINDOW: Duration = Duration::from_secs(3);
 
 struct State {
-    /// pid → (tree identity, number of stops in progress for it)
-    live: BTreeMap<u32, (TreeIdentity, usize)>,
+    /// pid → active stops per concrete TreeIdentity
+    live: BTreeMap<u32, Vec<(TreeIdentity, usize)>>,
     forced_at: Option<Instant>,
 }
 
@@ -38,9 +38,12 @@ impl Guard {
         let Some(tree_id) = tree_id else { return Self(None) };
         let forced = {
             let mut s = state();
-            let entry = s.live.entry(tree_id.pid()).or_insert_with(|| (tree_id.clone(), 0));
-            entry.0 = tree_id.clone();
-            entry.1 += 1;
+            let entries = s.live.entry(tree_id.pid()).or_default();
+            if let Some((_, count)) = entries.iter_mut().find(|(existing, _)| existing.matches_identity(&tree_id)) {
+                *count += 1;
+            } else {
+                entries.push((tree_id.clone(), 1));
+            }
             s.forced_at.is_some_and(|t| t.elapsed() < FORCE_WINDOW)
         };
         if forced {
@@ -55,13 +58,19 @@ impl Drop for Guard {
         let Some(tree_id) = self.0.take() else { return };
         let mut s = state();
         let pid = tree_id.pid();
-        if let Some((existing, n)) = s.live.get_mut(&pid)
-            && existing.matches_identity(&tree_id)
-        {
-            *n -= 1;
-            if *n == 0 {
-                s.live.remove(&pid);
+        let remove_bucket = if let Some(entries) = s.live.get_mut(&pid) {
+            if let Some(pos) = entries.iter().position(|(existing, _)| existing.matches_identity(&tree_id)) {
+                entries[pos].1 -= 1;
+                if entries[pos].1 == 0 {
+                    entries.swap_remove(pos);
+                }
             }
+            entries.is_empty()
+        } else {
+            false
+        };
+        if remove_bucket {
+            s.live.remove(&pid);
         }
     }
 }
@@ -77,7 +86,7 @@ pub fn force() -> usize {
     let ids: Vec<TreeIdentity> = {
         let mut s = state();
         s.forced_at = Some(Instant::now());
-        s.live.values().map(|(id, _)| id.clone()).collect()
+        s.live.values().flat_map(|entries| entries.iter().map(|(id, _)| id.clone())).collect()
     };
     for id in &ids {
         signal_tree_identity(Some(id), Signal::Kill);
@@ -102,5 +111,22 @@ mod tests {
         drop(g2);
         assert!(!state().live.contains_key(&pid));
         assert!(Guard::new(None).0.is_none());
+    }
+
+    #[test]
+    fn identity_replacement_does_not_leak_refcount_or_stale_entry() {
+        let pid = 1_000_000_009;
+        let id_old = TreeIdentity::capture(pid);
+        let id_new = TreeIdentity::capture(pid);
+        let g_old = Guard::new(Some(id_old));
+        let g_new = Guard::new(Some(id_new));
+        assert!(active());
+        assert_eq!(state().live.get(&pid).map(Vec::len), Some(2));
+        drop(g_new);
+        assert!(active());
+        assert_eq!(state().live.get(&pid).map(Vec::len), Some(1));
+        drop(g_old);
+        assert!(!state().live.contains_key(&pid));
+        assert!(!active());
     }
 }

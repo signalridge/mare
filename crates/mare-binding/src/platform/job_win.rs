@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -17,10 +20,88 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, OpenThread, PROCESS_TERMINATE, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 
-/// pid → job handle (as isize: HANDLE is a raw pointer). Jobs are created with
-/// KILL_ON_JOB_CLOSE, so when mare exits — however it exits — the OS closes the handles and
-/// every tree still running goes with them.
-static JOBS: Mutex<Option<HashMap<u32, isize>>> = Mutex::new(None);
+#[derive(Debug)]
+pub(crate) struct JobHandle {
+    handle: Mutex<Option<isize>>,
+    dead: AtomicBool,
+}
+
+// SAFETY: Windows Job Object handles are process-wide kernel objects usable from any thread;
+// handle ownership and closing are synchronized by `handle`.
+unsafe impl Send for JobHandle {}
+unsafe impl Sync for JobHandle {}
+
+impl JobHandle {
+    fn new(raw: HANDLE) -> Self {
+        Self { handle: Mutex::new(Some(raw as isize)), dead: AtomicBool::new(false) }
+    }
+
+    fn raw(&self) -> Option<isize> {
+        *self.handle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take_raw(&self) -> Option<isize> {
+        self.dead.store(true, Ordering::Release);
+        self.handle.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        if self.dead.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut g = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = *g else {
+            self.dead.store(true, Ordering::Release);
+            return false;
+        };
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let ok = QueryInformationJobObject(
+                j as HANDLE,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            );
+            if ok == 0 {
+                return true; // can't tell: don't claim it stopped
+            }
+            if info.ActiveProcesses == 0 {
+                *g = None;
+                self.dead.store(true, Ordering::Release);
+                CloseHandle(j as HANDLE);
+                return false;
+            }
+            true
+        }
+    }
+
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        if self.dead.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let g = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = *g else {
+            return Ok(());
+        };
+        unsafe { if TerminateJobObject(j as HANDLE, 1) == 0 { Err(last()) } else { Ok(()) } }
+    }
+}
+
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        if let Some(j) = self.handle.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            unsafe { CloseHandle(j as HANDLE) };
+        }
+    }
+}
+
+/// pid → job handle. Jobs are created with KILL_ON_JOB_CLOSE, so when mare exits — however it
+/// exits — the OS closes the handles and every tree still running goes with them.
+static JOBS: Mutex<Option<HashMap<u32, Arc<JobHandle>>>> = Mutex::new(None);
 
 fn last() -> io::Error {
     io::Error::last_os_error()
@@ -54,16 +135,20 @@ fn resume(pid: u32) -> io::Result<()> {
     }
 }
 
+pub(crate) fn job_handle(pid: u32) -> Option<Arc<JobHandle>> {
+    JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).cloned())
+}
+
 /// Tests: the job handle of `pid`.
 #[cfg(test)]
 pub fn job_of(pid: u32) -> Option<isize> {
-    JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied())
+    job_handle(pid).and_then(|j| j.raw())
 }
 
 /// Tests: take the job handle of `pid` out of the registry (the caller closes it).
 #[cfg(test)]
 pub fn take_job(pid: u32) -> Option<isize> {
-    JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid))
+    JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid)).and_then(|j| j.take_raw())
 }
 
 /// Tests: make Job setup fail (the error path can't be provoked from outside).
@@ -131,7 +216,7 @@ pub fn adopt(pid: u32, process: HANDLE, main_thread: Option<HANDLE>) -> io::Resu
             end_suspended(pid, process);
             return Err(io::Error::new(e.kind(), format!("assigning the process to its Job Object: {e}")));
         }
-        JOBS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, job as isize);
+        JOBS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, Arc::new(JobHandle::new(job)));
     }
     // only now may the process run: anything it starts is already inside the job
     match main_thread {
@@ -150,55 +235,22 @@ pub fn adopt(pid: u32, process: HANDLE, main_thread: Option<HANDLE>) -> io::Resu
 /// Whether the job of `pid` still has active processes. `terminate` keeps the job handle until
 /// the tree is gone (TerminateJobObject is asynchronous), so this can confirm the stop.
 pub fn alive(pid: u32) -> bool {
-    use windows_sys::Win32::System::JobObjects::{
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-    };
-    let job = JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied());
-    let Some(j) = job else { return false };
-    unsafe {
-        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-        let ok = QueryInformationJobObject(
-            j as HANDLE,
-            JobObjectBasicAccountingInformation,
-            &mut info as *mut _ as *mut core::ffi::c_void,
-            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-            std::ptr::null_mut(),
-        );
-        if ok == 0 {
-            return true; // can't tell: don't claim it stopped
+    let Some(job) = job_handle(pid) else { return false };
+    let alive = job.is_alive();
+    if !alive {
+        let mut g = JOBS.lock().unwrap();
+        if let Some(m) = g.as_mut()
+            && m.get(&pid).is_some_and(|cur| Arc::ptr_eq(cur, &job))
+        {
+            m.remove(&pid);
         }
-        if info.ActiveProcesses == 0 {
-            if let Some(h) = JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid)) {
-                CloseHandle(h as HANDLE);
-            }
-            return false;
-        }
-        true
     }
+    alive
 }
 
-/// End the whole tree. Without a job (not started through `spawn`), the root only. The job
-/// handle is kept (until [`alive`] sees it empty) so the stop can be confirmed.
+/// End the whole tree via its bound Job Object. Once the Job Object is gone, never fall back to
+/// opening an arbitrary process by stale numeric PID.
 pub fn terminate(pid: u32) -> io::Result<()> {
-    let job = JOBS.lock().unwrap().as_ref().and_then(|m| m.get(&pid).copied());
-    unsafe {
-        match job {
-            Some(j) => {
-                if TerminateJobObject(j as HANDLE, 1) == 0 {
-                    Err(last())
-                } else {
-                    Ok(())
-                }
-            }
-            None => {
-                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-                if h.is_null() {
-                    return Err(last());
-                }
-                let r = TerminateProcess(h, 1);
-                CloseHandle(h);
-                if r == 0 { Err(last()) } else { Ok(()) }
-            }
-        }
-    }
+    let Some(job) = job_handle(pid) else { return Ok(()) };
+    job.terminate()
 }

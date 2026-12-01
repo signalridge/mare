@@ -259,9 +259,9 @@ pub fn spawn_confined(
         sandbox.as_ref(),
     )?;
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), &format!("spawn {prog}"))?;
-    let monitor = attach_monitor(monitor, &mut child)?;
     let pid = child.id();
     let tree = super::super::trees::Tree::new(pid, owner);
+    let monitor = attach_monitor(monitor, &mut child, tree.identity())?;
     let stdin_h = child.stdin.take();
     let stdout_h = child.stdout.take();
     let stderr_h = child.stderr.take();
@@ -304,7 +304,7 @@ pub(crate) fn run_sandboxed_output_sync(
     };
     let pid = Some(child.id());
     let _tree = super::super::trees::Tree::new(pid, owner);
-    let _monitor = super::attach_monitor_with(monitor, pid, || {
+    let _monitor = super::attach_monitor_with(monitor, pid, _tree.identity(), || {
         let _ = child.kill();
         let _ = child.wait();
     })?;
