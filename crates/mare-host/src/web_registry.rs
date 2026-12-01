@@ -10,12 +10,12 @@ use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use mlua::{Function, Lua, Table, Value};
 use sha2::{Digest, Sha256};
 
-use mare_kernel::{ErrorValue, Kernel, Origin, ServiceCallError};
+use mare_kernel::{ErrorValue, Kernel, KernelInner, Origin, ServiceCallError};
 use mare_plugin_manager::{ContentHashStatus, PackageProvenance, TagVerification};
 use mare_shared::web_panel::{
     MARE_ASSETS_V1_PREFIX, MARE_RESERVED_NAMESPACE, PanelSpecV1, is_valid_sha256_hex, validate_normalized_relative_path,
@@ -160,7 +160,9 @@ pub struct RegisteredAsset {
     pub dist_digest: Option<String>,
     pub verified_index: Option<Arc<VerifiedAssetIndex>>,
     pub(crate) source_root: Option<PathBuf>,
-    pub(crate) lua_def_revision: Option<u64>,
+    pub(crate) authoritative_from_lua: bool,
+    pub(crate) authoritative_lua_hash: Option<[u8; 32]>,
+    pub(crate) authoritative_def_revision: u64,
     pub(crate) security_panel_entries: BTreeSet<String>,
     pub(crate) declared_panels: Vec<PanelSpecV1>,
     pub panels: Vec<PanelSpecV1>,
@@ -215,7 +217,7 @@ pub struct WebRegistry {
     listener: RefCell<WebListenerInfo>,
     routes: RefCell<Vec<RegisteredRoute>>,
     assets: RefCell<Vec<RegisteredAsset>>,
-    hosts: RefCell<BTreeMap<u64, Kernel>>,
+    hosts: RefCell<BTreeMap<u64, Weak<KernelInner>>>,
     same_source_conflicts: RefCell<BTreeMap<u64, Vec<PanelConflictDiagnostic>>>,
     panel_conflicts: RefCell<Vec<PanelConflictDiagnostic>>,
     next_seq: Cell<u64>,
@@ -264,6 +266,11 @@ impl WebRegistry {
     /// Snapshot of registered asset mounts (for internal host inspection/tests).
     pub fn assets_snapshot(&self) -> Vec<RegisteredAsset> {
         self.assets.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_host_count(&self) -> usize {
+        self.hosts.borrow().len()
     }
 
     /// Remove all routes and decrement asset ownership for a shutting-down host instance.
@@ -408,7 +415,9 @@ impl WebRegistry {
             plugin: args.plugin,
             declarative: args.declarative,
             source_root: None,
-            lua_def_revision: None,
+            from_lua: false,
+            lua_source_hash: None,
+            def_revision: 0,
             verified_index: None,
             security_panel_entries: BTreeSet::new(),
             declared_panels: Vec::new(),
@@ -448,21 +457,24 @@ impl WebRegistry {
                     && !a.owners.contains(&input.host_id)
             })
         {
+            let same_lua_source = existing.authoritative_from_lua == input.from_lua
+                && existing.authoritative_lua_hash == input.lua_source_hash;
+
             if declarative_mount_matches_exactly(existing, &input, &index, &fallback, &dist_digest) {
-                existing.lua_def_revision = match (existing.lua_def_revision, input.lua_def_revision) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                };
+                if same_lua_source {
+                    existing.authoritative_def_revision = existing.authoritative_def_revision.max(input.def_revision);
+                } else if input.def_revision >= existing.authoritative_def_revision {
+                    existing.authoritative_from_lua = input.from_lua;
+                    existing.authoritative_lua_hash = input.lua_source_hash;
+                    existing.authoritative_def_revision = input.def_revision;
+                }
                 existing.owners.insert(input.host_id);
                 return Ok(existing.asset_id.clone());
             }
-            // Consistency rule across co-owners: if this host holds an older un-reloaded Lua
-            // definition revision (`in_rev < ex_rev`), preserve the authoritative newer generation
-            // and simply attach ownership rather than clobbering it with stale state.
-            if let (Some(ex_rev), Some(in_rev)) = (existing.lua_def_revision, input.lua_def_revision)
-                && in_rev < ex_rev
-            {
+            // Consistency rule across co-owners: block downgrade only when the incoming Lua
+            // declaration origin/content differs AND comes from a strictly older definition revision.
+            // Identical Lua source content (Bug A) always allows fresh disk/manifest/provenance updates.
+            if !same_lua_source && input.def_revision < existing.authoritative_def_revision {
                 existing.owners.insert(input.host_id);
                 return Ok(existing.asset_id.clone());
             }
@@ -475,7 +487,9 @@ impl WebRegistry {
             existing.fallback = fallback;
             existing.owners.insert(input.host_id);
             existing.owner_session_id = input.owner_session_id;
-            existing.lua_def_revision = input.lua_def_revision.or(existing.lua_def_revision);
+            existing.authoritative_from_lua = input.from_lua;
+            existing.authoritative_lua_hash = input.lua_source_hash;
+            existing.authoritative_def_revision = input.def_revision;
             existing.dist_digest = dist_digest;
             existing.verified_index = input.verified_index;
             existing.security_panel_entries = input.security_panel_entries;
@@ -518,7 +532,9 @@ impl WebRegistry {
             plugin: input.plugin,
             declarative: input.declarative,
             source_root: input.source_root,
-            lua_def_revision: input.lua_def_revision,
+            authoritative_from_lua: input.from_lua,
+            authoritative_lua_hash: input.lua_source_hash,
+            authoritative_def_revision: input.def_revision,
             dist_digest,
             verified_index: input.verified_index,
             security_panel_entries: input.security_panel_entries,
@@ -625,8 +641,10 @@ impl WebRegistry {
 
         {
             let same_source = self.same_source_conflicts.borrow();
-            let hosts = self.hosts.borrow();
-            for (hid, kernel) in hosts.iter() {
+            let mut hosts = self.hosts.borrow_mut();
+            hosts.retain(|_, weak_kernel| weak_kernel.strong_count() > 0);
+            for (hid, weak_kernel) in hosts.iter() {
+                let Some(kernel) = Kernel::from_weak(weak_kernel) else { continue };
                 kernel.retain_problems(|p| !p.starts_with("webserver.panel_conflict: "));
                 let mut seen_msgs: BTreeSet<String> = BTreeSet::new();
                 if let Some(local) = same_source.get(hid) {
@@ -683,7 +701,7 @@ impl WebRegistry {
             }
             assets.retain(|a| !(a.declarative && a.owners.is_empty()));
         }
-        self.hosts.borrow_mut().insert(host_id, kernel.clone());
+        self.hosts.borrow_mut().insert(host_id, kernel.weak());
         self.same_source_conflicts.borrow_mut().remove(&host_id);
 
         let defs = kernel.plugin_defs();
@@ -743,7 +761,8 @@ impl WebRegistry {
                             panels: web.panels.clone(),
                             package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
                             from_lua: true,
-                            lua_def_revision: Some(def.def_revision),
+                            lua_source_hash: def.source_hash,
+                            def_revision: def.def_revision,
                         });
                     }
                     Err(err) => {
@@ -783,7 +802,8 @@ impl WebRegistry {
                                             panels: web.panels,
                                             package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
                                             from_lua: false,
-                                            lua_def_revision: None,
+                                            lua_source_hash: def.source_hash,
+                                            def_revision: def.def_revision,
                                         });
                                     }
                                     Err(err) => {
@@ -817,6 +837,20 @@ impl WebRegistry {
             let target = pkg.dir.join(&web.dir);
             match canonicalize_asset_dir(&target, Some(&pkg.dir)) {
                 Ok(canonical_dir) => {
+                    let matching_def = defs.iter().find(|d| {
+                        active.contains(&d.name)
+                            && d.source.origin == Origin::Package
+                            && d.source
+                                .path
+                                .as_deref()
+                                .and_then(|p| {
+                                    dunce::canonicalize(if p.is_dir() { p } else { p.parent().unwrap_or(p) }).ok()
+                                })
+                                .is_some_and(|cd| cd == canon_pkg)
+                    });
+                    let (lua_source_hash, def_revision) = matching_def
+                        .map(|d| (d.source_hash, d.def_revision))
+                        .unwrap_or_else(|| (None, Kernel::current_def_revision()));
                     candidates.push(DeclarativeCandidate {
                         source_root: canon_pkg,
                         plugin_root: pkg.dir.clone(),
@@ -831,7 +865,8 @@ impl WebRegistry {
                         panels: web.panels,
                         package_name: Some(pkg.name.clone()),
                         from_lua: false,
-                        lua_def_revision: None,
+                        lua_source_hash,
+                        def_revision,
                     });
                 }
                 Err(err) => {
@@ -977,7 +1012,9 @@ impl WebRegistry {
                 plugin: Some(mount.plugin_name.clone()),
                 declarative: true,
                 source_root: Some(mount.source_root),
-                lua_def_revision: mount.lua_def_revision,
+                from_lua: mount.from_lua,
+                lua_source_hash: mount.lua_source_hash,
+                def_revision: mount.def_revision,
                 verified_index,
                 security_panel_entries: mount.security_panel_entries,
                 declared_panels: panels.clone(),
@@ -1054,7 +1091,9 @@ struct PreparedMountRegistration<'a> {
     plugin: Option<String>,
     declarative: bool,
     source_root: Option<PathBuf>,
-    lua_def_revision: Option<u64>,
+    from_lua: bool,
+    lua_source_hash: Option<[u8; 32]>,
+    def_revision: u64,
     verified_index: Option<Arc<VerifiedAssetIndex>>,
     security_panel_entries: BTreeSet<String>,
     declared_panels: Vec<PanelSpecV1>,
@@ -1086,7 +1125,8 @@ struct DeclarativeCandidate {
     panels: Vec<PanelSpecV1>,
     package_name: Option<String>,
     from_lua: bool,
-    lua_def_revision: Option<u64>,
+    lua_source_hash: Option<[u8; 32]>,
+    def_revision: u64,
 }
 
 struct MergedMount {
@@ -1104,7 +1144,9 @@ struct MergedMount {
     security_panel_entries: BTreeSet<String>,
     panels: Vec<PanelSpecV1>,
     package_name: Option<String>,
-    lua_def_revision: Option<u64>,
+    from_lua: bool,
+    lua_source_hash: Option<[u8; 32]>,
+    def_revision: u64,
 }
 
 fn merge_same_source_candidates(
@@ -1136,7 +1178,9 @@ fn merge_same_source_candidates(
             security_panel_entries: BTreeSet::new(),
             panels: Vec::new(),
             package_name: first.package_name,
-            lua_def_revision: first.lua_def_revision,
+            from_lua: first.from_lua,
+            lua_source_hash: first.lua_source_hash,
+            def_revision: first.def_revision,
         };
         let mut panels_by_id: BTreeMap<String, Option<PanelSpecV1>> = BTreeMap::new();
         for p in first.panels {
@@ -1144,9 +1188,11 @@ fn merge_same_source_candidates(
         }
 
         for other in group {
-            if merged.lua_def_revision.is_none() {
-                merged.lua_def_revision = other.lua_def_revision;
+            merged.from_lua |= other.from_lua;
+            if merged.lua_source_hash.is_none() {
+                merged.lua_source_hash = other.lua_source_hash;
             }
+            merged.def_revision = merged.def_revision.max(other.def_revision);
             for p in &other.panels {
                 security_panel_entries.insert(p.entry.clone());
             }
@@ -1902,4 +1948,25 @@ pub(crate) fn install_lua(
 
     mare.set(mare_plugin::WEBSERVER_GLOBAL_NAME, tbl)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_host_without_shutdown_is_pruned_from_weak_registry() {
+        let registry = WebRegistry::new();
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let weak = kernel.weak();
+        let sid = Rc::new(RefCell::new(None));
+        registry.sync_declarative_assets(42, sid, &kernel, &serde_json::json!({}), false);
+        assert_eq!(registry.tracked_host_count(), 1);
+        assert_eq!(weak.strong_count(), 1, "WebRegistry must not hold a strong Kernel Arc");
+
+        drop(kernel);
+        assert_eq!(weak.strong_count(), 0);
+        let _ = registry.reconcile_global_panels();
+        assert_eq!(registry.tracked_host_count(), 0, "dropped weak kernel entry must be pruned");
+    }
 }

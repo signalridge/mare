@@ -2860,6 +2860,26 @@ entry = "panels/extra.html"
             assert_eq!(lua_gen1.panels.len(), 1);
             assert_eq!(lua_gen1.owners.len(), 2);
 
+            // Earlier-booted host 1 (with lower `def_revision` than host 2) shares the identical Lua source
+            // hash: updating dist/web-build.json on disk without touching `init.lua` and running `reload_config()`
+            // on host 1 MUST upgrade the shared mount cleanly.
+            std::fs::write(lua_plugin.join("dist/index.html"), "<html>lua-v1-dist-refresh</html>").unwrap();
+            std::fs::write(
+                lua_plugin.join("web-build.json"),
+                build_manifest_for_dir("lua-gen", &lua_plugin.join("dist"), None, None),
+            )
+            .unwrap();
+            let _ = rt_lua1.host.reload_config().await.unwrap();
+            let lua_gen_disk = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen disk upgrade mounted");
+            assert_ne!(lua_gen_disk.asset_epoch, lua_gen1.asset_epoch);
+            assert_ne!(lua_gen_disk.dist_digest, lua_gen1.dist_digest);
+            assert_eq!(lua_gen_disk.owners.len(), 2);
+
             // Update Lua `def.web` + dist + manifest on disk and reload host 1 via real `reload_all()`.
             std::fs::write(lua_plugin.join("dist/panels/p2.html"), "<html>p2</html>").unwrap();
             std::fs::write(
@@ -2907,6 +2927,63 @@ entry = "panels/extra.html"
             assert_eq!(lua_after_stale_sync.dist_digest, lua_gen2.dist_digest);
             assert_eq!(lua_after_stale_sync.panels.len(), 2);
             assert_eq!(lua_after_stale_sync.owners.len(), 2);
+
+            // Move `[web]` from `init.lua` to `mare-plugin.toml` (`from_lua: false`) and reload host 1;
+            // un-reloaded host 2 (still holding old `init.lua` `def.web`) running `reload_config()` must
+            // NOT downgrade back to the stale Lua definition.
+            std::fs::write(lua_plugin.join("dist/panels/toml_only.html"), "<html>toml</html>").unwrap();
+            std::fs::write(
+                lua_plugin.join("web-build.json"),
+                build_manifest_for_dir("lua-gen", &lua_plugin.join("dist"), None, None),
+            )
+            .unwrap();
+            std::fs::write(
+                lua_plugin.join("init.lua"),
+                "return { name = \"lua-gen\", apply = function() end }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                lua_plugin.join("mare-plugin.toml"),
+                r#"
+name = "lua-gen"
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+[[web.panels]]
+panel_id = "toml_only"
+title = "TOML Only"
+slot = "main"
+entry = "panels/toml_only.html"
+"#,
+            )
+            .unwrap();
+            let _ = rt_lua1.host.reload_all().await.unwrap();
+            let lua_gen3 = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen moved to TOML mounted");
+            assert_ne!(lua_gen3.asset_epoch, lua_gen2.asset_epoch);
+            assert_eq!(
+                lua_gen3.panels.iter().map(|p| p.panel_id.as_str()).collect::<Vec<_>>(),
+                vec!["toml_only"]
+            );
+
+            let _ = rt_lua2.host.reload_config().await.unwrap();
+            let lua_after_toml_move = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen stays on TOML generation");
+            assert_eq!(lua_after_toml_move.asset_epoch, lua_gen3.asset_epoch);
+            assert_eq!(lua_after_toml_move.dist_digest, lua_gen3.dist_digest);
+            assert_eq!(
+                lua_after_toml_move.panels.iter().map(|p| p.panel_id.as_str()).collect::<Vec<_>>(),
+                vec!["toml_only"]
+            );
+            assert_eq!(lua_after_toml_move.owners.len(), 2);
 
             manager.close_session(&sid_lua1).await.unwrap();
             manager.close_session(&sid_lua2).await.unwrap();

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{Lua, Table, Value};
+use sha2::Digest as _;
 
 static NEXT_PLUGIN_DEF_REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -439,6 +440,11 @@ fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyho
 }
 
 impl Kernel {
+    /// Current monotonic plugin-definition revision counter across the process.
+    pub fn current_def_revision() -> u64 {
+        NEXT_PLUGIN_DEF_REVISION.load(Ordering::Relaxed)
+    }
+
     /// Evaluate a plugin source into a definition.
     pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
         let lua = self.lua();
@@ -446,6 +452,10 @@ impl Kernel {
         let env = mare_shared::lua::isolated_env(lua)?;
         let chunk_name = src.chunk_name();
         let file = chunk_name.trim_start_matches('@');
+        let source_hash = match src.file() {
+            Some(path) => std::fs::read(&path).ok().map(|bytes| sha2::Sha256::digest(&bytes).into()),
+            None => src.code.map(|code| sha2::Sha256::digest(code).into()),
+        };
         let chunk = src
             .load_chunk(lua, env.clone())
             .map_err(|e| anyhow::anyhow!("loading plugin {} ({file}): {e}", src.name_hint))?;
@@ -469,7 +479,7 @@ impl Kernel {
         // Bind `require` directly on the plugin's isolated environment table (caller identity
         // comes from the closure's owner, never from chunk names or call-stack inspection).
         env.raw_set("require", self.make_require(&name)?)?;
-        self.parse_def_table(table, src, env, name, file)
+        self.parse_def_table(table, src, env, name, file, source_hash)
     }
 
     fn parse_def_table(
@@ -479,6 +489,7 @@ impl Kernel {
         env: Table,
         name: String,
         file: &str,
+        source_hash: Option<[u8; 32]>,
     ) -> anyhow::Result<PluginDef> {
         let lua = self.lua();
         // one declaration, no alias for the old pair
@@ -576,6 +587,7 @@ impl Kernel {
             replaced: None,
             replaced_provide: vec![],
             def_revision: NEXT_PLUGIN_DEF_REVISION.fetch_add(1, Ordering::Relaxed),
+            source_hash,
         })
     }
 
@@ -604,7 +616,7 @@ impl Kernel {
         env.raw_set("require", self.make_require(&name)?)?;
         let src = PluginSource { name_hint: name.clone(), origin: Origin::User, path: None, code: None };
         let def = self
-            .parse_def_table(table, &src, env, name.clone(), "<test>")
+            .parse_def_table(table, &src, env, name.clone(), "<test>", None)
             .map_err(|e| mlua::Error::runtime(e.to_string()))?;
         self.upsert_test_def(def);
         Ok(name)
