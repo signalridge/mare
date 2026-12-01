@@ -375,13 +375,7 @@ function mare.proc.which(name) end
 --- coroutines it starts) is checked by core against the sandbox policy.
 ---@class mare.exec
 mare.exec = {}
---- Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs
---- to the outer call). While a session journal (`mare.store.open`) is open, a new call is
---- admitted only on its durable start — a journal write with `ack = ctx.tool_call_id`;
---- otherwise it raises `EXEC_NOT_DURABLE: <reason>` and `fn` never runs. Each ack admits once.
----@async
---- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
---- approved is matched by it and escapes the inherited ceiling.
+
 ---@class (exact) mare.ExecCtx
 ---@field lifetime? "ephemeral-read-only"
 ---@field tool? string
@@ -413,6 +407,13 @@ mare.exec = {}
 ---@field error_code? string
 ---@field duration_ms? integer
 
+--- Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs
+--- to the outer call). While a session journal (`mare.store.open`) is open, a new call is
+--- admitted only on its durable start — a journal write with `ack = ctx.tool_call_id`;
+--- otherwise it raises `EXEC_NOT_DURABLE: <reason>` and `fn` never runs. Each ack admits once.
+---@async
+--- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
+--- approved is matched by it and escapes the inherited ceiling.
 --- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
 --- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
 ---@param ctx mare.ExecCtx

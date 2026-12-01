@@ -485,6 +485,7 @@ return {
 				---@cast model mare.Model
 				local request = sub.llm:constrain_request({
 					model = model,
+					messages = {},
 					tools = ctx.tools:definitions(model, { "subagent" }),
 					purpose = "agent",
 					session_id = svc.session and svc.session:info().session_id or nil,
@@ -787,6 +788,7 @@ return {
 				end
 				local request = llm:constrain_request({
 					model = model,
+					messages = {},
 					tools = ctx.tools:definitions(model),
 					purpose = "agent",
 					session_id = svc.session and svc.session:info().session_id or nil,

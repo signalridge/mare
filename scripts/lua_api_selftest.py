@@ -232,21 +232,25 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
                 f"lua-console boundary regression: expected {sorted(expected_console)}, got {sorted(console_imports)}"
             )
 
-        # Non-lua-console plugins MUST NOT use the load(..., "t", env) exception.
+        # Explicit-env `load(..., "t", env)` works uniformly for all plugins (no plugin-name special cases),
+        # while bare `load`, nil env, and `_ENV` mutation/access remain forbidden.
         other_load_ws = Path(directory) / "other_load"
         workspace_at(other_load_ws)
         (other_load_ws / "other.lua").write_text(
             "\n".join(
                 [
                     "local env = { mare = mare }",  # 1: ok
-                    'local f = load("return 1", "=other", "t", env)',  # 2: forbidden for non-lua-console
+                    'local f = load("return 1", "=other", "t", env)',  # 2: ok (explicit 4th env arg)
+                    'local bad_bare = load("return 1", "=other", "t")',  # 3: forbidden (missing 4th env arg)
+                    'local bad_nil = load("return 1", "=other", "t", nil)',  # 4: forbidden (nil env)
+                    "_ENV.x = 1",  # 5: forbidden (_ENV mutation/access)
                 ]
             )
             + "\n"
         )
         other_imports = {error["line"] for error in module_violations(other_load_ws, "other")}
-        if other_imports != {2}:
-            raise RuntimeError(f"non-lua-console load(..., env) was not rejected: {sorted(other_imports)}")
+        if other_imports != {3, 4, 5}:
+            raise RuntimeError(f"uniform load(..., env) / _ENV regression: expected {{3, 4, 5}}, got {sorted(other_imports)}")
 
         # Verify closed boundary checks: inject-field, excess-key literal check, and provable-type check.
         from lua_api_boundary import boundary_violations
@@ -548,8 +552,15 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
                     "      end",  # 173
                     "      use_tok_opt(fn_or_tok)",  # 174: untyped-boundary-arg
                     "    end",  # 175
-                    "  end,",  # 176
-                    "}",  # 177
+                    "    -- [P2-1] closed-record required fields (`{}` and `x or {}` passed directly)",  # 176
+                    "    use_req({})",  # 177: missing-fields (`messages` required)
+                    "    use_req(maybe_req or {})",  # 178: missing-fields (`{}` branch misses `messages`)
+                    "    use_opt_rec({})",  # 179: ok (all fields optional)
+                    "    use_opt_rec(maybe_opt or {})",  # 180: ok
+                    "    ---@type mare.LlmRequest",  # 181
+                    "    local bad_empty_req = {}",  # 182: missing-fields
+                    "  end,",  # 183
+                    "}",  # 184
                 ]
             )
             + "\n"
@@ -557,12 +568,16 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
         sound_vs = boundary_violations(soundness_ws)
         s_excess = {v["line"] for v in sound_vs if v["code"] == "excess-field"}
         s_untyped = {v["line"] for v in sound_vs if v["code"] == "untyped-boundary-arg"}
+        s_missing = {v["line"] for v in sound_vs if v["code"] == "missing-fields"}
         exp_s_excess = {96, 108, 110, 112}
         exp_s_untyped = {10, 33, 37, 45, 47, 48, 55, 61, 74, 79, 87, 91, 93, 94, 100, 105, 106, 107, 131, 141, 149, 157, 166, 174}
+        exp_s_missing = {177, 178, 182}
         if s_excess != exp_s_excess:
             raise RuntimeError(f"soundness excess-field regression: expected {sorted(exp_s_excess)}, got {sorted(s_excess)}")
         if s_untyped != exp_s_untyped:
             raise RuntimeError(f"soundness untyped-arg regression: expected {sorted(exp_s_untyped)}, got {sorted(s_untyped)}")
+        if s_missing != exp_s_missing:
+            raise RuntimeError(f"soundness missing-fields regression: expected {sorted(exp_s_missing)}, got {sorted(s_missing)}")
     with isolated_temp_dir("mare-public-api-err-", base_dir=base_dir) as err_root:
         leaked_path: Path | None = None
         try:

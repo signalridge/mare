@@ -254,7 +254,7 @@ function Ctx:get(name) end
 ---@class (exact) mare.ConfigEntry
 ---@field type "boolean"|"number"|"integer"|"string"|"enum"|"list"|"object"|"map"|"union"|"function"|string[]
 ---@field default? any
----@field desc string
+---@field desc? string
 ---@field choices? string[] the values of an `enum` (or a closed `string`)
 ---@field choices_from? string sibling option name (map keys or list items) extending allowed `choices`
 ---@field nullable? boolean accept `nil` / `mare.json.null` in addition to the declared `type`

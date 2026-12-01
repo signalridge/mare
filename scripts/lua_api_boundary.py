@@ -3793,6 +3793,7 @@ def _check_table_literal(
 
     for rec in expected.closed_records:
         errs: list[dict[str, Any]] = []
+        present_named: set[str] = set()
         for key_kind, key_name, val_span, fld_node in parsed:
             if key_kind == "dynamic":
                 errs.append(
@@ -3831,6 +3832,7 @@ def _check_table_literal(
                         checked_tables,
                     )
             elif key_kind == "named" and key_name is not None:
+                present_named.add(key_name)
                 if key_name not in rec.fields:
                     errs.append(
                         {
@@ -3863,6 +3865,17 @@ def _check_table_literal(
                             errs,
                             checked_tables,
                         )
+        for req_field in sorted(rec.fields):
+            if req_field not in rec.optional_fields and req_field not in present_named:
+                errs.append(
+                    {
+                        "file": f_ast.path,
+                        "line": table_node.line,
+                        "column": table_node.column,
+                        "code": "missing-fields",
+                        "message": f"missing required field `{req_field}` on closed {context_label}",
+                    }
+                )
         if not errs:
             return
         if best_errors is None or len(errs) < len(best_errors):

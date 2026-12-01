@@ -426,7 +426,7 @@ return function(D)
 	---   plugin persists) · deny · abort (deny and end the turn).
 	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
-	---@param call { approval_binding?: mare.ApprovalBinding, arguments: table, name: string, protected_arguments?: boolean }
+	---@param call table
 	---@param cancel? mare.Token
 	---@param explicit_binding? mare.ApprovalBinding
 	local function approve_now(call, info, verdict, cancel, raw_preview, explicit_binding)
@@ -476,20 +476,43 @@ return function(D)
 			end
 			choices[#choices + 1] = "deny"
 			choices[#choices + 1] = "abort"
-			local binding = explicit_binding or call.approval_binding
+			---@type mare.ApprovalBinding?
+			local binding = explicit_binding
+			if not binding and type(call.approval_binding) == "table" then
+				local rb = call.approval_binding
+				if
+					type(rb.owner) == "string"
+					and type(rb.turn) == "string"
+					and type(rb.request) == "string"
+					and type(rb.snapshot) == "string"
+				then
+					---@type mare.ApprovalBinding
+					local extracted = {
+						owner = rb.owner,
+						turn = rb.turn,
+						request = rb.request,
+						snapshot = rb.snapshot,
+					}
+					binding = extracted
+				end
+			end
 			if not binding then
 				return { decision = "unavailable", reason = "missing approval binding", source = "error" }
 			end
+			---@type table
+			local approval_arguments = type(call.arguments) == "table" and call.arguments or {}
+			---@type boolean?
+			local protected_arguments = type(call.protected_arguments) == "boolean" and call.protected_arguments or nil
 			local d, human_approval = mare.ui.approve({
 				approval_binding = binding,
-				approval_arguments = call.arguments,
+				approval_arguments = approval_arguments,
 				tool = tostring(call.name),
 				choices = choices,
 				amendment_description = verdict.amendment and tostring(verdict.amendment.description or "this rule")
 					or nil,
 				reason = verdict.reason,
 				unconfined = info.unconfined,
-				protected_arguments = call.protected_arguments,
+				protected_arguments = protected_arguments,
 				scoped = scoped,
 				preview = raw_preview,
 				cancel = cancel,
@@ -660,15 +683,8 @@ return function(D)
 				-- Forward the authoritative schema through ordinary user/RPC/child answerers too.
 				call.schema = mare.projection.project(lib.copy_deep(declaration))
 				if has_host or not custom then
-					---@type { approval_binding?: mare.ApprovalBinding, arguments: table, name: string, protected_arguments?: boolean }
-					local approve_call = {
-						approval_binding = host_binding,
-						arguments = lib.copy_deep(call.arguments),
-						name = call.name,
-						protected_arguments = call.protected_arguments,
-					}
 					return approve_now(
-						approve_call,
+						lib.copy_deep(call),
 						lib.copy_deep(review_info),
 						lib.copy_deep(verdict),
 						cancel,

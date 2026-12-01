@@ -1898,3 +1898,97 @@ async fn resize_while_cpr_pending_discards_stale_reply_before_requerying() {
     })
     .await
 }
+
+/// Rejecting `queue_input` (`input/submit` while the agent is busy) must restore the rejected
+/// draft (`text`, `images`, and normalized `image_markers`) via `set_editor` instead of failing on a
+/// stale `ev` reference.
+#[tokio::test]
+async fn ui_queue_input_rejection_restores_editor_draft() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "hold" }]), json!({}), json!({}), 80, 24, |_| {}).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+                local held_tx, held_rx = mare.task.channel()
+                local rel_tx, rel_rx = mare.task.channel()
+                C.cordis:on("turn/started", function()
+                    if held_tx then
+                        local tx = held_tx; held_tx = nil
+                        tx:send(true)
+                        rel_rx:recv()
+                    end
+                end)
+                C.cordis:get("policy"):voter("session/commit-ready", function()
+                    if REJECT_QUEUE then
+                        return { decision = "deny", reason = "queue write denied" }
+                    end
+                end)
+                HELD_TURN = AG:prompt("hold")
+                HELD_REL = rel_tx
+                held_rx:recv()
+
+                RESTORED_CALLS = 0
+                NOTIFY_LAST = nil
+                local orig_set_editor = mare.ui.set_editor
+                local orig_notify = mare.ui.notify
+                mare.ui.set_editor = function(text, opts)
+                    RESTORED_CALLS = RESTORED_CALLS + 1
+                    RESTORED_TEXT = text
+                    RESTORED_PREPEND = opts and opts.prepend
+                    RESTORED_IMAGES = opts and opts.images
+                    RESTORED_MARKERS = opts and opts.image_markers
+                    return orig_set_editor(text, opts)
+                end
+                mare.ui.notify = function(msg, level)
+                    NOTIFY_LAST = { msg = msg, level = level }
+                    return orig_notify(msg, level)
+                end
+
+                REJECT_QUEUE = true
+                C.cordis:emit("input/submit", {
+                    text = "recover [Image #1]",
+                    images = { { type = "image", mime = "image/png", data = "AQID" } },
+                    image_markers = { { text = "[Image #1]", offset = 8, ignored = true } },
+                })
+            "#,
+        )
+        .await;
+
+        wait_vt(&mut t, "rejected queue input restored to editor", |t| t.vt.editor_text() == "recover [Image #1]")
+            .await;
+
+        let encoded: String = eval(
+            &t.vt.host,
+            r#"
+                HELD_REL:send(true)
+                AG:wait(HELD_TURN.turn_id)
+                return mare.json.encode({
+                    calls = RESTORED_CALLS,
+                    text = RESTORED_TEXT,
+                    prepend = RESTORED_PREPEND,
+                    images = RESTORED_IMAGES,
+                    markers = RESTORED_MARKERS,
+                    notify = NOTIFY_LAST,
+                })
+            "#,
+        )
+        .await;
+        let out: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(out["calls"], 1);
+        assert_eq!(out["text"], "recover [Image #1]");
+        assert_eq!(out["prepend"], true);
+        assert_eq!(out["images"], json!([{ "type": "image", "mime": "image/png", "data": "AQID" }]));
+        assert_eq!(out["markers"], json!([{ "text": "[Image #1]", "offset": 8 }]));
+        assert_eq!(out["notify"]["level"], "error");
+        assert!(
+            out["notify"]["msg"].as_str().unwrap_or("").contains("Input was not queued:"),
+            "unexpected notify message: {:?}",
+            out["notify"]
+        );
+    })
+    .await
+}

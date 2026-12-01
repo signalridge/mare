@@ -2526,6 +2526,7 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
         assert_eq!(method.scope_name(), "session", "subagent.{name} must be session-scoped");
     }
 
+    lua.globals().set("PLUGIN_SRC", include_str!("../../../../mare-plugin/preset/plugins/subagent.lua")).unwrap();
     let provider: mlua::Table = lua
         .load(
             r#"
@@ -2552,12 +2553,11 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
                 inject = function() end,
                 on = function() end,
             }
-            local plugin = assert(load([[PLUGIN_SRC]], '=subagent'))()
+            local plugin = assert(load(PLUGIN_SRC, '=subagent'))()
             plugin.apply(ctx, { notify_inline_bytes = 4096 })
             assert(captured, 'subagent provider was not published')
             return captured
-            "#
-            .replace("PLUGIN_SRC", include_str!("../../../../mare-plugin/preset/plugins/subagent.lua")),
+            "#,
         )
         .eval()
         .unwrap();

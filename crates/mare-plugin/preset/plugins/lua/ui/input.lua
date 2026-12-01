@@ -180,7 +180,7 @@ return function(D)
 			local err = ok
 					and (type(res) == "table" and (res.error or res.status) or "input acceptance was not acknowledged")
 				or (type(res) == "table" and res.message or tostring(res))
-			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+			U.set_editor(text, { prepend = true, images = images, image_markers = editor_markers(image_markers) })
 			U.notify("Input was not queued: " .. tostring(err), "error")
 		end
 		refresh_queue()

@@ -105,186 +105,185 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
     safe_load_env_requires: set[tuple[str, int]] = set()
     safe_load_wrapper_spans: dict[str, list[tuple[int, int]]] = {}
 
-    if owner == "lua-console":
-        table_spans_by_file: dict[str, set[tuple[int, int]]] = {}
-        for match in scanned("id: tbl\nlanguage: lua\nrule:\n  kind: table_constructor"):
-            offset = match["range"]["byteOffset"]
-            table_spans_by_file.setdefault(match["file"], set()).add(
-                (offset["start"], offset["end"])
+    table_spans_by_file: dict[str, set[tuple[int, int]]] = {}
+    for match in scanned("id: tbl\nlanguage: lua\nrule:\n  kind: table_constructor"):
+        offset = match["range"]["byteOffset"]
+        table_spans_by_file.setdefault(match["file"], set()).add(
+            (offset["start"], offset["end"])
+        )
+
+    def enclosing_table(rel: str, start: int, end: int) -> tuple[int, int] | None:
+        candidates = [
+            span for span in table_spans_by_file.get(rel, ()) if span[0] <= start and end <= span[1]
+        ]
+        return min(candidates, key=lambda span: span[1] - span[0]) if candidates else None
+
+    load_env_vars_by_file: dict[str, dict[str, list[tuple[int, int, int]]]] = {}
+    inline_load_env_spans: dict[str, list[tuple[int, int, int]]] = {}
+    for match in parsed("load($CHUNK, $CHUNKNAME, $MODE, $ENV)"):
+        rel = match["file"]
+        load_start = match["range"]["byteOffset"]["start"]
+        mode_text = _unwrap_parens(match["metaVariables"]["single"].get("MODE", {}).get("text", ""))
+        if mode_text not in {'"t"', "'t'"}:
+            continue
+        env_var = match["metaVariables"]["single"].get("ENV", {})
+        env_text = _unwrap_parens(env_var.get("text", ""))
+        env_offset = env_var.get("range", {}).get("byteOffset")
+        if not env_text or env_offset is None:
+            continue
+        env_span = (env_offset["start"], env_offset["end"])
+        if env_text.startswith("{") and env_span in table_spans_by_file.get(rel, ()):
+            explicit_env_loads.add((rel, load_start))
+            inline_load_env_spans.setdefault(rel, []).append(
+                (env_span[0], env_span[1], load_start)
+            )
+        elif (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_text)
+            and env_text not in {"nil", "true", "false"}
+        ):
+            load_env_vars_by_file.setdefault(rel, {}).setdefault(env_text, []).append(
+                (env_span[0], env_span[1], load_start)
             )
 
-        def enclosing_table(rel: str, start: int, end: int) -> tuple[int, int] | None:
-            candidates = [
-                span for span in table_spans_by_file.get(rel, ()) if span[0] <= start and end <= span[1]
+    req_field_matches = parsed("{ require = $VALUE }", "field")
+    validated_env_tables: dict[str, list[tuple[int, int]]] = {
+        rel: [(s, e) for s, e, _ in spans] for rel, spans in inline_load_env_spans.items()
+    }
+
+    for rel, var_uses in load_env_vars_by_file.items():
+        for var_name, load_arg_records in var_uses.items():
+            load_arg_spans = [(s, e) for s, e, _ in load_arg_records]
+            decls = [m for m in parsed(f"local {var_name} = $INIT") if m["file"] == rel]
+            if len(decls) != 1:
+                continue
+            decl = decls[0]
+            decl_start = decl["range"]["byteOffset"]["start"]
+            decl_end = decl["range"]["byteOffset"]["end"]
+            m_decl_name = re.search(rf"\blocal\s+({re.escape(var_name)})\b", decl["text"])
+            if not m_decl_name:
+                continue
+            decl_name_start = decl_start + m_decl_name.start(1)
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= decl_start and decl_end <= b_end
             ]
-            return min(candidates, key=lambda span: span[1] - span[0]) if candidates else None
-
-        load_env_vars_by_file: dict[str, dict[str, list[tuple[int, int, int]]]] = {}
-        inline_load_env_spans: dict[str, list[tuple[int, int, int]]] = {}
-        for match in parsed("load($CHUNK, $CHUNKNAME, $MODE, $ENV)"):
-            rel = match["file"]
-            load_start = match["range"]["byteOffset"]["start"]
-            mode_text = _unwrap_parens(match["metaVariables"]["single"].get("MODE", {}).get("text", ""))
-            if mode_text not in {'"t"', "'t'"}:
+            scope_end = (
+                min(enclosing, key=lambda span: span[1] - span[0])[1]
+                if enclosing
+                else (workspace / rel).stat().st_size
+            )
+            if not all(decl_end <= us and ue <= scope_end for us, ue in load_arg_spans):
                 continue
-            env_var = match["metaVariables"]["single"].get("ENV", {})
-            env_text = _unwrap_parens(env_var.get("text", ""))
-            env_offset = env_var.get("range", {}).get("byteOffset")
-            if not env_text or env_offset is None:
+            # Ensure `var_name` is never indexed/passed/returned outside its decl and load(..., "t", env) calls.
+            all_refs = [
+                (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
+                for m in parsed(var_name, "identifier")
+                if m["file"] == rel and decl_start <= m["range"]["byteOffset"]["start"] <= scope_end
+            ]
+            allowed_refs = set(load_arg_spans)
+            escaped = False
+            for rs, re_ in all_refs:
+                if rs == decl_name_start and re_ == decl_name_start + len(var_name):
+                    continue
+                if decl_start <= rs and re_ <= decl_end:
+                    escaped = True
+                    break
+                if (rs, re_) not in allowed_refs:
+                    escaped = True
+                    break
+            if escaped:
                 continue
-            env_span = (env_offset["start"], env_offset["end"])
-            if env_text.startswith("{") and env_span in table_spans_by_file.get(rel, ()):
+            init_node = decl["metaVariables"]["single"].get("INIT", {})
+            init_offset = init_node.get("range", {}).get("byteOffset")
+            if init_offset is None:
+                continue
+            init_span = (init_offset["start"], init_offset["end"])
+            if init_span not in table_spans_by_file.get(rel, ()):
+                continue
+            for _, _, load_start in load_arg_records:
                 explicit_env_loads.add((rel, load_start))
-                inline_load_env_spans.setdefault(rel, []).append(
-                    (env_span[0], env_span[1], load_start)
+            validated_env_tables.setdefault(rel, []).append(init_span)
+
+    # Only accept direct `require = ...` fields of validated sandbox `env` tables (never nested inside calls).
+    fn_wrapper_candidates: dict[str, dict[str, list[tuple[int, int]]]] = {}
+    for rel, env_tables in validated_env_tables.items():
+        env_set = set(env_tables)
+        for match in req_field_matches:
+            if match["file"] != rel:
+                continue
+            f_offset = match["range"]["byteOffset"]
+            if enclosing_table(rel, f_offset["start"], f_offset["end"]) not in env_set:
+                continue
+            val = match["metaVariables"]["single"].get("VALUE", {})
+            val_offset = val.get("range", {}).get("byteOffset")
+            val_text = val.get("text", "").strip()
+            if val_offset is None:
+                continue
+            if val_text == "require":
+                safe_load_env_requires.add((rel, val_offset["start"]))
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", val_text):
+                fn_wrapper_candidates.setdefault(rel, {}).setdefault(val_text, []).append(
+                    (val_offset["start"], val_offset["end"])
                 )
-            elif (
-                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_text)
-                and env_text not in {"nil", "true", "false"}
+
+    # Allow a single local wrapper function whose sole reference in scope is `env.require`
+    # so sandboxed `load(..., "t", env)` tables can wrap `require` with a strict allowlist.
+    for rel, fn_uses in fn_wrapper_candidates.items():
+        for fn_name, allowed_fn_refs in fn_uses.items():
+            fn_decls = []
+            for pat in (
+                f"local function {fn_name}($$$ARGS) $$$BODY end",
+                f"local {fn_name} = function($$$ARGS) $$$BODY end",
             ):
-                load_env_vars_by_file.setdefault(rel, {}).setdefault(env_text, []).append(
-                    (env_span[0], env_span[1], load_start)
-                )
-
-        req_field_matches = parsed("{ require = $VALUE }", "field")
-        validated_env_tables: dict[str, list[tuple[int, int]]] = {
-            rel: [(s, e) for s, e, _ in spans] for rel, spans in inline_load_env_spans.items()
-        }
-
-        for rel, var_uses in load_env_vars_by_file.items():
-            for var_name, load_arg_records in var_uses.items():
-                load_arg_spans = [(s, e) for s, e, _ in load_arg_records]
-                decls = [m for m in parsed(f"local {var_name} = $INIT") if m["file"] == rel]
-                if len(decls) != 1:
+                fn_decls.extend(m for m in parsed(pat) if m["file"] == rel)
+            if len(fn_decls) != 1:
+                continue
+            fn_decl = fn_decls[0]
+            fn_start = fn_decl["range"]["byteOffset"]["start"]
+            fn_end = fn_decl["range"]["byteOffset"]["end"]
+            m_fn_name = re.search(rf"\blocal\s+(?:function\s+)?({re.escape(fn_name)})\b", fn_decl["text"])
+            if not m_fn_name:
+                continue
+            fn_name_start = fn_start + m_fn_name.start(1)
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= fn_start and fn_end <= b_end
+            ]
+            scope_end = (
+                min(enclosing, key=lambda span: span[1] - span[0])[1]
+                if enclosing
+                else (workspace / rel).stat().st_size
+            )
+            if not all(fn_end <= us and ue <= scope_end for us, ue in allowed_fn_refs):
+                continue
+            all_refs = [
+                (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
+                for m in parsed(fn_name, "identifier")
+                if m["file"] == rel and fn_start <= m["range"]["byteOffset"]["start"] <= scope_end
+            ]
+            allowed_set = set(allowed_fn_refs)
+            fn_escaped = False
+            for rs, re_ in all_refs:
+                if rs == fn_name_start and re_ == fn_name_start + len(fn_name):
                     continue
-                decl = decls[0]
-                decl_start = decl["range"]["byteOffset"]["start"]
-                decl_end = decl["range"]["byteOffset"]["end"]
-                m_decl_name = re.search(rf"\blocal\s+({re.escape(var_name)})\b", decl["text"])
-                if not m_decl_name:
-                    continue
-                decl_name_start = decl_start + m_decl_name.start(1)
-                enclosing = [
-                    (b_start, b_end)
-                    for b_start, b_end in blocks_by_file.get(rel, ())
-                    if b_start <= decl_start and decl_end <= b_end
-                ]
-                scope_end = (
-                    min(enclosing, key=lambda span: span[1] - span[0])[1]
-                    if enclosing
-                    else (workspace / rel).stat().st_size
-                )
-                if not all(decl_end <= us and ue <= scope_end for us, ue in load_arg_spans):
-                    continue
-                # Ensure `var_name` is never indexed/passed/returned outside its decl and load(..., "t", env) calls.
-                all_refs = [
-                    (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
-                    for m in parsed(var_name, "identifier")
-                    if m["file"] == rel and decl_start <= m["range"]["byteOffset"]["start"] <= scope_end
-                ]
-                allowed_refs = set(load_arg_spans)
-                escaped = False
-                for rs, re_ in all_refs:
-                    if rs == decl_name_start and re_ == decl_name_start + len(var_name):
+                if fn_start <= rs and re_ <= fn_end:
+                    # Disallow references inside fn body besides decl.
+                    fn_escaped = True
+                    break
+                if (rs, re_) not in allowed_set:
+                    fn_escaped = True
+                    break
+            if not fn_escaped:
+                safe_load_wrapper_spans.setdefault(rel, []).append((fn_start, fn_end))
+                for req_call in calls:
+                    if req_call["file"] != rel:
                         continue
-                    if decl_start <= rs and re_ <= decl_end:
-                        escaped = True
-                        break
-                    if (rs, re_) not in allowed_refs:
-                        escaped = True
-                        break
-                if escaped:
-                    continue
-                init_node = decl["metaVariables"]["single"].get("INIT", {})
-                init_offset = init_node.get("range", {}).get("byteOffset")
-                if init_offset is None:
-                    continue
-                init_span = (init_offset["start"], init_offset["end"])
-                if init_span not in table_spans_by_file.get(rel, ()):
-                    continue
-                for _, _, load_start in load_arg_records:
-                    explicit_env_loads.add((rel, load_start))
-                validated_env_tables.setdefault(rel, []).append(init_span)
-
-        # Only accept direct `require = ...` fields of validated sandbox `env` tables (never nested inside calls).
-        fn_wrapper_candidates: dict[str, dict[str, list[tuple[int, int]]]] = {}
-        for rel, env_tables in validated_env_tables.items():
-            env_set = set(env_tables)
-            for match in req_field_matches:
-                if match["file"] != rel:
-                    continue
-                f_offset = match["range"]["byteOffset"]
-                if enclosing_table(rel, f_offset["start"], f_offset["end"]) not in env_set:
-                    continue
-                val = match["metaVariables"]["single"].get("VALUE", {})
-                val_offset = val.get("range", {}).get("byteOffset")
-                val_text = val.get("text", "").strip()
-                if val_offset is None:
-                    continue
-                if val_text == "require":
-                    safe_load_env_requires.add((rel, val_offset["start"]))
-                elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", val_text):
-                    fn_wrapper_candidates.setdefault(rel, {}).setdefault(val_text, []).append(
-                        (val_offset["start"], val_offset["end"])
-                    )
-
-        # Allow a single local wrapper function whose sole reference in scope is `env.require`
-        # (so `lua-console` can wrap `require` with a strict sandbox allowlist).
-        for rel, fn_uses in fn_wrapper_candidates.items():
-            for fn_name, allowed_fn_refs in fn_uses.items():
-                fn_decls = []
-                for pat in (
-                    f"local function {fn_name}($$$ARGS) $$$BODY end",
-                    f"local {fn_name} = function($$$ARGS) $$$BODY end",
-                ):
-                    fn_decls.extend(m for m in parsed(pat) if m["file"] == rel)
-                if len(fn_decls) != 1:
-                    continue
-                fn_decl = fn_decls[0]
-                fn_start = fn_decl["range"]["byteOffset"]["start"]
-                fn_end = fn_decl["range"]["byteOffset"]["end"]
-                m_fn_name = re.search(rf"\blocal\s+(?:function\s+)?({re.escape(fn_name)})\b", fn_decl["text"])
-                if not m_fn_name:
-                    continue
-                fn_name_start = fn_start + m_fn_name.start(1)
-                enclosing = [
-                    (b_start, b_end)
-                    for b_start, b_end in blocks_by_file.get(rel, ())
-                    if b_start <= fn_start and fn_end <= b_end
-                ]
-                scope_end = (
-                    min(enclosing, key=lambda span: span[1] - span[0])[1]
-                    if enclosing
-                    else (workspace / rel).stat().st_size
-                )
-                if not all(fn_end <= us and ue <= scope_end for us, ue in allowed_fn_refs):
-                    continue
-                all_refs = [
-                    (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
-                    for m in parsed(fn_name, "identifier")
-                    if m["file"] == rel and fn_start <= m["range"]["byteOffset"]["start"] <= scope_end
-                ]
-                allowed_set = set(allowed_fn_refs)
-                fn_escaped = False
-                for rs, re_ in all_refs:
-                    if rs == fn_name_start and re_ == fn_name_start + len(fn_name):
-                        continue
-                    if fn_start <= rs and re_ <= fn_end:
-                        # Allow recursive call? No need; disallow references inside fn body besides decl.
-                        fn_escaped = True
-                        break
-                    if (rs, re_) not in allowed_set:
-                        fn_escaped = True
-                        break
-                if not fn_escaped:
-                    safe_load_wrapper_spans.setdefault(rel, []).append((fn_start, fn_end))
-                    for req_call in calls:
-                        if req_call["file"] != rel:
-                            continue
-                        req_call_start = req_call["range"]["byteOffset"]["start"]
-                        if fn_start <= req_call_start <= fn_end:
-                            # Mark the callee `require` identifier as an allowed direct call inside the wrapper.
-                            safe_load_env_requires.add((rel, req_call_start))
+                    req_call_start = req_call["range"]["byteOffset"]["start"]
+                    if fn_start <= req_call_start <= fn_end:
+                        # Mark the callee `require` identifier as an allowed direct call inside the wrapper.
+                        safe_load_env_requires.add((rel, req_call_start))
     errors: list[dict] = []
     reported_positions: set[tuple[str, int, int]] = set()
 

@@ -40,6 +40,10 @@ mare.subagent = {}
 ---@field tool_discovery_names? string[]
 ---@field tool_ceiling_denied? string[]
 
+---@class (exact) mare.SubagentWaitOpts
+---@field timeout_ms? integer
+---@field cancel? mare.Token
+
 --- Low-level host primitive: start an independent child agent VM + thread directly.
 --- Distinct from the `subagent` contract service's `ctx.subagent:start`, which layers agent
 --- type lookup, tool ceilings, and session fork snapshots on top of this primitive.
@@ -63,10 +67,6 @@ mare.subagent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
----@class (exact) mare.SubagentWaitOpts
----@field timeout_ms? integer
----@field cancel? mare.Token
-
 ---@async
 ---@param opts mare.SubagentStartOptions
 ---@return mare.SubagentHandle
