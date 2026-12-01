@@ -98,6 +98,7 @@ return {
 					command = "table|fun(args: table, ctx: {cwd: string}): table|nil",
 					freeform = "table",
 					param_order = "string[]",
+					transcript = "table",
 					sensitive_inputs = "string[]",
 					timeout_policy = '"managed"',
 					timeout_ms = "number|boolean",

@@ -15,7 +15,7 @@ use crate::common::*;
 /// listed here so new eager imports cannot slip in unnoticed.
 const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("agent", 8),
-    ("agent-approvals", 2),
+    ("agent-approvals", 1),
     ("agents", 3),
     ("approval-review-model", 0),
     ("approvals", 0),
@@ -56,6 +56,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("status", 0),
     ("statusline", 0),
     ("subagent", 2),
+    ("tasks", 2),
     ("terminal", 0),
     ("theme-default", 4),
     ("tools", 7),

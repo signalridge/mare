@@ -246,6 +246,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
 | `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) (Unix / macOS) |
+| `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
@@ -319,6 +320,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `transcript` | `/` | `view.search` |  | search |
 | `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent |
 | `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent |
+| `transcript` | `Alt+↑` | `tasks.parent` |  | return from child session to parent chat |
+| `transcript` | `Alt+X` | `tasks.cancel` |  | cancel the selected or open task |
 | `transcript` | `B` | `view.page_up` |  | scroll up a page |
 | `transcript` | `Ctrl+[` | `agents.back` |  | back to the agents list |
 | `transcript` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
@@ -424,6 +427,12 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `↑` | `info.up` |  | scroll up |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
+| `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
+| `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |
+| `editor.tasks` | `Space` | `tasks.toggle` | `!paste_burst` | expand or collapse selected workflow in dock |
+| `editor.tasks` | `↑` | `tasks.up` |  | select previous task in dock or return to editor |
+| `editor.tasks` | `X` | `tasks.cancel` | `!paste_burst` | cancel the selected or open task |
 | `transcript.search` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
 | `transcript.search` | `Esc` | `view.back` |  | clear the search, else close the transcript |
 <!-- END GENERATED KEYMAPS -->

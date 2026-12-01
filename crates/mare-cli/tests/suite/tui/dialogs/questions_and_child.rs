@@ -1036,6 +1036,13 @@ fn stabilize_subagent_snap(snap: String) -> String {
                 let num_start = start + "(id: agent-".len();
                 s.replace_range(num_start..start + end, "<id>");
             }
+            if s.contains("Waiting for approval · ")
+                && let Some(pos) = s.rfind(" · ")
+                && s[pos + " · ".len()..].ends_with('s')
+                && s[pos + " · ".len()..s.len() - 1].chars().all(|c| c.is_ascii_digit())
+            {
+                s.replace_range(pos + " · ".len()..s.len(), "Ns");
+            }
             s
         })
         .collect::<Vec<_>>()
@@ -1161,7 +1168,10 @@ async fn subagent_request_permissions_dialog_renders_full_paths_purpose_expirati
         // (while the assertion above verified the unmodified screen contains `expected_abs`).
         let canonical_cwd = dunce::canonicalize(&t._env.cwd).unwrap().to_string_lossy().into_owned();
         t.vt.dismiss_notices();
-        t.step().await;
+        t.until("approval dock row shows token count", |screen| {
+            screen.contains("! 测试权限选择器") && screen.contains("tok")
+        })
+        .await;
         let mut raw_lines: Vec<String> = t.screen().lines().map(str::to_string).collect();
         super::normalize_modal_directory_line(&mut raw_lines, &canonical_cwd);
         if let Some(wp_idx) = raw_lines.iter().position(|l| l.contains("Write paths:"))

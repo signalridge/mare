@@ -564,6 +564,14 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let pres_loader: mlua::Function = lua.load(pres_src).set_name("@preset/ui/presentations.lua").eval().unwrap();
     lua.globals().set("LOAD_PRESENTATIONS", pres_loader).unwrap();
 
+    let proj_src = include_str!("../../../mare-plugin/preset/plugins/lua/mare_lib/transcript_projector.lua");
+    let proj_chunk = lua.load(proj_src).set_name("@preset/mare_lib/transcript_projector.lua").into_function().unwrap();
+    lua.globals().set("LOAD_PROJECTOR", proj_chunk).unwrap();
+
+    let bridge_src = include_str!("../../../mare-plugin/preset/plugins/lua/mare_lib/tasks_bridge.lua");
+    let bridge_chunk = lua.load(bridge_src).set_name("@preset/mare_lib/tasks_bridge.lua").into_function().unwrap();
+    lua.globals().set("LOAD_TASKS_BRIDGE", bridge_chunk).unwrap();
+
     let tr_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/transcript.lua");
     let tr_loader: mlua::Function = lua.load(tr_src).set_name("@preset/ui/transcript.lua").eval().unwrap();
     lua.globals().set("LOAD_TRANSCRIPT", tr_loader).unwrap();
@@ -585,6 +593,8 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
                 loaded["ui.handler_errors"] = function()
                     return { turn_start = function() end, turn_end = function() end, on_error = function() end }
                 end
+                loaded["mare_lib.transcript_projector"] = LOAD_PROJECTOR()
+                loaded["mare_lib.tasks_bridge"] = LOAD_TASKS_BRIDGE()
 
                 local U = mare.ui
                 U.AssistantMessage = U.AssistantMessage or { marker = function() return "● " end }

@@ -314,46 +314,103 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         })?,
     )?;
     // transcript(title, node, opts?): full-screen transcript view (Ctrl+T style) with this
-    // content; calling again with the same title while it's open refreshes it in place (live
-    // tailing). opts.keys = { { action = "a" | {"a", "b"}, label = "…" }, … }: the view's own keys,
-    // shown in its header by their current bindings (transcript layer)
+    // content; calling again with the same id (or title when id is omitted) refreshes it in place
+    // (live tailing). opts: { id?, subagent_id?, keys?, header?, footer?, composer? }
     let s = sh!();
     ui.set(
         "transcript",
         lua.create_function(move |_, (title, v, opts): (String, Value, Option<Table>)| {
             let theme = s.theme.read().unwrap().clone();
             let mut keys = vec![];
-            if let Some(list) = opts.map(|o| o.get::<Option<Table>>("keys")).transpose()?.flatten() {
-                for e in list.sequence_values::<Table>() {
-                    let e = e?;
-                    let actions = match e.get::<Value>("action")? {
-                        Value::String(a) => vec![a.to_str()?.to_string()],
-                        Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<_>>()?,
-                        _ => {
-                            return Err(mlua::Error::runtime(
-                                "ui.transcript: keys[i].action must be a string or a list",
-                            ));
-                        }
-                    };
-                    keys.push(mare_shared::ui::ViewKey {
-                        actions,
-                        label: e.get::<Option<String>>("label")?.unwrap_or_default(),
+            let mut id = None;
+            let mut subagent_id = None;
+            let mut header = None;
+            let mut footer = None;
+            let mut composer = None;
+            if let Some(o) = opts {
+                id = o.get::<Option<String>>("view_id")?.or(o.get::<Option<String>>("id")?);
+                subagent_id = o.get::<Option<String>>("subagent_id")?;
+                if let Some(list) = o.get::<Option<Table>>("keys")? {
+                    for e in list.sequence_values::<Table>() {
+                        let e = e?;
+                        let actions = match e.get::<Value>("action")? {
+                            Value::String(a) => vec![a.to_str()?.to_string()],
+                            Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                            _ => {
+                                return Err(mlua::Error::runtime(
+                                    "ui.transcript: keys[i].action must be a string or a list",
+                                ));
+                            }
+                        };
+                        keys.push(mare_shared::ui::ViewKey {
+                            actions,
+                            label: e.get::<Option<String>>("label")?.unwrap_or_default(),
+                        });
+                    }
+                }
+                match o.get::<Value>("header")? {
+                    Value::Nil => {}
+                    hv => header = Some(node_from(&theme, hv)?),
+                }
+                match o.get::<Value>("footer")? {
+                    Value::Nil => {}
+                    fv => footer = Some(node_from(&theme, fv)?),
+                }
+                if let Some(comp) = o.get::<Option<Table>>("composer")? {
+                    composer = Some(mare_shared::ui::TranscriptComposerSpec {
+                        prompt: comp.get::<Option<String>>("prompt")?,
+                        placeholder: comp.get::<Option<String>>("placeholder")?.unwrap_or_default(),
+                        submit_action: comp.get::<Option<String>>("submit_action")?,
+                        readonly_reason: comp.get::<Option<String>>("readonly_reason")?,
                     });
                 }
             }
-            s.send(UiCmd::TranscriptView { title, node: node_from(&theme, v)?, keys });
+            let resolved_id = id.clone().unwrap_or_else(|| title.clone());
+            if s.send(UiCmd::TranscriptView {
+                id,
+                subagent_id,
+                title,
+                node: node_from(&theme, v)?,
+                keys,
+                header,
+                footer,
+                composer,
+            }) {
+                *s.transcript_view_id.write().unwrap() = Some(resolved_id);
+            }
             Ok(())
         })?,
     )?;
     // transcript_title() -> title of the plugin transcript view while open, else nil
     let s = sh!();
     ui.set("transcript_title", lua.create_function(move |_, ()| Ok(s.transcript_title.read().unwrap().clone()))?)?;
-    // transcript_close(title?): close the plugin transcript view (only while it shows `title`)
+    // transcript_id() -> stable view id of the plugin transcript view while open, else nil
+    let s = sh!();
+    ui.set("transcript_id", lua.create_function(move |_, ()| Ok(s.transcript_view_id.read().unwrap().clone()))?)?;
+    // transcript_close(title_or_opts?): close the plugin transcript view (only while matching)
     let s = sh!();
     ui.set(
         "transcript_close",
-        lua.create_function(move |_, title: Option<String>| {
-            s.send(UiCmd::TranscriptClose { title });
+        lua.create_function(move |_, target: Option<Value>| {
+            let (id, title) = match target {
+                None | Some(Value::Nil) => (None, None),
+                Some(Value::String(st)) => (None, Some(st.to_str()?.to_string())),
+                Some(Value::Table(t)) => (
+                    t.get::<Option<String>>("view_id")?.or(t.get::<Option<String>>("id")?),
+                    t.get::<Option<String>>("title")?,
+                ),
+                _ => return Err(mlua::Error::runtime("ui.transcript_close expects nil, string, or {id?, title?}")),
+            };
+            s.send(UiCmd::TranscriptClose { id, title });
+            Ok(())
+        })?,
+    )?;
+    // transcript_clear_draft(view_id, revision?): clear an open view's composer draft when revision matches
+    let s = sh!();
+    ui.set(
+        "transcript_clear_draft",
+        lua.create_function(move |_, (view_id, revision): (String, Option<u64>)| {
+            s.send(UiCmd::TranscriptClearDraft { view_id, revision });
             Ok(())
         })?,
     )?;

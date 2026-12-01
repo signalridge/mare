@@ -595,6 +595,15 @@ fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
         assert_eq!(e.cursor().0, 0);
         assert_eq!(e.handle_key(ctrl('n')), EditorAction::None);
         assert_eq!(e.cursor().0, 1);
+
+        let mut wrap_ed = Editor::new();
+        wrap_ed.last_width.set(12);
+        typ(&mut wrap_ed, "first second third fourth");
+        assert!(wrap_ed.on_last_visual_row(), "caret at end sits on last visual row");
+        wrap_ed.handle_key(key(KeyCode::Up));
+        assert!(!wrap_ed.on_last_visual_row(), "after Up inside wrapped draft, caret is not on last visual row");
+        wrap_ed.handle_key(key(KeyCode::Down));
+        assert!(wrap_ed.on_last_visual_row(), "after Down inside wrapped draft, caret returns to last visual row");
     }
 
     // 5. Backspace / Shift+Backspace / Ctrl+H (including shell-mode step back) & word deletes

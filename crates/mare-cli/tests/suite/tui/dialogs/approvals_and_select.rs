@@ -106,35 +106,47 @@ async fn exit_with_running_background_jobs_asks_first() {
     .await
 }
 
-/// Sub-agent approvals waiting behind the open one show as one line at the bottom
-/// (`agent/approval-queue`; Codex `pending_thread_approvals.rs`): the oldest and how many more;
-/// gone once nobody waits.
+/// Queued sub-agent approvals (`agent/approval-queue`) show waiting status with FIFO queue
+/// order on the live `below-editor` task dock and clear once resolved.
 #[tokio::test]
 async fn waiting_child_approvals_show_one_line_at_the_bottom() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
-        let pending = json!({ "pending": [{ "label": "explorer", "run_id": "2" }, { "agent_id": "agent-5" }] });
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s1", "label": "explorer" })).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s2", "label": "reviewer" })).await;
+        let pending = json!({ "pending": [{ "subagent_id": "s1", "label": "explorer" }, { "subagent_id": "s2", "label": "reviewer" }] });
         t.vt.host.emit_json("agent/approval-queue", pending).await;
-        t.until("the queue line", |s| s.contains("! approval needed: explorer · run 2 (+1)")).await;
+        t.until("dock waiting lines", |s| {
+            s.contains("! explorer")
+                && s.contains("Waiting for approval (#1)")
+                && s.contains("! reviewer")
+                && s.contains("Waiting for approval (#2)")
+        })
+        .await;
         t.vt.host.emit_json("agent/approval-queue", json!({ "pending": [] })).await;
-        t.until("the line to go", |s| !s.contains("approval needed")).await;
+        t.until("waiting cleared", |s| !s.contains("Waiting for approval")).await;
     })
     .await
 }
 
-/// With the `agents` action on a key the line ends with where to see them (`· ← for agents`,
-/// the key from the live keymap — the agents plugin binds ← by default); without one it is the
-/// plain line.
+/// With a waiting task in the `below-editor` dock, focusing via `<Down>` from the editor bottom
+/// edge shows dock actions, and rebinding `<Left>` still toggles `/agents` when bound.
 #[tokio::test]
 async fn the_waiting_line_names_the_agents_key_when_one_is_bound() {
     local(async {
         let mut t = Term::new(json!([]), 100, 24).await;
-        let pending = json!({ "pending": [{ "label": "explorer" }] });
-        t.vt.host.emit_json("agent/approval-queue", pending.clone()).await;
-        t.until("the hint", |s| s.contains("approval needed: explorer  · answered in order · ← for agents")).await;
-        exec(&t.vt.host, r#"mare.keymap.set("editor", "<Left>", false)"#).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s1", "label": "explorer" })).await;
+        let pending = json!({ "pending": [{ "subagent_id": "s1", "label": "explorer" }] });
         t.vt.host.emit_json("agent/approval-queue", pending).await;
-        t.until("the plain line", |s| s.contains("approval needed: explorer  · answered in order\n")).await;
+        t.until("waiting row in dock", |s| s.contains("! explorer") && s.contains("Waiting for approval")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused actions", |s| s.contains("Enter to view · x to stop · Esc")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("dock unfocused", |s| !s.contains("Enter to view · x to stop")).await;
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<Left>", false)"#).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("sessions (/resume)"), "unbound <Left> must not open /agents");
     })
     .await
 }

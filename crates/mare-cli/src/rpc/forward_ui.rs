@@ -1099,6 +1099,7 @@ mod tests {
             UiCmd::Overlay { .. } => RpcUiBoundary::RpcNotification(methods::UI_OVERLAY),
             UiCmd::TranscriptView { .. }
             | UiCmd::TranscriptClose { .. }
+            | UiCmd::TranscriptClearDraft { .. }
             | UiCmd::Flag { .. }
             | UiCmd::SetBindings { .. }
             | UiCmd::SetBindingsBatch { .. }
@@ -1131,6 +1132,7 @@ mod tests {
                 secret: false,
                 reply: tx,
                 modal_id: 1,
+                approval_subagent_id: None,
                 background: false,
             }),
             RpcUiBoundary::RpcRequest(methods::UI_INPUT)

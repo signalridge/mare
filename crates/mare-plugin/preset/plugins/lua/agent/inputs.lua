@@ -171,6 +171,7 @@ return function(D)
 			for _, entry in ipairs(q[lane] or {}) do
 				out[#out + 1] = {
 					input_id = entry.input_id,
+					client_id = entry.client_id,
 					lane = lane,
 					text = entry.text,
 				}
@@ -408,6 +409,9 @@ return function(D)
 		end
 		msg._input_id = e.input_id
 		msg.input_id = e.input_id
+		if type(e.client_id) == "string" and e.client_id ~= "" then
+			msg.client_id = e.client_id
+		end
 		if e.input_attempt_id ~= nil then
 			msg.input_attempt_id = e.input_attempt_id
 		end
@@ -419,12 +423,20 @@ return function(D)
 
 	--- one user message carrying notifications (not user input: no input/transform)
 	local function note_message(notes)
-		local texts, ids = {}, {}
+		local texts, ids, visible = {}, {}, {}
 		for i, note in ipairs(notes) do
 			texts[i], ids[i] = note.text, note.note_id
+			if note.display ~= false then
+				visible[#visible + 1] = note.text
+			end
 		end
 		local msg = text_msg("user", table.concat(texts, "\n\n"))
 		msg.notification = true
+		if #visible == 0 then
+			msg.display = false
+		elseif #visible < #notes then
+			msg.display_text = table.concat(visible, "\n\n")
+		end
 		trusted_notifications[msg] = ids
 		return msg
 	end
@@ -432,8 +444,14 @@ return function(D)
 	--- Queue a notification for the model's next request. It is part of the inbox, so it is
 	--- committed with the session and survives exit, crash and resume until delivered.
 	--- `in_memory` (a session switch is replacing the inbox) keeps it out of any commit.
-	local function notify_enqueue(text, in_memory)
-		local note = { note_id = mare.crypto.random_hex(16), text = mare.projection.project(text) }
+	local function notify_enqueue(text, in_memory, display)
+		local note = {
+			note_id = mare.crypto.random_hex(16),
+			text = mare.projection.project(text),
+		}
+		if display == false then
+			note.display = false
+		end
 		local ok, err = true, nil
 		if not in_memory then
 			ok, err = pcall(mutate, function(q)
@@ -517,6 +535,7 @@ return function(D)
 		end
 		return {
 			input_id = mare.crypto.random_hex(16),
+			client_id = (opts and type(opts.client_id) == "string" and opts.client_id ~= "") and opts.client_id or nil,
 			revision = 1,
 			text = safe_text,
 			images = safe_images,
@@ -679,6 +698,9 @@ return function(D)
 				candidate.input_attempt_id = attempt_id
 				candidate._input_id = item.input_id
 				candidate.input_id = item.input_id
+				if item.client_id ~= nil then
+					candidate.client_id = item.client_id
+				end
 				candidate.turn_id = A.turn_id
 				if item.input_context ~= nil then
 					candidate.input_context = mare.projection.project(copy(item.input_context))

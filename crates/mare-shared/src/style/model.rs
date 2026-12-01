@@ -453,11 +453,17 @@ pub struct Line {
     /// Bytes written after the row's text — only core-built image sequences,
     /// registered with the write exit so its final check lets exactly these through.
     pub raw: Option<std::sync::Arc<str>>,
+    /// Protected-row priority in stacked widget slots (0 = normal, > 0 = retained first under clipping).
+    pub priority: u8,
 }
 
 impl Line {
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, fill_bg: None, raw: None }
+        Self { spans, fill_bg: None, raw: None, priority: 0 }
+    }
+    pub fn with_priority(mut self, priority: u8) -> Self {
+        self.priority = priority;
+        self
     }
     pub fn empty() -> Self {
         Self::default()
@@ -522,6 +528,7 @@ impl Line {
             spans: self.spans.iter().map(|s| s.resolve(theme)).collect(),
             fill_bg: self.fill_bg.map(|c| c.resolve(theme)),
             raw: self.raw.clone(),
+            priority: self.priority,
         }
     }
 }

@@ -120,6 +120,7 @@ function M.ask(ev)
 		local w = mare.ui.input({
 			title = "Tell the sub-agent why (optional — Enter to skip)",
 			placeholder = "e.g. use the staging database instead",
+			subagent_id = o.subagent_id,
 			cancel = ev.cancel,
 		})
 		w = type(w) == "string" and mare.text.sanitize(w):match("^%s*(.-)%s*$") or ""

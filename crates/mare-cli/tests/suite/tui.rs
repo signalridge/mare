@@ -40,6 +40,8 @@ mod side;
 mod startup;
 mod state_transitions;
 mod statusline;
+mod subagent_view;
+mod tasks_dock;
 mod update_notify;
 
 /// Ceiling of every wait on the app (a condition poll, not a sleep): generous so a loaded

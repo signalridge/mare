@@ -19,6 +19,7 @@ pub const CONTRACT_FILES: &[&str] = &[
     "kernel.lua",
     "conversations.lua",
     "status.lua",
+    "tasks.lua",
     "jobs.lua",
     "query.lua",
     "spill.lua",

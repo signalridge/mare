@@ -3,6 +3,29 @@
 use crate::app::*;
 
 impl App {
+    pub(in crate::app) fn emit_layout_changed(&self, tasks_budget: Option<usize>) {
+        let mut below = serde_json::Map::new();
+        below.insert(
+            "max_height".into(),
+            serde_json::json!(self.layout.max_height(mare_shared::layout::StackRegion::BelowEditor)),
+        );
+        below.insert(
+            "hidden".into(),
+            serde_json::json!(!self.layout.is_region_active(mare_shared::layout::StackRegion::BelowEditor)),
+        );
+        if let Some(budget) = tasks_budget {
+            below.insert("tasks_max_height".into(), serde_json::json!(budget));
+        }
+        let regions = serde_json::json!({
+            "above-editor": {
+                "max_height": self.layout.max_height(mare_shared::layout::StackRegion::AboveEditor),
+                "hidden": !self.layout.is_region_active(mare_shared::layout::StackRegion::AboveEditor),
+            },
+            "below-editor": serde_json::Value::Object(below),
+        });
+        self.emit("ui/layout-changed", serde_json::json!({ "regions": regions }));
+    }
+
     // --------------------------------------------------------------
     // UI commands from plugins
     // --------------------------------------------------------------
@@ -21,7 +44,8 @@ impl App {
             | UiCmd::CancelModal { .. }
             | UiCmd::Overlay { .. }
             | UiCmd::TranscriptView { .. }
-            | UiCmd::TranscriptClose { .. } => self.handle_modal_cmd(cmd),
+            | UiCmd::TranscriptClose { .. }
+            | UiCmd::TranscriptClearDraft { .. } => self.handle_modal_cmd(cmd),
             UiCmd::SetEditor { .. }
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
@@ -99,7 +123,14 @@ impl App {
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,
-            UiCmd::Layout(cfg) => self.layout = cfg,
+            UiCmd::Layout(cfg) => {
+                self.layout = cfg;
+                self.tasks_dock_clip = None;
+                if !self.layout.is_region_active(mare_shared::layout::StackRegion::BelowEditor) {
+                    self.blur_tasks_dock();
+                }
+                self.emit_layout_changed(None);
+            }
             UiCmd::Title { text } => {
                 if mare_tui::modes::handed_off() {
                     self.deferred_title = Some(text);
@@ -262,6 +293,7 @@ impl App {
                 token,
                 modal_id,
                 approval,
+                approval_subagent_id,
                 background,
                 preserve_selection,
             } => {
@@ -334,6 +366,7 @@ impl App {
                     list_rev: 0,
                     filter_cache: SelectFilterCache::default(),
                     approval,
+                    approval_subagent_id,
                     drawn: false,
                 };
                 let now = app_now();
@@ -422,12 +455,20 @@ impl App {
                     }
                 }
             }
-            UiCmd::Input { title, placeholder, default, secret, reply, modal_id, background } => {
+            UiCmd::Input { title, placeholder, default, secret, reply, modal_id, approval_subagent_id, background } => {
                 let mut editor = Editor::new();
                 if !default.is_empty() {
                     editor.set_text(&default);
                 }
-                let modal = Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id };
+                let modal = Modal::Input {
+                    title,
+                    editor,
+                    secret,
+                    placeholder,
+                    reply: Some(reply),
+                    modal_id,
+                    approval_subagent_id,
+                };
                 if background && (!self.delayed_approvals.is_empty() || self.modal.is_some()) {
                     self.delayed_approvals.push_back(modal);
                 } else {
@@ -468,11 +509,12 @@ impl App {
                     self.modal_stack.insert(0, info);
                 }
             }
-            UiCmd::TranscriptView { title, node, keys } => {
+            UiCmd::TranscriptView { id, subagent_id, title, header, footer, node, composer, keys } => {
                 self.last_key_select = None;
-                self.show_plugin_transcript(title, node, keys);
+                self.show_plugin_transcript(id, subagent_id, title, header, footer, node, composer, keys)
             }
-            UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
+            UiCmd::TranscriptClose { id, title } => self.close_plugin_transcript(id, title),
+            UiCmd::TranscriptClearDraft { view_id, revision } => self.clear_transcript_draft(&view_id, revision),
             _ => unreachable!("non-modal UiCmd routed to handle_modal_cmd"),
         }
     }

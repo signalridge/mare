@@ -251,6 +251,7 @@ return function(S)
 		end
 		return {
 			input_id = tostring(item.input_id or ""),
+			client_id = item.client_id,
 			lane = lane,
 			text = type(safe_text) == "string" and safe_text or "",
 			content = queue_view_content(item.content, include_bytes),

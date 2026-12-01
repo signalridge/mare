@@ -182,6 +182,10 @@ impl LayoutConfig {
         self.region(r).hidden
     }
 
+    pub fn is_region_active(&self, r: StackRegion) -> bool {
+        self.order.contains(&r) && !self.is_hidden(r)
+    }
+
     pub fn max_height(&self, r: StackRegion) -> Option<usize> {
         self.region(r).max_height
     }
@@ -348,6 +352,57 @@ pub struct RegionLines {
     pub cursor: Option<(usize, usize)>,
 }
 
+/// Compute the boolean retention mask used by [`truncate_preserving_priority`] without mutating `lines`.
+pub fn kept_indices_preserving_priority(lines: &[crate::style::Line], max_len: usize, from_top: bool) -> Vec<bool> {
+    if lines.len() <= max_len {
+        return vec![true; lines.len()];
+    }
+    let mut keep = vec![false; lines.len()];
+    let mut remaining = max_len;
+    // Keep highest-priority protected rows first, preserving display order.
+    let mut protected: Vec<(usize, u8)> =
+        lines.iter().enumerate().filter(|(_, l)| l.priority > 0).map(|(i, l)| (i, l.priority)).collect();
+    protected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (idx, _) in protected {
+        if remaining == 0 {
+            break;
+        }
+        keep[idx] = true;
+        remaining -= 1;
+    }
+    // Fill remaining capacity with unprotected (`priority == 0`) rows.
+    if remaining > 0 {
+        let iter: Box<dyn Iterator<Item = usize>> =
+            if from_top { Box::new((0..lines.len()).rev()) } else { Box::new(0..lines.len()) };
+        for idx in iter {
+            if remaining == 0 {
+                break;
+            }
+            if lines[idx].priority == 0 && !keep[idx] {
+                keep[idx] = true;
+                remaining -= 1;
+            }
+        }
+    }
+    keep
+}
+
+/// Truncate `lines` to at most `max_len`, preserving higher-priority protected rows (`priority > 0`)
+/// before normal rows (`priority == 0`). When `from_top` is true, normal rows are dropped from the
+/// top (keeping newest/bottom normal rows); otherwise normal rows are dropped from the bottom.
+pub fn truncate_preserving_priority(lines: &mut Vec<crate::style::Line>, max_len: usize, from_top: bool) {
+    if lines.len() <= max_len {
+        return;
+    }
+    let keep = kept_indices_preserving_priority(lines, max_len, from_top);
+    let mut i = 0usize;
+    lines.retain(|_| {
+        let k = keep[i];
+        i += 1;
+        k
+    });
+}
+
 /// Shrink stacked regions when total height exceeds `max_h` in layout order:
 /// `live` -> slots (`above-editor`, `below-editor`) -> `working` -> `completion`
 /// -> `status` non-`keep` segments -> `editor` (preserving at least the cursor row).
@@ -376,26 +431,22 @@ pub fn clip_regions(
         return;
     }
 
-    // 2. Widget slots shrink next (`above-editor` from top, `below-editor` from bottom).
-    for r in regions.iter_mut().filter(|r| r.kind == StackRegion::AboveEditor) {
-        let cut = excess.min(r.lines.len());
-        if cut > 0 {
-            r.lines.drain(..cut);
-            excess -= cut;
+    // 2a. Widget slots first shed unprotected (`priority == 0`) rows (`above-editor` from top,
+    //     `below-editor` from bottom), leaving protected (`priority > 0`) rows alive while
+    //     Working / Completion / non-keep Status absorb further pressure.
+    for (kind, from_top) in [(StackRegion::AboveEditor, true), (StackRegion::BelowEditor, false)] {
+        for r in regions.iter_mut().filter(|r| r.kind == kind) {
+            let unprotected = r.lines.iter().filter(|l| l.priority == 0).count();
+            let cut = excess.min(unprotected);
+            if cut > 0 {
+                let keep = r.lines.len() - cut;
+                truncate_preserving_priority(&mut r.lines, keep, from_top);
+                excess -= cut;
+            }
         }
-    }
-    if excess == 0 {
-        return;
-    }
-    for r in regions.iter_mut().filter(|r| r.kind == StackRegion::BelowEditor) {
-        let cut = excess.min(r.lines.len());
-        if cut > 0 {
-            r.lines.truncate(r.lines.len() - cut);
-            excess -= cut;
+        if excess == 0 {
+            return;
         }
-    }
-    if excess == 0 {
-        return;
     }
 
     // 3. `working` shrinks next.
@@ -432,7 +483,23 @@ pub fn clip_regions(
         return;
     }
 
-    // 6. `editor` shrinks while keeping at least the cursor row.
+    // 6a. Extreme short terminals: only now shed protected (`priority > 0`) rows from widget slots,
+    //     lowest priority first, before touching the editor cursor row.
+    for (kind, from_top) in [(StackRegion::AboveEditor, true), (StackRegion::BelowEditor, false)] {
+        for r in regions.iter_mut().filter(|r| r.kind == kind) {
+            let cut = excess.min(r.lines.len());
+            if cut > 0 {
+                let keep = r.lines.len() - cut;
+                truncate_preserving_priority(&mut r.lines, keep, from_top);
+                excess -= cut;
+            }
+        }
+        if excess == 0 {
+            return;
+        }
+    }
+
+    // 6b. `editor` shrinks while keeping at least the cursor row.
     for r in regions.iter_mut().filter(|r| r.kind == StackRegion::Editor) {
         if r.lines.len() <= 1 {
             continue;
@@ -552,5 +619,100 @@ mod tests {
 
         let err_align = validate_status_align(&huge).unwrap_err();
         assert!(err_align.contains("too long"), "{err_align}");
+    }
+
+    #[test]
+    fn clip_regions_two_stage_protects_waiting_rows_past_working_completion_and_status() {
+        let mk_region = |kind: StackRegion, items: Vec<(&str, u8)>| RegionLines {
+            kind,
+            lines: items.into_iter().map(|(s, p)| crate::style::Line::raw(s).with_priority(p)).collect(),
+            cursor: None,
+        };
+        let kept_status = || crate::style::Line::raw("status-kept");
+
+        // Stage 1: excess = 1 sheds only unprotected (priority == 0) row from top of above-editor,
+        // keeping `todo-2` closest to editor and leaving Working/BelowEditor untouched.
+        let mut regions = vec![
+            mk_region(StackRegion::AboveEditor, vec![("todo-1", 0), ("todo-2", 0)]),
+            mk_region(StackRegion::Working, vec![("working-1", 0)]),
+            mk_region(StackRegion::Completion, vec![("comp-1", 0), ("comp-2", 0)]),
+            RegionLines {
+                kind: StackRegion::Editor,
+                lines: vec![crate::style::Line::raw("editor-cursor")],
+                cursor: Some((0, 0)),
+            },
+            mk_region(StackRegion::BelowEditor, vec![("pin-wait", 2), ("task-1", 0)]),
+            mk_region(StackRegion::Status, vec![("status-full", 0)]),
+        ];
+        let mut live_end = 0;
+        clip_regions(&mut regions, 8, &mut live_end, kept_status);
+        let below: Vec<String> = regions
+            .iter()
+            .find(|r| r.kind == StackRegion::BelowEditor)
+            .unwrap()
+            .lines
+            .iter()
+            .map(|l| l.plain())
+            .collect();
+        let above: Vec<String> = regions
+            .iter()
+            .find(|r| r.kind == StackRegion::AboveEditor)
+            .unwrap()
+            .lines
+            .iter()
+            .map(|l| l.plain())
+            .collect();
+        assert_eq!(above, vec!["todo-2"], "above-editor unprotected rows shed from top");
+        assert_eq!(below, vec!["pin-wait", "task-1"], "below-editor untouched once excess resolved");
+        assert_eq!(regions.iter().find(|r| r.kind == StackRegion::Working).unwrap().lines.len(), 1);
+
+        // Stage 2: severe height pressure (max_h = 4) sheds working, completion, non-keep status,
+        // and unprotected slot rows while STILL preserving priority-2 waiting row!
+        let mut tight = vec![
+            mk_region(StackRegion::AboveEditor, vec![("todo-1", 0)]),
+            mk_region(StackRegion::Working, vec![("working-1", 0)]),
+            mk_region(StackRegion::Completion, vec![("comp-1", 0), ("comp-2", 0)]),
+            RegionLines {
+                kind: StackRegion::Editor,
+                lines: vec![crate::style::Line::raw("editor-cursor")],
+                cursor: Some((0, 0)),
+            },
+            mk_region(StackRegion::BelowEditor, vec![("pin-wait", 2), ("pin-focus", 1), ("task-1", 0)]),
+            mk_region(StackRegion::Status, vec![("status-1", 0), ("status-2", 0)]),
+        ];
+        let mut live_end = 0;
+        clip_regions(&mut tight, 4, &mut live_end, kept_status);
+        assert_eq!(tight.iter().find(|r| r.kind == StackRegion::Working).unwrap().lines.len(), 0);
+        assert_eq!(tight.iter().find(|r| r.kind == StackRegion::Completion).unwrap().lines.len(), 0);
+        let below_tight: Vec<String> = tight
+            .iter()
+            .find(|r| r.kind == StackRegion::BelowEditor)
+            .unwrap()
+            .lines
+            .iter()
+            .map(|l| l.plain())
+            .collect();
+        assert_eq!(below_tight, vec!["pin-wait", "pin-focus"], "protected rows outlive working/completion");
+        let status_tight: Vec<String> =
+            tight.iter().find(|r| r.kind == StackRegion::Status).unwrap().lines.iter().map(|l| l.plain()).collect();
+        assert_eq!(status_tight, vec!["status-kept"]);
+
+        // Stage 3: extreme tiny terminal (max_h = 3) drops lower-priority (1) before priority-2 waiting,
+        // while keeping editor cursor row and kept status intact.
+        let mut tiny = vec![
+            RegionLines {
+                kind: StackRegion::Editor,
+                lines: vec![crate::style::Line::raw("editor-cursor")],
+                cursor: Some((0, 0)),
+            },
+            mk_region(StackRegion::BelowEditor, vec![("pin-wait", 2), ("pin-focus", 1), ("task-1", 0)]),
+            mk_region(StackRegion::Status, vec![("status-full", 0)]),
+        ];
+        let mut live_end = 0;
+        clip_regions(&mut tiny, 3, &mut live_end, kept_status);
+        let below_tiny: Vec<String> =
+            tiny.iter().find(|r| r.kind == StackRegion::BelowEditor).unwrap().lines.iter().map(|l| l.plain()).collect();
+        assert_eq!(below_tiny, vec!["pin-wait"]);
+        assert_eq!(tiny.iter().find(|r| r.kind == StackRegion::Editor).unwrap().lines.len(), 1);
     }
 }

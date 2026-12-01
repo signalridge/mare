@@ -305,6 +305,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
             token: 0,
             modal_id: 0,
             approval: false,
+            approval_subagent_id: None,
             background: false,
             preserve_selection: false,
         });

@@ -153,9 +153,9 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
     }
     let ew = str_width("…");
     if max < ew {
-        return Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+        return Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     let mut w = 0;
     let limit = max.saturating_sub(ew);
     'outer: for span in &line.spans {
@@ -178,7 +178,7 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
 
 /// Cells `[start, end)` of a line. A wide grapheme cut by a boundary becomes a space.
 pub fn slice_cells(line: &Line, start: usize, end: usize) -> Line {
-    let mut out = Line { spans: vec![], fill_bg: None, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: None, raw: None, priority: line.priority };
     let mut col = 0;
     for span in &line.spans {
         let mut buf = String::new();
@@ -266,7 +266,7 @@ pub fn highlight_byte_ranges(line: &Line, ranges: &[std::ops::Range<usize>], hl:
     if ranges.is_empty() {
         return line.clone();
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: line.raw.clone() };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: line.raw.clone(), priority: line.priority };
     let mut span_start = 0usize;
     let mut r_idx = 0usize;
     for span in &line.spans {

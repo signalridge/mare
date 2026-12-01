@@ -12,6 +12,9 @@ impl App {
         self.keymap.hint(action, &chain).first().map(|key| mare_shared::bindings::key_label(key))
     }
     pub(super) fn modal_has_animation(&self) -> bool {
+        if !self.modal_visible_in_current_view() {
+            return false;
+        }
         match self.modal.as_ref() {
             Some(Modal::Select { kind, .. }) if kind == "confirm" => self.component_caches.confirm_has_anim.get(),
             Some(m) => m.has_animation(),
@@ -40,8 +43,8 @@ impl App {
                     || self.widgets.iter().any(|((slot, _, _), w)| {
                         w.has_anim
                             && match slot.as_str() {
-                                "above-editor" => !self.layout.is_hidden(StackRegion::AboveEditor),
-                                "below-editor" => !self.layout.is_hidden(StackRegion::BelowEditor),
+                                "above-editor" => self.layout.is_region_active(StackRegion::AboveEditor),
+                                "below-editor" => self.layout.is_region_active(StackRegion::BelowEditor),
                                 _ => true,
                             }
                     })
@@ -66,6 +69,104 @@ impl App {
         } else {
             format!("{} to run in background", mare_shared::bindings::key_label(key))
         })
+    }
+
+    fn is_selected_dock_row(line: &Line) -> bool {
+        line.spans.first().is_some_and(|s| s.text.ends_with("▸ "))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_tasks_dock_clip(
+        &mut self,
+        regions: &[RegionLines],
+        below_pre_global_lines: &[Line],
+        below_post_mh_owners: &[bool],
+        had_selected_before_clip: bool,
+        tasks_submitted: usize,
+        other_submitted: usize,
+        other_priority_sig: u64,
+        max_h: usize,
+    ) {
+        let final_below_len = regions.iter().find(|r| r.kind == StackRegion::BelowEditor).map_or(0, |r| r.lines.len());
+        let total_final_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
+        let (tasks_kept, has_selected_after_clip) = if below_pre_global_lines.len() > final_below_len {
+            let kept =
+                mare_shared::layout::kept_indices_preserving_priority(below_pre_global_lines, final_below_len, false);
+            let mut kept_n = 0usize;
+            let mut sel_after = false;
+            for ((line, &is_t), &k) in below_pre_global_lines.iter().zip(below_post_mh_owners.iter()).zip(kept.iter()) {
+                if is_t && k {
+                    kept_n += 1;
+                    if Self::is_selected_dock_row(line) {
+                        sel_after = true;
+                    }
+                }
+            }
+            (kept_n, sel_after)
+        } else {
+            let mut kept_n = 0usize;
+            let mut sel_after = false;
+            for (line, &is_t) in below_pre_global_lines.iter().zip(below_post_mh_owners.iter()) {
+                if is_t {
+                    kept_n += 1;
+                    if Self::is_selected_dock_row(line) {
+                        sel_after = true;
+                    }
+                }
+            }
+            (kept_n, sel_after)
+        };
+
+        let below_hidden = !self.layout.is_region_active(StackRegion::BelowEditor);
+        let layout_mh = self.layout.max_height(StackRegion::BelowEditor);
+        if below_hidden
+            || (tasks_submitted > 0 && tasks_kept == 0)
+            || (had_selected_before_clip && !has_selected_after_clip)
+        {
+            self.blur_tasks_dock();
+        }
+
+        let prev_budget = self.tasks_dock_clip.and_then(|s| s.budget);
+        let relaxed = self.tasks_dock_clip.is_none_or(|prev| {
+            self.width != prev.width
+                || self.height != prev.height
+                || layout_mh != prev.layout_mh
+                || below_hidden != prev.below_hidden
+                || other_submitted < prev.other_submitted
+                || other_priority_sig != prev.other_priority_sig
+                || (tasks_kept == tasks_submitted
+                    && total_final_rows < max_h
+                    && layout_mh.is_none_or(|m| final_below_len < m)
+                    && (other_submitted + tasks_submitted) == final_below_len)
+        });
+        let next_budget = if below_hidden {
+            Some(0)
+        } else if tasks_submitted == 0 {
+            if prev_budget == Some(0) && !relaxed { Some(0) } else { None }
+        } else if tasks_kept < tasks_submitted {
+            Some(tasks_kept)
+        } else if relaxed || (prev_budget == Some(0) && tasks_kept > 0) {
+            None
+        } else {
+            prev_budget
+        };
+
+        let next_state = TasksDockClipState {
+            budget: next_budget,
+            last_kept: if below_hidden { 0 } else { tasks_kept },
+            width: self.width,
+            height: self.height,
+            layout_mh,
+            below_hidden,
+            other_submitted,
+            other_priority_sig,
+        };
+        if next_budget != prev_budget || (self.tasks_dock_clip.is_none() && next_budget.is_some()) {
+            self.tasks_dock_clip = Some(next_state);
+            self.emit_layout_changed(next_budget);
+        } else {
+            self.tasks_dock_clip = Some(next_state);
+        }
     }
 
     // --------------------------------------------------------------
@@ -131,6 +232,12 @@ impl App {
         let mut completion_list_h = 0usize;
         let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
         let mut live_stream_end = 0usize;
+        let mut below_pre_global_lines: Vec<Line> = Vec::new();
+        let mut below_post_mh_owners: Vec<bool> = Vec::new();
+        let mut below_had_selected = false;
+        let mut below_tasks_submitted = 0usize;
+        let mut below_other_submitted = 0usize;
+        let mut below_other_priority_sig: u64 = 0xcbf29ce484222325;
         for kind in order {
             let mut lines = Vec::new();
             let mut region_cursor = None;
@@ -145,26 +252,62 @@ impl App {
                 }
                 StackRegion::AboveEditor => {
                     if !self.layout.is_hidden(StackRegion::AboveEditor) {
+                        let mut region_lines = Vec::new();
                         for ((slot, _, _), item) in &self.widgets {
                             if slot == "above-editor" {
-                                lines.extend(render_node(&item.node, w, &theme, frame));
+                                region_lines.extend(render_node(&item.node, w, &theme, frame));
                             }
                         }
                         if let Some(mh) = self.layout.max_height(StackRegion::AboveEditor) {
-                            lines.truncate(mh);
+                            mare_shared::layout::truncate_preserving_priority(&mut region_lines, mh, true);
                         }
+                        lines.extend(region_lines);
                     }
                 }
                 StackRegion::BelowEditor => {
-                    if !self.layout.is_hidden(StackRegion::BelowEditor) {
-                        for ((slot, _, _), item) in &self.widgets {
+                    if self.layout.is_region_active(StackRegion::BelowEditor) {
+                        let mut region_lines = Vec::new();
+                        let mut line_is_tasks: Vec<bool> = Vec::new();
+                        for ((slot, _, widget_id), item) in &self.widgets {
                             if slot == "below-editor" {
-                                lines.extend(render_node(&item.node, w, &theme, frame));
+                                let rendered = render_node(&item.node, w, &theme, frame);
+                                let is_tasks = widget_id == "tasks";
+                                if is_tasks {
+                                    below_tasks_submitted += rendered.len();
+                                    if rendered.iter().any(Self::is_selected_dock_row) {
+                                        below_had_selected = true;
+                                    }
+                                } else {
+                                    below_other_submitted += rendered.len();
+                                    for l in &rendered {
+                                        below_other_priority_sig = below_other_priority_sig.wrapping_mul(0x100000001b3)
+                                            ^ u64::from(l.priority);
+                                    }
+                                }
+                                line_is_tasks.resize(line_is_tasks.len() + rendered.len(), is_tasks);
+                                region_lines.extend(rendered);
                             }
                         }
-                        if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor) {
-                            lines.truncate(mh);
+                        if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor)
+                            && region_lines.len() > mh
+                        {
+                            let kept = mare_shared::layout::kept_indices_preserving_priority(&region_lines, mh, false);
+                            let mut idx = 0usize;
+                            region_lines.retain(|_| {
+                                let k = kept[idx];
+                                idx += 1;
+                                k
+                            });
+                            let mut idx2 = 0usize;
+                            line_is_tasks.retain(|_| {
+                                let k = kept[idx2];
+                                idx2 += 1;
+                                k
+                            });
                         }
+                        below_post_mh_owners = line_is_tasks;
+                        below_pre_global_lines = region_lines.clone();
+                        lines.extend(region_lines);
                     }
                 }
                 StackRegion::Completion => {
@@ -209,6 +352,16 @@ impl App {
             completion_visible = rendered_list_h > 0 && !r.lines.is_empty();
         }
         self.completion.set_rendered(completion_visible, rendered_list_h);
+        self.reconcile_tasks_dock_clip(
+            &regions,
+            &below_pre_global_lines,
+            &below_post_mh_owners,
+            below_had_selected,
+            below_tasks_submitted,
+            below_other_submitted,
+            below_other_priority_sig,
+            max_h,
+        );
 
         let mut live: Vec<Line> = vec![];
         let mut stream_end = 0usize;
@@ -613,6 +766,7 @@ impl App {
         };
         let allow_with_modal = match &self.modal {
             None => true,
+            _ if !self.modal_visible_in_current_view() => true,
             Some(Modal::Select { kind, .. }) if kind != "confirm" && *focus == KeyFocus::Select => true,
             _ => false,
         };

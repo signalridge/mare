@@ -784,6 +784,64 @@ Active session created, resumed, or forked.
 }
 ```
 
+## tasks
+
+### `tasks/changed`
+
+Structural task lifecycle change (started, updated metadata, approval state, finished, or session reset).
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | yes | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `string` | yes |  |
+| `task` | `object` |  |  |
+| `tasks` | `{ data: object[] }` |  |  |
+
+**Example**
+
+```json
+{
+  "action": "started",
+  "task": {
+    "kind": "subagent",
+    "label": "research",
+    "started_at_ms": 1700000000000,
+    "status": "running",
+    "task_id": "subagent-1"
+  }
+}
+```
+
+### `tasks/progress`
+
+Coalesced task progress update (tool count, tokens, last action, or phase).
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `lossy` | yes | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `last_action` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `task_id` | `string` | yes |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+
+**Example**
+
+```json
+{
+  "last_action": "read src/lib.rs",
+  "task_id": "subagent-1",
+  "tokens": 420,
+  "tool_count": 3
+}
+```
+
 ## ui
 
 ### `ui/card`

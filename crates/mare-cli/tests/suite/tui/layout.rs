@@ -1038,3 +1038,61 @@ async fn repro_284_resize_then_ctrl_t_erase_before_frame_leaves_no_stale_rows() 
     })
     .await
 }
+
+#[tokio::test]
+async fn slot_max_height_keeps_bottom_of_above_editor_and_top_of_below_editor() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_layout({
+                regions = {
+                    ["above-editor"] = { max_height = 2 },
+                    ["below-editor"] = { max_height = 2 },
+                },
+            })
+            mare.ui.set_widget("w_above", "above-editor", mare.ui.Lines({
+                mare.ui.Line("ABOVE_DROP_1"),
+                mare.ui.Line("ABOVE_KEEP_2"),
+                mare.ui.Line("ABOVE_KEEP_3"),
+            }))
+            mare.ui.set_widget("w_below", "below-editor", mare.ui.Lines({
+                mare.ui.Line("BELOW_KEEP_1"),
+                mare.ui.Line("BELOW_KEEP_2"),
+                mare.ui.Line("BELOW_DROP_3"),
+            }))
+            "#,
+        )
+        .await;
+        t.until("slot max_height truncation settled", |s| {
+            s.contains("ABOVE_KEEP_2")
+                && s.contains("ABOVE_KEEP_3")
+                && s.contains("BELOW_KEEP_1")
+                && s.contains("BELOW_KEEP_2")
+        })
+        .await;
+        let screen = t.screen();
+        assert!(!screen.contains("ABOVE_DROP_1"), "above-editor trims from top:\n{screen}");
+        assert!(!screen.contains("BELOW_DROP_3"), "below-editor trims from bottom:\n{screen}");
+
+        // Under severe vertical height squeeze, protected priority-2 below-editor lines
+        // survive while Working and unprotected slot lines yield first.
+        t.vt.resize(80, 7);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.working("Compacting conversation", "working")
+            mare.ui.set_widget("w_below", "below-editor", mare.ui.Lines({
+                mare.ui.Protect(mare.ui.Line("PIN_PRIORITY_2"), 2),
+                mare.ui.Line("BELOW_UNPROTECTED"),
+            }))
+            "#,
+        )
+        .await;
+        t.until("priority-2 below-editor row survives squeeze", |s| s.contains("PIN_PRIORITY_2")).await;
+        let tight = t.screen();
+        assert!(!tight.contains("BELOW_UNPROTECTED"), "unprotected below-editor line sheds first:\n{tight}");
+    })
+    .await;
+}

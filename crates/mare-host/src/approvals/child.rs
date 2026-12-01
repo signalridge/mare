@@ -143,6 +143,7 @@ impl Host {
                     child_events::ChildEvent::Start {
                         subagent_id,
                         agent_id,
+                        agent_type,
                         name,
                         label,
                         run_id,
@@ -157,6 +158,7 @@ impl Host {
                                 serde_json::json!({
                                     "subagent_id": subagent_id,
                                     "agent_id": agent_id,
+                                    "type": agent_type,
                                     "name": name,
                                     "label": label,
                                     "run_id": run_id,
@@ -172,6 +174,7 @@ impl Host {
                         let child_events::ChildEnd {
                             subagent_id,
                             agent_id,
+                            agent_type,
                             name,
                             label,
                             ok,
@@ -185,6 +188,7 @@ impl Host {
                             usage,
                             truncated,
                             stop_reason,
+                            final_status,
                         } = *end;
                         let (session, session_epoch) = parent_session.unzip();
                         let status = if status.is_empty() {
@@ -195,6 +199,7 @@ impl Host {
                         let mut completed = serde_json::json!({
                             "subagent_id": subagent_id,
                             "agent_id": agent_id,
+                            "type": agent_type,
                             "name": name,
                             "label": label,
                             "run_id": run_id,
@@ -213,6 +218,9 @@ impl Host {
                             }
                             if let Some(reason) = stop_reason {
                                 obj.insert("stop_reason".into(), serde_json::json!(reason));
+                            }
+                            if let Some(final_status) = final_status {
+                                obj.insert("final_status".into(), final_status);
                             }
                         }
                         h.kernel.emit_json("subagent/completed", completed).await

@@ -27,7 +27,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
-| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+| `removed` | `object[]` | 是 |  |
 | `turn_id` | `string` |  |  |
 
 #### `agent.continue`
@@ -107,7 +107,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+| `data` | `object[]` | 是 |  |
 
 #### `agent.prompt`
 
@@ -137,6 +137,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `expected_turn_id` | `string` |  |  |
 | `input` | `string \| object[]` | 是 |  |
 | `request_id` | `string` |  |  |
@@ -148,6 +149,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `duplicate` | `boolean` |  |  |
 | `input_id` | `string` | 是 |  |
 
@@ -165,6 +167,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  | Optional client-assigned correlation ID preserved from submission. |
 | `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
 | `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachments. |
 | `input_context` | `any` |  | Opaque caller-supplied JSON metadata preserved with the queued input. |
@@ -1851,12 +1854,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `cwd` | `string` | 是 |  |
+| `last_action` | `string` |  |  |
 | `message` | `string` | 是 |  |
 | `model` | `string` |  |  |
 | `pid` | `integer` | 是 |  |
 | `seq` | `integer` | 是 |  |
 | `session` | `{ path?: string, resume?: string[], session_id?: string }` | 是 |  |
 | `state` | `"idle" \| "working" \| "blocked"` | 是 |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
 
 ### subagent
 
@@ -1894,6 +1900,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1982,6 +1989,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.steer`
 
@@ -2009,6 +2017,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `error_kind` | `string` |  |  |
+| `final_status` | `object` |  |  |
 | `messages` | `object[]` |  |  |
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `stop_reason` | `string` |  |  |
@@ -2017,6 +2026,60 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `timed_out` | `boolean` | 是 |  |
 | `truncated` | `boolean` |  |  |
 | `usage` | `object` |  |  |
+
+### tasks
+
+#### `tasks.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `task_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `kind` | `"subagent" \| "workflow"` | 是 |  |
+| `label` | `string` | 是 |  |
+| `last_action` | `string` |  |  |
+| `meta` | `object` |  |  |
+| `metrics` | `object` |  |  |
+| `parent_id` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+| `started_at_ms` | `integer` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
+| `subagent_id` | `string` |  |  |
+| `summary` | `string` |  |  |
+| `task_id` | `string` | 是 | Unique task identifier in this session. |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+| `type` | `string` |  |  |
+| `waiting` | `boolean` |  |  |
+| `waiting_reason` | `string` |  |  |
+
+#### `tasks.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `include_finished` | `boolean` |  |  |
+| `kind` | `"subagent" \| "workflow"` |  |  |
+| `parent_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
 
 ### terminal
 

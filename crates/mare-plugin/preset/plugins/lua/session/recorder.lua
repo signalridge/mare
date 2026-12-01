@@ -112,9 +112,7 @@ return function(D)
 		if not ok then
 			lib.fail("persist_failed", tostring(err or "session record write failed"))
 		end
-		if not S.preview then
-			ctx.bus:emit("session/recorded", { entry = committed_entry })
-		end
+		ctx.bus:emit("session/recorded", { entry = committed_entry })
 		return { record_id = record_id, durable = sync }
 	end
 	--- Commit model-step state and already validated disclosure messages atomically.

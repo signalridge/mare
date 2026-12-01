@@ -12,7 +12,10 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::Host;
-use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, SteerMessage, try_send_steer};
+use crate::agent_registry::{
+    AgentEntry, AgentInfo, AgentRegistry, AgentStatus, ChildTranscriptOpen, ChildTranscriptSnapshot, SteerMessage,
+    try_send_steer,
+};
 use mare_kernel::TapEvent;
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, lua_to_json, rt_err};
 
@@ -303,6 +306,80 @@ impl UserData for AgentHandle {
                 _ => None,
             };
             try_send_steer(&this.steer, text, peer_caller_source(lua), sync).map_err(rt_err)
+        });
+    }
+}
+
+pub struct SubagentTranscriptReader {
+    snapshot: ChildTranscriptSnapshot,
+    cursor: AsyncMutex<Option<mare_kernel::EventCursor>>,
+    closed: CancellationToken,
+}
+
+impl SubagentTranscriptReader {
+    fn from_open(open: ChildTranscriptOpen) -> Self {
+        match open {
+            ChildTranscriptOpen::Live(attached) => Self {
+                snapshot: attached.snapshot,
+                cursor: AsyncMutex::new(Some(attached.cursor)),
+                closed: CancellationToken::new(),
+            },
+            ChildTranscriptOpen::Finished(snapshot) => {
+                Self { snapshot, cursor: AsyncMutex::new(None), closed: CancellationToken::new() }
+            }
+        }
+    }
+}
+
+impl UserData for SubagentTranscriptReader {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("snapshot", |lua, this, ()| {
+            json_to_lua_lossless_bounded(
+                lua,
+                &serde_json::to_value(&this.snapshot).map_err(rt_err)?,
+                HISTORY_LOSSLESS_MAX_NODES,
+            )
+        });
+        m.add_async_method("next_event", |lua, this, ()| async move {
+            let mut guard = this.cursor.lock().await;
+            let Some(cursor) = guard.as_mut() else {
+                return Ok(Value::Nil);
+            };
+            let next = tokio::select! {
+                biased;
+                _ = this.closed.cancelled() => None,
+                rec = cursor.recv() => rec,
+            };
+            let Some(rec) = next else {
+                *guard = None;
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            match rec {
+                mare_kernel::CursorRecord::Event { event, .. } => {
+                    t.set("kind", "event")?;
+                    t.set("seq", event.seq)?;
+                    t.set("name", event.name)?;
+                    t.set("payload", json_to_lua(&lua, &event.payload)?)?;
+                }
+                mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+                    t.set("kind", "cursor_lagged")?;
+                    t.set("from_seq", from_seq)?;
+                    t.set("to_seq", to_seq)?;
+                }
+                mare_kernel::CursorRecord::Dropped { count, .. } => {
+                    t.set("kind", "cursor_dropped")?;
+                    t.set("count", count)?;
+                }
+            }
+            Ok(Value::Table(t))
+        });
+        m.add_method("close", |_, this, ()| {
+            this.closed.cancel();
+            if let Ok(mut guard) = this.cursor.try_lock() {
+                *guard = None;
+            }
+            Ok(())
         });
     }
 }
@@ -701,6 +778,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     }
 
     let agent_id = format!("agent-{child_id}");
+    let agent_type = spec.get("agent_type").or_else(|| spec.get("type")).and_then(|v| v.as_str()).map(str::to_string);
     let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
     let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
     let seq = spec.get("seq").and_then(|v| v.as_u64());
@@ -711,6 +789,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         let _ = tx.send(ChildEvent::Start {
             subagent_id: session_id.clone(),
             agent_id: agent_id.clone(),
+            agent_type: agent_type.clone(),
             name: requested_name.clone(),
             label: label.clone(),
             run_id: run_id.clone(),
@@ -735,9 +814,12 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     }
 
     let (steer_tx, steer_rx) = mpsc::channel::<SteerMessage>(crate::agent_registry::STEER_QUEUE_CAPACITY);
+    let (transcript_cmd_tx, transcript_cmd_rx) = mpsc::unbounded_channel();
+    let has_session_file = transcript.is_some();
     let cancel = scope.cancel.clone();
     let entry_info = AgentInfo {
         subagent_id: session_id.clone(),
+        agent_type: agent_type.clone(),
         name: requested_name.clone(),
         label: label.clone(),
         run_id: run_id.clone(),
@@ -760,6 +842,10 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             cancel_scope: Some(scope.clone()),
             inherits_parent_preset: inherits_preset,
             steer: steer_tx.clone(),
+            transcript_cmd: Some(transcript_cmd_tx),
+            has_session_file,
+            retained_messages: None,
+            final_status: None,
             collected: false,
         },
     );
@@ -785,6 +871,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         cancel: cancel.clone(),
         ev_tx,
         steer_rx,
+        transcript_cmd_rx,
         res_tx,
         lifecycle,
         registry,
@@ -793,6 +880,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             child_id,
             session_id: session_id.clone(),
             agent_id,
+            agent_type,
             name: requested_name,
             label,
             run_id,
@@ -1062,6 +1150,29 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map_err(rt_err)
         })?,
     )?;
+    t.set(
+        "steer_with_receipt",
+        lua.create_async_function(|lua, (id, text, opts): (String, String, Option<Table>)| async move {
+            let reg = registry(&lua)?;
+            let src = peer_caller_source(&lua);
+            let client_id = opts.and_then(|o| o.get::<Option<String>>("client_id").ok().flatten());
+            let receipt = reg
+                .steer_with_receipt(&id, text, src, client_id, |scope| {
+                    parent_permission_sync(&lua, scope).map(Some).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(rt_err)?;
+            json_to_lua(&lua, &serde_json::to_value(receipt).map_err(rt_err)?)
+        })?,
+    )?;
+    t.set(
+        "open_transcript",
+        lua.create_async_function(|lua, id: String| async move {
+            let reg = registry(&lua)?;
+            let open = reg.open_transcript(&id).await.map_err(rt_err)?;
+            Ok(SubagentTranscriptReader::from_open(open))
+        })?,
+    )?;
     t.set("cancel", lua.create_function(|lua, id: String| registry(lua)?.cancel(&id).map_err(rt_err))?)?;
     // Only bindings minted by this host are eligible to join a live row to a transcript.
     t.set(
@@ -1157,6 +1268,7 @@ mod tests {
                 id: "child-1".into(),
                 info: AgentInfo {
                     subagent_id: "child-1".into(),
+                    agent_type: None,
                     name: None,
                     label: None,
                     run_id: None,
@@ -1235,6 +1347,7 @@ mod tests {
             AgentEntry {
                 info: AgentInfo {
                     subagent_id: "big-session-id".into(),
+                    agent_type: None,
                     name: Some("big-child".into()),
                     label: None,
                     run_id: None,
@@ -1253,6 +1366,10 @@ mod tests {
                 cancel_scope: None,
                 inherits_parent_preset: false,
                 steer,
+                transcript_cmd: None,
+                has_session_file: false,
+                retained_messages: None,
+                final_status: None,
                 collected: false,
             },
         );
@@ -1283,6 +1400,7 @@ mod tests {
             AgentEntry {
                 info: AgentInfo {
                     subagent_id: "slow-session-id".into(),
+                    agent_type: None,
                     name: Some("slow-child".into()),
                     label: None,
                     run_id: None,
@@ -1301,6 +1419,10 @@ mod tests {
                 cancel_scope: None,
                 inherits_parent_preset: false,
                 steer: run_steer,
+                transcript_cmd: None,
+                has_session_file: false,
+                retained_messages: None,
+                final_status: None,
                 collected: false,
             },
         );

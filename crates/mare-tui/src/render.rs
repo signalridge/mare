@@ -20,37 +20,7 @@ pub const WALL_CLOCK_FRAME: usize = usize::MAX - 1;
 
 const SPINNER_STEP_MS: u64 = 80;
 
-thread_local! {
-    static CLOCK: std::cell::Cell<fn() -> std::time::Instant> =
-        const { std::cell::Cell::new(std::time::Instant::now) };
-    static ANIM_T0: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
-}
-
-/// Current monotonic time on this thread's UI/animation clock.
-pub fn clock_now() -> std::time::Instant {
-    CLOCK.with(|c| (c.get())())
-}
-
-/// Override the thread-local UI/animation clock (e.g. `tokio::time::Instant::now` so
-/// `tokio::time::pause()` drives `anim_millis()` and UI timers deterministically).
-pub fn set_clock(clock: fn() -> std::time::Instant) {
-    CLOCK.with(|c| c.set(clock));
-    ANIM_T0.with(|t| t.set(Some(clock())));
-}
-
-/// Milliseconds on the animation clock ([`Node::Frames`] and live [`Node::Spinner`] pick their frame by it).
-pub fn anim_millis() -> u64 {
-    let now = clock_now();
-    let t0 = ANIM_T0.with(|cell| {
-        if let Some(t) = cell.get() {
-            t
-        } else {
-            cell.set(Some(now));
-            now
-        }
-    });
-    now.saturating_duration_since(t0).as_millis() as u64
-}
+pub use mare_shared::time::{anim_millis, clock_now, set_clock};
 
 /// The spinner glyph for an animation frame: the theme's frames (`mare.o.spinner`), or its
 /// still marker for [`STATIC_FRAME`]. Under [`WALL_CLOCK_FRAME`] the frame index is derived
@@ -337,6 +307,7 @@ fn render_inner(
                 if let Some(first) =
                     render_inner(n, width, theme, frame, expand_key, ctx.child(TAG_ROW, i)).into_iter().next()
                 {
+                    l.priority = l.priority.max(first.priority);
                     l.spans.extend(first.spans);
                 }
             }
@@ -348,6 +319,25 @@ fn render_inner(
             l.spans.extend(label.spans.iter().map(|s| s.resolve(theme)));
             vec![truncate_line(&l, width)]
         }
+        Node::Elapsed { base_ms, sampled_anim_ms, running, style } => {
+            let elapsed_ms = if !*running || frame == STATIC_FRAME {
+                *base_ms
+            } else if frame == WALL_CLOCK_FRAME {
+                base_ms.saturating_add(anim_millis().saturating_sub(*sampled_anim_ms))
+            } else {
+                base_ms.saturating_add((frame as u64).saturating_mul(1000))
+            };
+            let text = mare_shared::time::format_duration_ms(elapsed_ms);
+            let l = Line::styled(text, style.resolve(theme));
+            vec![truncate_line(&l, width)]
+        }
+        Node::Protect { priority, child } => render_inner(child, width, theme, frame, expand_key, ctx)
+            .into_iter()
+            .map(|mut l| {
+                l.priority = l.priority.max(*priority);
+                l
+            })
+            .collect(),
         Node::Block { title, footer, border_style, border, child } => {
             let set = frame::BorderSet::for_theme(border.as_deref().unwrap_or(&theme.border), &theme.icons);
             let mut o = frame::BoxOpts::new(set, theme.style(border_style));
@@ -613,6 +603,16 @@ pub mod cache {
             }
             Node::Gap(k) => k.hash(h),
             Node::Image { .. } | Node::Spinner(_) | Node::Frames { .. } => return None,
+            Node::Elapsed { base_ms, running, style, .. } => {
+                if *running {
+                    return None;
+                }
+                (base_ms, style).hash(h);
+            }
+            Node::Protect { priority, child } => {
+                priority.hash(h);
+                hash_node(child, h)?;
+            }
             Node::Row(items) => {
                 items.len().hash(h);
                 for i in items {
@@ -693,11 +693,11 @@ pub fn split_line(line: &Line) -> Vec<Line> {
     if !line.spans.iter().any(|s| s.text.contains('\n')) {
         return vec![line.clone()];
     }
-    let mut out = vec![Line { spans: vec![], fill_bg: line.fill_bg, raw: None }];
+    let mut out = vec![Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority }];
     for s in &line.spans {
         for (i, part) in s.text.split('\n').enumerate() {
             if i > 0 {
-                out.push(Line { spans: vec![], fill_bg: line.fill_bg, raw: None });
+                out.push(Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority });
             }
             out.last_mut().unwrap().push(Span::styled(part, s.style));
         }
@@ -875,6 +875,41 @@ mod tests {
         assert_eq!(spinner_glyph(&theme, STATIC_FRAME), theme.spinner_glyph(0, true));
 
         // Restore real clock for subsequent tests on this thread.
+        set_clock(std::time::Instant::now);
+    }
+
+    #[test]
+    fn elapsed_node_composes_in_row_and_respects_clock_and_static_mode() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+        static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        fn mock_now() -> std::time::Instant {
+            *BASE.get_or_init(std::time::Instant::now)
+                + std::time::Duration::from_millis(OFFSET_MS.load(Ordering::Relaxed))
+        }
+
+        let theme = Theme::default();
+        OFFSET_MS.store(0, Ordering::Relaxed);
+        set_clock(mock_now);
+
+        let sampled = anim_millis();
+        let row = Node::Row(vec![
+            Node::Line(Line::raw("worker · ")),
+            Node::Elapsed { base_ms: 4_000, sampled_anim_ms: sampled, running: true, style: Style::named("MareDim") },
+        ]);
+        assert_eq!(render_node(&row, 40, &theme, WALL_CLOCK_FRAME)[0].plain(), "worker · 4s");
+        assert!(cache::node_key(&row, 40).is_none(), "running Elapsed must not be cached");
+
+        OFFSET_MS.store(61_000, Ordering::Relaxed);
+        assert_eq!(render_node(&row, 40, &theme, WALL_CLOCK_FRAME)[0].plain(), "worker · 1m05s");
+        assert_eq!(render_node(&row, 40, &theme, STATIC_FRAME)[0].plain(), "worker · 4s");
+        assert_eq!(render_node(&row, 40, &theme, 3)[0].plain(), "worker · 7s");
+
+        let frozen =
+            Node::Elapsed { base_ms: 42_000, sampled_anim_ms: sampled, running: false, style: Style::named("MareDim") };
+        assert_eq!(render_node(&frozen, 40, &theme, WALL_CLOCK_FRAME)[0].plain(), "42s");
+        assert!(cache::node_key(&frozen, 40).is_some(), "frozen Elapsed is cacheable");
+
         set_clock(std::time::Instant::now);
     }
 }

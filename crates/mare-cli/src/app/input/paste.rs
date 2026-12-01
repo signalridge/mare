@@ -10,6 +10,7 @@ pub(in crate::app) enum ClipboardPaste {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum PasteTarget {
     MainEditor { draft_generation: u64 },
+    TranscriptComposer { view_token: u64, draft_generation: u64 },
     ModalInput { modal_generation: u64 },
     ModalSelect { modal_generation: u64 },
     ModalHelp { modal_generation: u64 },
@@ -68,17 +69,28 @@ fn choose_clipboard_paste(
 
 impl App {
     pub(in crate::app) fn capture_paste_target(&self) -> PasteTarget {
-        match &self.modal {
-            None => PasteTarget::MainEditor {
-                draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed),
-            },
-            Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
-            Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search => {
-                PasteTarget::ModalSelect { modal_generation: self.modal_generation }
-            }
-            Some(Modal::Help { .. }) => PasteTarget::ModalHelp { modal_generation: self.modal_generation },
-            Some(_) => PasteTarget::Ignored,
+        if self.modal_visible_in_current_view() {
+            return match &self.modal {
+                Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
+                Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search => {
+                    PasteTarget::ModalSelect { modal_generation: self.modal_generation }
+                }
+                Some(Modal::Help { .. }) => PasteTarget::ModalHelp { modal_generation: self.modal_generation },
+                _ => PasteTarget::Ignored,
+            };
         }
+        if self.transcript.is_open() {
+            if self.transcript.is_typing_search() {
+                return PasteTarget::Ignored;
+            }
+            return match self.transcript.active_composer_target() {
+                Some((view_token, draft_generation)) => {
+                    PasteTarget::TranscriptComposer { view_token, draft_generation }
+                }
+                None => PasteTarget::Ignored,
+            };
+        }
+        PasteTarget::MainEditor { draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) }
     }
 
     fn paste_target_matches(&self, target: PasteTarget) -> bool {
@@ -86,20 +98,31 @@ impl App {
             // A modal opening is a transient focus change: the main editor draft is still the
             // originating draft unless it was actually reset/replaced.
             PasteTarget::MainEditor { draft_generation } => {
-                self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) == draft_generation
+                !self.transcript.is_open()
+                    && self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) == draft_generation
+            }
+            PasteTarget::TranscriptComposer { view_token, draft_generation } => {
+                self.transcript.is_open()
+                    && !self.modal_visible_in_current_view()
+                    && self.transcript.active_composer_target() == Some((view_token, draft_generation))
             }
             PasteTarget::ModalInput { modal_generation } => {
-                self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Input { .. }))
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
+                    && matches!(self.modal, Some(Modal::Input { .. }))
             }
             PasteTarget::ModalSelect { modal_generation } => {
-                self.modal_generation == modal_generation
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
                     && matches!(
                         &self.modal,
                         Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search
                     )
             }
             PasteTarget::ModalHelp { modal_generation } => {
-                self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Help { .. }))
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
+                    && matches!(self.modal, Some(Modal::Help { .. }))
             }
             PasteTarget::Ignored => false,
         }
@@ -126,7 +149,7 @@ impl App {
         }
     }
 
-    pub(super) fn paste_clipboard(&mut self) -> bool {
+    pub(in crate::app) fn paste_clipboard(&mut self) -> bool {
         let target = self.capture_paste_target();
         let sequence = self.begin_paste(target);
         let reader = self.clipboard_reader.clone();
@@ -372,13 +395,13 @@ impl App {
 
     pub(in crate::app) fn handle_paste_at(&mut self, text: &str, at: Instant) {
         self.paste_guard.pasted(at);
-        if self.modal.is_none() {
+        if !self.modal_visible_in_current_view() && !self.transcript.is_open() {
             self.record_editor_activity(at);
         }
         // Genuine empty bracketed paste (`\x1b[200~\x1b[201~`): many terminals deliver this on
         // Cmd+V of a copied image — fall back to reading the system clipboard for an image before
         // text sanitization (an ANSI-only paste is not a genuine empty paste).
-        if self.modal.is_none() && text.is_empty() {
+        if !self.modal_visible_in_current_view() && !self.transcript.is_open() && text.is_empty() {
             let target = self.capture_paste_target();
             let sequence = self.begin_paste(target);
             let reader = self.clipboard_reader.clone();
@@ -417,6 +440,7 @@ impl App {
         let clean = mare_shared::ansi::sanitize(text, false);
         match target {
             PasteTarget::MainEditor { .. } => self.paste_into_main_editor(&clean),
+            PasteTarget::TranscriptComposer { .. } => self.paste_into_transcript_composer(&clean),
             PasteTarget::ModalInput { .. } => {
                 if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
                     editor.paste_inline(clean.trim_end_matches('\n'));
@@ -451,6 +475,7 @@ impl App {
     /// Paste already-sanitized text into the main editor, independent of any modal that may be
     /// active (an async clipboard result can outlive the modal that opened after it started).
     fn paste_into_main_editor(&mut self, clean: &str) {
+        self.blur_tasks_dock();
         if clean.is_empty() {
             return;
         }
@@ -668,6 +693,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply_a),
                     modal_id: 1,
+                    approval_subagent_id: None,
                 }));
                 let modal_a_target = app.capture_paste_target();
                 app.pop_modal_or_promote_delayed();
@@ -679,6 +705,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply_b),
                     modal_id: 2,
+                    approval_subagent_id: None,
                 }));
                 app.handle_clipboard_paste_result(
                     modal_a_target,
@@ -887,6 +914,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply),
                     modal_id: 1,
+                    approval_subagent_id: None,
                 }));
 
                 app.handle_clipboard_paste_ready(

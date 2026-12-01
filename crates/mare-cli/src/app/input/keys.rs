@@ -15,7 +15,7 @@ pub(in crate::app) fn modified_text_char(key: &KeyEvent) -> Option<char> {
 
 impl App {
     /// Whether the first active binding of a key is the requested core action.
-    pub(super) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
+    pub(in crate::app) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
         let state = if self.keymap.chain_needs_state(chain, key) { self.key_state() } else { 0 };
         self.keymap.chain_resolve(chain, key, state, false).0.first().is_some_and(|(_, name)| *name == action)
     }
@@ -305,14 +305,14 @@ impl App {
         }
         self.disarm_quit();
         self.keymap.sync_from(&self.ui.keymap.read().unwrap());
-        // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
-        // keys, Esc included; the overlay stays open underneath
+        // an overlay (the transcript, a child's view) with a visible modal over it: the modal takes
+        // the keys, Esc included; the overlay stays open underneath. A child approval belonging to a
+        // different subagent is hidden and non-interactive while another child view is open.
         if self.transcript.is_open() {
-            match self.modal {
-                Some(_) => {
-                    let _ = self.handle_modal_key_at(key, at);
-                }
-                None => self.handle_transcript_key(key),
+            if self.modal_visible_in_current_view() {
+                let _ = self.handle_modal_key_at(key, at);
+            } else {
+                self.handle_transcript_key(key);
             }
             return;
         }
@@ -320,6 +320,7 @@ impl App {
         let editor_modified_text = self.modal.is_none() && is_modified_text;
         let modal_modified_text = self.modal.is_some() && is_modified_text;
         if !editor_modified_text && !modal_modified_text && self.handle_paste_burst_key(key, at) {
+            self.blur_tasks_dock();
             return;
         }
         if self.modal.is_some() {
@@ -409,7 +410,9 @@ impl App {
 
     /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
     fn handle_ctrl_c_at(&mut self, now: Instant) {
-        if let Some(modal) = self.take_modal() {
+        if (!self.transcript.is_open() || self.modal_visible_in_current_view())
+            && let Some(modal) = self.take_modal()
+        {
             self.disarm_quit();
             if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
                 self.pending_prefix = None;

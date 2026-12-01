@@ -46,6 +46,10 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "client_id": {
+                "description": "Optional client-assigned correlation ID preserved from submission.",
+                "type": "string"
+              },
               "content": {
                 "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
                 "items": {
@@ -339,6 +343,10 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "client_id": {
+                "description": "Optional client-assigned correlation ID preserved from submission.",
+                "type": "string"
+              },
               "content": {
                 "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
                 "items": {
@@ -546,6 +554,9 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "type": "string"
+        },
         "expected_turn_id": {
           "type": "string"
         },
@@ -625,6 +636,9 @@
     "result": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "type": "string"
+        },
         "duplicate": {
           "type": "boolean"
         },
@@ -723,6 +737,10 @@
     "result": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "description": "Optional client-assigned correlation ID preserved from submission.",
+          "type": "string"
+        },
         "content": {
           "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
           "items": {
@@ -7046,6 +7064,9 @@
         "cwd": {
           "type": "string"
         },
+        "last_action": {
+          "type": "string"
+        },
         "message": {
           "type": "string"
         },
@@ -7083,6 +7104,12 @@
             "blocked"
           ],
           "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "tool_count": {
+          "type": "integer"
         }
       },
       "required": [
@@ -7205,6 +7232,9 @@
         },
         "task": {
           "type": "string"
+        },
+        "type": {
+          "type": "string"
         }
       },
       "required": [
@@ -7302,6 +7332,9 @@
                 "type": "string"
               },
               "task": {
+                "type": "string"
+              },
+              "type": {
                 "type": "string"
               }
             },
@@ -7643,6 +7676,9 @@
         },
         "task": {
           "type": "string"
+        },
+        "type": {
+          "type": "string"
         }
       },
       "required": [
@@ -7731,6 +7767,10 @@
         "error_kind": {
           "type": "string"
         },
+        "final_status": {
+          "additionalProperties": true,
+          "type": "object"
+        },
         "messages": {
           "items": {
             "type": "object"
@@ -7771,6 +7811,264 @@
         "subagent_id",
         "status",
         "timed_out"
+      ],
+      "type": "object"
+    }
+  },
+  "tasks.get": {
+    "description": "Get a task by task_id in the current session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ended_at_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "last_action": {
+          "type": "string"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "parent_id": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        "subagent_id": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Unique task identifier in this session.",
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "tool_count": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "boolean"
+        },
+        "waiting_reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "kind",
+        "label",
+        "status",
+        "started_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "tasks.list": {
+    "description": "List tasks in the current session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "include_finished": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        "parent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "ended_at_ms": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "subagent",
+                  "workflow"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "last_action": {
+                "type": "string"
+              },
+              "meta": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "metrics": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "started_at_ms": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              "subagent_id": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Unique task identifier in this session.",
+                "type": "string"
+              },
+              "tokens": {
+                "type": "integer"
+              },
+              "tool_count": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              },
+              "waiting": {
+                "type": "boolean"
+              },
+              "waiting_reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "kind",
+              "label",
+              "status",
+              "started_at_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
       ],
       "type": "object"
     }

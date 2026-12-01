@@ -51,6 +51,7 @@ function mare.subagent.tool_discovered_allowed(name, source) end
 ---@field steer fun(self: mare.SubagentHandle, text: string): boolean
 ---@class mare.SubagentInfo
 ---@field subagent_id string
+---@field type? string
 ---@field name? string
 ---@field label? string
 ---@field run_id? string
@@ -92,6 +93,23 @@ function mare.subagent.wait(id, opts) end
 ---@param text string
 ---@return boolean
 function mare.subagent.steer(id, text) end
+--- Steer a running subagent and await its child `agent.steer` receipt (`input_id`).
+---@async
+---@param id string
+---@param text string
+---@param opts? {client_id?: string}
+---@return {accepted: boolean, input_id?: string, client_id?: string, error?: string}
+function mare.subagent.steer_with_receipt(id, text, opts) end
+---@alias mare.SubagentTranscriptRecord {kind: "event", seq: integer, name: string, payload?: any}|{kind: "cursor_lagged", from_seq: integer, to_seq: integer}|{kind: "cursor_dropped", count: integer}
+---@class mare.SubagentTranscriptReader
+---@field snapshot fun(self: mare.SubagentTranscriptReader): table
+---@field next_event async fun(self: mare.SubagentTranscriptReader): mare.SubagentTranscriptRecord|nil
+---@field close fun(self: mare.SubagentTranscriptReader)
+--- Attach to a running or retained child subagent transcript without consuming `AgentHandle:next_event()`.
+---@async
+---@param id string
+---@return mare.SubagentTranscriptReader
+function mare.subagent.open_transcript(id) end
 --- Cancel a subagent by subagent_id or name.
 ---@param id string
 ---@return boolean

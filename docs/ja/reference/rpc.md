@@ -27,7 +27,7 @@
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
-| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | はい |  |
+| `removed` | `object[]` | はい |  |
 | `turn_id` | `string` |  |  |
 
 #### `agent.continue`
@@ -107,7 +107,7 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | はい |  |
+| `data` | `object[]` | はい |  |
 
 #### `agent.prompt`
 
@@ -137,6 +137,7 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `expected_turn_id` | `string` |  |  |
 | `input` | `string \| object[]` | はい |  |
 | `request_id` | `string` |  |  |
@@ -148,6 +149,7 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `duplicate` | `boolean` |  |  |
 | `input_id` | `string` | はい |  |
 
@@ -165,6 +167,7 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `client_id` | `string` |  | Optional client-assigned correlation ID preserved from submission. |
 | `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
 | `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | はい | Queued image attachments. |
 | `input_context` | `any` |  | Opaque caller-supplied JSON metadata preserved with the queued input. |
@@ -1851,12 +1854,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `cwd` | `string` | はい |  |
+| `last_action` | `string` |  |  |
 | `message` | `string` | はい |  |
 | `model` | `string` |  |  |
 | `pid` | `integer` | はい |  |
 | `seq` | `integer` | はい |  |
 | `session` | `{ path?: string, resume?: string[], session_id?: string }` | はい |  |
 | `state` | `"idle" \| "working" \| "blocked"` | はい |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
 
 ### subagent
 
@@ -1894,6 +1900,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
 | `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1982,6 +1989,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
 | `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.steer`
 
@@ -2009,6 +2017,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `error_kind` | `string` |  |  |
+| `final_status` | `object` |  |  |
 | `messages` | `object[]` |  |  |
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
 | `stop_reason` | `string` |  |  |
@@ -2017,6 +2026,60 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `timed_out` | `boolean` | はい |  |
 | `truncated` | `boolean` |  |  |
 | `usage` | `object` |  |  |
+
+### tasks
+
+#### `tasks.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `task_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `kind` | `"subagent" \| "workflow"` | はい |  |
+| `label` | `string` | はい |  |
+| `last_action` | `string` |  |  |
+| `meta` | `object` |  |  |
+| `metrics` | `object` |  |  |
+| `parent_id` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+| `started_at_ms` | `integer` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
+| `subagent_id` | `string` |  |  |
+| `summary` | `string` |  |  |
+| `task_id` | `string` | はい | Unique task identifier in this session. |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+| `type` | `string` |  |  |
+| `waiting` | `boolean` |  |  |
+| `waiting_reason` | `string` |  |  |
+
+#### `tasks.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `include_finished` | `boolean` |  |  |
+| `kind` | `"subagent" \| "workflow"` |  |  |
+| `parent_id` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `object[]` | はい |  |
 
 ### terminal
 

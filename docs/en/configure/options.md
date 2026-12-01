@@ -453,6 +453,14 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `extra_agent_dirs` | list | `{}` | Additional agent definition directories; project-relative paths require trust. |
 | `notify_inline_bytes` | integer | `4096` | Completion notices include a sub-agent's output up to this size. |
 
+### `tasks`
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `dock_max_items` | integer | `5` | Maximum visible task rows in the below-editor dock before scrolling. |
+| `dock_max_ratio` | number | `0.25` | Maximum share of screen height the task dock may occupy before scrolling. |
+| `dock_redraw_ms` | integer | `100` | Leading/trailing redraw coalescing interval in ms for task progress updates. |
+
 ### `theme-default`
 
 | Option | Type | Default | Description |

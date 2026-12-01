@@ -1025,7 +1025,11 @@ local function agent_steer(s, _, _, raw_input, opts)
 		if not s.A.busy then
 			wakeup.wake_pending(s)
 		end
-		return { input_id = input_id }
+		return {
+			input_id = input_id,
+			client_id = (type(run_opts.client_id) == "string" and run_opts.client_id ~= "") and run_opts.client_id
+				or nil,
+		}
 	end)
 	if not ok then
 		if claim then
@@ -1044,7 +1048,7 @@ local function agent_notify(s, _, _, text, opts)
 	if failure then
 		error(failure, 0)
 	end
-	s.D.inputs.notify_enqueue(text, switching(s))
+	s.D.inputs.notify_enqueue(text, switching(s), opts and opts.display)
 	if opts and opts.wake then
 		s.A.wake = true
 	end

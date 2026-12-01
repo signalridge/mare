@@ -38,6 +38,7 @@
 ---@field query mare.QueryService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
+---@field tasks mare.TasksService
 ---@field subagent mare.SubagentService
 ---@field cells mare.CellsService
 ---@field mcp mare.McpService
@@ -91,6 +92,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "cells"): mare.CellsService|nil
 ---@overload fun(self: mare.Ctx, name: "session"): mare.SessionService|nil
 ---@overload fun(self: mare.Ctx, name: "status"): mare.StatusService|nil
+---@overload fun(self: mare.Ctx, name: "tasks"): mare.TasksService|nil
 ---@overload fun(self: mare.Ctx, name: "subagent"): mare.SubagentService|nil
 ---@overload fun(self: mare.Ctx, name: "terminal"): mare.TerminalService|nil
 ---@overload fun(self: mare.Ctx, name: "theme"): mare.ThemeService|nil

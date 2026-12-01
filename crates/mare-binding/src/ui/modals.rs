@@ -137,6 +137,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     token,
                     modal_id,
                     approval: false,
+                    approval_subagent_id: None,
                     background,
                     preserve_selection,
                 };
@@ -351,6 +352,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 }
                 let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
                 let (tx, rx) = oneshot::channel();
+                let approval_subagent_id = snapshot
+                    .origin
+                    .as_ref()
+                    .and_then(|o| o.get("subagent_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
                 let cmd = UiCmd::Select {
                     title,
                     title_right: vec![],
@@ -376,6 +383,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     token: 0,
                     modal_id,
                     approval: true,
+                    approval_subagent_id,
                     background: false,
                     preserve_selection: false,
                 };
@@ -558,6 +566,7 @@ async fn run_input_modal(
     let placeholder = t.get::<Option<String>>("placeholder")?.unwrap_or_default();
     let secret = if is_editor { false } else { t.get::<Option<bool>>("secret")?.unwrap_or(false) };
     let background = t.get::<Option<bool>>("background")?.unwrap_or(false);
+    let approval_subagent_id = t.get::<Option<String>>("subagent_id")?;
     let ok = s.send(UiCmd::Input {
         title: t.get::<Option<String>>("title")?.unwrap_or_default(),
         placeholder,
@@ -565,6 +574,7 @@ async fn run_input_modal(
         secret,
         reply: tx,
         modal_id,
+        approval_subagent_id,
         background,
     });
     if !ok {

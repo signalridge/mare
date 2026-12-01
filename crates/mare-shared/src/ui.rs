@@ -100,6 +100,19 @@ pub enum Node {
     },
     /// Animated spinner glyph followed by a label (animated by the core).
     Spinner(Line),
+    /// Elapsed duration counter sampled at `sampled_anim_ms` with initial `base_ms` and rendered
+    /// dynamically by the core render clock when `running` is true (frozen when false or static).
+    Elapsed {
+        base_ms: u64,
+        sampled_anim_ms: u64,
+        running: bool,
+        style: crate::style::Style,
+    },
+    /// Protect rendered child lines with `priority` (> 0) when widget slots truncate or clip.
+    Protect {
+        priority: u8,
+        child: Box<Self>,
+    },
     /// A frame animation drawn by the core: `frames` shown `ms` apart by wall-clock time (a
     /// slower redraw skips frames, it never slows the motion); `still` under reduce_motion.
     /// What the frames contain is the plugin's: glyphs, colour sweeps, anything.
@@ -193,7 +206,8 @@ impl Node {
             Self::Indent { child, .. }
             | Self::Clip { child, .. }
             | Self::DiffFold { child, .. }
-            | Self::Block { child, .. } => child.contains_images(),
+            | Self::Block { child, .. }
+            | Self::Protect { child, .. } => child.contains_images(),
             Self::Frames { frames, still, .. } => frames.iter().any(Self::contains_images) || still.contains_images(),
             Self::Split { left, right, .. } => left.contains_images() || right.contains_images(),
             _ => false,
@@ -205,6 +219,7 @@ impl Node {
         match self {
             Self::Shared(node) => node.has_animation(),
             Self::Spinner(_) => true,
+            Self::Elapsed { running, .. } => *running,
             Self::Frames { frames, still, .. } => {
                 if frames.is_empty() {
                     still.has_animation()
@@ -219,7 +234,8 @@ impl Node {
             Self::Indent { child, .. }
             | Self::Clip { child, .. }
             | Self::DiffFold { child, .. }
-            | Self::Block { child, .. } => child.has_animation(),
+            | Self::Block { child, .. }
+            | Self::Protect { child, .. } => child.has_animation(),
             Self::Split { left, right, .. } => left.has_animation() || right.has_animation(),
             Self::Image { fallback, .. } => fallback.as_deref().is_some_and(Self::has_animation),
             _ => false,
@@ -334,6 +350,14 @@ pub struct ShellStyle {
     pub border: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptComposerSpec {
+    pub prompt: Option<String>,
+    pub placeholder: String,
+    pub submit_action: Option<String>,
+    pub readonly_reason: Option<String>,
+}
+
 pub enum UiCmd {
     BlockPush {
         id: u64,
@@ -417,6 +441,8 @@ pub enum UiCmd {
         /// Tool-approval modal (`mare.ui.approve`): waits for typing idle, ignores decision keys
         /// until drawn at least once, and disables digit shortcuts.
         approval: bool,
+        /// Subagent ID from immutable approval origin when this modal is a child tool approval.
+        approval_subagent_id: Option<String>,
         /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
         /// stealing focus.
         background: bool,
@@ -445,6 +471,8 @@ pub enum UiCmd {
         secret: bool,
         reply: oneshot::Sender<Result<String, Dismissed>>,
         modal_id: u64,
+        /// Optional subagent ID scoping a child approval deny-reason input prompt to its view.
+        approval_subagent_id: Option<String>,
         /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
         /// stealing focus.
         background: bool,
@@ -460,19 +488,30 @@ pub enum UiCmd {
         cursor: Option<(usize, usize)>,
     },
     /// full-screen transcript viewer with plugin-supplied content (e.g. a sub-session file);
-    /// sending the same title again refreshes it in place, keeping the scroll position
+    /// sending the same id (or title when id is omitted) refreshes it in place, keeping scroll position
     TranscriptView {
+        id: Option<String>,
+        subagent_id: Option<String>,
         title: String,
         node: Node,
         /// the view's own keys for its header (`ui.transcript(t, node, { keys = … })`): each names
         /// one or more actions of the transcript layer and what they do; the header shows the keys
         /// bound to them now (the keymap's reverse lookup), so a rebind changes the text
         keys: Vec<ViewKey>,
+        header: Option<Node>,
+        footer: Option<Node>,
+        composer: Option<TranscriptComposerSpec>,
     },
-    /// close the plugin transcript view — only while it shows `title`, when given (a stale task
+    /// close the plugin transcript view — matching `id` or `title` when given (a stale task
     /// never closes a view the user opened since); the Ctrl+T transcript isn't a plugin view
     TranscriptClose {
+        id: Option<String>,
         title: Option<String>,
+    },
+    /// Clear the draft of an open plugin transcript view's composer when its revision matches.
+    TranscriptClearDraft {
+        view_id: String,
+        revision: Option<u64>,
     },
     SetEditor {
         text: String,
@@ -640,6 +679,8 @@ pub struct UiShared {
     pub queue_mode: std::sync::atomic::AtomicU8,
     /// title of the plugin-supplied transcript view while it is open (`mare.ui.transcript_title`)
     pub transcript_title: RwLock<Option<String>>,
+    /// stable view id of the plugin-supplied transcript view while open (`mare.ui.transcript_id`)
+    pub transcript_view_id: RwLock<Option<String>>,
     /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
     pub caps: RwLock<serde_json::Value>,
     /// validated stacked region layout (`ui.layout`)
@@ -696,6 +737,7 @@ impl UiShared {
             queued: std::sync::atomic::AtomicUsize::new(0),
             queue_mode: std::sync::atomic::AtomicU8::new(0),
             transcript_title: RwLock::new(None),
+            transcript_view_id: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
         })

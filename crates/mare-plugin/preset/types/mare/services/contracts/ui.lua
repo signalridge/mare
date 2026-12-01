@@ -143,6 +143,15 @@ return {
 				expose = "process",
 				data = object({ lines = { type = "array", items = string } }, { "lines" }),
 			},
+			["layout-changed"] = {
+				doc = "TUI layout configuration applied or region visibility/bounds changed.",
+				mode = "emit",
+				expose = "lua",
+				retain = "last",
+				data = object({
+					regions = { type = "object", additionalProperties = true },
+				}),
+			},
 			["presentation-invalidate"] = {
 				doc = "Request owned markdown document recomputation after a display change.",
 				mode = "emit",
@@ -602,7 +611,7 @@ return {
 				lua_unchecked = true,
 				params = object({ name = string }, { "name" }, true),
 				lua = {
-					fn = "fun(ev: {key?: string, context?: mare.KeyContext}): boolean?",
+					fn = "fun(ev: {key?: string, context?: mare.KeyContext, [string]: any}): boolean?",
 					desc = "string?",
 					contexts = "mare.KeyContext[]?",
 					keys = "table<mare.KeyContext, any>?",
@@ -928,11 +937,19 @@ return {
 				result = object({}),
 			},
 			transcript = {
-				doc = "Open or update the live transcript view with `title` and `node`.",
+				doc = "Open or update the live transcript view with `title` and `node` (and optional stable `view_id`, `subagent_id`, `header`, `footer`, `composer`).",
 				optional = true,
 				lua_unchecked = true,
 				params = object({
 					title = string,
+					view_id = string,
+					subagent_id = string,
+					composer = object({
+						prompt = string,
+						placeholder = string,
+						submit_action = string,
+						readonly_reason = string,
+					}),
 					keys = {
 						type = "array",
 						items = object({
@@ -941,7 +958,7 @@ return {
 						}, { "action", "label" }, true),
 					},
 				}, { "title" }, true),
-				lua = { node = "mare.Node" },
+				lua = { node = "mare.Node", header = "mare.Node", footer = "mare.Node" },
 				order = { "title", "node", "..." },
 				result = object({}),
 			},
@@ -952,12 +969,27 @@ return {
 				order = {},
 				result = { type = { "string", "null" } },
 			},
+			transcript_id = {
+				doc = "Return the stable view id of the currently open plugin transcript view, or nil.",
+				optional = true,
+				params = object({}),
+				order = {},
+				result = { type = { "string", "null" } },
+			},
 			transcript_close = {
-				doc = "Close the open transcript view (optionally matching `title`).",
+				doc = "Close the open transcript view (optionally matching `title` or `{ view_id, title }`).",
 				optional = true,
 				lua_unchecked = true,
-				params = object({ title = string }),
-				order = { "title" },
+				params = object({ view_id = string, title = string }),
+				order = { "..." },
+				result = object({}),
+			},
+			transcript_clear_draft = {
+				doc = "Clear the draft editor for a transcript view `view_id` (optionally only if its revision matches).",
+				optional = true,
+				lua_unchecked = true,
+				params = object({ view_id = string, revision = integer }, { "view_id" }),
+				order = { "view_id", "revision" },
 				result = object({}),
 			},
 			flag = {

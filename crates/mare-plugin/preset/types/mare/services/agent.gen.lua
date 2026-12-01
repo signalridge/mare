@@ -27,7 +27,7 @@ function M:baseline_cut() end
 
 --- Cancel or halt the active turn (optionally checking `turn_id` and/or clearing queued inputs) and return any removed queued items.
 ---@param opts? {clear_queue?: boolean, mode?: "cancel"|"halt", reason?: string, request_id?: string, turn_id?: string}
----@return {duplicate?: boolean, removed: ({content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string})[], turn_id?: string}
+---@return {duplicate?: boolean, removed: ({client_id?: string, content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string})[], turn_id?: string}
 function M:cancel(opts) end
 
 --- Declare feature capabilities implemented by the active agent service.
@@ -75,7 +75,7 @@ function M:interrupted() end
 function M:list_messages(opts) end
 
 --- Queued inputs in delivery order (steer items first, then follow-ups; image metadata only).
----@return {data: ({content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string})[]}
+---@return {data: ({client_id?: string, content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string})[]}
 function M:list_queue() end
 
 --- Raw lossless conversation messages array for bounded in-process host inspection.
@@ -84,7 +84,7 @@ function M:messages() end
 
 --- Queue a notification message for the model (joins the next step while busy, or wakes a new turn when `wake = true`).
 ---@param text string
----@param opts? {wake?: boolean}
+---@param opts? {display?: boolean, wake?: boolean}
 ---@return table
 function M:notify(text, opts) end
 
@@ -163,8 +163,8 @@ function M:set_tool_states(states) end
 
 --- Inject steering input into the currently running turn.
 ---@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
----@param opts? {expected_turn_id?: string, request_id?: string, source?: string, cancel?: mare.Token, content?: table, custom_message?: table, image_markers?: table[], images?: table[], input_context?: table, peer_message?: boolean}
----@return {duplicate?: boolean, input_id: string}
+---@param opts? {client_id?: string, expected_turn_id?: string, request_id?: string, source?: string, cancel?: mare.Token, content?: table, custom_message?: table, image_markers?: table[], images?: table[], input_context?: table, peer_message?: boolean}
+---@return {client_id?: string, duplicate?: boolean, input_id: string}
 function M:steer(input, opts) end
 
 --- Register a namespaced model-step participant whose prepared JSON state commits atomically before each model request.
@@ -189,7 +189,7 @@ function M:step_state(name) end
 --- Update the content and/or lane of one queued input item.
 ---@param input_id string
 ---@param opts? {input?: string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[], lane?: "steer"|"follow_up", content?: table, image_markers?: table[], images?: table[]}
----@return {content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string}
+---@return {client_id?: string, content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string}
 function M:update_queued(input_id, opts) end
 
 --- Block until the specified (or active) turn settles and return its `Turn` snapshot.

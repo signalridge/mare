@@ -580,6 +580,18 @@
 | `ctx.subagent:steer(subagent_id, text)` | Deliver steering input to a running subagent. |
 | `ctx.subagent:wait(subagent_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
 
+## ctx.tasks
+
+定义于 `types/mare/services/tasks.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.tasks:finish(task_id, status, opts)` | Transition a task to a terminal status idempotently. |
+| `ctx.tasks:get(task_id)` | Get a task by task_id in the current session. |
+| `ctx.tasks:list(opts)` | List tasks in the current session. |
+| `ctx.tasks:register(opts)` | Register a task owned by the caller; finalized or detached when its effect is disposed. |
+| `ctx.tasks:update(opts)` | Update mutable fields or live progress on an active task. |
+
 ## ctx.terminal
 
 定义于 `types/mare/services/terminal.gen.lua`.
@@ -715,8 +727,10 @@
 | `ctx.ui:status(status_id, def)` | Register a named statusline segment; returns a release disposer. |
 | `ctx.ui:style(name, spec)` | Set a named UI style override; the previous style returns when the caller is disposed. |
 | `ctx.ui:theme(colors)` | Apply a color map to the connected UI frontend. |
-| `ctx.ui:transcript(title, node, opts)` | Open or update the live transcript view with `title` and `node`. |
-| `ctx.ui:transcript_close(title)` | Close the open transcript view (optionally matching `title`). |
+| `ctx.ui:transcript(title, node, opts)` | Open or update the live transcript view with `title` and `node` (and optional stable `view_id`, `subagent_id`, `header`, `footer`, `composer`). |
+| `ctx.ui:transcript_clear_draft(view_id, revision)` | Clear the draft editor for a transcript view `view_id` (optionally only if its revision matches). |
+| `ctx.ui:transcript_close(opts)` | Close the open transcript view (optionally matching `title` or `{ view_id, title }`). |
+| `ctx.ui:transcript_id()` | Return the stable view id of the currently open plugin transcript view, or nil. |
 | `ctx.ui:transcript_title()` | Return the title of the currently open transcript view, or nil. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:update_editor(text, opts)` | Synchronize the external editor draft state and broadcast updated state to attached frontends. |
@@ -1353,6 +1367,8 @@
 | `mare.subagent.get(id)` | Get a subagent by subagent_id or unique name in the current parent session. |
 | `mare.subagent.wait(id, opts)` | Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child). |
 | `mare.subagent.steer(id, text)` | Steer a running subagent. |
+| `mare.subagent.steer_with_receipt(id, text, opts)` | Steer a running subagent and await its child `agent.steer` receipt (`input_id`). |
+| `mare.subagent.open_transcript(id)` | Attach to a running or retained child subagent transcript without consuming `AgentHandle:next_event()`. |
 | `mare.subagent.cancel(id)` | Cancel a subagent by subagent_id or name. |
 | `mare.subagent.identity(subagent_id)` | A host-owned binding in the current parent session. For display association only. |
 | `mare.subagent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare doctor` uses it for the parameter rules. |
@@ -1514,6 +1530,8 @@
 | `ui.Indent(first, child, rest)` |  |
 | `ui.Gap(n)` |  |
 | `ui.Spinner(label)` |  |
+| `ui.Elapsed(ms, opts)` | Live elapsed duration counter starting at `ms` milliseconds (wall-clock / reduce-motion aware; freezes when `running = false`). |
+| `ui.Protect(child, priority)` | Mark a node subtree with truncation priority (`priority >= 1` kept before `priority == 0` rows). |
 | `ui.Frames(frames, ms, still)` | A frame animation the core plays by wall-clock time (`still` under reduce_motion). |
 | `ui.Row(items)` | Nodes side by side on one row (the first line of each). |
 | `ui.Clip(child, max, tail, omitted)` |  |
@@ -1564,7 +1582,9 @@
 | `ui.overlay(title, node, opts)` |  |
 | `ui.transcript(title, node, opts)` | Full-screen transcript view (Ctrl+T style) showing `node`. Calling it again with the same title while open refreshes it in place (keeps the scroll position, follows the end). `opts.keys`: the view's own keys for its header, e.g. `{ { action = "agents.back", label = "list" }, { action = { "agents.prev", "agents.next" }, label = "agent" } }` → `Esc list · Alt+←/Alt+→ agent · ↑/↓ PgUp/PgDn …`: the keys bound to those transcript-layer actions now (an action without a key is left out), so a rebind changes the header. |
 | `ui.transcript_title()` | Title of the plugin transcript view while it's open, else nil. |
-| `ui.transcript_close(title)` | Close the plugin transcript view (e.g. Esc in a child's view going back to a list); with `title`, only while it shows that title. The Ctrl+T transcript is left alone. Commands keep their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen. |
+| `ui.transcript_id()` | Stable view ID of the plugin transcript view while it's open, else nil. |
+| `ui.transcript_close(target)` | Close the plugin transcript view (e.g. Esc in a child's view going back to a list); with `title` or `{id, title}`, only while matching. The Ctrl+T transcript is left alone. Commands keep their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen. |
+| `ui.transcript_clear_draft(id, revision)` | Clear the draft editor of transcript view `id` (optionally only when `revision` still matches). |
 | `ui.set_editor(text, opts)` | `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo). `prepend = true` restores before any newer draft. `images` contains attachment blocks in marker order; colliding image markers are remapped while preserving the newer draft. |
 | `ui.get_editor()` |  |
 | `ui.editor_state()` |  |

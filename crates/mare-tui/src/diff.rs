@@ -65,7 +65,7 @@ fn emphasize(line: Line, ranges: &[std::ops::Range<usize>], st: Style) -> Line {
     if ranges.is_empty() {
         return line;
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     let mut pos = 0usize;
     for span in line.spans {
         let mut start = 0usize;

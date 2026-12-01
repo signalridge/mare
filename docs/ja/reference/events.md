@@ -784,6 +784,64 @@ Active session created, resumed, or forked.
 }
 ```
 
+## tasks
+
+### `tasks/changed`
+
+Structural task lifecycle change (started, updated metadata, approval state, finished, or session reset).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `string` | はい |  |
+| `task` | `object` |  |  |
+| `tasks` | `{ data: object[] }` |  |  |
+
+**例**
+
+```json
+{
+  "action": "started",
+  "task": {
+    "kind": "subagent",
+    "label": "research",
+    "started_at_ms": 1700000000000,
+    "status": "running",
+    "task_id": "subagent-1"
+  }
+}
+```
+
+### `tasks/progress`
+
+Coalesced task progress update (tool count, tokens, last action, or phase).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `lossy` | はい | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `last_action` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `task_id` | `string` | はい |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+
+**例**
+
+```json
+{
+  "last_action": "read src/lib.rs",
+  "task_id": "subagent-1",
+  "tokens": 420,
+  "tool_count": 3
+}
+```
+
 ## ui
 
 ### `ui/card`

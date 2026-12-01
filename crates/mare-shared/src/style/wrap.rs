@@ -110,7 +110,7 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         }
     }
     let mut lines: Vec<Line> = Vec::new();
-    let mut cur = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut cur = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     let mut cur_w = 0usize;
     let mut first = true;
     let mut i = 0;
@@ -150,13 +150,19 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         if toks[i].space {
             // drop the space at a wrap point
             i += 1;
-            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
+            lines.push(std::mem::replace(
+                &mut cur,
+                Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
+            ));
             cur_w = 0;
             first = false;
             continue;
         }
         if cur_w > 0 && word_w <= avail_for_next(width, indent_w) {
-            lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
+            lines.push(std::mem::replace(
+                &mut cur,
+                Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
+            ));
             cur_w = 0;
             first = false;
             continue;
@@ -166,7 +172,10 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         // whole and the terminal soft-wraps it; the live area cuts it with `…`
         if is_url {
             if cur_w > 0 {
-                lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
+                lines.push(std::mem::replace(
+                    &mut cur,
+                    Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
+                ));
                 first = false;
             }
             for t in &toks[i..j] {
@@ -180,7 +189,10 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         while i < j {
             let avail = if first { width } else { width.saturating_sub(indent_w).max(1) };
             if cur_w + toks[i].w > avail && cur_w > 0 {
-                lines.push(std::mem::replace(&mut cur, Line { spans: vec![], fill_bg: line.fill_bg, raw: None }));
+                lines.push(std::mem::replace(
+                    &mut cur,
+                    Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
+                ));
                 cur_w = 0;
                 first = false;
                 continue;

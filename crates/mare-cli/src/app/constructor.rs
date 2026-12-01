@@ -103,6 +103,7 @@ impl App {
             component_caches: Default::default(),
             select: SelectMode::new(),
             layout,
+            tasks_dock_clip: None,
             probe_state: Default::default(),
             tty_cell_px: None,
             probed_cell_px: None,

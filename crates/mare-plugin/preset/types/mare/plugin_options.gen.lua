@@ -358,6 +358,13 @@
 ---@field extra_agent_dirs? string[] Additional agent definition directories; project-relative paths require trust.
 ---@field notify_inline_bytes? integer Completion notices include a sub-agent's output up to this size.
 
+--- Options for built-in plugin `tasks` (`mare.plugin("tasks", { ... })`).
+---@class mare.PluginOpts.Tasks
+---@field enabled? boolean Enable or disable this plugin.
+---@field dock_max_items? integer Maximum visible task rows in the below-editor dock before scrolling.
+---@field dock_max_ratio? number Maximum share of screen height the task dock may occupy before scrolling.
+---@field dock_redraw_ms? integer Leading/trailing redraw coalescing interval in ms for task progress updates.
+
 --- Options for built-in plugin `theme-default` (`mare.plugin("theme-default", { ... })`).
 ---@class mare.PluginOpts.ThemeDefault
 ---@field enabled? boolean Enable or disable this plugin.
@@ -488,6 +495,7 @@
 ---@field status? mare.PluginOpts.Status
 ---@field statusline? mare.PluginOpts.Statusline
 ---@field subagent? mare.PluginOpts.Subagent
+---@field tasks? mare.PluginOpts.Tasks
 ---@field ["theme-default"]? mare.PluginOpts.ThemeDefault
 ---@field tools? mare.PluginOpts.Tools
 ---@field ui? mare.PluginOpts.Ui

@@ -947,6 +947,7 @@ impl App {
             list_rev: 0,
             filter_cache: SelectFilterCache::default(),
             approval: false,
+            approval_subagent_id: None,
             drawn: false,
         }));
         let app_tx = self.app_tx.clone();

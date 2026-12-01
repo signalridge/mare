@@ -287,6 +287,20 @@ pub(crate) fn node_from_shared(
             }
         }
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
+        "elapsed" => {
+            let raw_ms = t.get::<Option<f64>>("ms")?.unwrap_or(0.0);
+            let base_ms = if raw_ms.is_finite() && raw_ms > 0.0 { raw_ms as u64 } else { 0 };
+            let running = t.get::<Option<bool>>("running")?.unwrap_or(true);
+            let style = match t.get::<Value>("style")? {
+                Value::Nil => Style::named("MareDim"),
+                v => style_from(theme, &v),
+            };
+            Node::Elapsed { base_ms, sampled_anim_ms: mare_shared::time::anim_millis(), running, style }
+        }
+        "protect" => Node::Protect {
+            priority: t.get::<Option<u8>>("priority")?.unwrap_or(1).max(1),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
+        },
         "frames" => {
             let mut frames = vec![];
             if let Some(items) = t.get::<Option<Table>>("frames")? {

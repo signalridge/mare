@@ -437,6 +437,10 @@ impl Editor {
         (self.row, self.col)
     }
 
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
     pub fn insert_str(&mut self, s: &str) {
         self.selection_anchor = None;
         self.preferred_x = None;

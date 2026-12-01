@@ -7,7 +7,7 @@ local M = {}
 
 --- Register a named key action with optional default keys; removed when the caller is disposed.
 ---@param name string
----@param fn? fun(ev: {key?: string, context?: mare.KeyContext}): boolean
+---@param fn? fun(ev: {key?: string, context?: mare.KeyContext, [string]: any}): boolean
 ---@param opts? {contexts?: mare.KeyContext[]?, desc?: string?, keys?: table<mare.KeyContext, any>?, [string]: any}
 ---@return table
 function M:action(name, fn, opts) end
@@ -317,17 +317,27 @@ function M:style(name, spec) end
 ---@return table
 function M:theme(colors) end
 
---- Open or update the live transcript view with `title` and `node`.
+--- Open or update the live transcript view with `title` and `node` (and optional stable `view_id`, `subagent_id`, `header`, `footer`, `composer`).
 ---@param title string
 ---@param node mare.Node
----@param opts? {keys?: ({action: string|any[], label: string, [string]: any})[], [string]: any}
+---@param opts? {composer?: {placeholder?: string, prompt?: string, readonly_reason?: string, submit_action?: string}, keys?: ({action: string|any[], label: string, [string]: any})[], subagent_id?: string, view_id?: string, footer?: mare.Node, header?: mare.Node, [string]: any}
 ---@return table
 function M:transcript(title, node, opts) end
 
---- Close the open transcript view (optionally matching `title`).
----@param title? string
+--- Clear the draft editor for a transcript view `view_id` (optionally only if its revision matches).
+---@param view_id string
+---@param revision? integer
 ---@return table
-function M:transcript_close(title) end
+function M:transcript_clear_draft(view_id, revision) end
+
+--- Close the open transcript view (optionally matching `title` or `{ view_id, title }`).
+---@param opts? {title?: string, view_id?: string}
+---@return table
+function M:transcript_close(opts) end
+
+--- Return the stable view id of the currently open plugin transcript view, or nil.
+---@return string|nil
+function M:transcript_id() end
 
 --- Return the title of the currently open transcript view, or nil.
 ---@return string|nil

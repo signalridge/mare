@@ -196,63 +196,9 @@ return function(D)
 		return out
 	end
 
-	-- render a session file's entries as one node (messages, tool calls with their results)
+	-- render a session file's entries using the shared transcript projector
 	local function transcript_node(entries)
-		local items, results = {}, {}
-		for _, e in ipairs(entries) do
-			local m = e.type == "message" and e.message
-			if m and m.role == "tool_result" then
-				results[m.tool_call_id or ""] = m
-			end
-		end
-		local function text_of(content)
-			if type(content) == "string" then
-				return content
-			end
-			local parts = {}
-			for _, b in ipairs(content or {}) do
-				if b.type == "text" then
-					parts[#parts + 1] = b.text
-				end
-			end
-			return table.concat(parts, "\n")
-		end
-		for _, e in ipairs(entries) do
-			local m = e.type == "message" and e.message
-			if m and m.role == "user" then
-				items[#items + 1] = ui.UserMessage:render(text_of(m.content))
-				items[#items + 1] = ui.Gap(1)
-			elseif m and m.role == "assistant" then
-				local t = text_of(m.content)
-				if t ~= "" then
-					items[#items + 1] = ui.Markdown(t)
-					items[#items + 1] = ui.Gap(1)
-				end
-				for _, b in ipairs(m.content or {}) do
-					if b.type == "tool_call" then
-						local arg = ""
-						for _, v in pairs(b.arguments or {}) do
-							if type(v) == "string" then
-								arg = v:gsub("\n.*", "…")
-								break
-							end
-						end
-						local r = results[b.id or ""]
-						local state = r == nil and "running" or (r.is_error and "error" or "ok")
-						items[#items + 1] = ui.ToolCall:header(b.name .. (arg ~= "" and (" " .. arg) or ""), state)
-						if r then
-							items[#items + 1] = ui.ToolCall:body(ui.Clip(ui.Paragraph(text_of(r.content)), 6, true))
-						end
-					end
-				end
-			elseif e.type == "compaction" then
-				items[#items + 1] = ui.Notice:render("(earlier conversation compacted)", "info")
-			end
-		end
-		if #items == 0 then
-			items[1] = ui.Line({ ui.Span("(empty)"):hl("MareDim") })
-		end
-		return ui.Lines(items)
+		return require("mare_lib.transcript_projector").project_entries(entries, { expanded = true })
 	end
 
 	local transcript_gen = 0

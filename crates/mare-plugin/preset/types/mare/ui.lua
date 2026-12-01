@@ -117,6 +117,16 @@ function ui.Gap(n) end
 ---@param label (mare.Span|string)[]
 ---@return mare.Node
 function ui.Spinner(label) end
+--- Live elapsed duration counter starting at `ms` milliseconds (wall-clock / reduce-motion aware; freezes when `running = false`).
+---@param ms integer
+---@param opts? {running?: boolean, style?: mare.Style|mare.Color}
+---@return mare.Node
+function ui.Elapsed(ms, opts) end
+--- Mark a node subtree with truncation priority (`priority >= 1` kept before `priority == 0` rows).
+---@param child mare.Node
+---@param priority? integer
+---@return mare.Node
+function ui.Protect(child, priority) end
 --- A frame animation the core plays by wall-clock time (`still` under reduce_motion).
 ---@param frames mare.Node[]
 ---@param ms integer
@@ -448,16 +458,23 @@ function ui.overlay(title, node, opts) end
 --- (an action without a key is left out), so a rebind changes the header.
 ---@param title string
 ---@param node mare.Node
----@param opts? {keys?: {action: string|string[], label: string}[]}
+---@param opts? {id?: string, subagent_id?: string, header?: mare.Node, footer?: mare.Node, composer?: {prompt?: string, placeholder?: string, submit_action?: string, readonly_reason?: string}, keys?: {action: string|string[], label: string}[]}
 function ui.transcript(title, node, opts) end
 --- Title of the plugin transcript view while it's open, else nil.
 ---@return string|nil
 function ui.transcript_title() end
+--- Stable view ID of the plugin transcript view while it's open, else nil.
+---@return string|nil
+function ui.transcript_id() end
 --- Close the plugin transcript view (e.g. Esc in a child's view going back to a list); with
---- `title`, only while it shows that title. The Ctrl+T transcript is left alone. Commands keep
---- their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen.
----@param title? string
-function ui.transcript_close(title) end
+--- `title` or `{id, title}`, only while matching. The Ctrl+T transcript is left alone. Commands
+--- keep their order: `ui.transcript_close(t); ui.select{…}` opens the list on the main screen.
+---@param target? string|{id?: string, title?: string}
+function ui.transcript_close(target) end
+--- Clear the draft editor of transcript view `id` (optionally only when `revision` still matches).
+---@param id string
+---@param revision? integer
+function ui.transcript_clear_draft(id, revision) end
 ---@class mare.EditorPos
 ---@field row integer 0-based line index
 ---@field col integer 0-based UTF-8 byte offset on the line
@@ -901,7 +918,7 @@ function ui.focused() end
 --- is the width rule ("unicode" = grapheme clusters, "wcwidth" = code point by code point; set it
 --- through `terminal_caps` or `MARE_WIDTH_METHOD`); `emoji_wide = false` switches `icons = "auto"`
 --- to the ASCII set.
----@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth"}
+---@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth", line_oriented?: boolean}
 function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]

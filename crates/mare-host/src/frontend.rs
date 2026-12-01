@@ -226,6 +226,11 @@ impl Host {
         self.call_agent_routed("steer", Some(text), opts, None).await.map(|_| ())
     }
 
+    /// Queue a steering message with explicit options and return the agent receipt (`{ input_id }`).
+    pub async fn steer_with_receipt(&self, text: &str, opts: serde_json::Value) -> Result<serde_json::Value> {
+        self.call_agent_routed("steer", Some(text), opts, None).await
+    }
+
     /// `steer_with`, abandoned when `cancel` fires.
     pub async fn steer_with_cancel(
         &self,

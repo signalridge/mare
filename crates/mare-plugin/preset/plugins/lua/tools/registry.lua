@@ -443,6 +443,9 @@ return function(D)
 		if type(def.command) == "table" then
 			copy.command = require("mare_lib").copy_deep(def.command)
 		end
+		if type(def.transcript) == "table" then
+			copy.transcript = table.copy(def.transcript)
+		end
 		return copy
 	end
 	function tools.get(_, _, name)

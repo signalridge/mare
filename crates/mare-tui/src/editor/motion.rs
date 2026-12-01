@@ -140,4 +140,17 @@ impl Editor {
         self.col = self.snap_out_of_token(r, col);
         EditorAction::None
     }
+
+    /// True when the caret sits on the last rendered visual row of the editor buffer.
+    pub fn on_last_visual_row(&mut self) -> bool {
+        let w = match self.last_width.get() {
+            0 => 76,
+            w => w,
+        };
+        self.sync_wrap(w);
+        let layout = self.wrap.borrow();
+        let (v, _) = self.cursor_visual_in(&layout, w);
+        let total = self.total_visual_rows(&layout, w);
+        v + 1 >= total
+    }
 }

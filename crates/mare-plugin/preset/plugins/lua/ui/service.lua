@@ -5,21 +5,47 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
 	local widgets = {} -- id -> def
+	local slot_limits = {} -- slot -> integer|nil (from ui/layout-changed)
 
 	local service = {}
 
 	--- rows currently available to the widget area (re-evaluated on every draw / resize)
-	local function widget_max_height()
+	local function widget_max_height(slot)
 		local h = U.height()
-		return math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		local limit = math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		local slot_max = slot_limits[slot]
+		if slot_max == nil then
+			local layout = mare.o and mare.o.ui and mare.o.ui.layout
+			local reg = type(layout) == "table" and type(layout.regions) == "table" and layout.regions[slot] or nil
+			slot_max = type(reg) == "table" and tonumber(reg.max_height) or nil
+		end
+		if slot_max and slot_max > 0 then
+			limit = math.min(limit, slot_max)
+		end
+		return limit
 	end
+
+	ctx:on("ui/layout-changed", function(ev)
+		local regs = type(ev) == "table" and type(ev.regions) == "table" and ev.regions or nil
+		if regs then
+			for slot, reg in pairs(regs) do
+				local mh = type(reg) == "table" and tonumber(reg.max_height) or nil
+				slot_limits[slot] = (mh and mh > 0) and mh or nil
+			end
+			for _, def in pairs(widgets) do
+				if type(def.draw) == "function" then
+					def.draw()
+				end
+			end
+		end
+	end)
 
 	--- widget(id, {slot="above-editor"|"below-editor", order=,
 	---              render=function(width, max_height) -> node})
 	function service.widget(_, caller, id, def)
 		widgets[id] = def
 		def.draw = function()
-			local ok, node = pcall(def.render, U.width(), widget_max_height())
+			local ok, node = pcall(def.render, U.width(), widget_max_height(def.slot))
 			if ok then
 				U.set_widget(id, def.slot, node, def.order)
 			else
@@ -546,7 +572,9 @@ return function(D)
 		"editor_config",
 		"transcript",
 		"transcript_title",
+		"transcript_id",
 		"transcript_close",
+		"transcript_clear_draft",
 		"flag",
 		"set_queued",
 		"set_queue_mode",

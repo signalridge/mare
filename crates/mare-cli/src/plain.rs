@@ -37,6 +37,9 @@ pub async fn run(opts: HostOptions, initial: Option<String>, strict_config: bool
         .unwrap_or(80);
     ui.width.store(width, std::sync::atomic::Ordering::Relaxed);
     ui.height.store(24, std::sync::atomic::Ordering::Relaxed);
+    if let Some(obj) = ui.caps.write().unwrap().as_object_mut() {
+        obj.insert("line_oriented".into(), serde_json::Value::Bool(true));
+    }
     // no images and no hyperlinks: nothing but text reaches the terminal
     mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
     let host = Host::with_ui(opts, ui.clone()).await?;
@@ -336,6 +339,7 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::SelectPreview { .. }
             | UiCmd::CancelModal { .. }
             | UiCmd::TranscriptClose { .. }
+            | UiCmd::TranscriptClearDraft { .. }
             | UiCmd::SetEditor { .. }
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
@@ -629,6 +633,7 @@ mod tests {
             token: 0,
             modal_id: 0,
             approval: false,
+            approval_subagent_id: None,
             background: false,
             preserve_selection: false,
         });
@@ -675,6 +680,7 @@ mod tests {
             token: 1,
             modal_id: 1,
             approval: false,
+            approval_subagent_id: None,
             background: false,
             preserve_selection: false,
         });
@@ -743,6 +749,7 @@ mod tests {
                     secret: false,
                     reply: input_tx,
                     modal_id: 0,
+                    approval_subagent_id: None,
                     background: false,
                 })
                 .unwrap();
@@ -763,6 +770,7 @@ mod tests {
                             secret: false,
                             reply: late_tx,
                             modal_id: 0,
+                            approval_subagent_id: None,
                             background: false,
                         })
                         .unwrap();
@@ -796,6 +804,7 @@ mod tests {
                     token: 0,
                     modal_id: 0,
                     approval: false,
+                    approval_subagent_id: None,
                     background: false,
                     preserve_selection: false,
                 })
@@ -833,6 +842,7 @@ mod tests {
             secret: false,
             reply: tx1,
             modal_id: 42,
+            approval_subagent_id: None,
             background: false,
         });
         assert!(p.pending.is_some());
@@ -850,6 +860,7 @@ mod tests {
             secret: false,
             reply: tx2,
             modal_id: 43,
+            approval_subagent_id: None,
             background: false,
         });
         assert!(p.answer(""));

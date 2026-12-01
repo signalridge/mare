@@ -22,6 +22,7 @@ local structured_error = object({
 local subagent_status = { type = "string", enum = { "running", "completed", "failed", "cancelled", "interrupted" } }
 local subagent_info = object({
 	subagent_id = { type = "string", description = "Unique identifier (child session id) of the subagent." },
+	type = string,
 	name = string,
 	label = string,
 	run_id = string,
@@ -45,6 +46,7 @@ local subagent_wait_result = object({
 	error_kind = string,
 	truncated = boolean,
 	stop_reason = string,
+	final_status = { type = "object", additionalProperties = true },
 }, { "subagent_id", "status", "timed_out" })
 return {
 	["subagent"] = {

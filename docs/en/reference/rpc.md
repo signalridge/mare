@@ -27,7 +27,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
-| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+| `removed` | `object[]` | yes |  |
 | `turn_id` | `string` |  |  |
 
 #### `agent.continue`
@@ -107,7 +107,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+| `data` | `object[]` | yes |  |
 
 #### `agent.prompt`
 
@@ -137,6 +137,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `expected_turn_id` | `string` |  |  |
 | `input` | `string \| object[]` | yes |  |
 | `request_id` | `string` |  |  |
@@ -148,6 +149,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `duplicate` | `boolean` |  |  |
 | `input_id` | `string` | yes |  |
 
@@ -165,6 +167,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  | Optional client-assigned correlation ID preserved from submission. |
 | `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
 | `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | yes | Queued image attachments. |
 | `input_context` | `any` |  | Opaque caller-supplied JSON metadata preserved with the queued input. |
@@ -1851,12 +1854,15 @@ Result: `mare.Status`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cwd` | `string` | yes |  |
+| `last_action` | `string` |  |  |
 | `message` | `string` | yes |  |
 | `model` | `string` |  |  |
 | `pid` | `integer` | yes |  |
 | `seq` | `integer` | yes |  |
 | `session` | `{ path?: string, resume?: string[], session_id?: string }` | yes |  |
 | `state` | `"idle" \| "working" \| "blocked"` | yes |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
 
 ### subagent
 
@@ -1894,6 +1900,7 @@ Result:
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.list`
 
@@ -1982,6 +1989,7 @@ Result:
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.steer`
 
@@ -2009,6 +2017,7 @@ Result:
 |---|---|---|---|
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `error_kind` | `string` |  |  |
+| `final_status` | `object` |  |  |
 | `messages` | `object[]` |  |  |
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `stop_reason` | `string` |  |  |
@@ -2017,6 +2026,60 @@ Result:
 | `timed_out` | `boolean` | yes |  |
 | `truncated` | `boolean` |  |  |
 | `usage` | `object` |  |  |
+
+### tasks
+
+#### `tasks.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `task_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `kind` | `"subagent" \| "workflow"` | yes |  |
+| `label` | `string` | yes |  |
+| `last_action` | `string` |  |  |
+| `meta` | `object` |  |  |
+| `metrics` | `object` |  |  |
+| `parent_id` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+| `started_at_ms` | `integer` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
+| `subagent_id` | `string` |  |  |
+| `summary` | `string` |  |  |
+| `task_id` | `string` | yes | Unique task identifier in this session. |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+| `type` | `string` |  |  |
+| `waiting` | `boolean` |  |  |
+| `waiting_reason` | `string` |  |  |
+
+#### `tasks.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `include_finished` | `boolean` |  |  |
+| `kind` | `"subagent" \| "workflow"` |  |  |
+| `parent_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
 
 ### terminal
 

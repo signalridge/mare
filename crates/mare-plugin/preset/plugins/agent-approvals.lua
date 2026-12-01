@@ -1,6 +1,6 @@
 -- agent-approvals: how a sub-agent's approval request looks in the parent —
 -- the dialog titled with the sub-agent, its run and task, the text of the rule it offers to
--- remember, and the line under the editor listing the requests waiting their turn.
+-- remember, and a `below-editor` fallback line listing queued requests when `tasks` is absent.
 --
 -- Presentation only: the host keeps
 -- the queue (one dialog at a time, in arrival order), the rule snapshot and its one-time token,
@@ -14,42 +14,143 @@ return {
 	name = "agent-approvals",
 	-- in the minimal plugin set
 	tags = { "minimal" },
-	-- the parent's dialog and waiting line for sub-agent approvals
-	-- ui is followed, nothing is required
+	-- the parent's dialog and fallback waiting line for sub-agent approvals
 	apply = function(ctx)
 		local dialog = require("agent-approvals.dialog")
-		local line = require("agent-approvals.line")
+		local line_mod = nil
+		local function get_line()
+			if not line_mod then
+				line_mod = require("agent-approvals.line")
+			end
+			return line_mod
+		end
 
 		ctx:on("agent/approval-dialog", function(ev)
 			return dialog.ask(ev)
 		end)
 
-		-- the waiting line follows the optional ui service (a child fiber on the cordis tree, where
-		-- ui may start after this plugin; widget and handlers go with the service)
-		ctx:inject({ "ui" }, function(ctx)
+		ctx:inject({ "ui" }, function(ui_ctx)
+			local lib = require("mare_lib")
+			local tasks_bridge = require("mare_lib.tasks_bridge")
 			local waiting = {}
-			ctx.ui:widget("agent-approvals", {
+			local pending_origins = {}
+			local asking_origin = nil
+			local cur_sid = nil
+			local cur_epoch = nil
+			local function refresh_session_identity()
+				local sess = ui_ctx:get("session")
+				local info = sess and sess.info and sess:info()
+				if type(info) == "table" then
+					cur_sid = info.session_id or cur_sid
+					cur_epoch = info.session_epoch or cur_epoch
+				end
+			end
+			refresh_session_identity()
+			local function belongs(o)
+				if type(o) ~= "table" then
+					return false
+				end
+				if o.parent_session_id ~= nil and cur_sid ~= nil and o.parent_session_id ~= cur_sid then
+					return false
+				end
+				if o.parent_session_epoch ~= nil and cur_epoch ~= nil and o.parent_session_epoch ~= cur_epoch then
+					return false
+				end
+				return true
+			end
+			local has_tasks = ui_ctx:get("tasks") ~= nil
+			local function clear_approvals()
+				local had = waiting[1] ~= nil or pending_origins[1] ~= nil or asking_origin ~= nil
+				waiting = {}
+				pending_origins = {}
+				asking_origin = nil
+				if had then
+					ui_ctx.ui:invalidate("agent-approvals")
+				end
+			end
+			local function on_session_reset(ev)
+				local sid = type(ev) == "table" and ev.session_id or nil
+				local ep = type(ev) == "table" and ev.session_epoch or nil
+				refresh_session_identity()
+				if sid then
+					cur_sid = sid
+				end
+				if ep then
+					cur_epoch = ep
+				end
+				clear_approvals()
+			end
+			ui_ctx.ui:widget("agent-approvals", {
 				slot = "below-editor",
-				-- after any other widget there (where the line has always been)
 				order = 1000,
 				render = function()
-					return line.render(waiting)
+					if has_tasks then
+						return nil
+					end
+					return get_line().render(waiting)
 				end,
 			})
-			ctx:on("agent/approval-queue", function(ev)
-				waiting = {}
-				for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
-					waiting[i] = line.label_of(o)
+			ui_ctx:on("session/new", on_session_reset)
+			ui_ctx:on("session/loaded", on_session_reset)
+			ui_ctx:on("session/changed", on_session_reset)
+			ui_ctx:on("session/started", function(ev)
+				local prev_sid, prev_epoch = cur_sid, cur_epoch
+				local sid = type(ev) == "table" and ev.session_id or nil
+				local ep = type(ev) == "table" and ev.session_epoch or nil
+				refresh_session_identity()
+				if sid then
+					cur_sid = sid
 				end
-				ctx.ui:invalidate("agent-approvals")
+				if ep then
+					cur_epoch = ep
+				end
+				if (prev_sid ~= nil and cur_sid ~= prev_sid) or (prev_epoch ~= nil and cur_epoch ~= prev_epoch) then
+					clear_approvals()
+				end
 			end)
-			-- a widget's styles are resolved when it is drawn (`invalidate` draws at once): redraw
-			-- once the theme is re-applied (a new terminal background, `mare.o.flavor` /
-			-- `mare.o.theme`), which `theme/changed` announces, so a visible line never keeps the old
-			-- colors. The event orders it, not the listeners' registration order
-			ctx:on("theme/changed", function()
+			ui_ctx:on("agent/child-approval", function(ev)
+				if type(ev) == "table" and belongs(ev.origin) then
+					asking_origin = lib.copy_deep(ev.origin)
+					asking_origin._request_id = ev.request_id
+				end
+			end)
+			ui_ctx:on("pipeline/approval-decided", function(ev)
+				local req_id = type(ev) == "table" and ev.child_approval_id or nil
+				if asking_origin and asking_origin._request_id ~= nil and req_id == asking_origin._request_id then
+					asking_origin = nil
+				end
+			end)
+			ui_ctx:on("agent/approval-queue", function(ev)
+				waiting = {}
+				pending_origins = {}
+				local line = get_line()
+				for _, o in ipairs(type(ev) == "table" and ev.pending or {}) do
+					if belongs(o) then
+						waiting[#waiting + 1] = line.label_of(o)
+						pending_origins[#pending_origins + 1] = lib.copy_deep(o)
+					end
+				end
+				ui_ctx.ui:invalidate("agent-approvals")
+			end)
+			ui_ctx:inject({ "tasks" }, function()
+				has_tasks = true
+				local bridge = tasks_bridge.get()
+				if bridge and bridge.sync_approvals and (asking_origin ~= nil or pending_origins[1] ~= nil) then
+					bridge.sync_approvals(asking_origin, pending_origins)
+				end
 				if waiting[1] then
-					ctx.ui:invalidate("agent-approvals")
+					ui_ctx.ui:invalidate("agent-approvals")
+				end
+				return function()
+					has_tasks = false
+					if waiting[1] then
+						ui_ctx.ui:invalidate("agent-approvals")
+					end
+				end
+			end)
+			ui_ctx:on("theme/changed", function()
+				if waiting[1] and not has_tasks then
+					ui_ctx.ui:invalidate("agent-approvals")
 				end
 			end)
 		end)

@@ -152,7 +152,7 @@ return function(D)
 	end
 
 	local function tool_def(name)
-		local tools_service = ctx:get("tools")
+		local tools_service = ctx and ctx:get("tools") or nil
 		return tools_service and tools_service:get(name)
 	end
 

@@ -98,6 +98,18 @@ enum AppMsg {
 /// no session lifts with a new or loaded session (`/new`, `/resume`), a failed trust / project
 /// configuration with a successful `/reload`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct TasksDockClipState {
+    pub(in crate::app) budget: Option<usize>,
+    pub(in crate::app) last_kept: usize,
+    pub(in crate::app) width: usize,
+    pub(in crate::app) height: usize,
+    pub(in crate::app) layout_mh: Option<usize>,
+    pub(in crate::app) below_hidden: bool,
+    pub(in crate::app) other_submitted: usize,
+    pub(in crate::app) other_priority_sig: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum KeyFocus {
     Editor,
     Transcript,
@@ -255,6 +267,8 @@ struct App {
     select: SelectMode,
     /// validated stacked region layout (`ui.layout`)
     layout: mare_shared::layout::LayoutConfig,
+    /// Post-clip row budget published to `tasks` dock so Lua reachability mirrors rendered rows.
+    tasks_dock_clip: Option<TasksDockClipState>,
     /// cumulative terminal capability replies (startup probe + late in-band replies;
     /// `probe_state.theme_dark` tracks authoritative DEC 2031 polarity when a mux owns it)
     probe_state: mare_tui::term_input::Probe,
@@ -613,6 +627,9 @@ impl App {
 
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
         self.modal = modal;
+        if self.modal.is_some() {
+            self.blur_tasks_dock();
+        }
         self.modal_generation += 1;
         self.prune_paste_queues();
     }
@@ -658,9 +675,29 @@ impl App {
     }
 
     pub(in crate::app) fn mark_modal_drawn(&mut self) {
+        if !self.modal_visible_in_current_view() {
+            return;
+        }
         if let Some(Modal::Select { drawn, .. }) = self.modal.as_mut() {
             *drawn = true;
         }
+    }
+
+    /// Whether the active modal should draw and receive input in the current view.
+    /// Child-originated approval dialogs only show in the parent main view or in the matching
+    /// child's `ui.transcript` view; when viewing another child or the parent transcript, they stay
+    /// hidden and non-interactive without cancelling.
+    pub(in crate::app) fn modal_visible_in_current_view(&self) -> bool {
+        let Some(modal) = &self.modal else {
+            return false;
+        };
+        let Some(owner) = modal.approval_subagent_id() else {
+            return true;
+        };
+        if !self.transcript.is_open() {
+            return true;
+        }
+        self.transcript.subagent_id.as_deref() == Some(owner)
     }
 
     pub(in crate::app) fn pop_modal_or_promote_delayed(&mut self) {

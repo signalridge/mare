@@ -422,7 +422,7 @@ async fn repro_218_width_resize_wipes_scrollback_beyond_replay_cap() {
 async fn resize_reflow_config_controls_mode_and_max_rows() {
     local(async {
         // 1) Explicit `mode = "full"` with `max_rows = 200` caps replay to the configured tail.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "full", "max_rows": 200 } } }), 80, 20)
                     .await;
@@ -433,10 +433,11 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
             let after = t.history();
             assert!(after.contains("CAP_ROW_0250"), "recent tail must remain in full mode");
             assert!(!after.contains("CAP_ROW_0001"), "explicit mode=full + max_rows=200 must cap replay");
-        }
+        })
+        .await;
 
         // 2) Explicit `mode = "auto"` with `max_rows = 0` (unlimited) reflows all 600 blocks cleanly.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "auto", "max_rows": 0 } } }), 80, 20)
                     .await;
@@ -449,10 +450,11 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 after.contains("UNLIM_ROW_0001") && after.contains("UNLIM_ROW_0600"),
                 "max_rows=0 must replay the entire transcript without truncation"
             );
-        }
+        })
+        .await;
 
         // 3) Explicit `mode = "preserve"` never clears scrollback on width resize even for short history.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "preserve" } } }), 80, 20).await;
             t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -461,12 +463,13 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
             t.resize(70, 20).await;
             let after = t.history();
             assert!(after.contains("PRESERVE_ONLY_LINE"), "mode=preserve must retain existing scrollback");
-        }
+        })
+        .await;
 
         // 4) `mode = "auto"` with `max_rows = 2` (smaller than visible viewport height) must still
         //    collect the full visible tail before falling back to preserve-mode replay so zero
         //    visible rows are wiped above the 2-row cap.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "auto", "max_rows": 2 } } }), 80, 24)
                     .await;
@@ -493,11 +496,12 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 missing.is_empty() && dups.is_empty(),
                 "auto mode with max_rows=2 (< visible viewport) must preserve contiguous 1..=40: missing={missing:?}, dups={dups:?}\n{after}"
             );
-        }
+        })
+        .await;
 
         // 5) Updating `expanded` on a committed reasoning block when `show_reasoning` is enabled
         //    (even while `expand_all` is false) must trigger a visible redraw.
-        {
+        Box::pin(async {
             let mut t = Term::new(json!([]), 80, 20).await;
             t.until_vt("startup", |t| !t.vt.starting()).await;
             t.vt.dismiss_notices();
@@ -534,7 +538,8 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 t.vt.run_production_loop_for(Duration::from_millis(50)).await;
                 t.step().await;
             }
-        }
+        })
+        .await;
     })
     .await
 }

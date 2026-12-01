@@ -14,6 +14,9 @@ local status_snapshot = object({
 	model = string,
 	pid = integer,
 	seq = integer,
+	tool_count = integer,
+	tokens = integer,
+	last_action = string,
 }, { "state", "message", "session", "cwd", "pid", "seq" })
 -- Lua declares it as mare.Status (shared with status/changed).
 status_snapshot.title = "mare.Status"

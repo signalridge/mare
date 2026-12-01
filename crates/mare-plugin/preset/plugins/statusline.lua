@@ -353,8 +353,45 @@ return {
 			act.queued = type(ev) == "table" and #(ev.items or {}) or 0
 			redraw_both()
 		end)
+		local has_tasks = false
+		ctx:inject({ "tasks" }, function(c)
+			has_tasks = true
+			local function sync_agents(ev)
+				local list
+				if type(ev) == "table" and type(ev.tasks) == "table" then
+					list = type(ev.tasks.data) == "table" and ev.tasks.data or ev.tasks
+				else
+					local res = c.tasks:list({ include_finished = false })
+					list = type(res) == "table" and type(res.data) == "table" and res.data or res
+				end
+				local n = 0
+				for _, t in ipairs(list or {}) do
+					if
+						t.kind == "subagent"
+						and t.status ~= "completed"
+						and t.status ~= "failed"
+						and t.status ~= "cancelled"
+						and t.status ~= "interrupted"
+					then
+						n = n + 1
+					end
+				end
+				if act.agents ~= n then
+					act.agents = n
+					redraw_both()
+				end
+			end
+			sync_agents()
+			c:on("tasks/changed", sync_agents)
+			return function()
+				has_tasks = false
+			end
+		end)
 		for ev, d in pairs({ ["subagent/started"] = true, ["subagent/completed"] = false }) do
 			ctx:on(ev, function(e)
+				if has_tasks then
+					return
+				end
 				if type(e) == "table" and e.subagent_id then
 					children[e.subagent_id] = d or nil
 					local n = 0

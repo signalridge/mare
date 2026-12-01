@@ -60,6 +60,7 @@ macro_rules! builtins {
             "compact",
             "shell-mode",
             "status",
+            "tasks",
             "agents",
             "subagent",
             "notify",

@@ -4,6 +4,8 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local classify = D.classify.classify
 	local W = require("ui.working")
+	local projector = require("mare_lib.transcript_projector")
+	local tasks_bridge = require("mare_lib.tasks_bridge")
 	local group_node, bash_node, tool_node, unwrap_call_tool =
 		D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node, D.tool_nodes.unwrap_call_tool
 
@@ -43,7 +45,9 @@ return function(D)
 		last_working_label = nil,
 		base_working = nil,
 	}
-	-- Active subagents and child approval state for the main-screen working line.
+	-- Fallback subagent/approval tracking only when the `tasks` service is not loaded
+	-- (e.g., stripped unit-test hosts).
+	local has_tasks = false
 	local live_subagents = {} -- subagent_id -> true
 	local asking_approval = nil -- { subagent_id?, name, request_id }
 	local queued_approval_ids = {} -- list of subagent_id|false
@@ -71,7 +75,27 @@ return function(D)
 		end
 		return key
 	end
+	local function format_counts_detail(waiting_n, running_n)
+		if waiting_n > 0 and running_n > 0 then
+			return ("%d waiting · %d running"):format(waiting_n, running_n)
+		elseif waiting_n > 1 then
+			return ("%d waiting for approval"):format(waiting_n)
+		elseif running_n > 1 then
+			return ("%d subagents running"):format(running_n)
+		end
+		return nil
+	end
 	local function subagent_counts_detail()
+		local bridge = tasks_bridge.get()
+		if has_tasks and bridge and bridge.counts then
+			local running_n, waiting_n = bridge.counts()
+			local asking = bridge.active_approval and bridge.active_approval() or nil
+			local q = bridge.approval_queue and bridge.approval_queue() or {}
+			if asking and waiting_n == 0 then
+				waiting_n = 1 + #q
+			end
+			return format_counts_detail(waiting_n, running_n)
+		end
 		local waiting_ids, waiting_n = {}, 0
 		if asking_approval then
 			waiting_n = 1
@@ -93,14 +117,7 @@ return function(D)
 				running_n = running_n + 1
 			end
 		end
-		if waiting_n > 0 and running_n > 0 then
-			return ("%d waiting · %d running"):format(waiting_n, running_n)
-		elseif waiting_n > 1 then
-			return ("%d waiting for approval"):format(waiting_n)
-		elseif running_n > 1 then
-			return ("%d subagents running"):format(running_n)
-		end
-		return nil
+		return format_counts_detail(waiting_n, running_n)
 	end
 
 	-- Bounded live preview window: collapsed live tool previews only display `preview_lines`
@@ -355,7 +372,11 @@ return function(D)
 			interrupted_shown = false
 			return
 		end
-		local first = string.match(user_text(m) or "", "^[^\n]*") or ""
+		local visible = projector.notification_visible_text(m)
+		if not visible or visible == "" then
+			return
+		end
+		local first = string.match(visible, "^[^\n]*") or ""
 		push_done("info", { node = U.Notice:render(first, "info") })
 	end
 
@@ -430,6 +451,48 @@ return function(D)
 		cur.text = nil
 	end
 
+	local raw_working = U.working
+	local external_working_state = nil -- { label = any, detail = any, opts = any }
+	local internal_working_call = false
+	local working_owner = nil -- nil | "turn" | "external" | "approval"
+	local refresh_working
+
+	local function set_owned_working(label, detail, opts)
+		internal_working_call = true
+		local ok, err = pcall(raw_working, label, detail, opts)
+		internal_working_call = false
+		if not ok then
+			error(err, 0)
+		end
+	end
+
+	U.working = function(label, detail, opts)
+		if not internal_working_call then
+			if label ~= nil then
+				external_working_state = { label = label, detail = detail, opts = opts }
+				working_owner = "external"
+				return raw_working(label, detail, opts)
+			end
+			external_working_state = nil
+			if working_owner == "external" then
+				working_owner = nil
+			end
+			local res = raw_working(nil, detail, opts)
+			if refresh_working then
+				refresh_working()
+			end
+			return res
+		end
+		return raw_working(label, detail, opts)
+	end
+	if type(ctx.effect) == "function" then
+		ctx:effect(function()
+			return function()
+				U.working = raw_working
+			end
+		end)
+	end
+
 	local function apply_working(label, background, extra_detail)
 		local tokens = cur.out_chars // 4
 		local detail_parts = {}
@@ -442,18 +505,49 @@ return function(D)
 			)
 		end
 		local detail = #detail_parts > 0 and table.concat(detail_parts, " · ") or nil
-		U.working(label, detail, background and { background = true } or nil)
+		set_owned_working(label, detail, background and { background = true } or nil)
 	end
 
-	local function refresh_working()
-		if not cur.base_working then
+	local function active_child_approval_label()
+		local bridge = tasks_bridge.get()
+		if has_tasks and bridge and bridge.active_approval then
+			local asking = bridge.active_approval()
+			return asking and asking.label or nil
+		end
+		return asking_approval and asking_approval.name or nil
+	end
+
+	refresh_working = function()
+		local approval_lbl = active_child_approval_label()
+		if cur.base_working then
+			working_owner = "turn"
+			if approval_lbl then
+				apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+				return
+			end
+			apply_working(cur.base_working.label, cur.base_working.background, subagent_counts_detail())
 			return
 		end
-		if asking_approval then
-			apply_working(asking_approval.name .. " · Waiting for approval", false, subagent_counts_detail())
+		if external_working_state then
+			if working_owner ~= "external" then
+				working_owner = "external"
+				set_owned_working(
+					external_working_state.label,
+					external_working_state.detail,
+					external_working_state.opts
+				)
+			end
 			return
 		end
-		apply_working(cur.base_working.label, cur.base_working.background, subagent_counts_detail())
+		if approval_lbl then
+			working_owner = "approval"
+			apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+			return
+		end
+		if working_owner ~= nil then
+			working_owner = nil
+			set_owned_working(nil)
+		end
 	end
 
 	local function working(label, background)
@@ -461,7 +555,29 @@ return function(D)
 		refresh_working()
 	end
 
+	if type(ctx.inject) == "function" then
+		ctx:inject({ "tasks" }, function()
+			has_tasks = true
+			local bridge = tasks_bridge.get()
+			local unsub = bridge and bridge.on_redraw and bridge.on_redraw(refresh_working) or nil
+			refresh_working()
+			return function()
+				has_tasks = false
+				if unsub then
+					unsub()
+				end
+			end
+		end)
+	end
+
+	on("tasks/changed", function()
+		refresh_working()
+	end)
+
 	on("subagent/started", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" and ev.subagent_id and not live_subagents[ev.subagent_id] then
 			live_subagents[ev.subagent_id] = true
 			refresh_working()
@@ -469,6 +585,9 @@ return function(D)
 	end)
 
 	on("subagent/completed", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" and ev.subagent_id then
 			live_subagents[ev.subagent_id] = nil
 			if asking_approval and asking_approval.subagent_id == ev.subagent_id then
@@ -479,6 +598,9 @@ return function(D)
 	end)
 
 	on("agent/child-approval", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" then
 			local o = type(ev.origin) == "table" and ev.origin or {}
 			asking_approval = {
@@ -491,6 +613,9 @@ return function(D)
 	end)
 
 	on("agent/approval-queue", function(ev)
+		if has_tasks then
+			return
+		end
 		queued_approval_ids = {}
 		for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
 			queued_approval_ids[i] = (type(o) == "table" and o.subagent_id) or false
@@ -499,6 +624,9 @@ return function(D)
 	end)
 
 	on("pipeline/approval-decided", function(ev)
+		if has_tasks then
+			return
+		end
 		local req_id = type(ev) == "table" and ev.child_approval_id or nil
 		if asking_approval and asking_approval.request_id ~= nil and req_id == asking_approval.request_id then
 			asking_approval = nil
@@ -625,6 +753,17 @@ return function(D)
 			local call = t.call or item
 			local msg = item.message
 			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
+			if t.deferred then
+				local suppress = projector.should_suppress_result(t.policy, call, res, { ctx = ctx, mode = "live" })
+				if not suppress then
+					close_group()
+					local inner = unwrap_call_tool(call)
+					local node_fn = (inner and inner.name == "bash") and bash_node or tool_node
+					push_done("tool", { node = node_fn(call, res, false), expanded = node_fn(call, res, true) })
+				end
+				working(W.verb("reasoning", "Thinking"))
+				return
+			end
 			if t.item then
 				t.item.res = res
 				if group and group.id == t.id then
@@ -688,7 +827,7 @@ return function(D)
 		if ev.kind == "tool_output" then
 			local cid = ev.tool_call_id or ev.item_id
 			local t = cid and cur.tools[cid]
-			if not t or t.done then
+			if not t or t.done or t.deferred then
 				return
 			end
 			if ev.partial and ev.partial.output then
@@ -821,23 +960,29 @@ return function(D)
 
 	on("pipeline/tool-dispatching", function(ev)
 		local call = ev.call
-		local kind, label = classify(call)
-		if kind ~= "Unknown" then
-			-- joins (or starts) the exploration group; no separate block
-			local item = { call = call, kind = kind, label = label }
-			if not group then
-				group = { id = U.push("tool", {}), items = {} }
+		local tools_svc = ctx:get("tools")
+		local policy = projector.tool_transcript_policy(tools_svc, call)
+		if policy and policy.defer_until_result then
+			cur.tools[call.id] = { call = call, deferred = true, policy = policy, last = 0 }
+		else
+			local kind, label = classify(call)
+			if kind ~= "Unknown" then
+				-- joins (or starts) the exploration group; no separate block
+				local item = { call = call, kind = kind, label = label }
+				if not group then
+					group = { id = U.push("tool", {}), items = {} }
+				end
+				table.insert(group.items, item)
+				U.update(group.id, { node = group_node(group, false) })
+				cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
+				working(W.verb("exploring", "Exploring"))
+				return
 			end
-			table.insert(group.items, item)
-			U.update(group.id, { node = group_node(group, false) })
-			cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
-			working(W.verb("exploring", "Exploring"))
-			return
+			close_group()
+			local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
+			local id = U.push("tool", { node = node })
+			cur.tools[call.id] = { id = id, call = call, last = 0 }
 		end
-		close_group()
-		local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
-		local id = U.push("tool", { node = node })
-		cur.tools[call.id] = { id = id, call = call, last = 0 }
 		-- the tool's verb in the present tense when it has one
 		-- shell commands carry `background`: the core offers the background key under them,
 		-- whatever `verbs.shell` words the label
@@ -869,10 +1014,12 @@ return function(D)
 		end
 		close_group()
 		cur.base_working = nil
-		U.working(nil)
+		refresh_working()
 		for _, t in pairs(cur.tools) do
 			cancel_tool_flush(t)
-			U.finish(t.id)
+			if t.id then
+				U.finish(t.id)
+			end
 		end
 		cur.tools = {}
 		local interrupted = res and (res.status == "cancelled" or res.termination_reason == "interrupted")
@@ -1108,9 +1255,18 @@ return function(D)
 			end
 		end
 		local custom_entries, ce_idx = {}, 1
+		local subagent_records = {}
 		if session_service and session_service.entries then
 			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
 			for _, e in ipairs(session_service:entries({ expand = false }) or {}) do
+				if
+					e.type == "custom"
+					and e.kind == "subagent"
+					and type(e.data) == "table"
+					and type(e.data.subagent_id) == "string"
+				then
+					subagent_records[e.data.subagent_id] = true
+				end
 				if e.type == "custom" and U.get_entry_renderer(e.kind) then
 					if not min_ts or not e.created_at_ms or e.created_at_ms >= min_ts then
 						custom_entries[#custom_entries + 1] = e
@@ -1118,6 +1274,7 @@ return function(D)
 				end
 			end
 		end
+		local tools_svc = ctx:get("tools")
 		local function flush_custom_until(ts)
 			while ce_idx <= #custom_entries do
 				local ce = custom_entries[ce_idx]
@@ -1184,18 +1341,30 @@ return function(D)
 			elseif m.role == "tool_result" then
 				local call = pending[m.tool_call_id] or { name = m.tool_name, arguments = {} }
 				local res = { content = m.content, is_error = m.is_error, details = m.details }
-				-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
-				local kind, label = classify(call)
-				if kind ~= "Unknown" then
-					if not group then
-						group = { id = U.push("tool", {}), items = {} }
+				local policy = projector.tool_transcript_policy(tools_svc, call)
+				if
+					not (
+						policy
+						and projector.should_suppress_result(policy, call, res, {
+							ctx = ctx,
+							mode = "replay",
+							subagent_records = subagent_records,
+						})
+					)
+				then
+					-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
+					local kind, label = classify(call)
+					if kind ~= "Unknown" then
+						if not group then
+							group = { id = U.push("tool", {}), items = {} }
+						end
+						table.insert(group.items, { call = call, kind = kind, label = label, res = res })
+						U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+					elseif call.name == "bash" then
+						push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+					else
+						push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 					end
-					table.insert(group.items, { call = call, kind = kind, label = label, res = res })
-					U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
-				elseif call.name == "bash" then
-					push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
-				else
-					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				end
 			end
 			if anchor_ids[idx] then

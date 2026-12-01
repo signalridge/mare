@@ -52,6 +52,8 @@ pub(in crate::app) enum Modal {
         filter_cache: SelectFilterCache,
         /// Tool-approval modal (`mare.ui.approve`).
         approval: bool,
+        /// Subagent ID owning this approval dialog (if child-originated).
+        approval_subagent_id: Option<String>,
         /// Set to `true` once this modal has been drawn at least once on screen.
         drawn: bool,
     },
@@ -64,6 +66,7 @@ pub(in crate::app) enum Modal {
         placeholder: String,
         reply: Option<oneshot::Sender<Result<String, Dismissed>>>,
         modal_id: u64,
+        approval_subagent_id: Option<String>,
     },
     Info {
         title: String,
@@ -92,6 +95,15 @@ impl Modal {
     pub(in crate::app) fn modal_id(&self) -> Option<u64> {
         match self {
             Self::Select { modal_id, .. } | Self::Input { modal_id, .. } if *modal_id != 0 => Some(*modal_id),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn approval_subagent_id(&self) -> Option<&str> {
+        match self {
+            Self::Select { approval_subagent_id, .. } | Self::Input { approval_subagent_id, .. } => {
+                approval_subagent_id.as_deref()
+            }
             _ => None,
         }
     }

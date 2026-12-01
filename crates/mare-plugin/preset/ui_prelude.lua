@@ -155,6 +155,15 @@ end
 function ui.Spinner(label)
 	return { type = "spinner", label = label }
 end
+--- ui.Elapsed(ms, {running=true, style="MareDim"}) — sampled elapsed duration ticked by core clock
+function ui.Elapsed(ms, opts)
+	opts = type(opts) == "table" and opts or {}
+	return { type = "elapsed", ms = ms or 0, running = opts.running ~= false, style = opts.style }
+end
+--- ui.Protect(child, priority?) — mark rendered lines as protected under widget slot clipping
+function ui.Protect(child, priority)
+	return { type = "protect", child = child, priority = priority or 1 }
+end
 --- ui.Frames(frames, ms, still?) — the core shows frames[i] by wall-clock time, `ms` apart;
 --- `still` (default the first) under reduce_motion
 function ui.Frames(frames, ms, still)

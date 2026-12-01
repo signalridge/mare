@@ -1,0 +1,1095 @@
+//! TUI tests for #24 (task dock, scrollback summaries, coalescing, layout),
+//! #25 (open child session view, steer, approval routing, cancel, read-only, Esc return),
+//! and #427 (post-turn background child approval working line & queue isolation).
+
+use super::*;
+
+#[tokio::test]
+async fn foreground_subagent_renders_in_dock_and_commits_single_summary_line() {
+    local(async {
+        let mut gate_file = std::path::PathBuf::new();
+        let parent_turns = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "name": "explorer",
+                "type": "general",
+                "description": "map the crate layout",
+                "prompt": "inspect layout",
+                "wait": true
+            } }] },
+            { "text": "parent-done" }
+        ]);
+        let mut t = Term::with_all_builtins(
+            parent_turns,
+            json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            30,
+            |env| {
+                gate_file = env.cwd.join("fg-release.flag");
+            },
+        )
+        .await;
+        let child_turns = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": {
+                "command": format!("while [ ! -f '{}' ]; do sleep 0.02; done; echo fg-released", gate_file.display())
+            } }] },
+            { "text": "child-answer" }
+        ]);
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                local orig_start = mare.subagent.start
+                local child_script = {child_script}
+                mare.subagent.start = function(opts)
+                    opts = opts or {{}}
+                    opts.no_session = true
+                    opts.config = {{
+                        model = "faux/echo",
+                        plugins = {{
+                            ["provider-faux"] = {{ script_json = child_script }},
+                            ["permissions"] = {{ enabled = false }},
+                        }},
+                    }}
+                    return orig_start(opts)
+                end
+                "#,
+                child_script = serde_json::to_string(&child_turns.to_string()).unwrap(),
+            ),
+        )
+        .await;
+
+        t.submit("go").await;
+        t.until("dock shows live foreground subagent with tool count and action", |s| {
+            s.contains("explorer") && s.contains("bash") && s.contains("1 tool")
+        })
+        .await;
+        assert!(
+            !t.screen().contains("Subagent("),
+            "foreground subagent must not render raw Subagent( card:\n{}",
+            t.screen()
+        );
+
+        std::fs::write(&gate_file, "go").unwrap();
+        t.idle().await;
+        let hist = t.history();
+        assert!(hist.contains("✓ Agent map the crate layout"), "scrollback must contain single summary line:\n{hist}");
+        assert!(!hist.contains("Subagent("), "scrollback must not contain Subagent(:\n{hist}");
+        assert!(!hist.contains("[subagent"), "scrollback must not contain [subagent notice:\n{hist}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn opening_child_from_dock_steers_and_returns_cleanly() {
+    local(async {
+        let mut gate_file = std::path::PathBuf::new();
+        let parent_turns = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "name": "worker-a",
+                "description": "background task",
+                "prompt": "do work",
+                "wait": false
+            } }] },
+            { "text": "parent-continued" },
+            { "text": "parent-noted" }
+        ]);
+        let mut t = Term::with_all_builtins(
+            parent_turns,
+            json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            30,
+            |env| {
+                gate_file = env.cwd.join("steer-release.flag");
+            },
+        )
+        .await;
+        let child_turns = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": {
+                "command": format!("while [ ! -f '{}' ]; do sleep 0.02; done; echo steer-released", gate_file.display())
+            } }] },
+            { "text": "child-after-steer" }
+        ]);
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                local orig_start = mare.subagent.start
+                local child_script = {child_script}
+                mare.subagent.start = function(opts)
+                    opts = opts or {{}}
+                    opts.config = {{
+                        model = "faux/echo",
+                        plugins = {{
+                            ["provider-faux"] = {{ script_json = child_script }},
+                            ["permissions"] = {{ enabled = false }},
+                        }},
+                    }}
+                    return orig_start(opts)
+                end
+                "#,
+                child_script = serde_json::to_string(&child_turns.to_string()).unwrap(),
+            ),
+        )
+        .await;
+
+        t.submit("start worker").await;
+        t.until("dock shows worker-a", |s| s.contains("worker-a") && s.contains("bash")).await;
+
+        // Keep a draft in main editor, cross bottom edge with <Down> into dock, open worker-a.
+        t.vt.type_str("main draft");
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused from bottom line of editor", |s| s.contains("Enter to view")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("child session view open with composer", |s| {
+            s.contains("worker-a") && s.contains("bash") && !s.contains("main draft")
+        })
+        .await;
+
+        // Type steer in child view and submit.
+        t.vt.type_str("focus on tests");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("steer echoed in child view", |s| s.contains("focus on tests")).await;
+
+        std::fs::write(&gate_file, "go").unwrap();
+        t.until("child view shows read-only reason once finished", |s| {
+            s.contains("child-after-steer") && s.contains("Read-only — subagent completed")
+        })
+        .await;
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("main screen restored with main draft intact", |s| s.contains("main draft")).await;
+        assert_eq!(t.vt.editor_text(), "main draft");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_when_tasks_disabled() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 28).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_widget("todo-strip", "above-editor", mare.ui.Line("ABOVE_TODO_ITEM_1"))
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-1", kind = "workflow", label = "deploy workflow", phase = "plan", cancellable = true })
+            ts:register({ task_id = "wf-m1", parent_id = "wf-1", kind = "subagent", label = "scanner", subagent_id = "sub-m1", cancellable = true })
+            "#,
+        )
+        .await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "sub-alone", "label": "lone-worker" })).await;
+        t.until("above todo and below dock both visible", |s| {
+            s.contains("ABOVE_TODO_ITEM_1")
+                && s.contains("deploy workflow")
+                && s.contains("scanner")
+                && s.contains("lone-worker")
+        })
+        .await;
+        let screen = t.screen();
+        let todo_row = screen.lines().position(|l| l.contains("ABOVE_TODO_ITEM_1")).unwrap();
+        let editor_top = screen.lines().position(|l| l.contains("│ ❯ ")).unwrap().saturating_sub(1);
+        let editor_bot = screen
+            .lines()
+            .enumerate()
+            .skip(editor_top + 1)
+            .find(|(_, l)| l.contains("╰─"))
+            .map(|(i, _)| i)
+            .unwrap();
+        let dock_wf = screen.lines().position(|l| l.contains("deploy workflow")).unwrap();
+        let dock_lone = screen.lines().position(|l| l.contains("lone-worker")).unwrap();
+        let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+        assert!(todo_row < editor_top, "todo strip stays above editor:\n{screen}");
+        assert!(editor_bot < dock_wf && dock_wf < dock_lone && dock_lone < status_row, "task dock renders below editor and above status:\n{screen}");
+        drop(t);
+
+        // With `tasks` disabled, `agent-approvals` renders its fallback line below editor.
+        let mut fb = Term::with(
+            json!([]),
+            json!({ "reduce_motion": true, "plugins": { "tasks": { "enabled": false } } }),
+            90,
+            24,
+        )
+        .await;
+        fb.vt.host.emit_json("agent/approval-queue", json!({ "pending": [{ "subagent_id": "f1", "label": "fallback-worker" }] })).await;
+        fb.until("fallback line renders below editor", |s| s.contains("approval needed: fallback-worker")).await;
+        let fb_screen = fb.screen();
+        let fb_top = fb_screen.lines().position(|l| l.contains("│ ❯ ")).unwrap().saturating_sub(1);
+        let fb_bot = fb_screen
+            .lines()
+            .enumerate()
+            .skip(fb_top + 1)
+            .find(|(_, l)| l.contains("╰─"))
+            .map(|(i, _)| i)
+            .unwrap();
+        let fb_line = fb_screen.lines().position(|l| l.contains("approval needed: fallback-worker")).unwrap();
+        let fb_status = fb_screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+        assert!(fb_bot < fb_line && fb_line < fb_status, "fallback line sits in below-editor slot:\n{fb_screen}");
+        drop(fb);
+
+        // Live reload toggling `tasks` on -> off -> on preserves active subtasks and queued waiting approvals across handoff.
+        let mut rel = Term::build(json!([]), json!({}), json!({}), 90, 24, |env| {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                r#"mare.setup { plugins = { tasks = { enabled = true } } }"#,
+            )
+            .unwrap();
+        })
+        .await;
+        exec(
+            &rel.vt.host,
+            r#"
+            REL_CHILD = mare.subagent.start({
+                prompt = "hold",
+                name = "active-worker",
+                config = {
+                    model = "faux/echo",
+                    plugins = {
+                        ["provider-faux"] = { script_json = '[{"text":"done","delay_ms":15000}]' },
+                        ["permissions"] = { enabled = false },
+                    },
+                },
+            })
+            "#,
+        )
+        .await;
+        rel.vt
+            .host
+            .emit_json(
+                "agent/approval-queue",
+                json!({ "pending": [{ "subagent_id": "r1", "label": "reload-worker" }] }),
+            )
+            .await;
+        rel.until("tasks dock shows active-worker and reload-worker while fallback stays hidden", |s| {
+            s.contains("! reload-worker")
+                && s.contains("active-worker")
+                && !s.contains("approval needed: reload-worker")
+        })
+        .await;
+
+        let init_path = rel._env.config_dir().join("init.lua");
+        std::fs::write(&init_path, r#"mare.setup { plugins = { tasks = { enabled = false } } }"#).unwrap();
+        rel.vt.host.reload_config().await.unwrap();
+        rel.until("unloading tasks exposes agent-approvals fallback immediately", |s| {
+            s.contains("approval needed: reload-worker") && !s.contains("active-worker")
+        })
+        .await;
+
+        // Enqueue an additional waiting approval strictly while `tasks` is disabled.
+        rel.vt
+            .host
+            .emit_json(
+                "agent/approval-queue",
+                json!({ "pending": [
+                    { "subagent_id": "r1", "label": "reload-worker" },
+                    { "subagent_id": "r2", "label": "queued-while-off" }
+                ] }),
+            )
+            .await;
+        rel.until("fallback line counts second queued approval while tasks is off", |s| {
+            s.contains("approval needed: reload-worker (+1)")
+        })
+        .await;
+
+        std::fs::write(&init_path, r#"mare.setup { plugins = { tasks = { enabled = true } } }"#).unwrap();
+        rel.vt.host.reload_config().await.unwrap();
+        rel.until(
+            "re-enabling tasks restores active-worker and both waiting approvals in dock and clears fallback",
+            |s| {
+                s.contains("! reload-worker")
+                    && s.contains("! queued-while-off")
+                    && s.contains("active-worker")
+                    && !s.contains("approval needed:")
+            },
+        )
+        .await;
+        exec(&rel.vt.host, "if REL_CHILD then REL_CHILD:cancel() end").await;
+
+        // Real session switch (`/new`, whose `session/new` / `session/changed` omit `session_epoch`) while
+        // `tasks` is disabled clears retained origins AND updates `agent-approvals`'s `cur_epoch` so
+        // post-switch approvals carrying the new live kernel epoch are accepted and handed off on reload.
+        expose(&rel.vt.host);
+        let (s1, e1): (String, String) =
+            eval(&rel.vt.host, r#"local i = C.cordis:get("session"):info(); return i.session_id, i.session_epoch"#)
+                .await;
+        std::fs::write(&init_path, r#"mare.setup { plugins = { tasks = { enabled = false } } }"#).unwrap();
+        rel.vt.host.reload_config().await.unwrap();
+        rel.until("tasks unloaded again leaving fallback approvals", |s| {
+            s.contains("approval needed: reload-worker (+1)")
+        })
+        .await;
+        rel.submit("/new").await;
+        rel.until("real /new clears agent-approvals fallback", |s| !s.contains("approval needed:")).await;
+        let (s2, e2): (String, String) =
+            eval(&rel.vt.host, r#"local i = C.cordis:get("session"):info(); return i.session_id, i.session_epoch"#)
+                .await;
+        assert_ne!(s2, s1, "real /new must switch session_id");
+        assert_ne!(e2, e1, "real /new must advance kernel session_epoch");
+
+        rel.vt
+            .host
+            .emit_json(
+                "agent/approval-queue",
+                json!({ "pending": [
+                    { "subagent_id": "stale-1", "label": "stale-e1-worker", "parent_session_id": s1, "parent_session_epoch": e1 },
+                    { "subagent_id": "new-2", "label": "post-switch-e2-worker", "parent_session_id": s2, "parent_session_epoch": e2 }
+                ] }),
+            )
+            .await;
+        rel.until("fallback accepts new live epoch E2 while rejecting stale E1", |s| {
+            s.contains("approval needed: post-switch-e2-worker")
+                && !s.contains("stale-e1-worker")
+                && !s.contains("(+1)")
+        })
+        .await;
+
+        std::fs::write(&init_path, r#"mare.setup { plugins = { tasks = { enabled = true } } }"#).unwrap();
+        rel.vt.host.reload_config().await.unwrap();
+        rel.until("reloading tasks hands off post-switch E2 approval without stale entries", |s| {
+            s.contains("! post-switch-e2-worker")
+                && !s.contains("stale-e1-worker")
+                && !s.contains("reload-worker")
+                && !s.contains("queued-while-off")
+                && !s.contains("approval needed:")
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn below_editor_scrolls_seven_tasks_preserves_pinned_approval_and_pure_down_navigation() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-fold", kind = "workflow", label = "fold-group", phase = "verify", cancellable = true })
+            ts:register({ task_id = "wf-child-wait", parent_id = "wf-fold", kind = "subagent", label = "wait-in-wf", subagent_id = "s-wait", cancellable = true })
+            for i = 1, 5 do
+                ts:register({ task_id = "s-" .. i, kind = "subagent", label = "bg-task-" .. i, subagent_id = "sub-" .. i, cancellable = true })
+            end
+            "#,
+        )
+        .await;
+        t.vt.host.emit_json("agent/approval-queue", json!({ "pending": [{ "subagent_id": "s-wait", "label": "wait-in-wf" }] })).await;
+        t.until("unfocused dock caps to 5 task rows plus down-more bar", |s| {
+            s.contains("! wait-in-wf") && s.contains("↓ 2 more · ↓ to scroll")
+        })
+        .await;
+        let unfocus = t.screen();
+        assert!(unfocus.contains("fold-group"), "{unfocus}");
+        assert!(!unfocus.contains("bg-task-5"), "7th task should start below viewport:\n{unfocus}");
+
+        // Pure <Down> from empty editor enters dock (`Alt+T` is unbound / does not focus).
+        t.key(KeyCode::Char('t'), Modifiers::ALT);
+        t.step().await;
+        assert!(!t.screen().contains("x to stop"), "Alt+T must not focus dock:\n{}", t.screen());
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused at top row", |s| s.contains("▸ ! wait-in-wf") && s.contains("↓ 2 more") && s.contains("Esc")).await;
+
+        // Scroll down past the 5th visible row; pinned `! wait-in-wf` stays pinned at top!
+        for _ in 0..6 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.until("scrolling reveals bg-task-5 and ↑ 2 more while keeping pinned !", |s| {
+            s.contains("! wait-in-wf") && s.contains("bg-task-5") && s.contains("↑ 2 more")
+        })
+        .await;
+
+        // Fold `fold-group` with <Space> -> pinned waiting child still stays visible!
+        for _ in 0..5 {
+            t.key(KeyCode::Up, Modifiers::NONE);
+            t.step().await;
+        }
+        t.until("selected fold-group", |s| s.contains("▸ ▾ fold-group")).await;
+        assert!(
+            !t.screen().contains("x to stop"),
+            "non-cancellable workflow without cancel callback or subagent_id must not advertise x to stop:\n{}",
+            t.screen()
+        );
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.step().await;
+        assert!(
+            !t.screen().contains("Cancel task?") && !t.screen().contains("Cancelling"),
+            "pressing x on non-cancellable workflow must not open confirm or enter Cancelling:\n{}",
+            t.screen()
+        );
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.until("collapsed workflow still keeps waiting child pinned", |s| {
+            s.contains("▸ ▸ fold-group") && s.contains("! wait-in-wf")
+        })
+        .await;
+
+        // `j`/`k` are NOT dock nav bindings: pressing `k` unfocuses dock and inserts `k` into editor!
+        t.key(KeyCode::Char('k'), Modifiers::NONE);
+        t.until("pressing k while focused unfocuses and types k into editor", |s| {
+            !s.contains("x to stop") && s.contains("❯ k")
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "k");
+
+        // Clear `k`, re-enter with <Down>, move to row 1 (`! wait-in-wf`), <Up> from top row unfocuses back to editor.
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused at row 1", |s| s.contains("▸ ! wait-in-wf") && s.contains("x to stop")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("Up from top dock row exits back to editor", |s| !s.contains("x to stop")).await;
+
+        // Short 16-row terminal with active working line still keeps pinned `! wait-in-wf`.
+        exec(&t.vt.host, r#"mare.ui.working("Compacting conversation", "working")"#).await;
+        t.vt.resize(80, 16);
+        t.until("short terminal preserves pinned !", |s| s.contains("! wait-in-wf")).await;
+
+        // 60 cols and narrow 36 cols render compactly, and `hidden = true` hides dock & auto-unfocuses.
+        t.vt.resize(60, 24);
+        t.until("60-col layout keeps wait-in-wf", |s| s.contains("! wait-in-wf")).await;
+        t.vt.resize(36, 24);
+        t.until("36-col compact layout keeps wait-in-wf", |s| s.contains("! wait-in-wf")).await;
+        t.vt.resize(100, 30);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused before hide", |s| s.contains("x to stop")).await;
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { hidden = true } } })"#).await;
+        t.until("hidden below-editor hides dock and auto-unfocuses", |s| {
+            !s.contains("wait-in-wf") && !s.contains("x to stop")
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn below_editor_multiline_draft_crossing_guards_and_non_swallowing_typing_and_paste() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 26).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "g1", "label": "guard-worker" })).await;
+        t.until("guard-worker visible", |s| s.contains("guard-worker")).await;
+
+        // Multi-line draft: <Down> from line 1 moves to line 2 WITHOUT focusing dock; <Down> from line 2 enters dock.
+        t.vt.type_str("top line");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("bot line");
+        t.step().await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("x to stop"), "Down within multiline draft must not focus dock:\n{}", t.screen());
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down on last visual line enters dock preserving draft", |s| {
+            s.contains("x to stop") && s.contains("top line") && s.contains("bot line")
+        })
+        .await;
+
+        // Non-swallowing typing (`hx`, including `x`!) unfocuses immediately on `h` and inserts both `h` and `x`.
+        t.vt.type_str("hx");
+        t.until("typing hx while focused inserts both chars and blurs dock", |s| {
+            !s.contains("x to stop") && s.contains("bot linehx")
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "top line\nbot linehx");
+
+        // Re-focus dock and test bracketed paste delivery directly into editor.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused before paste", |s| s.contains("x to stop")).await;
+        t.vt.paste("[PASTED_OK]");
+        t.until("bracketed paste unfocuses dock and inserts full paste", |s| {
+            !s.contains("x to stop") && s.contains("bot linehx[PASTED_OK]")
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "top line\nbot linehx[PASTED_OK]");
+
+        // Re-focus dock and press `!` on empty editor: `!` switches to shell mode and unfocuses dock.
+        while !t.vt.editor_text().is_empty() {
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+            t.step().await;
+        }
+        assert!(t.vt.editor_text().is_empty());
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on empty editor", |s| s.contains("x to stop")).await;
+        t.vt.type_str("!echo");
+        t.until("! while focused unfocuses dock and types shell command", |s| {
+            !s.contains("x to stop") && s.contains("echo")
+        })
+        .await;
+
+        // Guard checks: shell mode (`!`), completion open (`/`), and `?` help modal all prevent <Down> dock focus.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("x to stop"), "shell mode must guard <Down> dock entry");
+
+        // Clear shell line via Backspace, open `/` completion, verify <Down> navigates completion/text, not dock.
+        for _ in 0..5 {
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+        }
+        t.vt.type_str("/");
+        t.until("completion popup open", |s| s.contains("/help") || s.contains("/agents") || s.contains("/clear"))
+            .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("x to stop"), "completion menu must guard <Down> dock entry");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+
+        // Help modal `?` guards <Down>.
+        t.vt.type_str("?");
+        t.until("help modal open", |s| s.contains("Shortcuts") || s.contains("keymap-help") || s.contains("Help"))
+            .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("▸ ● guard-worker"), "help modal must guard <Down> dock entry");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+
+        // Prompt history guard: submit a prompt, recall via Up, confirm Down stays in history/draft.
+        t.submit("hist-one").await;
+        t.idle().await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until("recalled hist-one", |s| s.contains("hist-one")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("x to stop"), "history navigation Down back to draft must not jump into dock");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn post_turn_child_approval_and_queued_main_isolation_427() {
+    local(async {
+        let env = TestEnv::new().await;
+        let gate_parent = env.cwd.join("p-gate.flag");
+        let gate_child = env.cwd.join("c-gate.flag");
+        let gate_turn2 = env.cwd.join("t2-gate.flag");
+        let wait_script = env.cwd.join("wait_flag.py");
+        std::fs::write(
+            &wait_script,
+            "import os, sys, time\nflag = sys.argv[1]\nwhile not os.path.exists(flag):\n    time.sleep(0.02)\nprint('ok')\n",
+        )
+        .unwrap();
+        let py_wait = |flag: &std::path::Path| format!("python3 wait_flag.py '{}'", flag.display());
+        let parent_turns = json!([
+            { "tool_calls": [
+                { "name": "subagent", "arguments": { "name": "bg-427", "description": "post-turn child", "prompt": "write after parent", "wait": false } },
+                { "name": "bash", "arguments": { "command": py_wait(&gate_parent) } }
+            ] },
+            { "text": "parent-turn-ended" },
+            { "text": "queued-main-ran" },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": py_wait(&gate_turn2) } }] },
+            { "text": "turn2-overlap-done" }
+        ]);
+        let child_turns = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": py_wait(&gate_child) } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "post-turn.txt", "content": "ok" } }] },
+            { "text": "child-427-done" }
+        ]);
+        let mut t = Term::in_env_inner(
+            env,
+            parent_turns,
+            json!({
+                "reduce_motion": true,
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "read-only",
+                        "rules": [{ "argv": ["python3"], "decision": "allow" }]
+                    }
+                }
+            }),
+            json!({}),
+            100,
+            28,
+            true,
+        )
+        .await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                local orig_start = mare.subagent.start
+                local cs = {cs}
+                ID_427 = nil
+                mare.subagent.start = function(opts)
+                    opts = opts or {{}}
+                    opts.no_session = true
+                    opts.permission = "read-only"
+                    opts.config = {{
+                        model = "faux/echo",
+                        plugins = {{
+                            ["provider-faux"] = {{ script_json = cs }},
+                            ["permissions"] = {{
+                                enabled = true,
+                                preset = "read-only",
+                                rules = {{ {{ argv = {{ "python3" }}, decision = "allow" }} }},
+                            }},
+                        }},
+                    }}
+                    local h = orig_start(opts)
+                    ID_427 = h:subagent_id()
+                    return h
+                end
+                "#,
+                cs = serde_json::to_string(&child_turns.to_string()).unwrap(),
+            ),
+        )
+        .await;
+
+        // While parent turn 1 is held open by `gate_parent`, queue a main prompt and verify
+        // entering subagent view <Up> never pulls main queued messages into child composer.
+        t.submit("start 427").await;
+        t.until("bg-427 running during parent turn", |s| s.contains("bg-427")).await;
+        t.vt.type_str("QUEUED_MAIN_PROMPT");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("queued main prompt appears above editor", |s| {
+            s.contains("QUEUED_MAIN_PROMPT") && !s.contains("❯ QUEUED_MAIN_PROMPT")
+        })
+        .await;
+
+        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(ID_427))"#).await;
+        t.until("bg-427 view open", |s| s.contains("Steer bg-427")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            !t.screen().contains("QUEUED_MAIN_PROMPT"),
+            "Up in subagent view must never recall main queued message:\n{}",
+            t.screen()
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("returned to parent", |s| !s.contains("Steer bg-427")).await;
+
+        // Release parent barrier -> parent finishes Turn 1 AND the queued Turn 2, becoming idle.
+        std::fs::write(&gate_parent, "go").unwrap();
+        t.until("parent + queued turn finished and idle", |s| s.contains("queued-main-ran")).await;
+        t.idle().await;
+
+        // Now release child barrier so real child `write` approval arrives while parent is IDLE (#427).
+        std::fs::write(&gate_child, "go").unwrap();
+        t.until("real post-turn child approval surfaces on working line and below-editor dock", |s| {
+            s.contains("bg-427 · Waiting for approval") && s.contains("! bg-427") && s.contains("Allow write")
+        })
+        .await;
+
+        // Answer child approval (Deny -> Enter to skip optional reason), confirm child finishes terminal
+        // without writing `post-turn.txt`, and working line clears cleanly.
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("deny reason prompt", |s| s.contains("Tell the sub-agent why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("post-turn child finishes and working line clears", |s| {
+            !s.contains("bg-427 · Waiting for approval") && !s.contains("Allow write")
+        })
+        .await;
+        t.until_vt("bg-427 reaches terminal task status", |t| {
+            t.vt.host
+                .lua()
+                .load(
+                    r#"local t = C.cordis:get("tasks"):get("subagent:" .. ID_427)
+                       return t ~= nil and (t.status == "completed" or t.status == "failed" or t.status == "cancelled")"#,
+                )
+                .eval::<bool>()
+                .unwrap_or(false)
+        })
+        .await;
+        assert!(
+            !t._env.cwd.join("post-turn.txt").exists(),
+            "denying child write approval must prevent post-turn.txt creation"
+        );
+
+        // Overlapping working-line ownership (#427 + #66):
+        // During an active parent turn, set external working, trigger child approval/progress,
+        // then finish parent turn -> external working must be restored (not stale turn working).
+        t.submit("start turn2 overlap").await;
+        t.until("turn 2 waiting on gate_turn2", |s| {
+            s.contains("start turn2 overlap") && s.contains("Esc to interrupt")
+        })
+        .await;
+        exec(&t.vt.host, r#"mare.ui.working("Compacting conversation", "25%")"#).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "post-ap", "label": "late-ap" })).await;
+        t.vt.host
+            .emit_json(
+                "agent/child-approval",
+                json!({ "request_id": "req-overlap-1", "origin": { "subagent_id": "post-ap", "label": "late-ap" } }),
+            )
+            .await;
+        std::fs::write(&gate_turn2, "go").unwrap();
+        t.until("turn2 finishes and external working is restored", |s| {
+            s.contains("turn2-overlap-done")
+                && s.contains("Compacting conversation")
+                && !s.contains("Running wait_flag")
+        })
+        .await;
+        t.until_vt("parent agent idle with external working preserved", |t| {
+            !t.vt.host.lua().load("return C.cordis:get('agent'):get().busy").eval::<bool>().unwrap_or(true)
+        })
+        .await;
+        assert!(
+            t.screen().contains("Compacting conversation"),
+            "external working line must remain restored after turn ends:\n{}",
+            t.screen()
+        );
+
+        // Clearing external working while active asking child approval exists restores approval working line.
+        exec(&t.vt.host, r#"mare.ui.working(nil)"#).await;
+        t.until("active asking child approval surfaces once external working clears", |s| {
+            s.contains("late-ap · Waiting for approval")
+        })
+        .await;
+        t.vt.host
+            .emit_json("pipeline/approval-decided", json!({ "child_approval_id": "req-overlap-1", "decision": "deny" }))
+            .await;
+        t.until("clearing child approval clears approval working line", |s| {
+            !s.contains("late-ap · Waiting for approval")
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn waiting_rows_at_or_above_dock_cap_and_narrow_viewport_never_select_hidden_tasks() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            OPENED_IDS = {}
+            CANCELLED_IDS = {}
+            local ts = C.cordis:get("tasks")
+            for i = 1, 6 do
+                local id = "wait-" .. i
+                ts:register({
+                    task_id = id,
+                    kind = "subagent",
+                    label = id,
+                    cancellable = true,
+                    callbacks = {
+                        open = function(tid) OPENED_IDS[#OPENED_IDS + 1] = tid end,
+                        cancel = function(tid) CANCELLED_IDS[#CANCELLED_IDS + 1] = tid end,
+                    },
+                })
+                ts:update({ task_id = id, waiting = true, waiting_reason = "Waiting for approval" })
+            end
+            ts:register({
+                task_id = "hidden-scroll-7",
+                kind = "subagent",
+                label = "hidden-scroll-7",
+                cancellable = true,
+                callbacks = {
+                    open = function(tid) OPENED_IDS[#OPENED_IDS + 1] = tid end,
+                },
+            })
+            "#,
+        )
+        .await;
+        t.until("5 pinned rows + extra waiting hint visible", |s| {
+            s.contains("! wait-1")
+                && s.contains("! wait-5")
+                && !s.contains("! wait-6")
+                && !s.contains("hidden-scroll-7")
+        })
+        .await;
+
+        // Focus dock and press Down past bottom (10 times); selection must clamp at visible wait-5.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on wait-1", |s| s.contains("▸ ! wait-1")).await;
+        for _ in 0..10 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        let s = t.screen();
+        assert!(s.contains("▸ ! wait-5"), "selection must stop at last visible pinned row wait-5:\n{s}");
+        assert!(!s.contains("wait-6") && !s.contains("hidden-scroll-7"), "clipped tasks stay hidden:\n{s}");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
+        assert_eq!(opened, "wait-5", "Enter must open visible wait-5, never clipped wait-6/hidden-scroll-7");
+
+        // Tighter slot max_height = 2 reduces visible pinned cap to 1 (+1 footer): clamping moves selection to wait-1.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })"#).await;
+        t.until("max_height=2 renders only wait-1 + overflow footer", |s| {
+            s.contains("! wait-1") && !s.contains("! wait-2") && s.contains("more")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on wait-1 under max_height=2", |s| s.contains("▸ ! wait-1")).await;
+        for _ in 0..5 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened2: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
+        assert_eq!(opened2, "wait-1", "under max_height=2 only wait-1 is visible and selectable");
+
+        // Ultra-short narrow viewport (40x11) shows only compact summary (`● 7 agents · ↓ 7 more`)
+        // with zero visible task rows: focus_down must NOT select or open any hidden task.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        let opened_before: usize = eval(&t.vt.host, r#"return #OPENED_IDS"#).await;
+        t.vt.resize(40, 11);
+        t.until("ultra-short 40x11 compact summary renders", |s| s.contains("● 7 agents") && !s.contains("! wait-1"))
+            .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened_after_40x11: usize = eval(&t.vt.host, r#"return #OPENED_IDS"#).await;
+        assert_eq!(
+            opened_after_40x11,
+            opened_before,
+            "40x11 summary-only dock must never focus or open hidden tasks:\n{}",
+            t.screen()
+        );
+
+        // Narrow 40x14 viewport renders visible pinned row(s) + waiting overflow footer and clamps navigation.
+        t.vt.resize(40, 14);
+        t.until("narrow 40x14 renders wait-1/wait-2 + waiting overflow", |s| {
+            s.contains("! wait-1") && s.contains("! wait-2") && !s.contains("! wait-3") && s.contains("+4 waiting")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on wait-1 at 40x14", |s| s.contains("▸ ! wait-1")).await;
+        for _ in 0..5 {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened3: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
+        assert_eq!(opened3, "wait-2", "narrow 40x14 must clamp selection at last visible row wait-2 (got {opened3})");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn below_editor_dock_respects_global_clip_and_competing_widgets() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            COMP_OPENED = {}
+            COMP_CANCELLED = {}
+            local ts = C.cordis:get("tasks")
+            for i = 1, 3 do
+                local id = "comp-" .. i
+                ts:register({
+                    task_id = id,
+                    kind = "subagent",
+                    label = id,
+                    cancellable = true,
+                    callbacks = {
+                        open = function(tid) COMP_OPENED[#COMP_OPENED + 1] = tid end,
+                        cancel = function(tid) COMP_CANCELLED[#COMP_CANCELLED + 1] = tid end,
+                    },
+                })
+            end
+            -- Competing protected below-editor widget + max_height=3 leaves tasks only 1 line.
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 3 } } })
+            mare.ui.set_widget(
+                "competing-below",
+                "below-editor",
+                mare.ui.Lines({
+                    mare.ui.Protect(mare.ui.Line("COMPETING_PIN_1"), 2),
+                    mare.ui.Protect(mare.ui.Line("COMPETING_PIN_2"), 2),
+                }),
+                100
+            )
+            "#,
+        )
+        .await;
+        t.until("competing widget reduces tasks dock to 1-line compact summary", |s| {
+            s.contains("COMPETING_PIN_1")
+                && s.contains("COMPETING_PIN_2")
+                && s.contains("3 agents")
+                && !s.contains("comp-1")
+        })
+        .await;
+
+        // With tasks clipped to 1-line summary (zero reachable task rows), Down+Enter must NOT open hidden tasks.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened_comp: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        assert_eq!(opened_comp, 0, "clipped 1-row dock must never open hidden tasks:\n{}", t.screen());
+
+        // Remove competing widget and expand max_height -> tasks dock expands back cleanly.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_widget("competing-below", "below-editor", nil)
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })
+            "#,
+        )
+        .await;
+        t.until("tasks dock expands back after competing widget removed", |s| {
+            s.contains("comp-1") && s.contains("comp-2") && s.contains("comp-3")
+        })
+        .await;
+
+        // Focus dock on comp-1, then shrink terminal height to 4 rows where global clip_regions drops below-editor completely.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on comp-1", |s| s.contains("▸") && s.contains("comp-1")).await;
+        t.vt.resize(100, 4);
+        t.until("extreme short terminal drops tasks dock from frame", |s| !s.contains("comp-1")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened_short: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        assert_eq!(opened_short, 0, "global clip dropping dock must blur focus so Enter never opens vanished task");
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.step().await;
+        let cancelled_short: usize = eval(&t.vt.host, "return #COMP_CANCELLED").await;
+        assert_eq!(cancelled_short, 0, "global clip dropping dock must also prevent cancel");
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+
+        // Restore terminal height to 24, make all 3 tasks waiting, select comp-3, then clip via competing
+        // widget leaving only 2 waiting rows (partial clip drops selected comp-3): Enter & cancel must NOT act.
+        t.vt.resize(100, 24);
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            for i = 1, 3 do
+                ts:update({ task_id = "comp-" .. i, waiting = true, waiting_reason = "Waiting for approval" })
+            end
+            "#,
+        )
+        .await;
+        t.until("all 3 waiting tasks rendered", |s| s.contains("! comp-1") && s.contains("! comp-3")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("comp-3 selected", |s| s.contains("▸ ! comp-3")).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 4 } } })
+            mare.ui.set_widget(
+                "competing-below",
+                "below-editor",
+                mare.ui.Lines({
+                    mare.ui.Protect(mare.ui.Line("TAKE_2_A"), 3),
+                    mare.ui.Protect(mare.ui.Line("TAKE_2_B"), 3),
+                }),
+                100
+            )
+            "#,
+        )
+        .await;
+        t.until("partial clip drops selected comp-3 while keeping comp-1/comp-2", |s| {
+            s.contains("TAKE_2_A") && s.contains("! comp-1") && !s.contains("! comp-3")
+        })
+        .await;
+        let open_before_partial: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        let cancel_before_partial: usize = eval(&t.vt.host, "return #COMP_CANCELLED").await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.step().await;
+        let open_after_partial: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        let cancel_after_partial: usize = eval(&t.vt.host, "return #COMP_CANCELLED").await;
+        assert_eq!(open_after_partial, open_before_partial, "partial clip dropping selected comp-3 must block Enter");
+        assert_eq!(
+            cancel_after_partial, cancel_before_partial,
+            "partial clip dropping selected comp-3 must block cancel"
+        );
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+
+        // Constant row-count priority drop recovery:
+        // At max_height=1, competing prio-3 row keeps tasks at 0; lowering competing widget to prio-0
+        // (same 1-row count) lets waiting task reclaim the slot cleanly.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:finish("comp-2", "completed")
+            ts:finish("comp-3", "completed")
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 1 } } })
+            mare.ui.set_widget("competing-below", "below-editor", mare.ui.Protect(mare.ui.Line("PRIO3_ONE"), 3), 100)
+            "#,
+        )
+        .await;
+        t.until("prio-3 widget claims max_height=1", |s| s.contains("PRIO3_ONE") && !s.contains("! comp-1")).await;
+        exec(&t.vt.host, r#"mare.ui.set_widget("competing-below", "below-editor", mare.ui.Line("PRIO0_ONE"), 100)"#)
+            .await;
+        t.until("waiting comp-1 reclaims row when competing row drops to prio-0 at same row count", |s| {
+            s.contains("! comp-1") && !s.contains("PRIO0_ONE")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("reclaimed comp-1 focusable", |s| s.contains("▸ ! comp-1")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened_reclaimed: String = eval(&t.vt.host, r#"return COMP_OPENED[#COMP_OPENED] or """#).await;
+        assert_eq!(opened_reclaimed, "comp-1", "reclaimed comp-1 must be selectable and openable");
+
+        // Constant competing widget (1 row, prio-1) + task self-promotion (running prio-0 -> waiting prio-2):
+        // task reclaims visible slot AND clears zero-line budget without any competing widget change.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:update({ task_id = "comp-1", waiting = false })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 1 } } })
+            mare.ui.set_widget("competing-below", "below-editor", mare.ui.Protect(mare.ui.Line("PRIO1_CONST"), 1), 100)
+            "#,
+        )
+        .await;
+        t.until("prio-1 competing widget suppresses non-waiting comp-1 at max_height=1", |s| {
+            s.contains("PRIO1_CONST") && !s.contains("comp-1")
+        })
+        .await;
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:update({ task_id = "comp-1", waiting = true, waiting_reason = "Waiting for approval" })
+            "#,
+        )
+        .await;
+        t.until("waiting promotion reclaims slot from constant prio-1 competing widget", |s| {
+            s.contains("! comp-1") && !s.contains("PRIO1_CONST")
+        })
+        .await;
+        let opens_before_promote: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("promoted waiting comp-1 becomes focusable without competing widget change", |s| {
+            s.contains("▸ ! comp-1")
+        })
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opens_after_promote: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        let last_promote_opened: String = eval(&t.vt.host, r#"return COMP_OPENED[#COMP_OPENED] or """#).await;
+        assert_eq!(opens_after_promote, opens_before_promote + 1);
+        assert_eq!(last_promote_opened, "comp-1", "promoted comp-1 must open on Enter");
+
+        // Custom layout.order omitting `below-editor` treats dock as absent/hidden and blocks focus_down.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_widget("competing-below", "below-editor", nil)
+            mare.ui.set_layout({ "live", "editor", "status" })
+            "#,
+        )
+        .await;
+        t.until("omitting below-editor removes dock from screen", |s| !s.contains("! comp-1")).await;
+        let open_before_omit: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let open_after_omit: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
+        assert_eq!(open_after_omit, open_before_omit, "omitting below-editor from layout.order must block dock focus");
+    })
+    .await;
+}

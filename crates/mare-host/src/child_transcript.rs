@@ -77,7 +77,11 @@ impl Transcript {
         entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "session_id":id,
             "cwd":cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":run, "seq":seq,
             "label":spec.get("label").or_else(|| spec.get("name")),
-            "meta":{"phase":spec.get("phase"), "task":spec.get("task").or_else(|| spec.get("description"))}}));
+            "meta":{
+                "type":spec.get("agent_type").or_else(|| spec.get("type")),
+                "phase":spec.get("phase"),
+                "task":spec.get("task").or_else(|| spec.get("description")),
+            }}));
         entries.push(json!({"type":"state", "state":"running", "created_at_ms":now as i64}));
         if let Some((source_session_id, source_leaf_entry_id)) = origin {
             let mut data = json!({"source_session_id":source_session_id, "source_leaf_entry_id":source_leaf_entry_id});

@@ -16,12 +16,12 @@ function M:drain() end
 
 --- Get a subagent by its subagent_id (or unique name).
 ---@param subagent_id string
----@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string}
+---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}
 function M:get(subagent_id) end
 
 --- List subagents started in this host (optionally paginated by cursor and limit).
 ---@param opts? {cursor?: string, limit?: integer}
----@return {data: ({ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string})[], next_cursor?: string}
+---@return {data: ({ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string})[], next_cursor?: string}
 function M:list(opts) end
 
 --- List current subagent type definitions in bytewise name order.
@@ -36,7 +36,7 @@ function M:register_type(definition, opts) end
 
 --- Start an isolated child subagent and return its subagent info.
 ---@param opts {config?: table, cwd?: string, effort?: string, fork?: ("none"|"all")|integer, label?: string, messages?: table[], model?: string, name?: string, output_schema?: table, params?: table, persona?: string, phase?: string, prompt: string, run_id?: string, sections?: table[], seq?: integer, system?: string, task?: string, tools?: string[], type?: string}
----@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string}
+---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}
 function M:start(opts) end
 
 --- Deliver steering input to a running subagent.
@@ -48,5 +48,5 @@ function M:steer(subagent_id, text) end
 --- Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child).
 ---@param subagent_id string
 ---@param opts? {timeout_ms?: integer}
----@return {error?: {code: string, data?: any, message: string}, error_kind?: string, messages?: table[], status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_reason?: string, subagent_id: string, text?: string, timed_out: boolean, truncated?: boolean, usage?: table}
+---@return {error?: {code: string, data?: any, message: string}, error_kind?: string, final_status?: table<string, any>, messages?: table[], status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_reason?: string, subagent_id: string, text?: string, timed_out: boolean, truncated?: boolean, usage?: table}
 function M:wait(subagent_id, opts) end

@@ -902,23 +902,29 @@
 --- `status/exit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.status__exit
 ---@field cwd string
+---@field last_action? string
 ---@field message string
 ---@field model? string
 ---@field pid integer
 ---@field seq integer
 ---@field session {path?: string, resume?: string[], session_id?: string}
 ---@field state "idle"|"working"|"blocked"
+---@field tokens? integer
+---@field tool_count? integer
 
 --- Active session metadata inside status updated.
 --- `status/session` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.status__session
 ---@field cwd string
+---@field last_action? string
 ---@field message string
 ---@field model? string
 ---@field pid integer
 ---@field seq integer
 ---@field session {path?: string, resume?: string[], session_id?: string}
 ---@field state "idle"|"working"|"blocked"
+---@field tokens? integer
+---@field tool_count? integer
 
 --- Model step finished (completed, failed, or retrying).
 --- `step/completed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -989,6 +995,26 @@
 ---@field parent_session_id? string|nil
 ---@field parent_session_epoch? string|nil
 ---@field truncated? boolean|nil
+
+--- Structural task lifecycle change (started, updated metadata, approval state, finished, or session reset).
+--- `tasks/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.tasks__changed
+---@field action string
+---@field task? {description?: string, ended_at_ms?: integer, error?: string, kind: "subagent"|"workflow", label: string, last_action?: string, meta?: table<string, any>, metrics?: table<string, any>, parent_id?: string, phase?: string, run_id?: string, seq?: integer, session_id?: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id?: string, summary?: string, task_id: string, tokens?: integer, tool_count?: integer, type?: string, waiting?: boolean, waiting_reason?: string}
+---@field tasks? {data: ({description?: string, ended_at_ms?: integer, error?: string, kind: "subagent"|"workflow", label: string, last_action?: string, meta?: table<string, any>, metrics?: table<string, any>, parent_id?: string, phase?: string, run_id?: string, seq?: integer, session_id?: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id?: string, summary?: string, task_id: string, tokens?: integer, tool_count?: integer, type?: string, waiting?: boolean, waiting_reason?: string})[]}
+
+--- Host input routed away from the below-editor task dock back to the main editor.
+--- `tasks/dock-blur` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.tasks__dock_blur table
+
+--- Coalesced task progress update (tool count, tokens, last action, or phase).
+--- `tasks/progress` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
+---@class mare.event.tasks__progress
+---@field last_action? string
+---@field phase? string
+---@field task_id string
+---@field tokens? integer
+---@field tool_count? integer
 
 --- Active theme or style layers changed.
 --- `theme/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1163,6 +1189,11 @@
 ---@field context? string
 ---@field key? string
 ---@field session_id? string
+
+--- TUI layout configuration applied or region visibility/bounds changed.
+--- `ui/layout-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.ui__layout_changed
+---@field regions? table<string, any>
 
 --- Caller-owned Markdown document presentation updated asynchronously.
 --- `ui/markdown-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1453,6 +1484,9 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "subagent/completed", listener: (fun(data: mare.event.subagent__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "subagent/progress", listener: (fun(data: mare.event.subagent__progress, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "subagent/started", listener: (fun(data: mare.event.subagent__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "tasks/changed", listener: (fun(data: mare.event.tasks__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "tasks/dock-blur", listener: (fun(data: mare.event.tasks__dock_blur, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "tasks/progress", listener: (fun(data: mare.event.tasks__progress, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "theme/changed", listener: (fun(data: mare.event.theme__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "theme/palette", listener: (fun(data: mare.event.theme__palette, ev: mare.EventEnvelope): ({palette?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "tool/after", listener: (fun(data: mare.event.tool__after, ev: mare.EventEnvelope): ({result?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
@@ -1474,6 +1508,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "ui/commit-before", listener: (fun(data: mare.event.ui__commit_before, ev: mare.EventEnvelope): ({lines: string[]}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/external-output", listener: (fun(data: mare.event.ui__external_output, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/keymap-changed", listener: (fun(data: mare.event.ui__keymap_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/layout-changed", listener: (fun(data: mare.event.ui__layout_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/markdown-changed", listener: (fun(data: mare.event.ui__markdown_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-invalidate", listener: (fun(data: mare.event.ui__presentation_invalidate, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-render-completed", listener: (fun(data: mare.event.ui__presentation_render_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

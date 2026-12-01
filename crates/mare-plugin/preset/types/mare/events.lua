@@ -182,6 +182,9 @@
 ---@field model? string
 ---@field pid integer
 ---@field seq integer strictly increasing
+---@field tool_count? integer
+---@field tokens? integer
+---@field last_action? string
 
 ---@class mare.status
 mare.status = {}

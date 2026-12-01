@@ -3,9 +3,6 @@ source: crates/mare-cli/tests/suite/tui/dialogs/questions_and_child.rs
 expression: snap
 ---
 ❯ run selector test
-
-● Subagent(测试权限选择器)
-  ⎿  Started subagent <uuid> (测试权限选择器) (status: running).
   ╭─ Subagent · 测试权限选择器 — Allow write? ───────────────────────────────────────────────╮
   │ Requester: Subagent 测试权限选择器 (id: agent-<id>)                                         │
   │ Tool: write (call call_1_1)                                                              │
@@ -25,4 +22,5 @@ expression: snap
 ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a message… (Ctrl+S steer now · Esc interrupt)                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+  ! 测试权限选择器 [general] · Waiting for approval · Ns
 Enter confirm ↑↓ move y allow once a this session A remember n deny Ctrl+C interrupt Esc cancel…

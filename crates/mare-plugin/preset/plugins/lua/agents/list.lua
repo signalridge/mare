@@ -7,6 +7,12 @@
 return function(ctx, cfg, store, peers, svc)
 	local M = {}
 	local views = {} -- transcript title -> member key (the views this plugin opened)
+	local task_views = {} -- tasks view_id -> member key
+
+	local function tasks_bridge()
+		local tb = require("mare_lib.tasks_bridge")
+		return tb and tb.get() or nil
+	end
 
 	--- "42s", "3m04s", "1h05m"
 	local function dur(ms)
@@ -249,8 +255,31 @@ return function(ctx, cfg, store, peers, svc)
 		{ action = "view.close", label = "close" },
 	}
 
-	--- open a member's conversation, read-only and live
-	local function watch(m)
+	--- open a member's conversation via `tasks` when tracked, else read-only file transcript
+	local function watch(m, opts)
+		local bridge = tasks_bridge()
+		if bridge and m.subagent_id and bridge.by_subagent and bridge.by_subagent(m.subagent_id) then
+			local cur_t = ui.transcript_title()
+			if cur_t and views[cur_t] then
+				ui.transcript_close(cur_t)
+			end
+			local from_agents = not (opts and opts.from_agents == false)
+			if bridge.open_subagent(m.subagent_id, { from_agents = from_agents }) then
+				if from_agents then
+					local vid = (ui.transcript_id and ui.transcript_id()) or ("subagent:" .. m.subagent_id)
+					task_views[vid] = m.key
+				end
+				return
+			end
+		end
+		if not m.path then
+			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(m.label))
+			return
+		end
+		local cur_v = bridge and bridge.current_view and bridge.current_view()
+		if cur_v and bridge.close_view then
+			bridge.close_view()
+		end
 		local title = view_title(m)
 		views[title] = m.key
 		svc.session:load_transcript(m.path, title, { keys = VIEW_KEYS })
@@ -321,7 +350,12 @@ return function(ctx, cfg, store, peers, svc)
 			return
 		end
 		if a.member then
-			if a.member.path and svc.session then
+			local bridge = tasks_bridge()
+			local has_task = bridge
+				and a.member.subagent_id
+				and bridge.by_subagent
+				and bridge.by_subagent(a.member.subagent_id)
+			if has_task or (a.member.path and svc.session) then
 				return watch(a.member)
 			end
 			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(a.member.label))
@@ -342,6 +376,23 @@ return function(ctx, cfg, store, peers, svc)
 
 	--- Esc in a member's view: back to the list, on that member; elsewhere declines
 	function M.back()
+		local bridge = tasks_bridge()
+		local cur_v = bridge and bridge.current_view and bridge.current_view()
+		local cur_id = ui.transcript_id and ui.transcript_id() or nil
+		local vid = (cur_id and task_views[cur_id] and cur_id)
+			or (cur_v and cur_v.from_agents and cur_v.view_id and task_views[cur_v.view_id] and cur_v.view_id)
+			or nil
+		if vid then
+			local back_key = task_views[vid]
+			task_views[vid] = nil
+			if bridge and bridge.close_view then
+				bridge.close_view()
+			else
+				ui.transcript_close({ id = vid })
+			end
+			M.open(back_key)
+			return
+		end
 		local t = current_view()
 		if not t then
 			return false
@@ -353,26 +404,63 @@ return function(ctx, cfg, store, peers, svc)
 	--- Alt+←/→ in a member's view: the previous / next member with a conversation (wrapping);
 	--- elsewhere declines
 	function M.step(delta)
-		local t = current_view()
-		if not t then
+		local bridge = tasks_bridge()
+		local cur_v = bridge and bridge.current_view and bridge.current_view()
+		local cur_id = ui.transcript_id and ui.transcript_id() or nil
+		local cur_t = current_view()
+		local from_agents = false
+		local cur_key = nil
+		local cur_subagent_id = nil
+		if cur_id and task_views[cur_id] then
+			from_agents = true
+			cur_key = task_views[cur_id]
+			cur_subagent_id = cur_v and cur_v.subagent_id
+		elseif cur_v and cur_v.subagent_id then
+			from_agents = cur_v.from_agents == true
+			cur_subagent_id = cur_v.subagent_id
+		elseif cur_t then
+			from_agents = true
+			cur_key = views[cur_t]
+		else
 			return false
 		end
+
+		if not from_agents and bridge and bridge.all then
+			local tasks_list = {}
+			local at = nil
+			for _, task in ipairs(bridge.all()) do
+				if task.kind == "subagent" and task.subagent_id then
+					tasks_list[#tasks_list + 1] = task
+					if cur_v and task.id == cur_v.task_id then
+						at = #tasks_list
+					end
+				end
+			end
+			if not at or #tasks_list < 2 then
+				return true
+			end
+			local nxt = tasks_list[(at - 1 + delta) % #tasks_list + 1]
+			bridge.open_task(nxt.id, { from_agents = false })
+			return true
+		end
+
 		local list = {}
 		for _, m in ipairs(store.snapshot().members) do
-			if m.path then
+			local has_task = bridge and m.subagent_id and bridge.by_subagent and bridge.by_subagent(m.subagent_id)
+			if m.path or has_task then
 				list[#list + 1] = m
 			end
 		end
 		local at
 		for k, m in ipairs(list) do
-			if m.key == views[t] then
+			if (cur_key and m.key == cur_key) or (cur_subagent_id and m.subagent_id == cur_subagent_id) then
 				at = k
 			end
 		end
 		if not at or #list < 2 then
 			return true
 		end
-		watch(list[(at - 1 + delta) % #list + 1])
+		watch(list[(at - 1 + delta) % #list + 1], { from_agents = from_agents })
 	end
 
 	return M

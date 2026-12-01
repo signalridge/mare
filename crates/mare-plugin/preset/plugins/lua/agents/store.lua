@@ -278,6 +278,19 @@ return function(ctx, svc)
 				current_runs[id] = run
 			end
 		end
+		local tb = require("mare_lib.tasks_bridge")
+		local bridge = tb and tb.get() or nil
+		if bridge and bridge.by_subagent then
+			for _, m in ipairs(members) do
+				if m.subagent_id and (m.live or not m.unassociated) then
+					local t = bridge.by_subagent(m.subagent_id)
+					if t then
+						m.activity = t.last_action or m.activity
+						m.type = m.type or t.type
+					end
+				end
+			end
+		end
 		return { members = members, runs = current_runs, jobs = jobs, waiting = waiting }
 	end
 
