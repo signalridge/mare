@@ -35,7 +35,7 @@ pub(crate) struct TreeIdentity {
     #[cfg(target_os = "linux")]
     pidfd: Option<Arc<OwnedFd>>,
     #[cfg(windows)]
-    job: Option<Arc<crate::platform::job_win::JobHandle>>,
+    job: Option<Arc<crate::platform::JobHandle>>,
     confirmed_dead: Arc<AtomicBool>,
 }
 
@@ -99,7 +99,7 @@ impl TreeIdentity {
         }
         #[cfg(windows)]
         {
-            let job = crate::platform::job_win::job_handle(pid);
+            let job = crate::platform::job_handle(pid);
             Self { pid, job, confirmed_dead: Arc::new(AtomicBool::new(false)) }
         }
         #[cfg(not(any(unix, windows)))]

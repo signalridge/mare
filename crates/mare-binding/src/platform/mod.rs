@@ -44,7 +44,7 @@ pub(crate) use session_tree::alive as session_alive;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use term::open_pty;
 #[cfg(windows)]
-pub(crate) use win as job_win;
+pub(crate) use win::{JobHandle, job_handle};
 
 /// Error text for a capability a platform backend doesn't provide yet.
 pub fn not_implemented(what: &str) -> io::Error {
