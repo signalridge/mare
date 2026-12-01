@@ -196,8 +196,16 @@ async fn markdown_answers_render_with_the_styled_elements() {
 #[tokio::test]
 async fn user_messages_are_a_full_width_bar() {
     local(async {
-        // This test checks the colored presentation even when the invoking shell uses NO_COLOR.
-        // Nextest runs each test in its own process, as required by this suite's environment setup.
+        // This test checks the colored presentation even when the invoking shell uses NO_COLOR,
+        // and verifies BCE/ECH bar rendering against the vt100 parser (which supports both).
+        struct BceGuard(bool);
+        impl Drop for BceGuard {
+            fn drop(&mut self) {
+                mare_shared::style::set_bce(self.0);
+            }
+        }
+        let _bce = BceGuard(mare_shared::style::bce());
+        mare_shared::style::set_bce(true);
         let no_color = std::env::var_os("NO_COLOR");
         unsafe { std::env::remove_var("NO_COLOR") };
         let mut t = Term::new(json!([{ "text": "ok" }]), 60, 16).await;
@@ -1729,9 +1737,15 @@ async fn theme_and_osc8_changes_recolor_and_relink_existing_node_blocks() {
             light_title_fg, dark_title_fg,
             "Node::Block string title fg must update to light theme (was {dark_title_fg:?})"
         );
+        let has_osc8_example = replayed.split("\x1b]8;").skip(1).any(|part| {
+            let Some((params, rest)) = part.split_once(';') else { return false };
+            params.starts_with("id=")
+                && params.len() > "id=".len()
+                && (rest.starts_with("https://example.com\x1b\\") || rest.starts_with("https://example.com\x07"))
+        });
         assert!(
-            replayed.contains(";https://example.com\x1b\\") && replayed.contains("\x1b]8;id="),
-            "OSC 8 link with id= must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
+            has_osc8_example,
+            "OSC 8 link with id= and URL in the same opening sequence must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
         );
     })
     .await

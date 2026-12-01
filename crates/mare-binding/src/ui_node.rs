@@ -206,7 +206,7 @@ pub(crate) fn node_from_shared(
             }
             Node::Lines(out)
         }
-        "markdown" => Node::Markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
+        "markdown" => Node::markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
         "presented_markdown" => {
             let text: String = t.get("text")?;
             let valid = mare_shared::markdown::fences(&text);
@@ -222,7 +222,7 @@ pub(crate) fn node_from_shared(
                 }
                 blocks.insert(start, node_from_shared(theme, entry.get("node")?, shared)?);
             }
-            Node::PresentedMarkdown { text, blocks }
+            Node::presented_markdown(text, blocks)
         }
         "code" => Node::Code {
             code: t.get::<Option<String>>("code")?.unwrap_or_default(),
@@ -406,7 +406,7 @@ mod presentation_tests {
         t.set("blocks", entries.clone()).unwrap();
         let theme = Theme::default();
         let node = node_from(&theme, Value::Table(t.clone())).unwrap();
-        let Node::PresentedMarkdown { text, blocks } = node else { panic!("wrong node") };
+        let Node::PresentedMarkdown { text, blocks, .. } = node else { panic!("wrong node") };
         assert_eq!(text, source);
         assert!(
             matches!(blocks.get(&0), Some(Node::Image { bytes: Some(bytes), .. }) if bytes.as_ref() == [0, 255, 137, 80, 78, 71])

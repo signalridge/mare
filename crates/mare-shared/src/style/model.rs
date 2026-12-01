@@ -118,6 +118,7 @@ const ATTR_REVERSE: u8 = 1 << 5;
 
 static LINKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static NEXT_LINK_OCC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_MD_DOC_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Allocate a fresh hyperlink occurrence identifier (with the top bit set so callers such as
 /// Markdown can safely use deterministic document-scoped IDs below `1 << 63`).
@@ -125,6 +126,14 @@ fn next_link_occ() -> u64 {
     const HIGH_BIT: u64 = 1 << 63;
     let seq = NEXT_LINK_OCC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     HIGH_BIT | (seq & !HIGH_BIT).max(1)
+}
+
+/// Allocate a fresh non-zero 30-bit Markdown document ID for cross-document OSC 8 link isolation
+/// (bit 30 is reserved for block-derived IDs and bit 31 stays 0 so `link_occ` keeps bit 63 clear).
+pub fn next_md_doc_id() -> u32 {
+    const MASK: u32 = (1 << 30) - 1;
+    let id = NEXT_MD_DOC_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & MASK;
+    if id == 0 { 1 } else { id }
 }
 
 /// Intern a hyperlink URL for [`Style::link`]. Ids are stable for the process lifetime.

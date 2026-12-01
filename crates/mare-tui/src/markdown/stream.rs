@@ -112,14 +112,6 @@ fn try_open_fence(tail: &str) -> Option<(char, usize, String, usize)> {
     Some((fc, flen, lang, header_end))
 }
 
-static NEXT_MD_DOC_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
-fn next_md_doc_id() -> u32 {
-    const MASK: u32 = (1 << 31) - 1;
-    let id = NEXT_MD_DOC_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & MASK;
-    if id == 0 { 1 } else { id }
-}
-
 /// Incremental renderer for a growing markdown message. The rendered lines of the stable prefix
 /// (completed blocks) are cached per width; only the tail block is re-rendered on every update.
 pub struct StreamingMarkdown {
@@ -329,7 +321,10 @@ impl StreamingMarkdown {
     /// scanned and parsed, and only the rows asked for are copied.
     pub fn render_from(&mut self, width: usize, theme: &Theme, skip: usize) -> Vec<Line> {
         if super::image::layout_pass_active() && mare_shared::markdown::has_images(&self.text) {
-            return render_markdown(&self.text, width, theme).into_iter().skip(skip).collect();
+            return render_markdown_with_doc_id(&self.text, width, theme, self.link_doc_id)
+                .into_iter()
+                .skip(skip)
+                .collect();
         }
         // a stable split is right after a blank line outside any fence, where the scanner's
         // state is fresh: scanning on from the cached split finds the same later splits

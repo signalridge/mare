@@ -51,12 +51,16 @@ pub enum Node {
         hard_wrap: bool,
     },
     Lines(Vec<Self>),
-    Markdown(String),
+    Markdown {
+        text: String,
+        doc_id: u32,
+    },
     /// Cached presentations keyed by the parser's fenced-block start byte. Source remains the
     /// truth; absent entries render ordinary code. No callbacks or IO on the draw path.
     PresentedMarkdown {
         text: String,
         blocks: std::collections::BTreeMap<usize, Self>,
+        doc_id: u32,
     },
     Code {
         code: String,
@@ -166,14 +170,24 @@ pub fn next_image_id() -> Option<u32> {
 }
 
 impl Node {
+    /// Construct a `Node::Markdown` with a fresh document ID for OSC 8 hyperlink isolation.
+    pub fn markdown(text: impl Into<String>) -> Self {
+        Self::Markdown { text: text.into(), doc_id: crate::style::next_md_doc_id() }
+    }
+
+    /// Construct a `Node::PresentedMarkdown` with a fresh document ID for OSC 8 hyperlink isolation.
+    pub fn presented_markdown(text: impl Into<String>, blocks: std::collections::BTreeMap<usize, Self>) -> Self {
+        Self::PresentedMarkdown { text: text.into(), blocks, doc_id: crate::style::next_md_doc_id() }
+    }
+
     /// Whether any presentation branch depends on an image artifact/capability.
     pub fn contains_images(&self) -> bool {
         match self {
             Self::Image { .. } => true,
             Self::Shared(node) => node.contains_images(),
             Self::Lines(items) | Self::Row(items) => items.iter().any(Self::contains_images),
-            Self::Markdown(text) => crate::markdown::has_images(text),
-            Self::PresentedMarkdown { text, blocks } => {
+            Self::Markdown { text, .. } => crate::markdown::has_images(text),
+            Self::PresentedMarkdown { text, blocks, .. } => {
                 crate::markdown::has_images(text) || blocks.values().any(Self::contains_images)
             }
             Self::Indent { child, .. }

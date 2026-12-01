@@ -7,8 +7,10 @@ fn no_color_keeps_only_bold_underline_and_reverse() {
     let sgr = style_sgr(st, ColorMode::NoColor);
     assert_eq!(sgr, "\x1b[0m\x1b[1m\x1b[4m\x1b[7m");
     let l = Line::styled("hi", st).with_fill(Color::Rgb(9, 9, 9));
-    let a = line_to_ansi(&l, 6, ColorMode::NoColor);
+    let a = line_to_ansi_with_bce(&l, 6, ColorMode::NoColor, true);
     assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("hi\x1b[0m"), "{a:?}");
+    let b = line_to_ansi_with_bce(&l, 6, ColorMode::NoColor, false);
+    assert!(!b.contains("38;") && !b.contains("48;") && b.ends_with("hi\x1b[0m"), "{b:?}");
     assert!(no_color_env(&|k| (k == "NO_COLOR").then(|| "1".into())));
     assert!(!no_color_env(&|k| (k == "NO_COLOR").then(String::new)), "empty means unset");
 }
@@ -215,7 +217,18 @@ fn truncate() {
 fn osc8_links() {
     let l = Line::new(vec![Span::raw("see "), Span::styled("docs", Style::new().link("https://x.dev"))]);
     let a = line_to_ansi(&l, 80, ColorMode::TrueColor);
-    assert!(a.contains("\x1b]8;id=") && a.contains(";https://x.dev\x1b\\"), "{a:?}");
+    let opens: Vec<(&str, &str)> = a
+        .split("\x1b]8;")
+        .skip(1)
+        .filter_map(|part| {
+            let body = part.split("\x1b\\").next()?;
+            body.split_once(';')
+        })
+        .collect();
+    assert!(
+        opens.iter().any(|(params, url)| params.strip_prefix("id=").is_some_and(|id| !id.is_empty()) && *url == "https://x.dev"),
+        "expected \\x1b]8;id=<nonempty>;https://x.dev\\x1b\\\\ in {a:?}"
+    );
     assert!(a.contains("docs\x1b]8;;\x1b\\"), "{a:?}");
 }
 

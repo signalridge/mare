@@ -341,12 +341,23 @@ pub fn split(left: Vec<Line>, right: Vec<Line>, gap: usize) -> Vec<Line> {
     out
 }
 
+/// Build a [`nucleo_matcher::Utf32Str`] indexed by extended grapheme clusters so filtering and
+/// highlight indices stay aligned even when ASCII bases carry combining marks (e.g. `e\u{0301}x`).
+pub fn fuzzy_utf32<'a>(text: &'a str, buf: &'a mut Vec<char>) -> nucleo_matcher::Utf32Str<'a> {
+    buf.clear();
+    if text.is_ascii() {
+        nucleo_matcher::Utf32Str::Ascii(text.as_bytes())
+    } else {
+        buf.extend(nucleo_matcher::chars::graphemes(text));
+        nucleo_matcher::Utf32Str::Unicode(buf)
+    }
+}
+
 /// The grapheme positions of `text` that `pattern` matches (fuzzy, smart case), sorted; None
 /// when it doesn't match.
 fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-    use nucleo_matcher::{Config, Matcher, Utf32Str};
-    use unicode_segmentation::UnicodeSegmentation;
+    use nucleo_matcher::{Config, Matcher};
     // one matcher per thread, reused: `Matcher::new` allocates its scoring matrices, and a
     // popup highlights every visible row on every frame
     thread_local! {
@@ -355,14 +366,7 @@ fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     let pat = Pattern::parse(pattern, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
-    // Construct Utf32Str::Unicode explicitly for non-ASCII strings so combining marks on ASCII
-    // bases (e.g. "e\u{0301}x") stay grapheme-indexed rather than hitting nucleo's ASCII shortcut.
-    let hay = if text.is_ascii() {
-        Utf32Str::Ascii(text.as_bytes())
-    } else {
-        buf.extend(text.graphemes(true).filter_map(|g| g.chars().next()));
-        Utf32Str::Unicode(&buf)
-    };
+    let hay = fuzzy_utf32(text, &mut buf);
     let found = MATCHER.with(|m| pat.indices(hay, &mut m.borrow_mut(), &mut idx).is_some());
     if !found {
         return None;

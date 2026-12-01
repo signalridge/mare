@@ -654,7 +654,7 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     while let Ok(cmd) = rx.try_recv() {
         if let UiCmd::BlockUpdate { patch, .. } = cmd
             && let Some(mare_shared::ui::Node::Indent { child, .. }) = patch.node
-            && let mare_shared::ui::Node::PresentedMarkdown { text, blocks } = *child
+            && let mare_shared::ui::Node::PresentedMarkdown { text, blocks, .. } = *child
             && text == "```diagram\nfirst\n second"
             && blocks.is_empty()
         {

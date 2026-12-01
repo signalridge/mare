@@ -426,6 +426,21 @@ fn backtick_in_info_string_and_quoted_fences_follow_commonmark() {
     assert!(!lines.iter().any(|l| l.contains("⋯")), "closed quoted fence marked open: {lines:?}");
 }
 
+fn extract_osc8_ids(ansi: &str, expected_url: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for part in ansi.split("\x1b]8;").skip(1) {
+        let Some((params, rest)) = part.split_once(';') else { continue };
+        let url_end = rest.find("\x1b\\").or_else(|| rest.find('\x07'));
+        let Some(url_end) = url_end else { continue };
+        if &rest[..url_end] == expected_url {
+            let id = params.strip_prefix("id=").expect("OSC 8 open must include id= parameter");
+            assert!(!id.is_empty(), "OSC 8 id= parameter must be non-empty in {part:?}");
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
 #[test]
 fn repro_177_osc8_hyperlinks_preserve_identity_across_wraps_and_repeated_urls() {
     let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -436,46 +451,92 @@ fn repro_177_osc8_hyperlinks_preserve_identity_across_wraps_and_repeated_urls() 
     let mut wrapped_ids = Vec::new();
     for line in &wrapped {
         let ansi = mare_shared::style::line_to_ansi(line, 24, mare_shared::style::ColorMode::TrueColor);
-        for part in ansi.split("\x1b]8;").skip(1) {
-            let Some((params, rest)) = part.split_once(';') else { continue };
-            if rest.starts_with("https://example.com/doc") {
-                let id = params.strip_prefix("id=").expect("OSC 8 open must include id= parameter");
-                wrapped_ids.push(id.to_string());
-            }
-        }
+        wrapped_ids.extend(extract_osc8_ids(&ansi, "https://example.com/doc"));
     }
     assert!(wrapped_ids.len() >= 2, "expected wrapped link fragments, got {wrapped_ids:?}");
     assert!(wrapped_ids.iter().all(|id| id == &wrapped_ids[0]), "wrapped runs must share id: {wrapped_ids:?}");
 
     let repeated = render_markdown("[first](https://example.com/doc) and [second](https://example.com/doc)", 80, &t);
     let ansi = mare_shared::style::line_to_ansi(&repeated[0], 80, mare_shared::style::ColorMode::TrueColor);
-    let rep_ids: Vec<&str> = ansi
-        .split("\x1b]8;")
-        .skip(1)
-        .filter_map(|p| {
-            p.split_once(';').filter(|(_, r)| r.starts_with("https://example.com/doc")).map(|(params, _)| params)
-        })
-        .collect();
+    let rep_ids = extract_osc8_ids(&ansi, "https://example.com/doc");
     assert_eq!(rep_ids.len(), 2, "expected two separate link opens in {ansi:?}");
     assert_ne!(rep_ids[0], rep_ids[1], "separate links to same URL must have distinct OSC 8 ids: {rep_ids:?}");
 
-    // Streaming: a link's id stays stable across streaming appends, and two separate messages
-    // with identical link text get distinct ids.
+    // Two separate static Markdown blocks/render calls with identical offset & URL get distinct ids.
+    let doc_a = render_markdown("[doc](https://example.com/doc)", 80, &t);
+    let doc_b = render_markdown("[doc](https://example.com/doc)", 80, &t);
+    let id_a = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&doc_a[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    let id_b = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&doc_b[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    assert_eq!(id_a.len(), 1);
+    assert_eq!(id_b.len(), 1);
+    assert_ne!(id_a, id_b, "separate static markdown docs must not share OSC 8 ids");
+
+    // Two separate presentation blocks (`render_presented`) get distinct ids too.
+    let empty_blocks = std::collections::BTreeMap::new();
+    let pres_a = render_presented("[doc](https://example.com/doc)", 80, &t, &empty_blocks, 0);
+    let pres_b = render_presented("[doc](https://example.com/doc)", 80, &t, &empty_blocks, 0);
+    let pid_a = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&pres_a[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    let pid_b = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&pres_b[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    assert_ne!(pid_a, pid_b, "separate presented markdown blocks must not share OSC 8 ids");
+
+    // Block-scoped rendering (`render_node_for_block`) gives distinct ids per block_id while
+    // keeping cached redraws of the same block identical.
+    let node_md = mare_shared::ui::Node::markdown("[doc](https://example.com/doc)");
+    let b1_first = crate::render::render_node_for_block(&node_md, 80, &t, 0, None, 101);
+    let b1_cached = crate::render::render_node_for_block(&node_md, 80, &t, 0, None, 101);
+    let b2_first = crate::render::render_node_for_block(&node_md, 80, &t, 0, None, 202);
+    let b1_id = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&b1_first[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    let b1_cached_id = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&b1_cached[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    let b2_id = extract_osc8_ids(
+        &mare_shared::style::line_to_ansi(&b2_first[0], 80, mare_shared::style::ColorMode::TrueColor),
+        "https://example.com/doc",
+    );
+    assert_eq!(b1_id, b1_cached_id, "cached block redraw must preserve OSC 8 id");
+    assert_ne!(b1_id, b2_id, "distinct transcript blocks must get distinct OSC 8 ids");
+
+    // Streaming: a link's id stays stable across streaming appends, image-layout switches, and
+    // distinct streaming messages get distinct ids.
     let mut sm1 = StreamingMarkdown::new();
     sm1.push("See [doc](https://example.com/doc) ");
     let first_line = sm1.render(80, &t).remove(0);
+    let layout_line = {
+        let _measure = crate::image::measure_only();
+        sm1.render(80, &t).remove(0)
+    };
     sm1.push("and more trailing text");
     let second_line = sm1.render(80, &t).remove(0);
-    let extract_id = |line: &Line| -> String {
+    let extract_single = |line: &Line| -> String {
         let a = mare_shared::style::line_to_ansi(line, 80, mare_shared::style::ColorMode::TrueColor);
-        a.split("\x1b]8;id=").nth(1).and_then(|s| s.split_once(';')).map(|(id, _)| id.to_string()).unwrap()
+        let ids = extract_osc8_ids(&a, "https://example.com/doc");
+        assert_eq!(ids.len(), 1, "expected single OSC 8 open for doc in {a:?}");
+        ids.into_iter().next().unwrap()
     };
-    assert_eq!(extract_id(&first_line), extract_id(&second_line));
+    let stream_id = extract_single(&first_line);
+    assert_eq!(stream_id, extract_single(&layout_line), "image-layout switch must preserve OSC 8 id");
+    assert_eq!(stream_id, extract_single(&second_line), "streaming append must preserve OSC 8 id");
 
     let mut sm2 = StreamingMarkdown::new();
     sm2.push("See [doc](https://example.com/doc)");
     let other_msg = sm2.render(80, &t).remove(0);
-    assert_ne!(extract_id(&second_line), extract_id(&other_msg));
+    assert_ne!(stream_id, extract_single(&other_msg));
 }
 
 #[test]
@@ -519,15 +580,58 @@ fn repro_228_code_card_decorations_stay_out_of_copyable_text() {
         "first code row must not append language label inline into copyable text: {:?}",
         code_rows[0].plain()
     );
-    let ansi = mare_shared::style::line_to_ansi(code_rows[1], 60, mare_shared::style::ColorMode::TrueColor);
-    assert!(!ansi.contains("          "), "fill_bg row must not emit trailing literal space padding: {ansi:?}");
-    assert!(ansi.contains("\x1b[48X"), "expected ECH background erase for remaining 48 columns: {ansi:?}");
 
-    // Non-BCE fallback emits literal spaces.
-    mare_shared::style::set_bce(false);
-    let non_bce = mare_shared::style::line_to_ansi(code_rows[1], 60, mare_shared::style::ColorMode::TrueColor);
-    mare_shared::style::set_bce(true);
-    assert!(!non_bce.contains("\x1b[48X") && non_bce.contains(&" ".repeat(48)), "{non_bce:?}");
+    let diff_lines = crate::diff::render_diff("let a = 1;\n", "let a = 2;\n", Some("src/lib.rs"), 60, &t);
+    let diff_row =
+        diff_lines.iter().find(|l| l.fill_bg.is_some() && l.plain().contains("let a = 2")).expect("diff row");
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+    let has_ech = |ansi: &str| {
+        ansi.split("\x1b[").skip(1).any(|rest| {
+            let digits_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            digits_end > 0 && rest.as_bytes().get(digits_end) == Some(&b'X')
+        })
+    };
+
+    // Supported terminal (`Ghostty` or terminfo `linux`/`xterm-256color`): uses ECH (`CSI n X`)
+    // instead of selectable trailing space padding on both code cards and diff blocks.
+    let supported =
+        crate::termcaps::supports_bce_ech(&env(&[("GHOSTTY_RESOURCES_DIR", "/x"), ("TERM", "xterm-ghostty")]));
+    assert!(supported);
+    let code_ech = mare_shared::style::line_to_ansi_with_bce(
+        code_rows[1],
+        60,
+        mare_shared::style::ColorMode::TrueColor,
+        supported,
+    );
+    assert!(!code_ech.contains("          "), "fill_bg row must not emit trailing literal space padding: {code_ech:?}");
+    assert!(code_ech.contains("\x1b[48X"), "expected ECH background erase for remaining 48 columns: {code_ech:?}");
+    let diff_ech =
+        mare_shared::style::line_to_ansi_with_bce(diff_row, 60, mare_shared::style::ColorMode::TrueColor, supported);
+    assert!(!diff_ech.contains("          "), "diff fill_bg row must not emit trailing spaces: {diff_ech:?}");
+    assert!(has_ech(&diff_ech), "expected ECH on diff row: {diff_ech:?}");
+
+    // Unsupported (`TMUX`, `Apple_Terminal`, `dumb`) and unknown (`unknown-term` / unset `TERM`)
+    // conservatively report `false` and fall back to literal space padding on both code cards and diffs.
+    for case in [
+        &[("GHOSTTY_RESOURCES_DIR", "/x"), ("TMUX", "/tmp/x")][..],
+        &[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")][..],
+        &[("TERM", "dumb")][..],
+        &[("TERM", "unknown-custom-term")][..],
+        &[][..],
+    ] {
+        let cap = crate::termcaps::supports_bce_ech(&env(case));
+        assert!(!cap, "expected false for {case:?}");
+        let code_fb =
+            mare_shared::style::line_to_ansi_with_bce(code_rows[1], 60, mare_shared::style::ColorMode::TrueColor, cap);
+        assert!(!code_fb.contains("\x1b[48X") && code_fb.contains(&" ".repeat(48)), "{code_fb:?}");
+        let diff_fb =
+            mare_shared::style::line_to_ansi_with_bce(diff_row, 60, mare_shared::style::ColorMode::TrueColor, cap);
+        assert!(!has_ech(&diff_fb), "unexpected ECH on diff fallback: {diff_fb:?}");
+        assert!(diff_fb.contains(&" ".repeat(20)), "expected space fill fallback on diff row: {diff_fb:?}");
+    }
 }
 
 #[test]
@@ -543,11 +647,16 @@ fn repro_253_remote_image_empty_alt_shows_destination() {
     let non_empty = render_markdown("![diagram](https://example.com/diagram.png)", 80, &t);
     assert_eq!(non_empty[0].plain(), "[image: diagram]");
 
-    let unsafe_scheme = render_markdown("![](javascript:alert(1))", 80, &t);
-    assert_eq!(unsafe_scheme[0].plain(), "[image: javascript:alert(1)]");
+    // Local relative image paths keep their existing placeholder display even with empty alt text.
+    let local_missing = render_markdown("![](assets/missing.png)", 80, &t);
+    assert_eq!(local_missing[0].plain(), "[image: ]");
+
+    // Non-http remote scheme shows the destination as plain text without turning it into an OSC 8 link.
+    let non_http = render_markdown("![](ftp://files.example.com/diagram.png)", 80, &t);
+    assert_eq!(non_http[0].plain(), "[image: ftp://files.example.com/diagram.png]");
     t.md.osc8 = true;
-    let unsafe_osc8 = render_markdown("![](javascript:alert(1))", 80, &t);
-    assert!(unsafe_osc8[0].spans.iter().all(|s| s.style.link == 0), "unsafe scheme must not get OSC 8 link");
+    let non_http_osc8 = render_markdown("![](ftp://files.example.com/diagram.png)", 80, &t);
+    assert!(non_http_osc8[0].spans.iter().all(|s| s.style.link == 0), "non-http(s) URL must not get OSC 8 link");
 
     let safe_osc8 = render_markdown("![](https://example.com/diagram.png)", 80, &t);
     assert_eq!(safe_osc8[0].plain(), "[image: https://example.com/diagram.png]");

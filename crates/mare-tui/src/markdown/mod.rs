@@ -41,7 +41,13 @@ const IMAGE_ROWS: usize = 16;
 /// they're never wrapped — the live area cuts them, scrollback lets the terminal wrap them).
 /// Footnote definitions are collected at the end of the document.
 pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
-    let (mut body, notes) = render_parts(src, width, theme);
+    render_markdown_with_doc_id(src, width, theme, next_md_doc_id())
+}
+
+/// Like [`render_markdown`], using a caller-supplied document ID so cached or image-layout
+/// re-renders of the same document keep identical OSC 8 `id=` values.
+pub fn render_markdown_with_doc_id(src: &str, width: usize, theme: &Theme, link_doc_id: u32) -> Vec<Line> {
+    let (mut body, notes) = render_parts_with_link_ctx(src, width, theme, None, link_doc_id, 0);
     join_blocks(&mut body, notes);
     body
 }
@@ -51,7 +57,7 @@ type Ev<'a> = (Event<'a>, std::ops::Range<usize>);
 /// The body and the footnote definitions of `src`, rendered separately so a streaming message
 /// can keep its footnotes after the still-growing tail.
 fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>) {
-    render_parts_with_link_ctx(src, width, theme, None, 0, 0)
+    render_parts_with_link_ctx(src, width, theme, None, next_md_doc_id(), 0)
 }
 
 pub(super) fn render_parts_with_link_ctx(
@@ -83,7 +89,20 @@ pub fn render_presented(
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
 ) -> Vec<Line> {
-    let (mut body, notes) = render_parts_presented_ctx(src, width, theme, None, blocks, frame, 0, 0);
+    render_presented_with_doc_id(src, width, theme, blocks, frame, next_md_doc_id())
+}
+
+/// Like [`render_presented`], binding a caller-supplied document ID for OSC 8 hyperlink
+/// stability across frame redraws.
+pub fn render_presented_with_doc_id(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    frame: usize,
+    link_doc_id: u32,
+) -> Vec<Line> {
+    let (mut body, notes) = render_parts_presented_ctx(src, width, theme, None, blocks, frame, link_doc_id, 0);
     join_blocks(&mut body, notes);
     body
 }
@@ -299,7 +318,7 @@ struct Renderer<'t> {
     links: Vec<Link>,
     /// a local Markdown image being shown: its path (alt text is not printed)
     image: Option<String>,
-    remote_images: Vec<RemoteImage>,
+    remote_images: Vec<Option<RemoteImage>>,
     link_doc_id: u32,
     link_base_offset: usize,
 }
@@ -737,8 +756,16 @@ impl<'t> Renderer<'t> {
                     let st = self.st("md.image");
                     self.styles.push(st);
                     self.text("[image: ");
-                    let pos = self.inline_cursor();
-                    self.remote_images.push(RemoteImage { url, text_start: pos, range_start: self.range.start });
+                    if !is_local_path(&url) {
+                        let pos = self.inline_cursor();
+                        self.remote_images.push(Some(RemoteImage {
+                            url,
+                            text_start: pos,
+                            range_start: self.range.start,
+                        }));
+                    } else {
+                        self.remote_images.push(None);
+                    }
                 }
             }
             Tag::FootnoteDefinition(label) => {
@@ -882,7 +909,7 @@ impl<'t> Renderer<'t> {
                         self.emit(l, true);
                     }
                 } else {
-                    if let Some(img) = self.remote_images.pop() {
+                    if let Some(Some(img)) = self.remote_images.pop() {
                         let alt = self.inline_text_since(img.text_start);
                         if alt.trim().is_empty() && !img.url.is_empty() {
                             let safe_dest = sanitize(&img.url).replace('\n', " ");

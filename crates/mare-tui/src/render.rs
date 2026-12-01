@@ -76,7 +76,45 @@ pub fn render_node_with_expand_key(
     frame: usize,
     expand_key: Option<&str>,
 ) -> Vec<Line> {
-    render_inner(node, width, theme, frame, expand_key)
+    let mut ctx = RenderCtx { block_id: None, md_ordinal: 0 };
+    render_inner(node, width, theme, frame, expand_key, &mut ctx)
+}
+
+/// Like [`render_node_with_expand_key`], binding a stable transcript `block_id` so rebuilt
+/// presentations for the same block keep identical OSC 8 document link IDs across redraws.
+pub fn render_node_for_block(
+    node: &Node,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+    block_id: u64,
+) -> Vec<Line> {
+    let mut ctx = RenderCtx { block_id: Some(block_id), md_ordinal: 0 };
+    render_inner(node, width, theme, frame, expand_key, &mut ctx)
+}
+
+struct RenderCtx {
+    block_id: Option<u64>,
+    md_ordinal: u32,
+}
+
+impl RenderCtx {
+    fn next_md_doc_id(&mut self, node_doc_id: u32) -> u32 {
+        let ord = self.md_ordinal;
+        self.md_ordinal = self.md_ordinal.wrapping_add(1);
+        if let Some(bid) = self.block_id {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            (bid, ord).hash(&mut h);
+            let low = (h.finish() as u32) & ((1 << 30) - 1);
+            (1 << 30) | low.max(1)
+        } else if node_doc_id != 0 {
+            node_doc_id
+        } else {
+            next_md_doc_id()
+        }
+    }
 }
 
 fn unwrap_shared(mut node: &Node) -> &Node {
@@ -118,8 +156,10 @@ fn render_diff_fold_lines(
     theme: &Theme,
     frame: usize,
     expand_key: Option<&str>,
+    ctx: &mut RenderCtx,
 ) -> Vec<Line> {
-    let rendered: Vec<Vec<Line>> = items.iter().map(|c| render_inner(c, width, theme, frame, expand_key)).collect();
+    let rendered: Vec<Vec<Line>> =
+        items.iter().map(|c| render_inner(c, width, theme, frame, expand_key, ctx)).collect();
     let mut remaining = budget;
     let mut diffs_left = items.iter().filter(|c| is_diff_node(c)).count();
     let mut omitted_diff_lines = 0usize;
@@ -163,11 +203,18 @@ fn render_diff_fold_lines(
     out
 }
 
-fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_key: Option<&str>) -> Vec<Line> {
+fn render_inner(
+    node: &Node,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+    ctx: &mut RenderCtx,
+) -> Vec<Line> {
     let width = width.max(4);
     match node {
         Node::Empty => vec![],
-        Node::Shared(child) => render_inner(child, width, theme, frame, expand_key),
+        Node::Shared(child) => render_inner(child, width, theme, frame, expand_key, ctx),
         Node::Line(l) => vec![truncate_line(&l.resolve(theme), width)],
         Node::Paragraph { line, indent, hard_wrap } => {
             let wrap = || {
@@ -194,20 +241,25 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
             let mut lines = vec![];
             for item in items {
                 let _offset = super::image::row_offset(lines.len());
-                lines.extend(render_inner(item, width, theme, frame, expand_key));
+                lines.extend(render_inner(item, width, theme, frame, expand_key, ctx));
             }
             lines
         }
-        Node::Markdown(text) => {
+        Node::Markdown { text, doc_id } => {
+            let eff_doc_id = ctx.next_md_doc_id(*doc_id);
             if mare_shared::markdown::has_images(text) {
-                markdown::render_markdown(text, width, theme)
+                markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id)
             } else {
-                cache::MARKDOWN.get_or_insert(cache::key(&(text, super::image::generation()), width), || {
-                    markdown::render_markdown(text, width, theme)
-                })
+                cache::MARKDOWN
+                    .get_or_insert(cache::key(&(text, eff_doc_id, super::image::generation()), width), || {
+                        markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id)
+                    })
             }
         }
-        Node::PresentedMarkdown { text, blocks } => markdown::render_presented(text, width, theme, blocks, frame),
+        Node::PresentedMarkdown { text, blocks, doc_id } => {
+            let eff_doc_id = ctx.next_md_doc_id(*doc_id);
+            markdown::render_presented_with_doc_id(text, width, theme, blocks, frame, eff_doc_id)
+        }
         Node::Code { code, lang } => {
             highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
         }
@@ -218,7 +270,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
             let rest: Vec<Span> = rest.iter().map(|s| s.resolve(theme)).collect();
             let fw: usize = first.iter().map(Span::width).sum();
             let rw: usize = rest.iter().map(Span::width).sum();
-            let inner = render_inner(child, width.saturating_sub(fw.max(rw)).max(4), theme, frame, expand_key);
+            let inner = render_inner(child, width.saturating_sub(fw.max(rw)).max(4), theme, frame, expand_key, ctx);
             inner
                 .into_iter()
                 .enumerate()
@@ -243,7 +295,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                     || matches!(&src,super::image::Source::Resource(r) if r.resolver.closed())
                     || super::image::failed(&src, *max_cols, *max_rows, width))
             {
-                return render_inner(fallback, width, theme, frame, expand_key);
+                return render_inner(fallback, width, theme, frame, expand_key, ctx);
             }
             super::image::render_with_label(
                 &src,
@@ -261,12 +313,12 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
             } else {
                 &frames[(anim_millis() / (*ms).max(1)) as usize % frames.len()]
             };
-            render_inner(pick, width, theme, frame, expand_key)
+            render_inner(pick, width, theme, frame, expand_key, ctx)
         }
         Node::Row(items) => {
             let mut l = Line::new(vec![]);
             for n in items {
-                if let Some(first) = render_inner(n, width, theme, frame, expand_key).into_iter().next() {
+                if let Some(first) = render_inner(n, width, theme, frame, expand_key, ctx).into_iter().next() {
                     l.spans.extend(first.spans);
                 }
             }
@@ -297,7 +349,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                 }
                 c => {
                     let _offset = super::image::row_offset(1);
-                    render_inner(c, inner, theme, frame, expand_key)
+                    render_inner(c, inner, theme, frame, expand_key, ctx)
                 }
             };
             frame::boxed(&rows, width, &o)
@@ -308,24 +360,25 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
         }
         Node::Split { left, right, ratio, stack_below } => {
             if width < *stack_below {
-                let mut out = render_inner(left, width, theme, frame, expand_key);
+                let mut out = render_inner(left, width, theme, frame, expand_key, ctx);
                 let _offset = super::image::row_offset(out.len());
-                out.extend(render_inner(right, width, theme, frame, expand_key));
+                out.extend(render_inner(right, width, theme, frame, expand_key, ctx));
                 return out;
             }
             let lw = ((width as f32) * ratio.clamp(0.1, 0.9)) as usize;
             let rw = width.saturating_sub(lw + 1).max(4);
             frame::split(
-                render_inner(left, lw, theme, frame, expand_key),
-                render_inner(right, rw, theme, frame, expand_key),
+                render_inner(left, lw, theme, frame, expand_key, ctx),
+                render_inner(right, rw, theme, frame, expand_key, ctx),
                 1,
             )
         }
         Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content (an animated spinner inside can't be cached)
-            let clip = || {
-                let lines = render_inner(child, width, theme, frame, expand_key);
+            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id);
+            let mut clip = || {
+                let lines = render_inner(child, width, theme, frame, expand_key, ctx);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 && *omitted == 0 {
                     return lines;
@@ -343,20 +396,21 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                     out
                 }
             };
-            match cache::node_preview_key(node, width, expand_key, &theme.icons) {
+            match key {
                 Some(k) => cache::PREVIEW.get_or_insert(k, clip),
                 None => clip(),
             }
         }
         Node::DiffFold { max, child } => {
-            let fold = || {
+            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id);
+            let mut fold = || {
                 if let Node::Lines(items) = unwrap_shared(child)
                     && items.len() > 1
                     && items.iter().any(is_diff_node)
                 {
-                    return render_diff_fold_lines(items, *max, width, theme, frame, expand_key);
+                    return render_diff_fold_lines(items, *max, width, theme, frame, expand_key, ctx);
                 }
-                let lines = render_inner(child, width, theme, frame, expand_key);
+                let lines = render_inner(child, width, theme, frame, expand_key, ctx);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 {
                     return lines;
@@ -366,7 +420,7 @@ fn render_inner(node: &Node, width: usize, theme: &Theme, frame: usize, expand_k
                 out.extend(clip_hints(clipped, 0, expand_key, theme));
                 out
             };
-            match cache::node_preview_key(node, width, expand_key, &theme.icons) {
+            match key {
                 Some(k) => cache::PREVIEW.get_or_insert(k, fold),
                 None => fold(),
             }
@@ -492,12 +546,19 @@ pub mod cache {
     }
 
     pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
-        node_preview_key(node, width, expand_key, "")
+        node_preview_key(node, width, expand_key, "", None)
     }
 
-    pub(super) fn node_preview_key(node: &Node, width: usize, expand_key: Option<&str>, icons: &str) -> Option<u64> {
+    pub(super) fn node_preview_key(
+        node: &Node,
+        width: usize,
+        expand_key: Option<&str>,
+        icons: &str,
+        block_id: Option<u64>,
+    ) -> Option<u64> {
         let mut h = hasher();
         hash_node(node, &mut h)?;
+        block_id.hash(&mut h);
         width.hash(&mut h);
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);
@@ -519,7 +580,7 @@ pub mod cache {
                     hash_node(i, h)?;
                 }
             }
-            Node::Markdown(t) => t.hash(h),
+            Node::Markdown { text, doc_id } => (text, doc_id).hash(h),
             Node::PresentedMarkdown { .. } => return None,
             Node::Unified { diff, path, lines } => (diff, path, lines).hash(h),
             Node::Code { code, lang } => (code, lang).hash(h),

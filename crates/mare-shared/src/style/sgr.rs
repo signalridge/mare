@@ -299,7 +299,8 @@ pub fn style_sgr(st: Style, mode: ColorMode) -> String {
 }
 
 /// Whether `line_to_ansi` can use Background Color Erase (`CSI n X`) for `fill_bg` rows.
-static BCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Defaults conservatively to `false` until terminal capabilities confirm both `bce` and `ech`.
+static BCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_bce(on: bool) {
     if BCE.swap(on, std::sync::atomic::Ordering::AcqRel) != on {
@@ -313,6 +314,12 @@ pub fn bce() -> bool {
 
 /// Encode a line as an ANSI string, clipped to `width` cells. Ends with a reset.
 pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
+    line_to_ansi_with_bce(line, width, mode, bce())
+}
+
+/// Encode a line as an ANSI string with explicit `bce_ech` capability (`true` emits `CSI n X`
+/// for `fill_bg` padding; `false` falls back to literal space padding).
+pub fn line_to_ansi_with_bce(line: &Line, width: usize, mode: ColorMode, bce_ech: bool) -> String {
     let line = if line.width() > width { truncate_line(line, width) } else { line.clone() };
     let mut out = String::new();
     let mut last: Option<Style> = None;
@@ -355,7 +362,7 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
             let mut st = Style::new();
             st.bg = Some(bg);
             out.push_str(&style_sgr(st, mode));
-            if bce() {
+            if bce_ech {
                 let _ = write!(out, "\x1b[{}X", width - w);
             } else {
                 out.extend(std::iter::repeat_n(' ', width - w));
