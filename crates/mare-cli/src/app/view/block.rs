@@ -38,13 +38,9 @@ impl Block {
             self.expanded = Some(e);
         }
         if let Some(m) = p.markdown {
-            if let Some(md) = self.md.as_mut() {
-                md.set_text(&m);
-            } else {
-                let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
-                sm.set_text(&m);
-                self.md = Some(sm);
-            }
+            let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
+            sm.set_text(&m);
+            self.md = Some(sm);
         }
         if let Some(a) = p.append {
             self.md
@@ -328,5 +324,61 @@ mod tests {
         });
         let id_other = osc8_id(&other.render(80, &theme, 0, false, false, None));
         assert_ne!(id_append, id_other, "distinct transcript blocks must get distinct OSC 8 ids");
+    }
+
+    #[test]
+    fn block_apply_full_markdown_replace_clears_stale_prefix_cache() {
+        let mut theme = Theme::default();
+        theme.md.osc8 = true;
+        let mut blk = Block {
+            id: 779,
+            kind: "assistant".into(),
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+        };
+
+        // 1. Apply initial markdown without reference definition and render so prefix cache populates.
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: Some("See [doc][ref].\n\nMore text.\n".into()),
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        let initial = blk.render(80, &theme, 0, false, false, None);
+        assert!(initial[0].spans.iter().all(|s| s.style.link == 0), "unresolved ref must not link yet: {initial:?}");
+        assert!(blk.md.as_ref().unwrap().stable_src() > 0, "initial render should populate prefix cache");
+
+        // 2. Full `markdown` replacement sharing the `See [doc][ref].\n\n` prefix while defining
+        // `[ref]: https://example.com/doc` must reset the prefix cache and resolve `[doc][ref]`.
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: Some("See [doc][ref].\n\n[ref]: https://example.com/doc".into()),
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        assert_eq!(
+            blk.md.as_ref().unwrap().stable_src(),
+            0,
+            "full markdown replacement must reconstruct StreamingMarkdown instead of retaining stale prefix cache"
+        );
+        let updated = blk.render(80, &theme, 0, false, false, None);
+        let ansi = mare_shared::style::line_to_ansi(&updated[0], 80, mare_shared::style::ColorMode::TrueColor);
+        assert!(
+            ansi.contains(";https://example.com/doc\x1b\\") || ansi.contains(";https://example.com/doc\x07"),
+            "full markdown replacement must resolve reference link instead of serving stale prefix cache: {ansi:?}"
+        );
     }
 }
