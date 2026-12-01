@@ -878,6 +878,21 @@ return function(D)
 		"npx",
 		"uvx",
 		"pipx",
+		"time",
+		"stdbuf",
+		"chronic",
+		"busybox",
+		"strace",
+		"ltrace",
+		"watch",
+		"setsid",
+		"ionice",
+		"taskset",
+		"chroot",
+		"unshare",
+		"nsenter",
+		"rlwrap",
+		"expect",
 	}) do
 		NEVER_RULE[w] = true
 	end
@@ -885,8 +900,503 @@ return function(D)
 	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew" }) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
+	local SECRET_VALUE_FLAGS = {}
+	for _, f in ipairs({
+		"password",
+		"passwd",
+		"passphrase",
+		"secret",
+		"client-secret",
+		"client_secret",
+		"api-secret",
+		"api_secret",
+		"token",
+		"access-token",
+		"access_token",
+		"refresh-token",
+		"refresh_token",
+		"id-token",
+		"id_token",
+		"auth-token",
+		"auth_token",
+		"bearer",
+		"bearer-token",
+		"bearer_token",
+		"oauth2-bearer",
+		"api-key",
+		"api_key",
+		"apikey",
+		"private-key",
+		"private_key",
+		"signing-key",
+		"signing_key",
+		"secret-key",
+		"secret_key",
+		"auth",
+		"authorization",
+		"credentials",
+		"cookie",
+		"http-password",
+		"http-user",
+		"proxy-user",
+		"netrc-file",
+		"aws-sigv4",
+		"env-file",
+		"password-file",
+	}) do
+		SECRET_VALUE_FLAGS[f] = true
+	end
+	local AUTH_ONLY_FLAGS = {}
+	for _, f in ipairs({
+		"netrc",
+		"netrc-optional",
+		"basic",
+		"digest",
+		"ntlm",
+		"negotiate",
+		"anyauth",
+	}) do
+		AUTH_ONLY_FLAGS[f] = true
+	end
+	local SECRET_FLAG_SUFFIXES = {
+		"password",
+		"passwd",
+		"passphrase",
+		"secret",
+		"token",
+		"apikey",
+		"api-key",
+		"api_key",
+		"private-key",
+		"private_key",
+		"access-key",
+		"access_key",
+		"signing-key",
+		"signing_key",
+		"credentials",
+		"cookie",
+	}
+	local SECRET_KV_FRAGMENTS = {
+		"password",
+		"passwd",
+		"passphrase",
+		"secret",
+		"apikey",
+		"api_key",
+		"api-key",
+		"private_key",
+		"private-key",
+		"access_key",
+		"access-key",
+		"signing_key",
+		"signing-key",
+		"authorization",
+		"proxy-authorization",
+		"proxy_authorization",
+		"credential",
+		"cookie",
+		"bearer",
+	}
+	local TOKEN_COUNT_KEYS = {
+		max_tokens = true,
+		input_tokens = true,
+		output_tokens = true,
+		total_tokens = true,
+		cached_tokens = true,
+		reasoning_tokens = true,
+	}
+	local HTTP_OR_AUTH_TOOLS = {}
+	for _, w in ipairs({
+		"curl",
+		"wget",
+		"http",
+		"https",
+		"xh",
+		"aria2c",
+		"ftp",
+		"lftp",
+		"docker",
+		"podman",
+		"psql",
+		"mysql",
+		"mariadb",
+		"mysqldump",
+	}) do
+		HTTP_OR_AUTH_TOOLS[w] = true
+	end
+	local SHORT_P_SECRET_TOOLS = {}
+	for _, w in ipairs({
+		"docker",
+		"podman",
+		"mysql",
+		"mariadb",
+		"mysqldump",
+		"psql",
+		"mongosh",
+		"mongo",
+		"sqlcmd",
+		"7z",
+		"unzip",
+		"zip",
+		"openssl",
+	}) do
+		SHORT_P_SECRET_TOOLS[w] = true
+	end
+	local function is_secret_flag_name(flag)
+		if SECRET_VALUE_FLAGS[flag] then
+			return true
+		end
+		if flag:match("token[_-]type$") then
+			return false
+		end
+		for _, suf in ipairs(SECRET_FLAG_SUFFIXES) do
+			local n = #suf
+			if #flag > n + 1 and flag:sub(-n) == suf then
+				local sep = flag:sub(-(n + 1), -(n + 1))
+				if sep == "_" or sep == "-" then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	local function is_secret_kv_key(k)
+		local norm = k:gsub("[_%.%-]", "")
+		if k:match("token[_-]type$") or TOKEN_COUNT_KEYS[k] then
+			return false
+		end
+		if k == "key" or k:match("[_%-]key$") or k == "token" or k:match("[_%-]token$") then
+			return true
+		end
+		if k == "auth" or k:match("[_%-]auth$") or k:match("^x[_-].*auth") then
+			return true
+		end
+		for _, frag in ipairs(SECRET_KV_FRAGMENTS) do
+			local fnorm = frag:gsub("[_%.%-]", "")
+			if norm:find(fnorm, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local function has_token_shape(arg, lower)
+		if arg:find("[a-zA-Z][a-zA-Z0-9+.-]*://[^/%s@?#]+@") then
+			return true
+		end
+		if arg:find("-----BEGIN ", 1, true) and arg:find("PRIVATE KEY", 1, true) then
+			return true
+		end
+		if
+			lower:match("^bearer%s+%S+")
+			or lower:match("^basic%s+%S+")
+			or lower:match("^digest%s+%S+")
+			or lower:find("bearer%s+[a-z0-9%._~%+/=-][a-z0-9%._~%+/=-]+")
+			or lower:find("basic%s+[a-z0-9%+/=]+")
+		then
+			return true
+		end
+		return arg:find("sk%-[A-Za-z0-9_%-][A-Za-z0-9_%-]+") ~= nil and #arg:match("sk%-[A-Za-z0-9_%-]+") >= 23
+			or arg:find(
+				"AKIA[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]"
+			) ~= nil
+			or arg:find(
+				"ASIA[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]"
+			) ~= nil
+			or arg:find("eyJ[A-Za-z0-9_%-]+%.[A-Za-z0-9_%-]+%.[A-Za-z0-9_%-]+") ~= nil
+			or arg:find("gh[pousr]_[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]+") ~= nil
+			or arg:find("github_pat_[A-Za-z0-9_]+") ~= nil
+			or arg:find("AIza[0-9A-Za-z_%-]+") ~= nil
+			or arg:find("ya29%.[A-Za-z0-9%._%-]+") ~= nil
+			or arg:find("xox[baprs]%-[A-Za-z0-9%-]+") ~= nil
+			or arg:find("glpat%-[A-Za-z0-9_%-]+") ~= nil
+			or arg:find("npm_[A-Za-z0-9]+") ~= nil
+			or arg:find("hf_[A-Za-z0-9]+") ~= nil
+	end
+	local function has_secret_kv(s)
+		local pos = 1
+		while pos <= #s do
+			local ks, ke, k = s:find("([a-z0-9_%-]+)['\"]?%s*[:=]%s*", pos)
+			if not ks then
+				break
+			end
+			local val = s:match("^['\"]?([^%s'\"`,&}]+)", ke + 1)
+			if val and val ~= "" and is_secret_kv_key(k) then
+				return true
+			end
+			pos = ke + 1
+		end
+		return false
+	end
+	local WRAPPER_BINS = {}
+	for _, w in ipairs({
+		"env",
+		"sudo",
+		"doas",
+		"su",
+		"command",
+		"nohup",
+		"timeout",
+		"nice",
+		"time",
+		"stdbuf",
+		"chronic",
+		"busybox",
+		"strace",
+		"ltrace",
+		"watch",
+		"setsid",
+		"ionice",
+		"taskset",
+		"chroot",
+		"unshare",
+		"nsenter",
+		"rlwrap",
+		"xargs",
+		"exec",
+	}) do
+		WRAPPER_BINS[w] = true
+	end
+	local WRAPPER_VALUE_FLAGS = {
+		env = { u = true, C = true, unset = true, chdir = true },
+		sudo = {
+			u = true,
+			g = true,
+			C = true,
+			D = true,
+			h = true,
+			p = true,
+			r = true,
+			t = true,
+			U = true,
+			user = true,
+			group = true,
+		},
+		timeout = { k = true, s = true, signal = true, ["kill-after"] = true },
+		nice = { n = true, adjustment = true },
+		stdbuf = { i = true, o = true, e = true, input = true, output = true, error = true },
+		ionice = { c = true, n = true, p = true, P = true, u = true },
+		taskset = { c = true, p = true },
+		xargs = { I = true, L = true, n = true, P = true, s = true, d = true, E = true },
+	}
+	local WRAPPER_BOOL_FLAGS = {
+		env = { i = true, ["0"] = true, ["ignore-environment"] = true, null = true },
+		sudo = {
+			n = true,
+			k = true,
+			K = true,
+			b = true,
+			E = true,
+			H = true,
+			P = true,
+			S = true,
+			s = true,
+			A = true,
+			V = true,
+			["non-interactive"] = true,
+			["preserve-env"] = true,
+			["set-home"] = true,
+		},
+		timeout = { ["preserve-status"] = true, foreground = true, v = true, verbose = true },
+		time = { p = true, v = true, portability = true, verbose = true },
+		command = { p = true, v = true, V = true },
+		xargs = {
+			["0"] = true,
+			r = true,
+			t = true,
+			x = true,
+			null = true,
+			["no-run-if-empty"] = true,
+			verbose = true,
+			exit = true,
+		},
+	}
+	local SHELL_BINS = {
+		sh = true,
+		bash = true,
+		zsh = true,
+		dash = true,
+		ksh = true,
+		fish = true,
+		ash = true,
+		pwsh = true,
+		powershell = true,
+		cmd = true,
+	}
+	local function unwrap_command(argv, shell)
+		local i = 1
+		local hops = 0
+		while i <= #argv and hops < 8 do
+			local a = argv[i]
+			if type(a) ~= "string" then
+				return i, "", true
+			end
+			if a:match("^[A-Za-z_][A-Za-z0-9_]*=") then
+				i = i + 1
+			else
+				local k = exe_key(a, shell)
+				if not k or not WRAPPER_BINS[k] then
+					return i, k or "", (k == nil or k == "")
+				end
+				hops = hops + 1
+				i = i + 1
+				local vflags = WRAPPER_VALUE_FLAGS[k]
+				local bflags = WRAPPER_BOOL_FLAGS[k]
+				-- Advance past recognized wrapper flags / positional parameters (timeout duration, chroot dir).
+				local took_pos = (k ~= "timeout" and k ~= "chroot")
+				while i <= #argv do
+					local cur = argv[i]
+					if type(cur) ~= "string" then
+						return i, "", true
+					end
+					if cur == "--" then
+						i = i + 1
+						break
+					elseif cur:match("^[A-Za-z_][A-Za-z0-9_]*=") then
+						i = i + 1
+					elseif cur:sub(1, 2) == "--" then
+						local fn = cur:sub(3):match("^([^=]+)")
+						local has_eq = cur:find("=", 1, true) ~= nil
+						if fn and vflags and vflags[fn] then
+							i = i + (has_eq and 1 or 2)
+						elseif fn and not has_eq and bflags and bflags[fn] then
+							i = i + 1
+						else
+							-- Unrecognized wrapper flag: conservatively refuse persistent rule eligibility.
+							return i, "", true
+						end
+					elseif cur:sub(1, 1) == "-" and #cur > 1 then
+						local short = cur:sub(2, 2)
+						if vflags and vflags[short] then
+							i = i + (#cur == 2 and 2 or 1)
+						elseif #cur == 2 and bflags and bflags[short] then
+							i = i + 1
+						else
+							return i, "", true
+						end
+					elseif not took_pos then
+						took_pos = true
+						i = i + 1
+					else
+						break
+					end
+				end
+			end
+		end
+		if i > #argv then
+			return i, "", true
+		end
+		local a = argv[i]
+		if type(a) ~= "string" then
+			return i, "", true
+		end
+		local k = exe_key(a, shell) or ""
+		if hops >= 8 or k == "" or WRAPPER_BINS[k] then
+			return i, k, true
+		end
+		return i, k, false
+	end
+	--- Conservative screening for persistent "always allow" command rule eligibility.
+	--- Combines the shared secret redactor floor with conservative screening of credential args,
+	--- auth flags, wrapped invocations (failing closed on uncertain unwraps), and opaque shell
+	--- constructs so callers refuse persistent rule generation rather than narrowing broadly.
+	local function has_credential_arg(argv, shell)
+		if type(argv) ~= "table" then
+			return false
+		end
+		local cmd_idx, cmd_key, uncertain = unwrap_command(argv, shell)
+		if uncertain then
+			return true
+		end
+		for i, raw in ipairs(argv) do
+			if type(raw) ~= "string" then
+				return true
+			end
+			if
+				raw:find("[\r\n%z]")
+				or raw:find("`", 1, true)
+				or raw:find("%$%(")
+				or raw:find("<%(")
+				or raw:find(">%(")
+			then
+				return true
+			end
+			if mare.text and mare.text.redact and mare.text.redact(raw) ~= raw then
+				return true
+			end
+			if raw ~= "" then
+				local lower = raw:lower()
+				if has_token_shape(raw, lower) then
+					return true
+				end
+				-- Generic inline `key=value` and `Header: value` secrets (including nested/query forms).
+				if has_secret_kv(lower) then
+					return true
+				end
+				if (lower == "bearer" or lower == "basic" or lower == "digest") and argv[i + 1] ~= nil then
+					return true
+				end
+				if SHELL_BINS[cmd_key] and i > cmd_idx and (lower == "-c" or lower == "/c" or lower == "-command") then
+					return true
+				end
+				local in_inner = i >= cmd_idx
+				local flag, eq_val = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)=(.*)$")
+				if flag then
+					if is_secret_flag_name(flag) or AUTH_ONLY_FLAGS[flag] then
+						return true
+					end
+					if
+						in_inner
+						and (flag == "user" or flag == "u")
+						and eq_val ~= ""
+						and (eq_val:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
+					then
+						return true
+					end
+				else
+					local flag_only = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)$")
+					if flag_only then
+						if AUTH_ONLY_FLAGS[flag_only] or is_secret_flag_name(flag_only) then
+							return true
+						end
+						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
+						if
+							in_inner
+							and flag_only == "user"
+							and next_arg
+							and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
+						then
+							return true
+						end
+					elseif in_inner and (raw == "-u" or raw == "-U") then
+						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
+						if next_arg and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key]) then
+							return true
+						end
+					elseif in_inner and raw:match("^%-[uU].+") then
+						if raw:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key] then
+							return true
+						end
+					elseif in_inner and (raw == "-b" or raw == "-c") and HTTP_OR_AUTH_TOOLS[cmd_key] then
+						return true
+					elseif in_inner and raw:match("^%-p") and SHORT_P_SECRET_TOOLS[cmd_key] then
+						if #raw > 2 or argv[i + 1] ~= nil then
+							return true
+						end
+					elseif in_inner and raw:match("^%-a") and cmd_key == "redis-cli" then
+						if #raw > 2 or argv[i + 1] ~= nil then
+							return true
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
 	local function prefix_of(argv, shell)
 		if not argv or #argv == 0 then
+			return nil
+		end
+		if has_credential_arg(argv, shell) then
 			return nil
 		end
 		local key = exe_key(argv[1], shell)
@@ -922,6 +1432,7 @@ return function(D)
 		tool_rule = tool_rule,
 		shell_verdict = shell_verdict,
 		segments_text = segments_text,
+		has_credential_arg = has_credential_arg,
 		prefix_of = prefix_of,
 		DEFAULT_DENY_ARGS = DEFAULT_DENY_ARGS,
 	}

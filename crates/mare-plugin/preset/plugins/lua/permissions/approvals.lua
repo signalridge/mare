@@ -351,7 +351,11 @@ return function(D)
 					rule = mare.subagent and mare.subagent.take_rule and mare.subagent.take_rule(ev.rule_token) or nil
 				end
 				if rule then
-					persist_rule(rule)
+					if type(rule.argv) == "table" and D.rules.has_credential_arg(rule.argv) then
+						mare.log("warn", "permissions: refused to persist rule containing credential-bearing arguments")
+					else
+						persist_rule(rule)
+					end
 				end
 			end
 		end

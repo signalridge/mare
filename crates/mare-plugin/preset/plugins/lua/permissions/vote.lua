@@ -319,7 +319,22 @@ return function(D)
 		end
 
 		local shell = repr and repr.shell or (mare.os == "windows" and "powershell" or "bash")
-		local prefix = prefix_of(argv, shell)
+		local eligible = (sv == nil) or (sv.parsed and sv.parsed.analyzable and not sv.parsed.script)
+		local any_cred = not eligible
+		if not any_cred and sv then
+			for _, sg in ipairs(sv.segs or {}) do
+				if R.has_credential_arg(sg.argv, shell) then
+					any_cred = true
+					break
+				end
+			end
+		end
+		if not any_cred and repr and type(repr.text) == "string" then
+			if mare.text and mare.text.redact and mare.text.redact(repr.text) ~= repr.text then
+				any_cred = true
+			end
+		end
+		local prefix = (not any_cred) and prefix_of(argv, shell) or nil
 		-- "this session" approvals key on the full command (every segment's whole argv), the
 		-- directory and the requested scope: approving
 		-- `git push` doesn't approve `git push --force`, nor the same command elsewhere. Other

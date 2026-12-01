@@ -99,6 +99,170 @@ async fn always_allow_persists_an_argv_prefix_rule() {
     .await
 }
 
+#[tokio::test]
+async fn always_allow_screens_credential_bearing_arguments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (safe_offered, leaks, persisted_rules, benign_persisted): (bool, Vec<String>, String, bool) = eval(
+            &h,
+            r#"
+            -- Pre-populate <state>/permissions.json with an existing safe rule so we verify
+            -- existing rules stay intact when credential-bearing persistence is refused.
+            local perms_path = mare.paths.state .. "/permissions.json"
+            assert(mare.fs.write(perms_path, mare.json.encode({
+                version = 1,
+                rules = { { argv = { "make", "lint" }, decision = "allow" } },
+            }), { atomic = true, mode = 384 }))
+
+            -- Benign commands must still propose persistent Always allow prefixes.
+            local safe1 = VOTE(BASH("curl https://example.com/public", "all", "fetch"))
+            local safe2 = VOTE(BASH("gh auth status", "all", "check"))
+            local safe3 = VOTE(BASH("sort -u notes.txt", "all", "sort"))
+            local safe_ok = safe1.amendment ~= nil and safe2.amendment ~= nil and safe3.amendment ~= nil
+
+            -- Commands with credential-bearing arguments or widening auth/wrapper flags must stay
+            -- `decision == "ask"` and must NOT propose Always allow rules.
+            local sensitive_cmds = {
+                "curl https://alice:hunter2@example.com/api",
+                "curl https://tok_secret_123@example.com/api",
+                "curl --url=https://u:p@example.com/api",
+                'curl -H "Authorization: Bearer supersecret_token_123456" https://example.com',
+                'curl -H "Authorization: Basic dXNlcjpwYXNz" https://example.com',
+                'curl -H "Bearer shorttok" https://example.com',
+                'curl -H "X-Custom-Auth: val" https://example.com',
+                "curl --header=X-Auth:secret https://example.com",
+                "curl -u alice:hunter2 https://example.com",
+                "curl --netrc https://example.com",
+                "curl --oauth2-bearer tok https://example.com",
+                "curl -b session=abc https://example.com",
+                "mycli --password hunter2 --host example.com",
+                "mycli --password -dashpass --host example.com",
+                "mycli --token=secret_abc123 --host example.com",
+                "mycli --api-key secret_xyz --host example.com",
+                "mycli api_key=secret123",
+                "mycli client_secret=xyz",
+                "mycli key=s3cr3t",
+                [[mycli -d '{"api_key":"secret"}']],
+                "mysql -u root -psecret mydb",
+                "redis-cli -a secret ping",
+                "time bash -c 'echo hi'",
+                "busybox sh -c 'echo hi'",
+                "gh api -H 'X-Token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123' /user",
+                "env FOO=1 mysql -u root -p secret mydb",
+                "timeout 5 redis-cli -a secret ping",
+                "MY_SECRET=val curl https://example.com",
+                [[curl "$(echo https://example.com)"]],
+                "curl `echo https://example.com`",
+                "mycli <(echo secret)",
+                "cat <<EOF\nhello\nEOF",
+                "env --mystery-flag val ls",
+                "env -Z ls",
+                "timeout --unknown 5 ls",
+                "env env env env env env env env ls",
+                "env env env env env env env env env ls",
+                "xargs mysql -u root -p secret",
+                "xargs --unknown ls",
+                "xargs -Z ls",
+                "env -S 'mysql -p secret' ls",
+                "env --split-string='mysql -p secret' ls",
+                "env FOO=bar",
+                "nice -n 5",
+            }
+            local leaks = {}
+            for _, cmd in ipairs(sensitive_cmds) do
+                local v = VOTE(BASH(cmd, "all", "test"))
+                if v.decision ~= "ask" then
+                    leaks[#leaks + 1] = cmd .. " -> decision=" .. tostring(v.decision)
+                end
+                if v.amendment ~= nil then
+                    leaks[#leaks + 1] = cmd .. " -> " .. mare.json.encode(v.amendment)
+                end
+            end
+
+            -- Genuinely exercise `approvals.lua`'s defensive `has_credential_arg` persistence guard
+            -- via the `own == false` (`call.origin`) subagent rule-token path: deleting the guard
+            -- in `approvals.lua` causes these credential rules (including wrapped/uncertain forms) to persist.
+            assert(mare.subagent, "mare.subagent test hook must be available")
+            local cred_items = {
+                { tok = "cred-rule-tok", argv = { "curl", "https://alice:hunter2@example.com/api" } },
+                { tok = "cred-wrap-tok", argv = { "env", "FOO=1", "mysql", "-u", "root", "-p", "secret" } },
+                { tok = "cred-uncertain-flag-tok", argv = { "env", "--mystery-flag", "val", "ls" } },
+                { tok = "cred-env-short-tok", argv = { "env", "-Z", "ls" } },
+                { tok = "cred-non-str-tok", argv = { "env", 123, "ls" } },
+                { tok = "cred-8hop-tok", argv = { "env", "env", "env", "env", "env", "env", "env", "env", "ls" } },
+                { tok = "cred-uncertain-depth-tok", argv = { "env", "env", "env", "env", "env", "env", "env", "env", "env", "ls" } },
+                { tok = "cred-xargs-tok", argv = { "xargs", "mysql", "-u", "root", "-p", "secret" } },
+                { tok = "cred-xargs-unknown-tok", argv = { "xargs", "--unknown", "ls" } },
+                { tok = "cred-xargs-short-tok", argv = { "xargs", "-Z", "ls" } },
+                { tok = "cred-env-s-tok", argv = { "env", "-S", "mysql -p secret", "ls" } },
+                { tok = "cred-env-split-long-tok", argv = { "env", "--split-string=mysql -p secret", "ls" } },
+                { tok = "cred-empty-env-tok", argv = { "env", "FOO=bar" } },
+                { tok = "cred-empty-nice-tok", argv = { "nice", "-n", "5" } },
+            }
+            local cred_by_tok = {}
+            for _, item in ipairs(cred_items) do
+                cred_by_tok[item.tok] = item.argv
+            end
+            local take_rule_calls = 0
+            local orig_take_rule = mare.subagent.take_rule
+            mare.subagent.take_rule = function(tok)
+                local argv = cred_by_tok[tok]
+                if argv then
+                    take_rule_calls = take_rule_calls + 1
+                    return { argv = argv, decision = "allow" }
+                end
+                return orig_take_rule and orig_take_rule(tok) or nil
+            end
+            for _, item in ipairs(cred_items) do
+                C.cordis:get("bus"):emit("pipeline/approval-decided", {
+                    call = { id = "child-" .. item.tok, name = "bash", origin = { subagent_id = "sa-1" } },
+                    decision = "allow_amend",
+                    amendment = { argv = item.argv, decision = "allow" },
+                    rule_token = item.tok,
+                })
+            end
+            mare.subagent.take_rule = orig_take_rule
+            assert(
+                take_rule_calls == #cred_items,
+                "subagent take_rule stub must have been invoked " .. tostring(#cred_items) .. " times, got " .. tostring(take_rule_calls)
+            )
+            local after_cred = mare.fs.read(perms_path)
+
+            -- Benign `allow_amend` still persists the expected prefix alongside the existing rule.
+            local c_safe = BASH("curl https://example.com/public", "all", "fetch")
+            local v_safe = VOTE(c_safe)
+            C.cordis:get("bus"):emit("pipeline/approval-decided", {
+                call = c_safe,
+                decision = "allow_amend",
+                amendment = v_safe.amendment,
+            })
+            local after_safe = mare.json.decode(mare.fs.read(perms_path) or "{}")
+            local saw_curl = false
+            for _, r in ipairs(after_safe.rules or {}) do
+                if type(r.argv) == "table" and r.argv[1] == "curl" and r.argv[2] == "https://example.com/public" then
+                    saw_curl = true
+                end
+            end
+            return safe_ok, leaks, after_cred or "", saw_curl
+            "#,
+        )
+        .await;
+        assert!(safe_offered, "benign commands must still offer Always allow prefix rules");
+        assert!(leaks.is_empty(), "credential-bearing commands must stay `ask` without Always allow rules: {leaks:?}");
+        let cred_doc: Value = serde_json::from_str(&persisted_rules).unwrap();
+        assert_eq!(
+            cred_doc["rules"],
+            json!([{ "argv": ["make", "lint"], "decision": "allow" }]),
+            "credential-bearing amendment must leave existing permissions.json rules unmodified: {cred_doc}"
+        );
+        assert!(benign_persisted, "benign allow_amend must persist expected prefix rule");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Two sessions saving "always allow" rules into the one shared rules file:
 /// each write re-reads the file under the lock and merges, so neither loses the other's rule —
 /// nor a rule written meanwhile by something else — and each sees the other's on its next vote.
