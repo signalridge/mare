@@ -128,6 +128,18 @@ impl App {
                     (c.selected + 1) % c.items.len().max(1)
                 };
             }
+            "completion.page_up" | "completion.page_down" => {
+                if !self.completion.is_rendered_visible() {
+                    return false;
+                }
+                let page = self.completion.rendered_height().max(1);
+                let c = self.completion.popup.as_mut().expect("open completion");
+                c.selected = if action == "completion.page_up" {
+                    c.selected.saturating_sub(page)
+                } else {
+                    (c.selected + page).min(c.items.len().saturating_sub(1))
+                };
+            }
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;

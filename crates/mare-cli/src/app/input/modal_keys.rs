@@ -573,14 +573,16 @@ impl App {
     }
 
     fn run_help_action(&mut self, op: &str) -> Option<bool> {
-        if !matches!(op, "up" | "down" | "accept" | "cancel") {
+        if !matches!(op, "up" | "down" | "page_up" | "page_down" | "accept" | "cancel") {
             return None;
         }
+        let default_page = (self.height / 2).clamp(1, 15);
         let picked = {
-            let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal else {
+            let Some(Modal::Help { items, filter, selected, page_height, .. }) = &mut self.modal else {
                 return Some(false);
             };
             let visible = filter_items(items, filter);
+            let page = (*page_height).unwrap_or(default_page).max(1);
             match op {
                 "up" => {
                     let start = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1));
@@ -589,6 +591,16 @@ impl App {
                 }
                 "down" => {
                     *selected = skip_unselectable(items, &visible, (*selected + 1) % visible.len().max(1), true);
+                    return Some(true);
+                }
+                "page_up" => {
+                    let target = selected.saturating_sub(page);
+                    *selected = skip_unselectable(items, &visible, target, false);
+                    return Some(true);
+                }
+                "page_down" => {
+                    let target = (*selected + page).min(visible.len().saturating_sub(1));
+                    *selected = skip_unselectable(items, &visible, target, true);
                     return Some(true);
                 }
                 "accept" => match visible.get(*selected).copied().filter(|&i| items[i].is_selectable()) {

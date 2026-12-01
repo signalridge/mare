@@ -2141,3 +2141,95 @@ fn issue296_ssh_with_term_screen_only_emits_raw_osc52_pty() {
     p.send(b"\x04");
     assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
 }
+
+#[test]
+fn issue219_229_250_287_pty_tui_enhancements() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let replied = Arc::new(AtomicBool::new(false));
+    let replied_flag = Arc::clone(&replied);
+    let mut p = MareCmd::new()
+        .faux(json!([]))
+        .respond(move |snapshot| {
+            if replied_flag.load(Ordering::Acquire) {
+                return None;
+            }
+            let s = String::from_utf8_lossy(snapshot);
+            if s.contains("\x1b[?u")
+                && s.contains("\x1b[c")
+                && replied_flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                return Some(b"\x1b[?5u\x1b[?62;22c".to_vec());
+            }
+            None
+        })
+        .pty(100, 24);
+
+    p.wait_screen("startup", |s| s.contains(INPUT_BOX));
+    p.wait_raw("kitty keyboard enabled", |bytes| String::from_utf8_lossy(bytes).contains("\x1b[>5u"));
+
+    // #250 + #229: Built-in `/` completion PageDown/PageUp + Kitty Ctrl+[ dismisses
+    p.send(b"/");
+    p.wait_screen("completion at 1/", |s| s.contains("Commands") && s.contains("1/"));
+    p.send(b"\x1b[6~");
+    p.wait_screen("completion paged down to 11/", |s| s.contains("11/"));
+    p.send(b"\x1b[5~");
+    p.wait_screen("completion paged up to 1/", |s| s.contains(" 1/"));
+    p.send(b"\x1b[91;5u");
+    p.wait_screen("completion dismissed by Ctrl+[", |s| !s.contains("Commands"));
+    p.send(b"\x15"); // Ctrl+U clear input
+    p.wait_screen("input cleared", |s| s.contains("Ask mare anything"));
+
+    // #250 + #287 + #229: Shortcut help Ctrl+N / Ctrl+P / PageDown / Kitty Ctrl+[
+    p.send(b"?");
+    p.wait_screen("help open", |s| s.contains("Keys") && s.contains(" 1 of "));
+    p.send(b"\x0e");
+    p.wait_screen("help Ctrl+N to 2 of", |s| s.contains(" 2 of "));
+    p.send(b"\x10");
+    p.wait_screen("help Ctrl+P to 1 of", |s| s.contains(" 1 of "));
+    p.send(b"\x1b[6~");
+    p.wait_screen("help PageDown moved off 1 of", |s| !s.contains(" 1 of "));
+    p.send(b"\x1b[91;5u");
+    p.wait_screen("help dismissed by Ctrl+[", |s| !s.contains("Keys") && s.contains(INPUT_BOX));
+
+    // #287 + #229: Select picker Ctrl+N / Ctrl+P / Ctrl+O preview + Kitty Ctrl+[
+    p.send(
+        b"/lua mare.task.spawn(function() mare.ui.select({ title = 'PtySelect', items = { { label = 'AlphaRow', preview = mare.ui.Line('PV_ONE') }, { label = 'BetaRow', preview = mare.ui.Line('PV_TWO') }, { label = 'GammaRow', preview = mare.ui.Line('PV_THREE') } } }) end)\r",
+    );
+    p.wait_screen("select open with preview hint", |s| {
+        s.contains("PtySelect") && s.contains("PV_ONE") && s.contains("Ctrl+O toggle preview")
+    });
+    p.send(b"\x0e");
+    p.wait_screen("select Ctrl+N to 2 of 3", |s| s.contains("2 of 3") && s.contains("PV_TWO"));
+    p.send(b"\x0f");
+    p.wait_screen("select Ctrl+O hides preview", |s| !s.contains("PV_TWO"));
+    p.send(b"\x10");
+    p.wait_screen("select Ctrl+P to 1 of 3", |s| s.contains("1 of 3"));
+    p.send(b"\x1b[91;5u");
+    p.wait_screen("select dismissed by Ctrl+[", |s| !s.contains("1 of 3") && !s.contains("2 of 3"));
+
+    // #219 + #229: Transcript overlay enables ?1000h?1006h, scrolls on SGR wheel, disables on close
+    p.send(
+        b"/lua for i=1,40 do local id=mare.ui.push('assistant',{markdown=string.format('TR_LINE_%02d',i)}) mare.ui.finish(id) end\r",
+    );
+    p.wait_screen("transcript populated", |s| s.contains("TR_LINE_40"));
+    let before_tr = p.bytes().len();
+    p.send(b"\x14");
+    p.wait_raw("transcript wheel mouse enabled", |bytes| {
+        let s = String::from_utf8_lossy(&bytes[before_tr..]);
+        s.contains("\x1b[?1049h") && s.contains("\x1b[?1000h\x1b[?1006h")
+    });
+    p.wait_screen("transcript shows TR_LINE_40", |s| s.contains("TR_LINE_40"));
+    for _ in 0..10 {
+        p.send(b"\x1b[<64;10;5M");
+    }
+    p.wait_screen("transcript scrolled up off TR_LINE_40", |s| !s.contains("TR_LINE_40"));
+    let before_close = p.bytes().len();
+    p.send(b"\x1b[91;5u");
+    p.wait_raw("transcript closed and wheel mouse disabled", |bytes| {
+        let s = String::from_utf8_lossy(&bytes[before_close..]);
+        s.contains("\x1b[?1006l\x1b[?1000l") && s.contains("\x1b[?1049l")
+    });
+    p.wait_screen("back on main screen", |s| s.contains(INPUT_BOX));
+}

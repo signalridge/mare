@@ -40,6 +40,7 @@ pub(in crate::app) struct CompletionState {
     pending_scope: Option<(usize, usize, bool)>,
     pending_token: Option<String>,
     rendered_visible: bool,
+    rendered_height: usize,
     seq: u64,
     shell_level: u8,
 }
@@ -69,6 +70,7 @@ impl CompletionState {
         self.pending_scope = None;
         self.pending_token = None;
         self.rendered_visible = false;
+        self.rendered_height = 0;
         self.seq += 1;
     }
 
@@ -80,6 +82,9 @@ impl CompletionState {
             self.popup_scope = self.popup.as_ref().and(self.pending_scope);
             self.popup_token = if self.popup.is_some() { self.pending_token.clone() } else { None };
             self.rendered_visible &= self.popup.is_some();
+            if self.popup.is_none() {
+                self.rendered_height = 0;
+            }
             self.hint = hint;
         }
     }
@@ -88,9 +93,14 @@ impl CompletionState {
         self.popup.is_some()
     }
 
-    /// Whether the last layout actually displayed the popup.
-    pub(in crate::app) fn set_rendered_visible(&mut self, visible: bool) {
+    /// Whether the last layout actually displayed the popup, and its visible row height.
+    pub(in crate::app) fn set_rendered(&mut self, visible: bool, height: usize) {
         self.rendered_visible = self.popup.is_some() && visible;
+        self.rendered_height = if self.rendered_visible { height.max(1) } else { 0 };
+    }
+
+    pub(in crate::app) fn rendered_height(&self) -> usize {
+        self.rendered_height
     }
 
     pub(in crate::app) fn is_rendered_visible(&self) -> bool {

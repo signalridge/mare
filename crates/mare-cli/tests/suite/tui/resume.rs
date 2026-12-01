@@ -715,3 +715,74 @@ async fn persistent_ui_card_record_failure_does_not_publish_or_succeed() {
     })
     .await
 }
+
+#[tokio::test]
+async fn resume_picker_navigates_with_ctrl_n_ctrl_p_and_filters_named_with_ctrl_f() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 120, 24, |env| {
+            let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+            std::fs::create_dir_all(&dir).unwrap();
+            let now = std::time::SystemTime::now();
+            let write_sess = |file: &str, id: &str, prompt: &str, name: Option<&str>, age: u64| {
+                let mut lines = vec![
+                    json!({ "type": "session", "version": mare_store::CURRENT_VERSION, "session_id": id, "cwd": env.cwd }),
+                    json!({
+                        "type": "message",
+                        "entry_id": format!("{id}-1"),
+                        "parent_entry_id": null,
+                        "message": { "role": "user", "content": [{ "type": "text", "text": prompt }] }
+                    }),
+                ];
+                if let Some(title) = name {
+                    lines.push(json!({ "type": "name", "name": title }));
+                }
+                let path = dir.join(file);
+                std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+                let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                f.set_modified(now - Duration::from_secs(age)).unwrap();
+            };
+            write_sess("2026-01-01T00-00-00_aaa.jsonl", "sa", "pinned prompt body", Some("pinned-named-session"), 20);
+            write_sess("2026-01-02T00-00-00_bbb.jsonl", "sb", "unnamed-scratch-session", None, 10);
+        })
+        .await;
+        t.submit("/resume").await;
+        t.until("both named and unnamed sessions listed", |s| {
+            s.contains("pinned-named-session") && s.contains("unnamed-scratch-session")
+        })
+        .await;
+        let last = std::cell::Cell::new(None::<Instant>);
+        t.until_vt("picker settled on first session", |t| {
+            let s = t.screen();
+            if s.contains("2 of 3") {
+                return true;
+            }
+            if s.contains("3 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                t.key(KeyCode::Down, Modifiers::NONE);
+                last.set(Some(Instant::now()));
+            }
+            false
+        })
+        .await;
+
+        t.ctrl('n');
+        t.until("Ctrl+N advances to session 3 of 3", |s| s.contains("3 of 3")).await;
+        t.ctrl('p');
+        t.until("Ctrl+P moves back to session 2 of 3", |s| s.contains("2 of 3")).await;
+
+        t.ctrl('f');
+        t.until("Ctrl+F filters out unnamed session and keeps named session", |s| {
+            s.contains("[named]") && s.contains("pinned-named-session") && !s.contains("unnamed-scratch-session")
+        })
+        .await;
+
+        t.ctrl('f');
+        t.until("second Ctrl+F toggles named filter off and restores unnamed session", |s| {
+            !s.contains("[named]") && s.contains("unnamed-scratch-session") && s.contains("pinned-named-session")
+        })
+        .await;
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("resumed named session", |s| !s.contains("Resume session") && s.contains("pinned prompt body")).await;
+    })
+    .await
+}

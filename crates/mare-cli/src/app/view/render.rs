@@ -125,6 +125,7 @@ impl App {
         }
         let max_h = self.height.saturating_sub(1).max(4);
         let order = self.layout.order.clone();
+        let mut completion_list_h = 0usize;
         let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
         let mut live_stream_end = 0usize;
         for kind in order {
@@ -164,7 +165,7 @@ impl App {
                     }
                 }
                 StackRegion::Completion => {
-                    self.append_completion_popup(
+                    completion_list_h = self.append_completion_popup(
                         &mut lines,
                         w,
                         &theme,
@@ -185,9 +186,26 @@ impl App {
 
         // 3. height-insufficient clipping: `live` -> slots -> `working` -> `status` non-`keep`
         //    -> `editor` (keeping at least the cursor row)
+        let pre_clip_completion_h =
+            regions.iter().find(|r| r.kind == StackRegion::Completion).map_or(0, |r| r.lines.len());
         clip_regions(&mut regions, max_h, &mut live_stream_end, || self.status_line(w, &theme, frame, true));
-        let completion_visible = regions.iter().any(|r| r.kind == StackRegion::Completion && !r.lines.is_empty());
-        self.completion.set_rendered_visible(completion_visible);
+        let mut rendered_list_h = 0usize;
+        let mut completion_visible = false;
+        if let Some(r) = regions.iter_mut().find(|r| r.kind == StackRegion::Completion && !r.lines.is_empty()) {
+            let post_clip_h = r.lines.len();
+            if post_clip_h < pre_clip_completion_h {
+                // Re-render at the clipped height so `CompletionPopup` / `Fallback` re-windows
+                // around `c.selected`, keeps borders/footer when `post_clip_h >= 3`, and records
+                // the exact visible list height for `completion.page_up` / `completion.page_down`.
+                let mut re_lines = Vec::new();
+                rendered_list_h = self.append_completion_popup(&mut re_lines, w, &theme, Some(post_clip_h));
+                r.lines = re_lines;
+            } else {
+                rendered_list_h = completion_list_h;
+            }
+            completion_visible = rendered_list_h > 0 && !r.lines.is_empty();
+        }
+        self.completion.set_rendered(completion_visible, rendered_list_h);
 
         let mut live: Vec<Line> = vec![];
         let mut stream_end = 0usize;
@@ -479,13 +497,19 @@ impl App {
     }
 
     /// Completion popup: Lua `mare.ui.CompletionPopup:render(p)` with generic `Fallback::Frame` + `Fallback::Lines`.
-    fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, max_height: Option<usize>) {
+    fn append_completion_popup(
+        &self,
+        live: &mut Vec<Line>,
+        w: usize,
+        theme: &Theme,
+        max_height: Option<usize>,
+    ) -> usize {
         let Some(c) = &self.completion.popup else {
             *self.component_caches.completion_popup.borrow_mut() = None;
-            return;
+            return 0;
         };
         if c.items.is_empty() {
-            return;
+            return 0;
         }
         let cw = w.min(72);
         let cap = max_height.map(|mh| mh.saturating_sub(2).max(1)).unwrap_or(10);
@@ -534,7 +558,7 @@ impl App {
             STATIC_FRAME,
         ) {
             live.extend(boxed);
-            return;
+            return height;
         }
         let ascii = theme.icons == "ascii";
         let fb_lines: Vec<Line> = c
@@ -570,6 +594,7 @@ impl App {
             boxed.truncate(mh);
         }
         live.extend(boxed);
+        height
     }
 
     /// Which-key popup: Lua `mare.ui.WhichKey:render(p)` with `Fallback::Frame` + `Fallback::Lines`.

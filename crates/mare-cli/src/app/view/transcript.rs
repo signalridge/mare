@@ -247,6 +247,7 @@ impl App {
             self.renderer.erase();
         }
         mare_tui::modes::set_alt_screen(true);
+        mare_tui::modes::set_wheel_mouse(true);
         let n = self.transcript_lines().len();
         self.transcript.top = Some(n.saturating_sub(self.height.saturating_sub(1)));
     }
@@ -364,6 +365,7 @@ impl App {
         if had_cursor && !mare_tui::modes::handed_off() {
             mare_tui::out::write(b"\x1b[?25l".to_vec());
         }
+        mare_tui::modes::set_wheel_mouse(false);
         mare_tui::modes::set_alt_screen(false);
         self.renderer.invalidate();
         self.invalidate_cpr();

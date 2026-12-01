@@ -56,7 +56,7 @@ pub(in crate::app) enum Modal {
         drawn: bool,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
-    Help { items: Vec<SelectItem>, acts: Vec<HelpAct>, filter: String, selected: usize },
+    Help { items: Vec<SelectItem>, acts: Vec<HelpAct>, filter: String, selected: usize, page_height: Option<usize> },
     Input {
         title: String,
         editor: Editor,
@@ -454,6 +454,7 @@ impl App {
         let mut body_scroll_max = 0;
         let mut preview_scroll_max = 0;
         let mut info_scroll_max = 0;
+        let mut help_page_height: Option<usize> = None;
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, body_scroll, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
@@ -688,6 +689,7 @@ impl App {
                 let visible = filter_items(items, filter);
                 let (mut rows, scroll, n) =
                     render_list(items, &visible, filter, *selected, pop_w.saturating_sub(4).max(1), cap_h, false);
+                help_page_height = Some(scroll.visible.max(1));
                 let total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
                 let position =
                     visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
@@ -833,6 +835,9 @@ impl App {
                 *body_scroll = (*body_scroll).min(body_scroll_max);
                 *pmax = Some(preview_scroll_max);
                 *preview_scroll = (*preview_scroll).min(preview_scroll_max);
+            }
+            Some(Modal::Help { page_height, .. }) => {
+                *page_height = help_page_height;
             }
             Some(Modal::Info { scroll, scroll_max, .. }) => {
                 *scroll_max = Some(info_scroll_max);

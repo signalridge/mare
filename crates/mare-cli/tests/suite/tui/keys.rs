@@ -3376,3 +3376,243 @@ async fn repro_283_forwarded_macos_command_editing_chords() {
     })
     .await
 }
+
+#[tokio::test]
+async fn ctrl_left_bracket_aliases_escape_across_default_contexts() {
+    local(async {
+        let mut t = Term::new(json!([]), 120, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        let ctrl_lb = || KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL);
+
+        // 1. Select modal
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare._res_sel = mare.ui.select({ title = "SelEscAlias", items = { "a", "b" } }) end)"#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("SelEscAlias")).await;
+        t.vt.key(ctrl_lb());
+        t.step().await;
+        assert!(!t.screen().contains("SelEscAlias"), "select must be dismissed by Ctrl+[:\n{}", t.screen());
+
+        // 2. Confirm modal
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare._res_cfm = mare.ui.confirm("CfmEscAlias") end)"#,
+        )
+        .await;
+        t.until("confirm open", |s| s.contains("CfmEscAlias")).await;
+        t.vt.key(ctrl_lb());
+        t.until("confirm dismissed by Ctrl+[", |s| !s.contains("CfmEscAlias")).await;
+
+        // 3. Input modal
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare._res_inp = mare.ui.input({ title = "InpEscAlias" }) end)"#,
+        )
+        .await;
+        t.until("input open", |s| s.contains("InpEscAlias")).await;
+        t.vt.key(ctrl_lb());
+        t.until("input dismissed by Ctrl+[", |s| !s.contains("InpEscAlias")).await;
+
+        // 4. Help modal
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help open", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(ctrl_lb());
+        t.until("help dismissed by Ctrl+[", |s| !s.contains("─ Keys ─")).await;
+
+        // 5. Info modal
+        exec(&t.vt.host, r#"mare.ui.overlay("InfoEscAlias", "body")"#).await;
+        t.until("info open", |s| s.contains("InfoEscAlias")).await;
+        t.vt.key(ctrl_lb());
+        t.until("info dismissed by Ctrl+[", |s| !s.contains("InfoEscAlias")).await;
+
+        // 6. Transcript overlay + search
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("query");
+        t.until("search active", |s| s.contains("/query")).await;
+        t.vt.key(ctrl_lb());
+        t.until("search cleared by Ctrl+[", |s| !s.contains("/query") && s.contains("Transcript (expanded)")).await;
+        t.vt.key(ctrl_lb());
+        t.until("transcript closed by Ctrl+[", |s| !s.contains("Transcript (expanded)")).await;
+
+        // 7. Rebindable: unbinding <C-[> stops Ctrl+[ without breaking <Esc>
+        exec(&t.vt.host, r#"mare.keymap.set("select", "<C-[>", false)"#).await;
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function() mare.ui.select({ title = "UnboundCtrlLB", items = { "x" } }) end)"#,
+        )
+        .await;
+        t.until("select open 2", |s| s.contains("UnboundCtrlLB")).await;
+        t.vt.key(ctrl_lb());
+        t.step().await;
+        assert!(t.screen().contains("UnboundCtrlLB"), "unbound <C-[> must not dismiss select");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select dismissed by Esc", |s| !s.contains("UnboundCtrlLB")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_left_bracket_interrupts_running_agent_turn() {
+    local(async {
+        // Chunk 1 ("MID_HEAD", 8 bytes) emits immediately; subsequent 8-byte chunks wait 200ms each
+        // (>10s total) so natural completion cannot race with the mid-turn interrupt assertion.
+        let slow_body = format!("MID_HEAD{}__TAIL_NEVER_REACHED", "z".repeat(400));
+        let mut t = Term::new(json!([{ "text": slow_body, "delay_ms": 200 }]), 100, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            TURN_STATUS = nil
+            C.cordis:on("turn/completed", function(e)
+                TURN_STATUS = e.status
+            end)
+            "#,
+        )
+        .await;
+
+        t.submit("stream something slow").await;
+        t.until("mid-turn stream active", |s| {
+            s.contains("MID_HEAD") && (s.contains("Responding") || s.contains("Thinking"))
+        })
+        .await;
+        assert!(t.vt.busy(), "turn must still be busy before Ctrl+[");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL));
+        t.until_vt("turn settled after Ctrl+[", |t| !t.vt.busy()).await;
+        t.until("explicit Interrupted status rendered", |s| {
+            s.contains("Interrupted") && !s.contains("Responding") && !s.contains("Thinking")
+        })
+        .await;
+
+        let status: Option<String> = eval(&t.vt.host, "return TURN_STATUS").await;
+        assert_eq!(status.as_deref(), Some("cancelled"), "turn/completed status must be cancelled");
+        let screen = t.screen();
+        let history = t.history();
+        assert!(!screen.contains("TAIL_NEVER_REACHED"), "stream must stop before tail:\n{screen}");
+        assert!(!history.contains("TAIL_NEVER_REACHED"), "history must not reach tail:\n{history}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn page_up_and_page_down_page_completion_and_shortcut_help() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "CMD", t.vt.host.service_table("commands").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            for i = 1, 25 do
+                local name = string.format("pg-%02d", i)
+                CMD:register(name, { description = "page item " .. i, run = function() end })
+            end
+            "#,
+        )
+        .await;
+
+        // 1. Completion popup paging by rendered list height (10 rows at 100x24)
+        t.vt.type_str("/pg-");
+        t.until("completion open at 1/25", |s| s.contains("Commands") && s.contains("1/25")).await;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.step().await;
+        assert!(t.screen().contains("11/25"), "PageDown in completion must advance to 11/25:\n{}", t.screen());
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("completion paged down to 21/25", |s| s.contains("21/25")).await;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("completion clamped at 25/25", |s| s.contains("25/25")).await;
+        t.key(KeyCode::PageUp, Modifiers::NONE);
+        t.until("completion paged up to 15/25", |s| s.contains("15/25")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("completion closed", |s| !s.contains("Commands")).await;
+        t.ctrl('u');
+        t.step().await;
+
+        // 2. Shortcut help (`?`) paging by exact rendered list height while skipping headers
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help open", |s| s.contains("─ Keys ─") && s.contains(" 1 of ")).await;
+        let initial = t.screen();
+        let help_rows = initial
+            .lines()
+            .skip_while(|l| !l.contains("─ Keys ─"))
+            .skip(2) // skip title border and search row
+            .take_while(|l| !l.contains(" of "))
+            .count();
+        assert!(help_rows >= 4, "expected multi-row help modal, got {help_rows}:\n{initial}");
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.step().await;
+        let after_down = t.screen();
+        let footer_pos = |s: &str| -> Option<usize> {
+            let line = s.lines().find(|l| l.contains(" of "))?;
+            let before = line.split(" of ").next()?;
+            let digits: String = before.chars().rev().take_while(|c| c.is_ascii_digit()).collect();
+            digits.chars().rev().collect::<String>().parse().ok()
+        };
+        let pos_after = footer_pos(&after_down).expect("help footer position after PageDown");
+        assert_eq!(
+            pos_after,
+            1 + help_rows,
+            "PageDown in shortcut help must advance by exact rendered list height ({help_rows}):\n{after_down}"
+        );
+        t.key(KeyCode::PageUp, Modifiers::NONE);
+        t.until("PageUp returns to first selectable help row", |s| s.contains(" 1 of ")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completion_paging_uses_clipped_height_and_keeps_selection_visible_across_resize() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 10).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "CMD", t.vt.host.service_table("commands").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            for i = 1, 25 do
+                CMD:register(string.format("pg-%02d", i), { description = "item " .. i, run = function() end })
+            end
+            "#,
+        )
+        .await;
+
+        // At 100x10 (max_h=9, editor=3, status=1 -> 5 rows for completion -> 3 visible item rows).
+        t.vt.type_str("/pg-");
+        t.until("clipped completion open at 1/25", |s| s.contains("Commands") && s.contains("1/25")).await;
+        let tiny_screen = t.screen();
+        let visible_items = tiny_screen.lines().filter(|l| l.contains("› /pg-")).count();
+        assert_eq!(visible_items, 3, "expected 3 visible completion items at 100x10:\n{tiny_screen}");
+
+        // PageDown must step by exact clipped height (3: 1/25 -> 4/25) and keep /pg-04 visible.
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("clipped PageDown steps by 3 to 4/25", |s| s.contains("4/25") && s.contains("/pg-04")).await;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("clipped PageDown steps by 3 to 7/25", |s| s.contains("7/25") && s.contains("/pg-07")).await;
+        t.key(KeyCode::PageUp, Modifiers::NONE);
+        t.until("clipped PageUp steps by 3 to 4/25", |s| s.contains("4/25") && s.contains("/pg-04")).await;
+
+        // Grow terminal to 100x24 (10 visible item rows), page to 14/25, then shrink back to 100x10.
+        t.resize(100, 24).await;
+        t.until("grown completion shows 10 items", |s| s.lines().filter(|l| l.contains("› /pg-")).count() == 10).await;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("grown PageDown steps by 10 to 14/25", |s| s.contains("14/25") && s.contains("/pg-14")).await;
+
+        t.resize(100, 10).await;
+        t.until("shrunk completion keeps selected /pg-14 visible inside clipped box", |s| {
+            s.contains("14/25") && s.contains("/pg-14") && s.lines().filter(|l| l.contains("› /pg-")).count() == 3
+        })
+        .await;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.until("post-resize PageDown steps by clipped 3 to 17/25", |s| s.contains("17/25") && s.contains("/pg-17"))
+            .await;
+    })
+    .await
+}

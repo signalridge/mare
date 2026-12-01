@@ -5,7 +5,7 @@ local PICK_KEYS = {
 	{ key = "ctrl+d", label = "delete (asks first)" },
 	{ key = "ctrl+r", label = "rename" },
 	{ key = "ctrl+s", label = "sort by created / updated" },
-	{ key = "ctrl+n", label = "named only" },
+	{ key = "ctrl+f", label = "named only" },
 	{ key = "ctrl+a", label = "archived" },
 	{ key = "ctrl+x", label = "archive (asks first)" },
 	{ key = "ctrl+e", label = "expand" },
@@ -196,7 +196,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		st.limit = st.limit + P.PAGE
 	elseif key == "ctrl+s" then
 		st.sort = st.sort == "updated" and "created" or "updated"
-	elseif key == "ctrl+n" then
+	elseif key == "ctrl+f" then
 		st.named = not st.named
 	elseif key == "ctrl+a" then
 		P.pick_archived(st.tab == 2)

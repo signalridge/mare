@@ -78,7 +78,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | セッションをアーカイブ済みにして、新しいセッションを開始します。ファイルは残ります。 |
 | `/delete` | 確認の後、このセッションを削除します。 |
 
-ピッカーのキー: `Ctrl+D` 削除、`Ctrl+R` 名前変更、`Ctrl+S` 作成日または更新日で並べ替え、`Ctrl+N` 名前付きのみ、`Ctrl+A` アーカイブ済みを表示、`Ctrl+X` アーカイブ、`Ctrl+E` 展開、`Ctrl+T` トランスクリプト、`Ctrl+L` レイアウト変更。`session` プラグインのオプション `picker_style` で、`"comfortable"` (既定)、`"dense"`、`"cards"` を選べます。
+ピッカーのキー: `Ctrl+D` 削除、`Ctrl+R` 名前変更、`Ctrl+S` 作成日または更新日で並べ替え、`Ctrl+F` 名前付きのみ、`Ctrl+A` アーカイブ済みを表示、`Ctrl+X` アーカイブ、`Ctrl+E` 展開、`Ctrl+T` トランスクリプト、`Ctrl+L` レイアウト変更。`session` プラグインのオプション `picker_style` で、`"comfortable"` (既定)、`"dense"`、`"cards"` を選べます。
 
 ### 取り消しと巻き戻し
 

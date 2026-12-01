@@ -32,13 +32,20 @@ static MODIFY_OTHER_KEYS_PUSHED: AtomicBool = AtomicBool::new(false);
 static HANDOFF_STATE: AtomicU8 = AtomicU8::new(HANDOFF_OWNED);
 static IN_ALT: AtomicBool = AtomicBool::new(false);
 static WAS_IN_ALT: AtomicBool = AtomicBool::new(false);
-static MOUSE: AtomicBool = AtomicBool::new(false);
+const MOUSE_OFF_MODE: u8 = 0;
+const MOUSE_DRAG_MODE: u8 = 1;
+const MOUSE_WHEEL_MODE: u8 = 2;
+static MOUSE_MODE: AtomicU8 = AtomicU8::new(MOUSE_OFF_MODE);
 
 /// Mouse reporting for the live-area selection: button presses, drags, releases
 /// (1002) with SGR coordinates (1006). Off by default — mare doesn't take the mouse from the
 /// terminal's own selection unless asked.
 pub const MOUSE_ON: &[u8] = b"\x1b[?1002h\x1b[?1006h";
 pub const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1002l";
+/// Wheel-only mouse reporting for the Ctrl+T transcript overlay: normal press/wheel tracking
+/// (1000) with SGR coordinates (1006), without drag-motion spam.
+pub const WHEEL_MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
+pub const WHEEL_MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
 
 /// DISAMBIGUATE_ESCAPE_CODES (1) | REPORT_ALTERNATE_KEYS (4)
 pub const KITTY_PUSH: &[u8] = b"\x1b[>5u";
@@ -103,6 +110,7 @@ pub fn enter() {
     HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     IN_ALT.store(false, Ordering::SeqCst);
     WAS_IN_ALT.store(false, Ordering::SeqCst);
+    MOUSE_MODE.store(MOUSE_OFF_MODE, Ordering::SeqCst);
     KITTY_SUPPORTED.store(false, Ordering::SeqCst);
     KITTY_PUSHED.store(false, Ordering::SeqCst);
     ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
@@ -258,17 +266,40 @@ pub fn resume() {
             b.extend_from_slice(KITTY_PUSH);
         }
     }
-    if MOUSE.load(Ordering::SeqCst) {
-        b.extend_from_slice(MOUSE_ON);
+    match MOUSE_MODE.load(Ordering::SeqCst) {
+        MOUSE_DRAG_MODE => b.extend_from_slice(MOUSE_ON),
+        MOUSE_WHEEL_MODE => b.extend_from_slice(WHEEL_MOUSE_ON),
+        _ => {}
     }
     crate::out::write_own(b);
 }
 
+fn set_mouse_mode(mode: u8) {
+    let prev = MOUSE_MODE.swap(mode, Ordering::SeqCst);
+    if prev != mode && HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
+        let mut b = Vec::new();
+        match prev {
+            MOUSE_DRAG_MODE => b.extend_from_slice(MOUSE_OFF),
+            MOUSE_WHEEL_MODE => b.extend_from_slice(WHEEL_MOUSE_OFF),
+            _ => {}
+        }
+        match mode {
+            MOUSE_DRAG_MODE => b.extend_from_slice(MOUSE_ON),
+            MOUSE_WHEEL_MODE => b.extend_from_slice(WHEEL_MOUSE_ON),
+            _ => {}
+        }
+        crate::out::write_own(b);
+    }
+}
+
 /// Turn mouse reporting on or off (select mode); kept across a handoff.
 pub fn set_mouse(on: bool) {
-    if MOUSE.swap(on, Ordering::SeqCst) != on && HANDOFF_STATE.load(Ordering::SeqCst) == HANDOFF_OWNED {
-        crate::out::write_own(if on { MOUSE_ON.to_vec() } else { MOUSE_OFF.to_vec() });
-    }
+    set_mouse_mode(if on { MOUSE_DRAG_MODE } else { MOUSE_OFF_MODE });
+}
+
+/// Turn wheel mouse reporting on or off (transcript overlay); kept across a handoff.
+pub fn set_wheel_mouse(on: bool) {
+    set_mouse_mode(if on { MOUSE_WHEEL_MODE } else { MOUSE_OFF_MODE });
 }
 
 /// True once handoff has begun (`leave()`) or completed (`mark_handed_off()`), suppressing
@@ -336,6 +367,24 @@ mod tests {
         assert_eq!(s.matches("\x1b[?1002h").count(), 2, "on, and again after the handoff: {s:?}");
         assert!(s.contains("\x1b[?1002l") && s.ends_with("\x1b[?1006l\x1b[?1002l"), "{s:?}");
         assert!(!s.starts_with("\x1b[?1002h"), "startup doesn't take the mouse: {s:?}");
+        leave();
+        crate::out::capture(false);
+    }
+
+    #[test]
+    fn wheel_mouse_reporting_scopes_to_overlay_and_survives_handoff() {
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        set_wheel_mouse(true);
+        set_wheel_mouse(true);
+        leave();
+        resume();
+        set_wheel_mouse(false);
+        let s = String::from_utf8(crate::out::capture(false)).unwrap();
+        assert_eq!(s.matches("\x1b[?1000h").count(), 2, "on, and again after handoff: {s:?}");
+        assert!(s.ends_with("\x1b[?1006l\x1b[?1000l"), "{s:?}");
+        assert!(!s.contains("\x1b[?1002h"), "wheel mode must not enable drag reporting: {s:?}");
         leave();
         crate::out::capture(false);
     }

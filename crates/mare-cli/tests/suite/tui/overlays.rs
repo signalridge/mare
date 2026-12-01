@@ -1279,3 +1279,88 @@ fn first_row_num(screen: &str) -> Option<usize> {
     }
     None
 }
+
+#[tokio::test]
+async fn transcript_overlay_scrolls_with_mouse_wheel_and_scopes_mouse_reporting() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 12).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        let init_bytes = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        assert!(
+            !init_bytes.contains("\x1b[?1000h") && !init_bytes.contains("\x1b[?1002h"),
+            "main screen must not enable mouse reporting at startup: {init_bytes:?}"
+        );
+
+        exec(
+            &t.vt.host,
+            r#"for i = 1, 40 do
+                 local id = mare.ui.push("assistant", { markdown = string.format("TR_LINE_%02d", i) })
+                 mare.ui.finish(id)
+               end"#,
+        )
+        .await;
+        t.until("committed lines", |s| s.contains("TR_LINE_40")).await;
+        let _ = t.vt.output();
+
+        t.ctrl('t');
+        t.vt.frame().await;
+        let open_raw = t.vt.output();
+        t.parser.process(&open_raw);
+        let open_bytes = String::from_utf8_lossy(&open_raw).into_owned();
+        assert!(
+            open_bytes.contains("\x1b[?1000h\x1b[?1006h"),
+            "transcript overlay must enable wheel mouse reporting: {open_bytes:?}"
+        );
+        assert!(open_bytes.contains("\x1b[?1049h"), "transcript overlay must enter alternate screen: {open_bytes:?}");
+        t.until("transcript overlay open", |s| s.contains("TR_LINE_40") && !s.contains("Ask mare")).await;
+        let bottom_screen = t.screen();
+        assert!(bottom_screen.contains("TR_LINE_40"), "{bottom_screen}");
+
+        for _ in 0..10 {
+            t.vt.mouse(mare_tui::tty::MouseEventKind::ScrollUp, 10, 5);
+        }
+        t.step().await;
+        let scrolled_up = t.screen();
+        assert_ne!(
+            scrolled_up, bottom_screen,
+            "mouse wheel ScrollUp must scroll the open Ctrl+T transcript overlay:\n{scrolled_up}"
+        );
+        assert!(!scrolled_up.contains("TR_LINE_40"), "expected viewport to scroll up:\n{scrolled_up}");
+
+        for _ in 0..10 {
+            t.vt.mouse(mare_tui::tty::MouseEventKind::ScrollDown, 10, 5);
+        }
+        t.step().await;
+        let scrolled_down = t.screen();
+        assert!(scrolled_down.contains("TR_LINE_40"), "mouse wheel ScrollDown must scroll back down:\n{scrolled_down}");
+
+        // Modal over transcript must block wheel scrolling underneath.
+        exec(&t.vt.host, r#"mare.ui.overlay("OverTranscript", "modal body")"#).await;
+        t.until("modal over transcript", |s| s.contains("OverTranscript")).await;
+        for _ in 0..5 {
+            t.vt.mouse(mare_tui::tty::MouseEventKind::ScrollUp, 10, 5);
+        }
+        t.step().await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("modal closed", |s| !s.contains("OverTranscript")).await;
+        assert!(
+            t.screen().contains("TR_LINE_40"),
+            "wheel events while a modal covers transcript must not scroll underneath:\n{}",
+            t.screen()
+        );
+
+        let _ = t.vt.output();
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.vt.frame().await;
+        let close_raw = t.vt.output();
+        t.parser.process(&close_raw);
+        let close_bytes = String::from_utf8_lossy(&close_raw).into_owned();
+        assert!(
+            close_bytes.contains("\x1b[?1006l\x1b[?1000l"),
+            "closing transcript must disable wheel mouse reporting: {close_bytes:?}"
+        );
+        t.until("transcript closed", |s| s.contains("Ask mare")).await;
+    })
+    .await
+}

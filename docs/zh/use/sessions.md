@@ -78,7 +78,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | 将会话标记为已归档并开始新会话。文件保留。 |
 | `/delete` | 确认后删除此会话。 |
 
-选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+N` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
+选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+F` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
 
 ### 撤销与回退
 

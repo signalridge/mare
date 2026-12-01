@@ -173,12 +173,27 @@ impl App {
         mare_tui::modes::set_mouse(false);
     }
 
-    /// A mouse event in select mode: press anchors, drag extends, release copies the selection
-    /// through the clipboard primitive and leaves the mode.
+    /// A mouse event: while the transcript overlay is open (and uncovered by a modal), route
+    /// wheel events through its scroll actions; in select mode, press anchors, drag extends, and
+    /// release copies the selection and leaves select mode.
     pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
-        if self.transcript.is_open() || self.modal.is_some() {
+        if self.modal.is_some() {
             if self.select.active() {
                 self.leave_select_mode();
+            }
+            return;
+        }
+        if self.transcript.is_open() {
+            if self.select.active() {
+                self.leave_select_mode();
+            }
+            let action = match m.kind {
+                tty::MouseEventKind::ScrollUp => Some("view.up"),
+                tty::MouseEventKind::ScrollDown => Some("view.down"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = self.view_action(action);
             }
             return;
         }

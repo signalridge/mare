@@ -78,7 +78,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | Mark the session archived and start a new one. The file stays. |
 | `/delete` | Delete this session after a confirmation. |
 
-Picker keys: `Ctrl+D` delete, `Ctrl+R` rename, `Ctrl+S` sort by created or updated, `Ctrl+N` named only, `Ctrl+A` show archived, `Ctrl+X` archive, `Ctrl+E` expand, `Ctrl+T` transcript, `Ctrl+L` change layout. The `session` plugin option `picker_style` selects `"comfortable"` (default), `"dense"` or `"cards"`.
+Picker keys: `Ctrl+D` delete, `Ctrl+R` rename, `Ctrl+S` sort by created or updated, `Ctrl+F` named only, `Ctrl+A` show archived, `Ctrl+X` archive, `Ctrl+E` expand, `Ctrl+T` transcript, `Ctrl+L` change layout. The `session` plugin option `picker_style` selects `"comfortable"` (default), `"dense"` or `"cards"`.
 
 ### Undo and rewind
 

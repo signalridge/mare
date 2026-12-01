@@ -63,6 +63,36 @@ async fn agents_lists_a_sub_agent_and_enter_opens_its_live_view() {
     .await
 }
 
+#[tokio::test]
+async fn ctrl_left_bracket_clears_search_in_agents_transcript_without_closing() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        child(&t).await;
+        t.submit("/agents").await;
+        t.until("the list", |s| s.contains("Agents") && s.contains("explorer")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("child transcript open", |s| s.contains("mapping the crate") && s.contains("Esc list")).await;
+
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.type_str("mapping");
+        t.until("search typing active", |s| s.contains("/mapping")).await;
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL));
+        t.step().await;
+        let screen = t.screen();
+        assert!(
+            !screen.contains("/mapping") && screen.contains("mapping the crate") && screen.contains("Esc list"),
+            "Ctrl+[ during /agents transcript search must clear search without closing child transcript:\n{screen}"
+        );
+        assert_ne!(eval::<Option<String>>(&t.vt.host, "return mare.ui.transcript_title()").await, None);
+
+        // Second Ctrl+[ runs `agents.back` and returns to the /agents list.
+        t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL));
+        t.until("returned to /agents list", |s| s.contains("sessions (/resume)") && !s.contains("Esc list")).await;
+    })
+    .await
+}
+
 /// ← on an empty input opens /agents (the agents plugin's default binding, `when =
 /// "editor_empty"`); with text in the input it stays the cursor movement.
 #[tokio::test]

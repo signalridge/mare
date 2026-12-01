@@ -52,7 +52,7 @@ return {
 			return list.back()
 		end, {
 			desc = "back to the agents list",
-			keys = { transcript = { key = "<Esc>", priority = 10 } },
+			keys = { transcript = { { key = "<Esc>", priority = 10 }, { key = "<C-[>", priority = 10 } } },
 		})
 		ctx.ui:action("agents.prev", function()
 			return list.step(-1)

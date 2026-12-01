@@ -233,6 +233,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Alt+P` | `model.picker` |  | select model (keeps the input) |
 | `editor` | `Alt+S` | `select-mode` |  | select text in the live area with the mouse, release copies |
 | `editor` | `Alt+V` | `paste-image` |  | paste an image from the clipboard (Windows) |
+| `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `Ctrl+B` | `background` |  | move the running command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
@@ -313,12 +314,15 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `text` | `Super+→` | `text.line_end` |  | end of line |
 | `text` | `Super+Z` | `text.undo` |  | undo the last edit |
 | `text` | `↑` | `text.up` |  | line up |
+| `input` | `Ctrl+[` | `input.cancel` |  | cancel input |
 | `input` | `Enter` | `input.accept` |  | confirm input |
 | `input` | `Esc` | `input.cancel` |  | cancel input |
 | `transcript` | `/` | `view.search` |  | search |
 | `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent |
 | `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent |
 | `transcript` | `B` | `view.page_up` |  | scroll up a page |
+| `transcript` | `Ctrl+[` | `agents.back` |  | back to the agents list |
+| `transcript` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
 | `transcript` | `Ctrl+T` | `view.close` |  | close the transcript |
 | `transcript` | `↓` | `view.down` |  | scroll down a line |
 | `transcript` | `End` | `view.bottom` |  | go to the bottom |
@@ -342,10 +346,13 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select` | `?` | `select.help` |  | all keys |
 | `select` | `[` | `select.tab_prev` |  | previous tab |
 | `select` | `]` | `select.tab_next` |  | next tab |
+| `select` | `Ctrl+[` | `select.back` |  | clear search / close |
 | `select` | `Ctrl+↓` | `select.body_down` |  | scroll body down |
 | `select` | `Ctrl+End` | `select.body_bottom` |  | scroll body to bottom |
 | `select` | `Ctrl+Home` | `select.body_top` |  | scroll body to top |
-| `select` | `Ctrl+P` | `select.toggle_preview` |  | toggle preview |
+| `select` | `Ctrl+N` | `select.down` |  | next item |
+| `select` | `Ctrl+O` | `select.toggle_preview` |  | toggle preview |
+| `select` | `Ctrl+P` | `select.up` |  | previous item |
 | `select` | `Ctrl+PageDown` | `select.body_page_down` |  | scroll body page down |
 | `select` | `Ctrl+PageUp` | `select.body_page_up` |  | scroll body page up |
 | `select` | `Ctrl+↑` | `select.body_up` |  | scroll body up |
@@ -374,6 +381,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select.vim` | `K` | `select.up` |  | previous item |
 | `select.vim` | `L` | `select.tab_next` |  | next tab |
 | `select.vim` | `Shift+G` | `select.bottom` |  | last item |
+| `confirm` | `Ctrl+[` | `confirm.cancel` |  | cancel |
 | `confirm` | `↓` | `confirm.scroll_down` |  | scroll down |
 | `confirm` | `End` | `confirm.bottom` |  | scroll to bottom |
 | `confirm` | `Enter` | `confirm.accept` |  | confirm choice |
@@ -395,10 +403,16 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `confirm` | `Tab` | `confirm.toggle` |  | switch choice |
 | `confirm` | `↑` | `confirm.scroll_up` |  | scroll up |
 | `confirm` | `Y` | `confirm.yes` |  | answer yes |
+| `help` | `Ctrl+[` | `help.cancel` |  | close |
+| `help` | `Ctrl+N` | `help.down` |  | next item |
+| `help` | `Ctrl+P` | `help.up` |  | previous item |
 | `help` | `↓` | `help.down` |  | next item |
 | `help` | `Enter` | `help.accept` |  | run selected key |
 | `help` | `Esc` | `help.cancel` |  | close |
+| `help` | `PageDown` | `help.page_down` |  | page down |
+| `help` | `PageUp` | `help.page_up` |  | page up |
 | `help` | `↑` | `help.up` |  | previous item |
+| `info` | `Ctrl+[` | `info.close` |  | close overlay |
 | `info` | `↓` | `info.down` |  | scroll down |
 | `info` | `End` | `info.bottom` |  | scroll to bottom |
 | `info` | `Esc` | `info.close` |  | close overlay |
@@ -409,4 +423,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `PageUp` | `info.page_up` |  | scroll page up |
 | `info` | `Space` | `info.page_down` |  | scroll page down |
 | `info` | `↑` | `info.up` |  | scroll up |
+| `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
+| `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `transcript.search` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
+| `transcript.search` | `Esc` | `view.back` |  | clear the search, else close the transcript |
 <!-- END GENERATED KEYMAPS -->

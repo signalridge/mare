@@ -43,10 +43,10 @@ async fn select_preview_can_be_hidden_and_shown_again() {
         let mut t = Term::new(json!([]), 120, 24).await;
         exec(&t.vt.host, r#"mare.task.spawn(function() mare.ui.select({ title = 'Preview choice', items = { { label = 'one', preview = mare.ui.Line('preview details') } } }) end)"#).await;
         t.until("the preview", |s| s.contains("Preview choice") && s.contains("preview details")).await;
-        t.ctrl('p');
+        t.ctrl('o');
         t.step().await;
-        assert!(!t.screen().contains("preview details"), "Ctrl+P should hide the preview: {}", t.screen());
-        t.ctrl('p');
+        assert!(!t.screen().contains("preview details"), "Ctrl+O should hide the preview: {}", t.screen());
+        t.ctrl('o');
         t.until("the restored preview", |s| s.contains("preview details")).await;
     })
     .await
@@ -509,7 +509,7 @@ async fn multi_select_hints_and_actions_follow_rebinding() {
             r#"
             mare.keymap.set('select', '<Space>', false)
             mare.keymap.set('select', '<C-x>', 'select.toggle')
-            mare.keymap.set('select', '<C-p>', false)
+            mare.keymap.set('select', '<C-o>', false)
             mare.keymap.set('select', '<C-k>', 'select.toggle_preview')
             mare.task.spawn(function()
               mare.ui.select({ title = 'Rebound choices', multi = true,
@@ -521,7 +521,7 @@ async fn multi_select_hints_and_actions_follow_rebinding() {
         t.until("rebound select", |s| s.contains("Rebound choices") && s.contains("PREVIEW CONTENT")).await;
         let screen = t.screen();
         assert!(screen.contains("Ctrl+X") && screen.contains("toggle") && screen.contains("Ctrl+K"), "{screen}");
-        assert!(!screen.contains("Space toggle") && !screen.contains("Ctrl+P"), "{screen}");
+        assert!(!screen.contains("Space toggle") && !screen.contains("Ctrl+O"), "{screen}");
         t.ctrl('x');
         t.until("rebound toggle", |s| s.contains("[x] one")).await;
         t.ctrl('k');
@@ -974,6 +974,51 @@ async fn mcp_panel_shows_hint_for_connected_server_with_zero_tools() {
                 && detail_screen.contains("no tools exposed"),
             "expected connected + 0 tools + hint on /mcp detail screen:\n{detail_screen}"
         );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_p_and_ctrl_n_navigate_pickers_and_help_preserving_preview() {
+    local(async {
+        let mut t = Term::new(json!([]), 120, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 mare._pick_res = { mare.ui.select({
+                   title = "NavSelect",
+                   items = {
+                     { label = "ItemOne", preview = mare.ui.Line("PV_ONE") },
+                     { label = "ItemTwo", preview = mare.ui.Line("PV_TWO") },
+                     { label = "ItemThree", preview = mare.ui.Line("PV_THREE") },
+                   },
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("NavSelect") && s.contains("PV_ONE")).await;
+        assert!(t.screen().contains("Ctrl+O toggle preview"), "matching preview hint expected:\n{}", t.screen());
+        t.ctrl('n');
+        t.until("Ctrl+N moves down to ItemTwo", |s| s.contains("2 of 3") && s.contains("PV_TWO")).await;
+        t.ctrl('p');
+        t.until("Ctrl+P moves up to ItemOne", |s| s.contains("1 of 3") && s.contains("PV_ONE")).await;
+        t.ctrl('o');
+        t.until("Ctrl+O hides preview", |s| !s.contains("PV_ONE")).await;
+        t.ctrl('o');
+        t.until("Ctrl+O restores preview", |s| s.contains("PV_ONE")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select closed", |s| !s.contains("NavSelect")).await;
+
+        // Shortcut help also supports Ctrl+N / Ctrl+P.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help open", |s| s.contains("─ Keys ─") && s.contains(" 1 of ")).await;
+        t.ctrl('n');
+        t.until("Ctrl+N moves down in help", |s| s.contains(" 2 of ")).await;
+        t.ctrl('p');
+        t.until("Ctrl+P moves up in help", |s| s.contains(" 1 of ")).await;
     })
     .await
 }
