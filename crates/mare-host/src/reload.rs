@@ -157,9 +157,10 @@ impl Host {
                             self.reload_retry.borrow_mut().insert(name.clone());
                         }
                     }
-                    reloaded.extend(report.applied.iter().cloned());
-                    reloaded.extend(report.started.iter().cloned());
-                    reloaded.extend(pending.into_iter().filter(|name| is_settled(name)));
+                    let settled_pending: Vec<String> = pending.into_iter().filter(|name| is_settled(name)).collect();
+                    reloaded.extend(report.applied.iter().filter(|name| is_settled(name)).cloned());
+                    reloaded.extend(report.started.iter().filter(|name| is_settled(name)).cloned());
+                    reloaded.extend(settled_pending);
                     failures.extend(report.failures);
                 }
                 Err(e) => {
@@ -843,6 +844,131 @@ mod tests {
                 assert!(
                     !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
                     "full reload recovering FAILED -> ACTIVE via report.started must clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_restored_old_definition_excluded_from_reloaded_and_kept_pending() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-restored-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            mare._restored_v1_applies = (mare._restored_v1_applies or 0) + 1
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { mode = 'ok' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+
+                // Replace `coldplug.lua` with a failing new definition so `apply_rows_report()`
+                // restores old v1 into `ACTIVE` (Kernel includes it in `report.applied` AND
+                // `report.restored`). Public `reloaded` must exclude it and keep it pending.
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            error("new definition v2 apply boom")
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { mode = 'next' } } }\n",
+                )
+                .unwrap();
+                let fail_report = host.reload_config().await.unwrap();
+                let reloaded_list = fail_report["reloaded"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    !fail_report["failures"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                    "expected v2 failure notice: {fail_report:?}"
+                );
+                assert!(
+                    !reloaded_list.contains(&json!("coldplug")),
+                    "restored old definition must NOT be advertised in public reloaded: {fail_report:?}"
+                );
+                assert!(
+                    host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "restored old definition must retain PendingReloads"
+                );
+
+                // Fix `coldplug.lua` cleanly: reload_config now settles and advertises `coldplug` in `reloaded`.
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            mare._restored_v3_applies = (mare._restored_v3_applies or 0) + 1
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                let ok_report = host.reload_config().await.unwrap();
+                assert_eq!(ok_report["failures"], json!([]), "{ok_report:?}");
+                assert!(
+                    ok_report["reloaded"].as_array().cloned().unwrap_or_default().contains(&json!("coldplug")),
+                    "clean v3 recovery must report coldplug in reloaded: {ok_report:?}"
+                );
+                assert!(
+                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "clean v3 recovery must clear PendingReloads"
                 );
 
                 host.shutdown().await;

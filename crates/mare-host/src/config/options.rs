@@ -292,17 +292,17 @@ async fn snapshot_model_effort_storage(kernel: &Kernel, model_ref: &str) -> Resu
                 and type(mem_res.wanted) == "table"
                 and mem_res.wanted.effort
                 or nil
-            local disk_rem = nil
-            if mare.state and type(mare.state.read) == "function" then
-                local st, st_err = mare.state.read()
-                if type(st) ~= "table" then
-                    error("state.read failed: " .. tostring(st_err or ("expected table, got " .. type(st))))
-                end
-                disk_rem = type(st.model_params) == "table"
-                    and type(st.model_params[canonical]) == "table"
-                    and st.model_params[canonical].effort
-                    or nil
+            if type(mare.state) ~= "table" or type(mare.state.read) ~= "function" then
+                error("mare.state.read unavailable")
             end
+            local st, st_err = mare.state.read()
+            if type(st) ~= "table" then
+                error("state.read failed: " .. tostring(st_err or ("expected table, got " .. type(st))))
+            end
+            local disk_rem = type(st.model_params) == "table"
+                and type(st.model_params[canonical]) == "table"
+                and st.model_params[canonical].effort
+                or nil
             return canonical, sess, mem_rem, disk_rem
             "#,
         )
@@ -1298,13 +1298,20 @@ mod tests {
                     SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
                 }
 
-                // 4. `snapshot_model_effort_storage` fails closed when `mare.state.read()` returns `(nil, err)`.
+                // 4. `snapshot_model_effort_storage` fails closed when `mare.state.read()` returns `(nil, err)`
+                //    or when `mare.state.read` itself is missing.
                 host.lua().load(r#"mare.state.read = function() return nil, "corrupt state.json" end"#).exec().unwrap();
                 let snap_err = snapshot_model_effort_storage(&host.kernel, "faux/echo")
                     .await
                     .err()
                     .expect("corrupt state.read must fail closed");
                 assert!(snap_err.to_string().contains("state.read failed"), "{snap_err:#}");
+                host.lua().load("mare.state.read = nil").exec().unwrap();
+                let missing_err = snapshot_model_effort_storage(&host.kernel, "faux/echo")
+                    .await
+                    .err()
+                    .expect("missing mare.state.read must fail closed");
+                assert!(missing_err.to_string().contains("mare.state.read unavailable"), "{missing_err:#}");
 
                 host.shutdown().await;
                 match prev_home {

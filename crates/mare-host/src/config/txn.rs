@@ -768,13 +768,13 @@ fn start_worker(
             } else {
                 Vec::new()
             };
+            let guard =
+                (!reload_items.is_empty()).then(|| PendingBatchGuard::new(pending.clone(), reload_items.clone()));
             if outcome.notices.is_empty() && reload_items.is_empty() {
                 let _ = reply.send(outcome.values);
             } else {
                 let pre_sensitive =
                     (!reload_items.is_empty()).then(|| collect_sensitive_snapshot(&lua, &k, Some(&job_snapshot)));
-                let guard =
-                    (!reload_items.is_empty()).then(|| PendingBatchGuard::new(pending.clone(), reload_items.clone()));
                 let _ = notifier.0.send(Notice {
                     notices: outcome.notices,
                     reload: reload_items,
@@ -1179,7 +1179,10 @@ mod tests {
                         pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
                     }
                 });
-                ready_rx.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
+                    .await
+                    .expect("waiter must arm promptly")
+                    .unwrap();
 
                 let panic_task = tokio::task::spawn_local(async move {
                     let _guard = guard;
@@ -1279,7 +1282,10 @@ mod tests {
                         pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
                     }
                 });
-                ready_rx.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
+                    .await
+                    .expect("waiter must arm promptly")
+                    .unwrap();
 
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
                 let ev_tbl = lua.create_table().unwrap();
@@ -1296,7 +1302,10 @@ mod tests {
                 };
                 let announce_task =
                     tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice));
-                entered_rx.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+                    .await
+                    .expect("option/changed listener must be entered promptly")
+                    .unwrap();
                 announce_task.abort();
                 let err = announce_task.await.unwrap_err();
                 assert!(err.is_cancelled());
@@ -1409,7 +1418,10 @@ mod tests {
                         pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt)
                     }
                 });
-                ready_rx.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
+                    .await
+                    .expect("waiter must arm promptly")
+                    .unwrap();
 
                 let applies_before: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
                 let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
@@ -1424,7 +1436,10 @@ mod tests {
                 };
                 let announce_task =
                     tokio::task::spawn_local(announce(lua.clone(), host.kernel.clone(), pending.clone(), notice));
-                entered_rx.await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+                    .await
+                    .expect("plug_b apply pause hook must be entered promptly")
+                    .unwrap();
 
                 // Verify `plug_a` already ran and cleared `PendingReloads` BEFORE aborting mid-`plug_b`.
                 let applies_after: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
@@ -1445,6 +1460,192 @@ mod tests {
                     .unwrap();
                 assert!(matches!(woke, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
 
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn worker_notice_handoff_aborted_or_dropped_wakes_stale_waiter_deterministically() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-worker-guard-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
+                std::fs::write(
+                    dir.0.join("config/plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = { mode = { type = "string", default = "ok", desc = "mode" } },
+                        apply = function(ctx)
+                            ctx:on("option/changed", function()
+                                if mare._arm_pause_on_changed and type(_test_worker_pause) == "function" then
+                                    _test_worker_pause()
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(dir.0.join("config/init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let lua = host.lua().clone();
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
+                let pause_fn = lua
+                    .create_async_function(move |_, ()| {
+                        let entered_tx = entered_tx.clone();
+                        async move {
+                            if let Some(tx) = entered_tx.borrow_mut().take() {
+                                let _ = tx.send(());
+                            }
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                lua.globals().set("_test_worker_pause", pause_fn).unwrap();
+
+                // Wire real production `start_worker` with an observable notifier channel so we test
+                // actual worker `record_commit()` -> `PendingBatchGuard` -> `Notice` creation -> handoff.
+                let pending = Rc::new(RefCell::new(PendingReloads::default()));
+                let running = Rc::new(std::cell::Cell::new(0u64));
+                let (job_tx, job_rx) = mpsc::unbounded_channel::<Job>();
+                let (notice_tx, mut notice_rx) = mpsc::unbounded_channel::<Notice>();
+                start_worker(Arc::downgrade(&host), job_rx, running, Notifier(notice_tx), pending.clone());
+
+                let make_job = |mode_val: &str| -> Value {
+                    let tbl = lua.create_table().unwrap();
+                    let ops = lua.create_table().unwrap();
+                    let op = lua.create_table().unwrap();
+                    op.set("path", "plugins.coldplug.mode").unwrap();
+                    op.set("kind", "set").unwrap();
+                    op.set("patch", mode_val).unwrap();
+                    ops.raw_set(1, op).unwrap();
+                    tbl.set("ops", ops).unwrap();
+                    Value::Table(tbl)
+                };
+
+                // 1. Seed a prior attempt, submit real Job #1 to `start_worker`, and drop the
+                //    worker-emitted `Notice` directly in transit (proving `start_worker` attached
+                //    `PendingBatchGuard` immediately after `record_commit()`).
+                let prior = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let (reply_tx1, reply_rx1) = tokio::sync::oneshot::channel();
+                job_tx.send(Job { job: make_job("next1"), reply: reply_tx1 }).unwrap();
+
+                let notice1 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
+                    .await
+                    .expect("start_worker must emit Notice #1 promptly")
+                    .expect("notice_rx open");
+                assert!(notice1.guard.is_some(), "start_worker must attach PendingBatchGuard to Notice");
+                assert!(notice1.pre_sensitive.is_some(), "start_worker must attach pre_sensitive snapshot");
+                let rev1 = notice1.reload[0].committed_rev;
+                let att1 = notice1.reload[0].attempt;
+
+                let waiter1 =
+                    match pending.borrow_mut().plan_execution("coldplug", prior[0].committed_rev, prior[0].attempt) {
+                        ExecutionPlan::Wait(w) => w,
+                        _ => panic!("prior attempt must wait on worker-committed Notice #1"),
+                    };
+                let (ready_tx1, ready_rx1) = tokio::sync::oneshot::channel::<()>();
+                let stale1 = tokio::task::spawn_local({
+                    let pending = pending.clone();
+                    async move {
+                        let notified = waiter1.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let _ = ready_tx1.send(());
+                        notified.await;
+                        pending.borrow_mut().plan_execution("coldplug", prior[0].committed_rev, prior[0].attempt)
+                    }
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx1)
+                    .await
+                    .expect("waiter1 must arm promptly")
+                    .unwrap();
+
+                drop(notice1);
+                assert!(reply_rx1.await.is_err(), "dropped Notice #1 must drop reply channel");
+                let woke1 = tokio::time::timeout(std::time::Duration::from_secs(2), stale1)
+                    .await
+                    .expect("stale1 must wake when worker Notice drops pre-announce")
+                    .unwrap();
+                assert!(matches!(woke1, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
+
+                // 2. Submit real Job #2 to `start_worker`, hand real `Notice` #2 to `announce()`,
+                //    and abort `announce()` while awaiting `option/changed` listener.
+                lua.load("mare._arm_pause_on_changed = true").exec().unwrap();
+                let (reply_tx2, reply_rx2) = tokio::sync::oneshot::channel();
+                job_tx.send(Job { job: make_job("next2"), reply: reply_tx2 }).unwrap();
+
+                let notice2 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
+                    .await
+                    .expect("start_worker must emit Notice #2 promptly")
+                    .expect("notice_rx open");
+                assert!(notice2.guard.is_some(), "Notice #2 must carry PendingBatchGuard");
+
+                let waiter2 = match pending.borrow_mut().plan_execution("coldplug", rev1, att1) {
+                    ExecutionPlan::Wait(w) => w,
+                    _ => panic!("rev1 must wait on worker-committed Notice #2"),
+                };
+                let (ready_tx2, ready_rx2) = tokio::sync::oneshot::channel::<()>();
+                let stale2 = tokio::task::spawn_local({
+                    let pending = pending.clone();
+                    async move {
+                        let notified = waiter2.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let _ = ready_tx2.send(());
+                        notified.await;
+                        pending.borrow_mut().plan_execution("coldplug", rev1, att1)
+                    }
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx2)
+                    .await
+                    .expect("waiter2 must arm promptly")
+                    .unwrap();
+
+                let announce_task =
+                    tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice2));
+                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+                    .await
+                    .expect("worker-handed Notice #2 must enter option/changed listener")
+                    .unwrap();
+                announce_task.abort();
+                assert!(announce_task.await.unwrap_err().is_cancelled());
+                assert!(reply_rx2.await.is_err(), "aborted announce must close reply2");
+
+                let woke2 = tokio::time::timeout(std::time::Duration::from_secs(2), stale2)
+                    .await
+                    .expect("stale2 must wake deterministically when worker Notice aborts in announce")
+                    .unwrap();
+                assert!(matches!(woke2, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
+
+                drop(job_tx);
                 host.shutdown().await;
                 match prev_home {
                     Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
