@@ -136,12 +136,16 @@ impl Host {
                     }
                     let mut pending_reloads = self.pending_option_reloads.borrow_mut();
                     let pf = self.plugin_failures.borrow();
-                    let is_settled = |name: &str| {
+                    let is_settled_base = |name: &str| {
                         let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
                         !failed_prep.contains(name)
                             && !has_def_failure
                             && !report.failed_plugins.iter().any(|p| p == name)
                             && !report.restored.iter().any(|r| r == name)
+                    };
+                    let is_settled = |name: &str| {
+                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
+                        is_settled_base(name)
                             && !report.kept.iter().any(|k| k == name)
                             && (report.applied.iter().any(|a| a == name)
                                 || report.started.iter().any(|s| s == name)
@@ -157,7 +161,18 @@ impl Host {
                             self.reload_retry.borrow_mut().insert(name.clone());
                         }
                     }
-                    let settled_pending: Vec<String> = pending.into_iter().filter(|name| is_settled(name)).collect();
+                    // When a non-option reload (e.g. cancelled `reload_config` retry) already applied a plugin on the
+                    // prior attempt, Kernel reports it in `report.kept` while `pending` still tracks it; keep reporting
+                    // it as reloaded if settled without error, while `opt_pending` still waits for actual option apply.
+                    let settled_pending: Vec<String> = pending
+                        .into_iter()
+                        .filter(|name| {
+                            is_settled(name)
+                                || (!opt_pending.contains_key(name)
+                                    && is_settled_base(name)
+                                    && report.kept.iter().any(|k| k == name))
+                        })
+                        .collect();
                     reloaded.extend(report.applied.iter().filter(|name| is_settled(name)).cloned());
                     reloaded.extend(report.started.iter().filter(|name| is_settled(name)).cloned());
                     reloaded.extend(settled_pending);
@@ -969,6 +984,70 @@ mod tests {
                 assert!(
                     !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
                     "clean v3 recovery must clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_pending_kept_plugin_is_publicly_reloaded_when_not_option_pending() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir =
+                    TempDir(std::env::temp_dir().join(format!("mare-reload-kept-pending-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/probe2.lua"),
+                    r#"return {
+                        name = "probe2",
+                        config_schema = { n = { type = "integer", default = 1 } },
+                        apply = function() end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { probe2 = { n = 1 } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                // Simulate a previously cancelled `reload_config()` where `probe2` had already been
+                // applied in Kernel (so `apply_rows_report()` now classifies it in `report.kept`),
+                // while `host.reload_pending` still holds `"probe2"` and `pending_option_reloads` does not.
+                host.reload_pending.borrow_mut().insert("probe2".to_string());
+                let report = host.reload_config().await.unwrap();
+                assert_eq!(report["failures"], json!([]), "{report:?}");
+                assert!(
+                    report["reloaded"].as_array().cloned().unwrap_or_default().contains(&json!("probe2")),
+                    "cancelled-retry kept plugin not in pending_option_reloads must appear in reloaded: {report:?}"
                 );
 
                 host.shutdown().await;

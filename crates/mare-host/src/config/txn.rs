@@ -246,7 +246,7 @@ fn fail_closed_summary(plugin: Option<&str>) -> String {
     }
 }
 
-type SensitiveSnapshot = std::result::Result<(Vec<String>, bool), ()>;
+type SensitiveSnapshot = std::result::Result<(Vec<String>, Vec<String>), ()>;
 
 fn collect_sensitive_snapshot(
     lua: &mlua::Lua,
@@ -265,14 +265,13 @@ fn collect_sensitive_snapshot(
     let collect_fn: mlua::Result<mlua::Function> = lua
         .load(
             r#"
-            local kcfg, plugin_schemas, candidate, plugin_name = ...
+            local kcfg, plugin_schemas, candidate, json_null = ...
             local is_sens = mare and mare.config_is_sensitive
             local config_redact = mare and mare.config_redact
             if type(is_sens) ~= "function" or type(config_redact) ~= "function" then
                 error("mare config redactor unavailable")
             end
-            local secrets, seen = {}, {}
-            local unsafe_any = false
+            local secrets, unsafe_paths, seen, unsafe_seen = {}, {}, {}, {}
 
             local function leaf_is_sensitive(path, val, force_sens)
                 if force_sens then
@@ -290,16 +289,24 @@ fn collect_sensitive_snapshot(
                 return red == true
             end
 
-            local function record(_path, val)
-                if val == nil or (mare and val == mare.null) then return end
+            local function add_unsafe(path)
+                local p = tostring(path or "")
+                if not unsafe_seen[p] then
+                    unsafe_seen[p] = true
+                    unsafe_paths[#unsafe_paths + 1] = p
+                end
+            end
+
+            local function record(path, val)
+                if val == nil or val == json_null or (mare and val == mare.null) then return end
                 if type(val) == "string" then
                     if #val >= 4 then
                         secrets[#secrets + 1] = val
                     elseif val ~= "" then
-                        unsafe_any = true
+                        add_unsafe(path)
                     end
                 else
-                    unsafe_any = true
+                    add_unsafe(path)
                 end
             end
 
@@ -411,7 +418,7 @@ fn collect_sensitive_snapshot(
                 end
             end
 
-            return secrets, unsafe_any
+            return secrets, unsafe_paths
             "#,
         )
         .set_name("@core/txn_collect_sensitive")
@@ -420,26 +427,147 @@ fn collect_sensitive_snapshot(
     let Ok(func) = collect_fn else {
         return Err(());
     };
-    func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val)).map_err(|_| ())
+    func.call::<(Vec<String>, Vec<String>)>((kcfg_lua, plugin_schemas_val, candidate_val, Value::NULL)).map_err(|_| ())
+}
+
+fn path_overlaps(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'))
+        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn walk_candidate_table(
+    prefix: &str,
+    tbl: &Table,
+    seen: &mut BTreeSet<usize>,
+    paths: &mut Vec<String>,
+) -> std::result::Result<(), ()> {
+    let ptr = tbl.to_pointer() as usize;
+    if !seen.insert(ptr) {
+        return Err(());
+    }
+    let mut has_entries = false;
+    let mut has_int = false;
+    let mut has_str = false;
+    for pair in tbl.pairs::<Value, Value>() {
+        let (k, v) = pair.map_err(|_| ())?;
+        has_entries = true;
+        match k {
+            Value::Integer(_) => {
+                if has_str || prefix.is_empty() {
+                    return Err(());
+                }
+                has_int = true;
+            }
+            Value::String(ks) => {
+                if has_int {
+                    return Err(());
+                }
+                has_str = true;
+                let key = ks.to_str().map_err(|_| ())?;
+                let next = if prefix.is_empty() { key.to_string() } else { format!("{prefix}.{key}") };
+                match v {
+                    Value::Table(sub) => walk_candidate_table(&next, &sub, seen, paths)?,
+                    _ => paths.push(next),
+                }
+            }
+            _ => return Err(()),
+        }
+    }
+    if (!has_entries || has_int) && !prefix.is_empty() {
+        paths.push(prefix.to_string());
+    }
+    Ok(())
+}
+
+fn candidate_paths(candidate: &Value) -> Option<Vec<String>> {
+    let Value::Table(tbl) = candidate else {
+        return None;
+    };
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    match tbl.get::<Option<Value>>("ops").ok().flatten() {
+        Some(Value::Table(ops_tbl)) => {
+            seen.insert(tbl.to_pointer() as usize);
+            seen.insert(ops_tbl.to_pointer() as usize);
+            for item in ops_tbl.sequence_values::<Value>() {
+                let Value::Table(op) = item.ok()? else {
+                    return None;
+                };
+                let op_path = op.get::<String>("path").ok()?;
+                match op.get::<Option<Value>>("patch").ok().flatten() {
+                    Some(Value::Table(patch_tbl)) => {
+                        walk_candidate_table(&op_path, &patch_tbl, &mut seen, &mut paths).ok()?;
+                    }
+                    _ => paths.push(op_path),
+                }
+            }
+        }
+        Some(_) => return None,
+        None => walk_candidate_table("", tbl, &mut seen, &mut paths).ok()?,
+    }
+    Some(paths)
+}
+
+fn unsafe_paths_affect_candidate(unsafe_paths: &[String], candidate: Option<&Value>) -> bool {
+    if unsafe_paths.is_empty() {
+        return false;
+    }
+    let Some(candidate_val) = candidate else {
+        return true;
+    };
+    let Some(cpaths) = candidate_paths(candidate_val) else {
+        return true;
+    };
+    let mut touched_plugins = BTreeSet::new();
+    let mut touches_non_plugin = false;
+    for cp in &cpaths {
+        if let Some(rest) = cp.strip_prefix("plugins.") {
+            if let Some((pname, _)) = rest.split_once('.') {
+                touched_plugins.insert(pname);
+            }
+        } else {
+            touches_non_plugin = true;
+        }
+    }
+    unsafe_paths.iter().any(|p| {
+        if p.is_empty() {
+            return true;
+        }
+        if let Some(rest) = p.strip_prefix("plugins.") {
+            cpaths.iter().any(|cp| path_overlaps(p, cp))
+                || rest.split_once('.').is_some_and(|(pname, _)| touched_plugins.contains(pname))
+        } else {
+            touches_non_plugin || cpaths.iter().any(|cp| path_overlaps(p, cp))
+        }
+    })
 }
 
 fn sanitize_with_snapshots(
     lua: &mlua::Lua,
     plugin: Option<&str>,
+    candidate: Option<&Value>,
     snapshots: &[&SensitiveSnapshot],
     msg: &str,
 ) -> String {
     let mut out = mare_shared::redact::redact_str(msg);
     out = mare_shared::wire_projection::project_str(lua, &out);
     let mut secrets = Vec::new();
+    let mut unsafe_paths = Vec::new();
     for snap in snapshots {
-        let Ok((items, unsafe_any)) = snap else {
+        let Ok((items, snap_unsafe)) = snap else {
             return fail_closed_summary(plugin);
         };
-        if *unsafe_any {
-            return safe_sensitive_summary(plugin);
-        }
         secrets.extend(items.iter().cloned());
+        unsafe_paths.extend(snap_unsafe.iter().cloned());
+    }
+    let trigger_safe_summary = if plugin.is_some() {
+        !unsafe_paths.is_empty()
+    } else {
+        unsafe_paths_affect_candidate(&unsafe_paths, candidate)
+    };
+    if trigger_safe_summary {
+        return safe_sensitive_summary(plugin);
     }
 
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -462,7 +590,7 @@ pub(crate) fn sanitize_config_error(
     msg: &str,
 ) -> String {
     let snap = collect_sensitive_snapshot(lua, k, candidate);
-    sanitize_with_snapshots(lua, plugin, &[&snap], msg)
+    sanitize_with_snapshots(lua, plugin, candidate, &[&snap], msg)
 }
 
 /// Announcements of one finished write (or of a direct core option write), then its answer.
@@ -608,7 +736,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                             }
                             snaps.push(&pre_reload_sensitive);
                             snaps.push(&post_reload_sensitive);
-                            let redacted = sanitize_with_snapshots(&lua, Some(name), &snaps, &err);
+                            let redacted = sanitize_with_snapshots(&lua, Some(name), None, &snaps, &err);
                             pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
                             failed_plugins.push(name.clone());
                             let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
@@ -1122,6 +1250,7 @@ mod tests {
                 let sanitized = sanitize_with_snapshots(
                     &lua,
                     Some("coldplug"),
+                    None,
                     &[&pre_snap, &post_snap],
                     "coldplug rejected pre-reload-secret-99",
                 );
@@ -1141,9 +1270,103 @@ mod tests {
                 host.kernel.set_config(long_cfg);
                 let post_long = collect_sensitive_snapshot(&lua, &host.kernel, None);
                 let short_sanitized =
-                    sanitize_with_snapshots(&lua, Some("coldplug"), &[&pre_short, &post_long], "raw leak x9");
+                    sanitize_with_snapshots(&lua, Some("coldplug"), None, &[&pre_short, &post_long], "raw leak x9");
                 assert!(!short_sanitized.contains("x9"), "{short_sanitized}");
                 assert!(short_sanitized.contains("sensitive configuration is set"), "{short_sanitized}");
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn sanitize_config_error_scopes_non_string_sensitive_paths_on_precommit() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-precommit-scope-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/veto.lua"),
+                    r#"return {
+                        name = "veto",
+                        config_schema = { mode = { type = "string", default = "ok" } },
+                        apply = function() end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { plugins = { watch_ms = 0 } } }\nmare.config_sensitive('plugins.plugins.watch_ms')\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+
+                // 1. Pre-commit candidate touching an unrelated plugin (`veto`) + 2-segment manager option
+                //    must NOT be masked by `plugins.plugins.watch_ms = 0`.
+                let job_cand = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({
+                        "ops": [{ "path": "plugins.veto.mode", "kind": "set", "patch": "no" }]
+                    }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(&lua, &host.kernel, None, Some(&job_cand), "veto refuses"),
+                    "veto refuses"
+                );
+                let flat_cand = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({ "plugins.timeout": 9, "plugins.veto.mode": "no" }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(&lua, &host.kernel, None, Some(&flat_cand), "veto refuses"),
+                    "veto refuses"
+                );
+
+                // 2. Pre-commit candidate touching the `plugins` plugin itself (or `None` candidate)
+                //    MUST fail closed to safe summary because `plugins.plugins.watch_ms` is non-string sensitive.
+                let same_plugin_cand = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({
+                        "ops": [{ "path": "plugins.plugins.watch_ms", "kind": "set", "patch": 1 }]
+                    }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(&lua, &host.kernel, None, Some(&same_plugin_cand), "raw secret 0"),
+                    "configuration error (details omitted: sensitive configuration is set)"
+                );
+                assert_eq!(
+                    sanitize_config_error(&lua, &host.kernel, None, None, "raw secret 0"),
+                    "configuration error (details omitted: sensitive configuration is set)"
+                );
 
                 host.shutdown().await;
                 match prev_home {
