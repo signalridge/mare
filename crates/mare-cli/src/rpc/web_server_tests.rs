@@ -2652,8 +2652,8 @@ async fn multi_session_shared_mount_generation_upgrade_and_cross_host_panel_uniq
             let home = tempfile::tempdir().unwrap();
             let _home = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
 
-            // Part A (R1-01): Multi-session shared mount upgrades generation (`asset_epoch`, snapshot,
-            // panels, and provenance metadata) atomically without hitting `asset_conflict`!
+            // Multi-session shared mount upgrades generation (`asset_epoch`, snapshot,
+            // panels, and provenance metadata) atomically without hitting `asset_conflict`.
             let ws_shared = tempfile::tempdir().unwrap();
             let shared_plugin = ws_shared.path().join(".mare/plugins/shared-gen");
             std::fs::create_dir_all(shared_plugin.join("dist/panels")).unwrap();
@@ -2801,7 +2801,117 @@ entry = "panels/extra.html"
                 "mount must be removed once last co-owner session closes"
             );
 
-            // Part B (R1-02): HostManager-wide panel uniqueness across distinct hosts, sources, and prefixes.
+            // Multi-session Lua `def.web` lifecycle: reloading one co-owner via `reload_all()`
+            // upgrades the shared mount, and a subsequent `reload_config()` on an un-reloaded
+            // co-owner holding the stale Lua definition must not downgrade the newer generation.
+            let ws_lua = tempfile::tempdir().unwrap();
+            let lua_plugin = ws_lua.path().join(".mare/plugins/lua-gen");
+            std::fs::create_dir_all(lua_plugin.join("dist/panels")).unwrap();
+            std::fs::write(lua_plugin.join("dist/index.html"), "<html>lua-v1</html>").unwrap();
+            std::fs::write(lua_plugin.join("dist/panels/p1.html"), "<html>p1</html>").unwrap();
+            std::fs::write(
+                lua_plugin.join("web-build.json"),
+                build_manifest_for_dir("lua-gen", &lua_plugin.join("dist"), None, None),
+            )
+            .unwrap();
+            std::fs::write(
+                lua_plugin.join("init.lua"),
+                r#"return {
+  name = "lua-gen",
+  web = {
+    dir = "dist",
+    build_manifest = "web-build.json",
+    panels = {
+      { panel_id = "p1", title = "P1", slot = "sidebar", entry = "panels/p1.html" },
+    },
+  },
+  apply = function() end,
+}"#,
+            )
+            .unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup { model = \"faux/echo\", plugins = { permissions = { enabled = false } } }\n",
+            )
+            .unwrap();
+            let opts_lua = HostOptions {
+                cwd: ws_lua.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                }),
+                load_init: true,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let rt_lua1 = manager.create_session(opts_lua.clone()).await.unwrap();
+            let sid_lua1 = rt_lua1.session_id.clone();
+            let rt_lua2 = manager.create_session(opts_lua).await.unwrap();
+            let sid_lua2 = rt_lua2.session_id.clone();
+            let lua_gen1 = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen gen1 mounted");
+            assert_eq!(lua_gen1.panels.len(), 1);
+            assert_eq!(lua_gen1.owners.len(), 2);
+
+            // Update Lua `def.web` + dist + manifest on disk and reload host 1 via real `reload_all()`.
+            std::fs::write(lua_plugin.join("dist/panels/p2.html"), "<html>p2</html>").unwrap();
+            std::fs::write(
+                lua_plugin.join("web-build.json"),
+                build_manifest_for_dir("lua-gen", &lua_plugin.join("dist"), None, None),
+            )
+            .unwrap();
+            std::fs::write(
+                lua_plugin.join("init.lua"),
+                r#"return {
+  name = "lua-gen",
+  web = {
+    dir = "dist",
+    build_manifest = "web-build.json",
+    panels = {
+      { panel_id = "p1", title = "P1", slot = "sidebar", entry = "panels/p1.html" },
+      { panel_id = "p2", title = "P2", slot = "main", entry = "panels/p2.html" },
+    },
+  },
+  apply = function() end,
+}"#,
+            )
+            .unwrap();
+            let _ = rt_lua1.host.reload_all().await.unwrap();
+            let lua_gen2 = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen gen2 mounted");
+            assert_ne!(lua_gen2.asset_epoch, lua_gen1.asset_epoch);
+            assert_ne!(lua_gen2.dist_digest, lua_gen1.dist_digest);
+            assert_eq!(lua_gen2.panels.len(), 2);
+
+            // Un-reloaded co-owner host 2 calls `reload_config()` (still holding older Lua `def.web`):
+            // authoritative gen2 snapshot, panels, and asset_epoch must NOT be downgraded to gen1.
+            let _ = rt_lua2.host.reload_config().await.unwrap();
+            let lua_after_stale_sync = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.plugin.as_deref() == Some("lua-gen"))
+                .expect("lua-gen stays mounted");
+            assert_eq!(lua_after_stale_sync.asset_epoch, lua_gen2.asset_epoch);
+            assert_eq!(lua_after_stale_sync.dist_digest, lua_gen2.dist_digest);
+            assert_eq!(lua_after_stale_sync.panels.len(), 2);
+            assert_eq!(lua_after_stale_sync.owners.len(), 2);
+
+            manager.close_session(&sid_lua1).await.unwrap();
+            manager.close_session(&sid_lua2).await.unwrap();
+
+            // HostManager-wide panel uniqueness across distinct hosts, sources, and prefixes.
             let ws_a = tempfile::tempdir().unwrap();
             let pa = ws_a.path().join(".mare/plugins/cross-ui");
             std::fs::create_dir_all(pa.join("dist/panels")).unwrap();
@@ -2878,6 +2988,10 @@ entry = "panels/extra.html"
                 "cross-host panel conflict must be reported across distinct prefixes: {conflicts:?}"
             );
             assert!(
+                rta.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")),
+                "first host kernel must also surface webserver.panel_conflict on cross-host collision"
+            );
+            assert!(
                 rtb.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")),
                 "second host kernel must surface webserver.panel_conflict"
             );
@@ -2888,6 +3002,68 @@ entry = "panels/extra.html"
             assert!(mb.panels.is_empty(), "mount B must quarantine conflicting panel: {mb:?}");
             assert_ne!(ma.asset_epoch, epoch_a_initial, "quarantining mount A must rotate asset_epoch");
 
+            // Even while quarantined from `panels` discovery, HTTP panel security classification must still
+            // enforce non-loopback TLS (403 on plain HTTP non-loopback, 200 on non-loopback TLS).
+            let conflict_token = "conflict-panel-tls-test-token-01234567";
+            let conflict_opts = HostOptions {
+                cwd: ws_a.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": conflict_token,
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let conflict_rpc = RpcRuntime::new(
+                manager.clone(),
+                conflict_opts,
+                rta.host.clone(),
+                Some(rta.session_id.clone()),
+                false,
+            );
+            let remote_bind: SocketAddr = "192.0.2.10:8443".parse().unwrap();
+            let remote_peer: SocketAddr = "192.0.2.99:54321".parse().unwrap();
+            let quarantined_panel_req = format!(
+                "GET /ui-a/panels/overview.html HTTP/1.1\r\nHost: {remote_bind}\r\nAuthorization: Bearer {conflict_token}\r\nConnection: close\r\n\r\n"
+            );
+            let plain_quarantined = duplex_http_request(
+                conflict_rpc.clone(),
+                conflict_token,
+                remote_bind,
+                remote_peer,
+                false,
+                false,
+                &quarantined_panel_req,
+            )
+            .await;
+            assert!(
+                plain_quarantined.starts_with("HTTP/1.1 403"),
+                "quarantined panel entry must still be refused on non-loopback plain HTTP: {plain_quarantined}"
+            );
+            let tls_quarantined = duplex_http_request(
+                conflict_rpc,
+                conflict_token,
+                remote_bind,
+                remote_peer,
+                false,
+                true,
+                &quarantined_panel_req,
+            )
+            .await;
+            assert!(
+                tls_quarantined.starts_with("HTTP/1.1 200"),
+                "quarantined panel entry must still be allowed on non-loopback TLS: {tls_quarantined}"
+            );
+
             // Unrelated host C syncing must NOT wipe existing conflict diagnostics or get spurious problems.
             let rtc = manager.create_session(make_opts(ws_c.path())).await.unwrap();
             assert!(
@@ -2896,12 +3072,18 @@ entry = "panels/extra.html"
             );
             assert!(!rtc.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")));
 
-            // Closing host B must clear the conflict and restore mount A's panel cleanly.
+            // Closing host B must clear registry diagnostics, clear surviving host A's kernel problem,
+            // restore mount A's panel, and rotate mount A's asset_epoch again.
             manager.close_session(&sidb).await.unwrap();
             assert!(
                 manager.web().panel_conflicts().is_empty(),
                 "conflict must clear after closing conflicting host B: {:?}",
                 manager.web().panel_conflicts()
+            );
+            assert!(
+                !rta.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")),
+                "surviving host A kernel problems must clear once conflict resolves: {:?}",
+                rta.host.kernel.problems()
             );
             let ma_recovered = manager
                 .web()
@@ -2911,7 +3093,65 @@ entry = "panels/extra.html"
                 .expect("mount A still active");
             assert_eq!(ma_recovered.panels.len(), 1);
             assert_eq!(ma_recovered.panels[0].panel_id, "overview");
-            let _ = rta.host.instance_id;
+            assert_ne!(
+                ma_recovered.asset_epoch, ma.asset_epoch,
+                "recovering mount A's panel set must rotate asset_epoch"
+            );
+
+            // Direct `unregister_asset()` recovery: re-introduce conflict via host B, then unregister B's mount.
+            let rtb2 = manager.create_session(make_opts(ws_b.path())).await.unwrap();
+            let mb2_id = manager
+                .web()
+                .assets_snapshot()
+                .into_iter()
+                .find(|a| a.prefix == "/ui-b")
+                .expect("mount B2 active")
+                .asset_id;
+            assert!(!manager.web().panel_conflicts().is_empty());
+            assert!(rta.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")));
+            assert!(manager.web().unregister_asset(&mb2_id));
+            assert!(manager.web().panel_conflicts().is_empty());
+            assert!(!rta.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")));
+            let ma_unreg_recovered = manager.web().assets_snapshot().into_iter().find(|a| a.prefix == "/ui-a").unwrap();
+            assert_eq!(ma_unreg_recovered.panels.len(), 1);
+            let _ = rtb2.host.instance_id;
+
+            // Multi-host same-source diagnostic persistence across independent hosts.
+            let ws_dual = tempfile::tempdir().unwrap();
+            let pdual = ws_dual.path().join(".mare/plugins/dual-persist");
+            std::fs::create_dir_all(pdual.join("dist/panels")).unwrap();
+            std::fs::write(pdual.join("dist/index.html"), "<html>d</html>").unwrap();
+            std::fs::write(pdual.join("dist/panels/c.html"), "<html>c</html>").unwrap();
+            std::fs::write(
+                pdual.join("init.lua"),
+                r#"return {
+  name = "dual-persist",
+  web = { dir = "dist", panels = { { panel_id = "c", title = "Lua", slot = "main", entry = "panels/c.html" } } },
+  apply = function() end,
+}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                pdual.join("mare-plugin.toml"),
+                "name = \"dual-persist\"\n[web]\ndir = \"dist\"\n[[web.panels]]\npanel_id = \"c\"\ntitle = \"TOML\"\nslot = \"main\"\nentry = \"panels/c.html\"\n",
+            )
+            .unwrap();
+            let rt_d1 = manager.create_session(make_opts(ws_dual.path())).await.unwrap();
+            let sid_d1 = rt_d1.session_id.clone();
+            let rt_d2 = manager.create_session(make_opts(ws_dual.path())).await.unwrap();
+            let sid_d2 = rt_d2.session_id.clone();
+            assert!(manager.web().panel_conflicts().iter().any(|c| c.plugin == "dual-persist" && c.panel_id == "c"));
+            manager.close_session(&sid_d1).await.unwrap();
+            assert!(
+                manager.web().panel_conflicts().iter().any(|c| c.plugin == "dual-persist" && c.panel_id == "c"),
+                "closing one host must preserve same_source_conflicts while second host remains open"
+            );
+            assert!(rt_d2.host.kernel.problems().iter().any(|p| p.contains("webserver.panel_conflict")));
+            manager.close_session(&sid_d2).await.unwrap();
+            assert!(
+                !manager.web().panel_conflicts().iter().any(|c| c.plugin == "dual-persist"),
+                "same_source_conflicts must clear after last affected host closes"
+            );
 
             let _ = manager.shutdown_all().await;
             drop(guard);
@@ -3337,7 +3577,8 @@ return {
             assert_eq!(header_value(&cond_head, "etag").as_deref(), Some(js_etag.as_str()));
             assert_eq!(header_value(&cond_head, "cache-control").as_deref(), Some("private, no-cache"));
 
-            // HEAD with matching ETag -> 304; weak W/ ETag or mismatched ETag -> 200 with body.
+            // HEAD with matching ETag -> 304; RFC 9110 weak comparison matches W/ with same opaque tag (-> 304),
+            // wildcard `*` (-> 304), quote-aware multi-tag lists, while lowercase `w/` or mismatched tags return 200.
             let head_cond = raw_http(
                 addr,
                 &format!(
@@ -3357,6 +3598,33 @@ return {
             let (weak_head, weak_body) = split_http_head_body(&weak_etag_req);
             assert!(weak_head.starts_with("HTTP/1.1 304"), "RFC 9110 weak comparison must return 304: {weak_head}");
             assert!(weak_body.is_empty(), "304 must have empty body");
+
+            let wildcard_etag_req = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: *\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(wildcard_etag_req.starts_with("HTTP/1.1 304"), "wildcard If-None-Match must 304: {wildcard_etag_req}");
+
+            let quoted_comma_miss = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: \"a,b\"\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(quoted_comma_miss.starts_with("HTTP/1.1 200"), "{quoted_comma_miss}");
+
+            let quoted_comma_multi_hit = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: \"a,b\", {js_etag}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(quoted_comma_multi_hit.starts_with("HTTP/1.1 304"), "{quoted_comma_multi_hit}");
 
             let multi_weak_req = raw_http(
                 addr,

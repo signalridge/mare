@@ -1,8 +1,11 @@
 //! Evaluating plugin files into definitions (top-level guard) and keeping the definition set.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{Lua, Table, Value};
+
+static NEXT_PLUGIN_DEF_REVISION: AtomicU64 = AtomicU64::new(1);
 
 use crate::plugins::overrides;
 use crate::{Declared, Kernel, Origin, OverrideRefusal, PluginDef, PluginSource, ServiceContract};
@@ -572,6 +575,7 @@ impl Kernel {
             overrides,
             replaced: None,
             replaced_provide: vec![],
+            def_revision: NEXT_PLUGIN_DEF_REVISION.fetch_add(1, Ordering::Relaxed),
         })
     }
 

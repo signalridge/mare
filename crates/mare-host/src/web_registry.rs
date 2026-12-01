@@ -160,6 +160,8 @@ pub struct RegisteredAsset {
     pub dist_digest: Option<String>,
     pub verified_index: Option<Arc<VerifiedAssetIndex>>,
     pub(crate) source_root: Option<PathBuf>,
+    pub(crate) lua_def_revision: Option<u64>,
+    pub(crate) security_panel_entries: BTreeSet<String>,
     pub(crate) declared_panels: Vec<PanelSpecV1>,
     pub panels: Vec<PanelSpecV1>,
     pub content_hash: Option<String>,
@@ -213,6 +215,7 @@ pub struct WebRegistry {
     listener: RefCell<WebListenerInfo>,
     routes: RefCell<Vec<RegisteredRoute>>,
     assets: RefCell<Vec<RegisteredAsset>>,
+    hosts: RefCell<BTreeMap<u64, Kernel>>,
     same_source_conflicts: RefCell<BTreeMap<u64, Vec<PanelConflictDiagnostic>>>,
     panel_conflicts: RefCell<Vec<PanelConflictDiagnostic>>,
     next_seq: Cell<u64>,
@@ -230,6 +233,7 @@ impl WebRegistry {
             listener: RefCell::new(WebListenerInfo::default()),
             routes: RefCell::new(Vec::new()),
             assets: RefCell::new(Vec::new()),
+            hosts: RefCell::new(BTreeMap::new()),
             same_source_conflicts: RefCell::new(BTreeMap::new()),
             panel_conflicts: RefCell::new(Vec::new()),
             next_seq: Cell::new(1),
@@ -272,6 +276,7 @@ impl WebRegistry {
             }
             assets.retain(|a| !a.owners.is_empty());
         }
+        self.hosts.borrow_mut().remove(&host_id);
         self.same_source_conflicts.borrow_mut().remove(&host_id);
         self.reconcile_global_panels();
     }
@@ -403,7 +408,9 @@ impl WebRegistry {
             plugin: args.plugin,
             declarative: args.declarative,
             source_root: None,
+            lua_def_revision: None,
             verified_index: None,
+            security_panel_entries: BTreeSet::new(),
             declared_panels: Vec::new(),
             panels: Vec::new(),
             content_hash: None,
@@ -442,6 +449,20 @@ impl WebRegistry {
             })
         {
             if declarative_mount_matches_exactly(existing, &input, &index, &fallback, &dist_digest) {
+                existing.lua_def_revision = match (existing.lua_def_revision, input.lua_def_revision) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+                existing.owners.insert(input.host_id);
+                return Ok(existing.asset_id.clone());
+            }
+            // Consistency rule across co-owners: if this host holds an older un-reloaded Lua
+            // definition revision (`in_rev < ex_rev`), preserve the authoritative newer generation
+            // and simply attach ownership rather than clobbering it with stale state.
+            if let (Some(ex_rev), Some(in_rev)) = (existing.lua_def_revision, input.lua_def_revision)
+                && in_rev < ex_rev
+            {
                 existing.owners.insert(input.host_id);
                 return Ok(existing.asset_id.clone());
             }
@@ -454,8 +475,10 @@ impl WebRegistry {
             existing.fallback = fallback;
             existing.owners.insert(input.host_id);
             existing.owner_session_id = input.owner_session_id;
+            existing.lua_def_revision = input.lua_def_revision.or(existing.lua_def_revision);
             existing.dist_digest = dist_digest;
             existing.verified_index = input.verified_index;
+            existing.security_panel_entries = input.security_panel_entries;
             existing.declared_panels = input.declared_panels;
             existing.panels = input.panels;
             existing.content_hash = input.content_hash;
@@ -495,8 +518,10 @@ impl WebRegistry {
             plugin: input.plugin,
             declarative: input.declarative,
             source_root: input.source_root,
+            lua_def_revision: input.lua_def_revision,
             dist_digest,
             verified_index: input.verified_index,
+            security_panel_entries: input.security_panel_entries,
             declared_panels: input.declared_panels,
             panels: input.panels,
             content_hash: input.content_hash,
@@ -528,56 +553,102 @@ impl WebRegistry {
     }
 
     /// Recompute HostManager-wide panel uniqueness across all active mounts and synchronize
-    /// published `panels` and `panel_conflicts` diagnostics.
+    /// published `panels`, `panel_conflicts`, and active kernels' conflict problem lines.
     fn reconcile_global_panels(&self) -> Vec<PanelConflictDiagnostic> {
-        let mut assets = self.assets.borrow_mut();
         let mut counts_by_key: BTreeMap<(String, String), usize> = BTreeMap::new();
-        for asset in assets.iter() {
-            if asset.integrity_error.is_some() {
-                continue;
-            }
-            let Some(plugin) = asset.plugin.as_deref() else { continue };
-            for panel in &asset.declared_panels {
-                *counts_by_key.entry((plugin.to_string(), panel.panel_id.clone())).or_default() += 1;
-            }
-        }
-        let mut poisoned: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut host_declared_keys: BTreeMap<u64, BTreeSet<(String, String)>> = BTreeMap::new();
+        let mut cross_mount_conflicts: Vec<PanelConflictDiagnostic> = Vec::new();
         let mut all_conflicts: Vec<PanelConflictDiagnostic> = Vec::new();
         let mut seen_same_source: BTreeSet<(String, String, String)> = BTreeSet::new();
-        for conflict in self.same_source_conflicts.borrow().values().flatten() {
-            if seen_same_source.insert((conflict.plugin.clone(), conflict.panel_id.clone(), conflict.message.clone())) {
-                all_conflicts.push(conflict.clone());
+
+        {
+            let mut assets = self.assets.borrow_mut();
+            for asset in assets.iter() {
+                if asset.integrity_error.is_some() {
+                    continue;
+                }
+                let Some(plugin) = asset.plugin.as_deref() else { continue };
+                for panel in &asset.declared_panels {
+                    let key = (plugin.to_string(), panel.panel_id.clone());
+                    *counts_by_key.entry(key.clone()).or_default() += 1;
+                    for &owner in &asset.owners {
+                        host_declared_keys.entry(owner).or_default().insert(key.clone());
+                    }
+                }
+            }
+
+            let mut poisoned: BTreeSet<(String, String)> = BTreeSet::new();
+            for conflict in self.same_source_conflicts.borrow().values().flatten() {
+                if seen_same_source.insert((
+                    conflict.plugin.clone(),
+                    conflict.panel_id.clone(),
+                    conflict.message.clone(),
+                )) {
+                    all_conflicts.push(conflict.clone());
+                }
+            }
+            for ((plugin, panel_id), count) in counts_by_key {
+                if count > 1 {
+                    poisoned.insert((plugin.clone(), panel_id.clone()));
+                    let diag = PanelConflictDiagnostic {
+                        code: "webserver.panel_conflict".to_string(),
+                        plugin: plugin.clone(),
+                        panel_id: panel_id.clone(),
+                        message: format!(
+                            "panel `{plugin}/{panel_id}` is declared by multiple distinct sources or mounts"
+                        ),
+                    };
+                    cross_mount_conflicts.push(diag.clone());
+                    all_conflicts.push(diag);
+                }
+            }
+
+            for asset in assets.iter_mut() {
+                let new_panels: Vec<PanelSpecV1> = if asset.integrity_error.is_some() {
+                    Vec::new()
+                } else if let Some(plugin) = asset.plugin.as_deref() {
+                    asset
+                        .declared_panels
+                        .iter()
+                        .filter(|p| !poisoned.contains(&(plugin.to_string(), p.panel_id.clone())))
+                        .cloned()
+                        .collect()
+                } else {
+                    asset.declared_panels.clone()
+                };
+                if asset.panels != new_panels {
+                    asset.panels = new_panels;
+                    asset.asset_epoch = self.alloc_id("epoch");
+                }
             }
         }
-        for ((plugin, panel_id), count) in counts_by_key {
-            if count > 1 {
-                poisoned.insert((plugin.clone(), panel_id.clone()));
-                all_conflicts.push(PanelConflictDiagnostic {
-                    code: "webserver.panel_conflict".to_string(),
-                    plugin: plugin.clone(),
-                    panel_id: panel_id.clone(),
-                    message: format!("panel `{plugin}/{panel_id}` is declared by multiple distinct sources or mounts"),
-                });
+
+        {
+            let same_source = self.same_source_conflicts.borrow();
+            let hosts = self.hosts.borrow();
+            for (hid, kernel) in hosts.iter() {
+                kernel.retain_problems(|p| !p.starts_with("webserver.panel_conflict: "));
+                let mut seen_msgs: BTreeSet<String> = BTreeSet::new();
+                if let Some(local) = same_source.get(hid) {
+                    for c in local {
+                        let line = format!("{}: {}", c.code, c.message);
+                        if seen_msgs.insert(line.clone()) {
+                            kernel.add_problem(line);
+                        }
+                    }
+                }
+                let keys = host_declared_keys.get(hid);
+                for c in &cross_mount_conflicts {
+                    if keys.is_some_and(|ks| ks.contains(&(c.plugin.clone(), c.panel_id.clone()))) {
+                        let line = format!("{}: {}", c.code, c.message);
+                        if seen_msgs.insert(line.clone()) {
+                            kernel.add_problem(line);
+                        }
+                    }
+                }
             }
         }
-        for asset in assets.iter_mut() {
-            let new_panels: Vec<PanelSpecV1> = if asset.integrity_error.is_some() {
-                Vec::new()
-            } else if let Some(plugin) = asset.plugin.as_deref() {
-                asset
-                    .declared_panels
-                    .iter()
-                    .filter(|p| !poisoned.contains(&(plugin.to_string(), p.panel_id.clone())))
-                    .cloned()
-                    .collect()
-            } else {
-                asset.declared_panels.clone()
-            };
-            if asset.panels != new_panels {
-                asset.panels = new_panels;
-                asset.asset_epoch = self.alloc_id("epoch");
-            }
-        }
+
         *self.panel_conflicts.borrow_mut() = all_conflicts.clone();
         all_conflicts
     }
@@ -612,6 +683,7 @@ impl WebRegistry {
             }
             assets.retain(|a| !(a.declarative && a.owners.is_empty()));
         }
+        self.hosts.borrow_mut().insert(host_id, kernel.clone());
         self.same_source_conflicts.borrow_mut().remove(&host_id);
 
         let defs = kernel.plugin_defs();
@@ -671,6 +743,7 @@ impl WebRegistry {
                             panels: web.panels.clone(),
                             package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
                             from_lua: true,
+                            lua_def_revision: Some(def.def_revision),
                         });
                     }
                     Err(err) => {
@@ -710,6 +783,7 @@ impl WebRegistry {
                                             panels: web.panels,
                                             package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
                                             from_lua: false,
+                                            lua_def_revision: None,
                                         });
                                     }
                                     Err(err) => {
@@ -757,6 +831,7 @@ impl WebRegistry {
                         panels: web.panels,
                         package_name: Some(pkg.name.clone()),
                         from_lua: false,
+                        lua_def_revision: None,
                     });
                 }
                 Err(err) => {
@@ -770,13 +845,11 @@ impl WebRegistry {
         let merged = merge_same_source_candidates(candidates, &mut conflicts);
         for conflict in &conflicts {
             tracing::warn!(code = %conflict.code, plugin = %conflict.plugin, panel_id = %conflict.panel_id, "{}", conflict.message);
-            kernel.add_problem(format!("{}: {}", conflict.code, conflict.message));
         }
         if !conflicts.is_empty() {
             self.same_source_conflicts.borrow_mut().insert(host_id, conflicts.clone());
         }
 
-        let mut host_declared_keys: BTreeSet<(String, String)> = BTreeSet::new();
         for mount in merged {
             let prefix = mount.prefix.unwrap_or(mount.default_prefix);
             let mut integrity_error = mount.build_manifest_conflict;
@@ -893,9 +966,6 @@ impl WebRegistry {
                 kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
                 continue;
             };
-            for p in &panels {
-                host_declared_keys.insert((mount.plugin_name.clone(), p.panel_id.clone()));
-            }
             if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
                 prefix: norm_prefix,
                 canonical_dir: mount.canonical_dir,
@@ -907,7 +977,9 @@ impl WebRegistry {
                 plugin: Some(mount.plugin_name.clone()),
                 declarative: true,
                 source_root: Some(mount.source_root),
+                lua_def_revision: mount.lua_def_revision,
                 verified_index,
+                security_panel_entries: mount.security_panel_entries,
                 declared_panels: panels.clone(),
                 panels,
                 content_hash,
@@ -933,18 +1005,13 @@ impl WebRegistry {
 
         let active_conflicts = self.reconcile_global_panels();
         for conflict in active_conflicts {
-            if host_declared_keys.contains(&(conflict.plugin.clone(), conflict.panel_id.clone()))
-                && !conflicts.iter().any(|c| c.plugin == conflict.plugin && c.panel_id == conflict.panel_id)
-            {
-                tracing::warn!(
-                    code = %conflict.code,
-                    plugin = %conflict.plugin,
-                    panel_id = %conflict.panel_id,
-                    "{}",
-                    conflict.message
-                );
-                kernel.add_problem(format!("{}: {}", conflict.code, conflict.message));
-            }
+            tracing::warn!(
+                code = %conflict.code,
+                plugin = %conflict.plugin,
+                panel_id = %conflict.panel_id,
+                "{}",
+                conflict.message
+            );
         }
     }
 }
@@ -961,6 +1028,7 @@ fn declarative_mount_matches_exactly(
         && existing.index == index
         && existing.fallback == *fallback
         && existing.dist_digest == *dist_digest
+        && existing.security_panel_entries == input.security_panel_entries
         && existing.declared_panels == input.declared_panels
         && existing.content_hash == input.content_hash
         && existing.content_hash_status == input.content_hash_status
@@ -986,7 +1054,9 @@ struct PreparedMountRegistration<'a> {
     plugin: Option<String>,
     declarative: bool,
     source_root: Option<PathBuf>,
+    lua_def_revision: Option<u64>,
     verified_index: Option<Arc<VerifiedAssetIndex>>,
+    security_panel_entries: BTreeSet<String>,
     declared_panels: Vec<PanelSpecV1>,
     panels: Vec<PanelSpecV1>,
     content_hash: Option<String>,
@@ -1016,6 +1086,7 @@ struct DeclarativeCandidate {
     panels: Vec<PanelSpecV1>,
     package_name: Option<String>,
     from_lua: bool,
+    lua_def_revision: Option<u64>,
 }
 
 struct MergedMount {
@@ -1030,8 +1101,10 @@ struct MergedMount {
     fallback: Option<String>,
     build_manifest: Option<String>,
     build_manifest_conflict: Option<String>,
+    security_panel_entries: BTreeSet<String>,
     panels: Vec<PanelSpecV1>,
     package_name: Option<String>,
+    lua_def_revision: Option<u64>,
 }
 
 fn merge_same_source_candidates(
@@ -1047,6 +1120,7 @@ fn merge_same_source_candidates(
         // Put Lua declaration first when both exist on the same source.
         group.sort_by_key(|c| !c.from_lua);
         let first = group.remove(0);
+        let mut security_panel_entries: BTreeSet<String> = first.panels.iter().map(|p| p.entry.clone()).collect();
         let mut merged = MergedMount {
             source_root: first.source_root,
             plugin_root: first.plugin_root,
@@ -1059,8 +1133,10 @@ fn merge_same_source_candidates(
             fallback: first.fallback,
             build_manifest: first.build_manifest,
             build_manifest_conflict: None,
+            security_panel_entries: BTreeSet::new(),
             panels: Vec::new(),
             package_name: first.package_name,
+            lua_def_revision: first.lua_def_revision,
         };
         let mut panels_by_id: BTreeMap<String, Option<PanelSpecV1>> = BTreeMap::new();
         for p in first.panels {
@@ -1068,6 +1144,12 @@ fn merge_same_source_candidates(
         }
 
         for other in group {
+            if merged.lua_def_revision.is_none() {
+                merged.lua_def_revision = other.lua_def_revision;
+            }
+            for p in &other.panels {
+                security_panel_entries.insert(p.entry.clone());
+            }
             if merged.prefix.is_none() {
                 merged.prefix = other.prefix;
             }
@@ -1118,6 +1200,7 @@ fn merge_same_source_candidates(
                 }
             }
         }
+        merged.security_panel_entries = security_panel_entries;
         merged.panels = panels_by_id.into_values().flatten().collect();
         out.push(merged);
     }
@@ -1391,7 +1474,7 @@ impl WebRegistry {
                 .filter(|a| {
                     a.integrity_error.is_none() && a.verified_index.as_ref().is_some_and(|idx| idx.dist_hex == dist_hex)
                 })
-                .any(|a| a.panels.iter().any(|p| p.entry == rel_path));
+                .any(|a| a.security_panel_entries.contains(&rel_path));
             let is_html = entry.content_type == "text/html; charset=utf-8";
             let cache_control = if is_html || is_panel_entry {
                 AssetCachePolicy::NoStore.as_header_value()
@@ -1437,7 +1520,7 @@ impl WebRegistry {
             Some(p) => p,
             None => return Err(AssetResolve::BadRequest("invalid asset path")),
         };
-        let panel_entries: BTreeSet<String> = mount.panels.iter().map(|p| p.entry.clone()).collect();
+        let panel_entries = mount.security_panel_entries.clone();
 
         if let Some(idx) = &mount.verified_index {
             let rel_key = safe_rel

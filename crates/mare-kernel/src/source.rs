@@ -174,6 +174,8 @@ pub struct PluginDef {
     /// the services the definition(s) it replaced declared (set when the definitions are
     /// merged): a replacement takes over their duty, whether or not it declares them itself
     pub replaced_provide: Vec<String>,
+    /// Monotonic process-wide revision assigned when this definition was parsed from source.
+    pub def_revision: u64,
 }
 
 /// What a definition declares about itself, kept for every definition read for the current
