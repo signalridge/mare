@@ -1224,7 +1224,7 @@ option_proxy = function(name, path)
 			local full_key = key .. "." .. tostring(k)
 			record(full_key, state.layer_runtime or nil, where())
 			bump_write_seq(full_key)
-			if #path > 0 then
+			if name ~= "plugins" then
 				bump_write_seq(name)
 			end
 			if state.option_changed then

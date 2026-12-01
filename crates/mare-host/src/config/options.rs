@@ -2191,6 +2191,7 @@ mod tests {
                             ctx:on("option/apply", function(ev)
                                 if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
                                     mare.o.border = "lua-newer"
+                                    mare.o.terminal.color = "truecolor"
                                     mare.o.plugins.timeout = 45
                                     error("coldplug owner refused after lua write")
                                 end
@@ -2201,7 +2202,7 @@ mod tests {
                 .unwrap();
                 std::fs::write(
                     cfg_dir.join("init.lua"),
-                    "mare.setup { model = 'faux/echo', border = 'rounded', plugins = { timeout = 120 } }\n",
+                    "mare.setup { model = 'faux/echo', border = 'rounded', terminal = { color = 'auto' }, plugins = { timeout = 120 } }\n",
                 )
                 .unwrap();
                 let prev_home = std::env::var_os("MARE_HOME");
@@ -2226,6 +2227,7 @@ mod tests {
 
                 let values: Map<String, J> = serde_json::from_value(json!({
                     "border": "batch-old",
+                    "terminal": { "color": "256" },
                     "plugins.timeout": 60,
                     "plugins.coldplug.live_flag": false,
                 }))
@@ -2244,6 +2246,7 @@ mod tests {
                     SetError::InvalidArguments(msg) => {
                         assert!(msg.contains("rollback unconfirmed:"), "{msg}");
                         assert!(msg.contains("border"), "{msg}");
+                        assert!(msg.contains("terminal"), "{msg}");
                         assert!(msg.contains("plugins.timeout"), "{msg}");
                     }
                     SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
@@ -2254,12 +2257,17 @@ mod tests {
                     tokio::task::yield_now().await;
                 }
                 let mut border_vals = Vec::new();
+                let mut terminal_colors = Vec::new();
                 let mut timeout_vals = Vec::new();
                 while let Some(rec) = ev_cursor.try_recv() {
                     if let mare_kernel::HeadlessRecord::Event(ev) = rec.record {
                         match ev.payload.get("name").and_then(J::as_str) {
                             Some("border") => {
                                 border_vals.push(ev.payload["value"].as_str().unwrap_or_default().to_owned());
+                            }
+                            Some("terminal") => {
+                                terminal_colors
+                                    .push(ev.payload["value"]["color"].as_str().unwrap_or_default().to_owned());
                             }
                             Some("plugins") => {
                                 timeout_vals.push(ev.payload["value"]["timeout"].as_i64().unwrap_or(-1));
@@ -2268,14 +2276,17 @@ mod tests {
                         }
                     }
                 }
-                // Only Lua's newer writes must have been emitted (never Batch A's stale `batch-old` / `60`).
+                // Only Lua's newer writes must have been emitted (never Batch A's stale `batch-old` / `256` / `60`).
                 assert_eq!(border_vals, vec!["lua-newer"]);
+                assert_eq!(terminal_colors, vec!["truecolor"]);
                 assert_eq!(timeout_vals, vec![45]);
 
                 let lua = host.lua();
                 assert_eq!(lua.load("return mare.o.border").eval::<String>().unwrap(), "lua-newer");
+                assert_eq!(lua.load("return mare.o.terminal.color").eval::<String>().unwrap(), "truecolor");
                 assert_eq!(lua.load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 45);
                 assert_eq!(host.kernel.config()["border"], json!("lua-newer"));
+                assert_eq!(host.kernel.config()["terminal"]["color"], json!("truecolor"));
                 assert_eq!(host.kernel.config()["plugins"]["timeout"], json!(45));
 
                 host.shutdown().await;
