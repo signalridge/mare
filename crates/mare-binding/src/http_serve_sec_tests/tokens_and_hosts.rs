@@ -547,8 +547,15 @@ async fn token_strip_redirect_rejects_protocol_relative_paths_over_http() {
             let cookie_pair =
                 resp.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
 
-            // Protocol-relative and encoded slash/backslash redirect paths must return 400 with no Location.
-            for bad_path in ["//evil.example/", "/%2fevil.example/", "/%5cevil.example/"] {
+            // Protocol-relative, encoded slash/backslash, and control-char redirect paths must return 400 with no Location.
+            for bad_path in [
+                "//evil.example/",
+                "/%2fevil.example/",
+                "/%5cevil.example/",
+                "/ok%00",
+                "/ok%0d%0a",
+                "/ok%7f",
+            ] {
                 let url = format!("http://{addr}{bad_path}?token={tok}");
                 let r1 = no_redirect.get(&url).send().await.unwrap();
                 assert_eq!(r1.status(), 400, "without cookie for {bad_path}");

@@ -575,6 +575,25 @@ fn invalid_redirect_path_response() -> hyper::Response<ServeBody> {
     resp
 }
 
+fn has_percent_encoded_control(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut i = 0usize;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            let decoded = ((hi << 4) | lo) as u8;
+            if decoded < 0x20 || decoded == 0x7f {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn is_safe_same_origin_redirect_path(path: &str) -> bool {
     if !path.starts_with('/') {
         return false;
@@ -582,7 +601,7 @@ fn is_safe_same_origin_redirect_path(path: &str) -> bool {
     if path.starts_with("//") || path.starts_with("/\\") {
         return false;
     }
-    if path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') {
+    if path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') || has_percent_encoded_control(path) {
         return false;
     }
     if path
@@ -976,6 +995,12 @@ mod tests {
             "/%2Fevil.example/",
             "/%5cevil.example/",
             "/%5Cevil.example/",
+            "/ok\x00",
+            "/ok\r\n",
+            "/ok\x7f",
+            "/ok%00",
+            "/ok%0d%0a",
+            "/ok%7f",
             "evil.example/",
         ] {
             let query = vec![("token".to_string(), tok.clone()), ("k".to_string(), "v".to_string())];

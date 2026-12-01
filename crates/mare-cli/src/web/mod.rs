@@ -892,12 +892,37 @@ fn no_store_error_response(status: StatusCode, msg: &'static str, head_only: boo
         .unwrap_or_else(|_| plain_status_response(status, msg))
 }
 
+fn strip_weak_etag_prefix(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
+fn split_etag_header(raw: &str) -> impl Iterator<Item = &str> {
+    let mut parts = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                parts.push(&raw[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&raw[start..]);
+    parts.into_iter()
+}
+
+/// RFC 9110 §13.1.2: `If-None-Match` uses weak ETag comparison (`W/` ignored).
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let server_opaque = strip_weak_etag_prefix(etag);
     headers.get_all(http::header::IF_NONE_MATCH).iter().any(|val| {
         val.to_str().ok().is_some_and(|raw| {
-            raw.split(',').any(|candidate| {
+            split_etag_header(raw).any(|candidate| {
                 let trimmed = candidate.trim();
-                trimmed == "*" || trimmed == etag
+                !trimmed.is_empty() && (trimmed == "*" || strip_weak_etag_prefix(trimmed) == server_opaque)
             })
         })
     })
