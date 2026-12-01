@@ -953,6 +953,48 @@ impl Kernel {
         None
     }
 
+    /// Evaluate whether `service` is currently live on this kernel and implements every required
+    /// method and contract capability. Returns `Ok(())` when satisfied, or a human-readable
+    /// diagnostic reason otherwise.
+    pub fn check_service_requirement(
+        &self,
+        service: &str,
+        methods: &[String],
+        capabilities: &[String],
+    ) -> Result<(), String> {
+        let state = self.st();
+        let Some(entry) = state.live_service(service) else {
+            drop(state);
+            if methods.is_empty() && capabilities.is_empty() && self.cordis_service(service).is_some() {
+                return Ok(());
+            }
+            return Err(format!("missing required service '{service}'"));
+        };
+        for method in methods {
+            let Some(spec) = entry.contract.methods.get(method) else {
+                return Err(format!("service '{service}' missing required method '{method}'"));
+            };
+            if !implemented(entry, method) {
+                return Err(format!("service '{service}' missing required method '{method}'"));
+            }
+            for cap_name in &spec.requires_capabilities {
+                let ok = entry.contract.capabilities.get(cap_name).is_some_and(|cap| implemented(entry, &cap.method));
+                if !ok {
+                    return Err(format!(
+                        "service '{service}' method '{method}' missing required capability '{cap_name}'"
+                    ));
+                }
+            }
+        }
+        for capability in capabilities {
+            let ok = entry.contract.capabilities.get(capability).is_some_and(|cap| implemented(entry, &cap.method));
+            if !ok {
+                return Err(format!("service '{service}' missing required capability '{capability}'"));
+            }
+        }
+        Ok(())
+    }
+
     /// Register or clear the connection-level [`CallerAccess`] policy for `ctx_id`.
     pub fn set_caller_access(&self, ctx: u64, access: Option<CallerAccess>) {
         let mut st = self.st();
@@ -962,7 +1004,39 @@ impl Kernel {
             }
             None => {
                 st.caller_access.remove(&ctx);
+                st.caller_remote_admin.remove(&ctx);
             }
+        }
+    }
+
+    /// Register or clear the connection-level remote-admin authorizer for `ctx_id`.
+    pub fn set_caller_remote_admin(&self, ctx: u64, allows: Option<CallerPathAuthorizer>) {
+        let mut st = self.st();
+        match allows {
+            Some(allows) => {
+                st.caller_remote_admin.insert(ctx, allows);
+            }
+            None => {
+                st.caller_remote_admin.remove(&ctx);
+            }
+        }
+    }
+
+    /// Whether `caller` is permitted to access `requires_remote_admin` features.
+    pub fn caller_is_remote_admin(&self, caller: Option<u64>) -> bool {
+        let Some(caller_id) = caller else {
+            return true;
+        };
+        let st = self.st();
+        if let Some(authorizer) = st.caller_remote_admin.get(&caller_id).cloned() {
+            drop(st);
+            return authorizer();
+        }
+        let access = st.caller_access.get(&caller_id).cloned();
+        drop(st);
+        match access {
+            None => true,
+            Some(access) => !access.is_peer && (access.allows_session_path)(),
         }
     }
 
@@ -2341,5 +2415,78 @@ mod tests {
                 assert!(!published.get(), "uncommitted call must not run post-barrier code");
             })
             .await;
+    }
+
+    #[test]
+    fn check_service_requirement_tracks_live_services_methods_capabilities_and_remote_admin() {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let lua = k.lua();
+        let provider = k.open_owner("metrics_prov", "user").unwrap();
+        let caller = k.open_owner("rpc_caller", "user").unwrap();
+
+        // Caller remote_admin defaults true when unset, respects explicit override.
+        assert!(k.caller_is_remote_admin(Some(caller)));
+        k.set_caller_remote_admin(caller, Some(Rc::new(|| false)));
+        assert!(!k.caller_is_remote_admin(Some(caller)));
+
+        // Missing service fails cleanly.
+        assert_eq!(
+            k.check_service_requirement("metrics", &["read".into()], &[]),
+            Err("missing required service 'metrics'".to_string())
+        );
+
+        let mut rev_rx = k.subscribe_services_changed();
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        k.add_service_wake(std::sync::Arc::downgrade(&wake));
+
+        let opts_missing_cap: Table = lua
+            .load(
+                r#"return {
+                    contract = {
+                        capabilities = {
+                            stream = { doc = "streaming", method = "subscribe_stream" },
+                        },
+                        methods = {
+                            read = {
+                                doc = "read metrics",
+                                expose = "both",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            subscribe_stream = {
+                                doc = "optional capability method",
+                                optional = true,
+                                expose = "both",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let impl_tbl = lua.create_table().unwrap();
+        impl_tbl.set("read", lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap()).unwrap();
+
+        let val = Value::Table(impl_tbl);
+        let admitted = k.admit_service(provider, "metrics", &val, Some(opts_missing_cap), false).unwrap();
+        let seq = k.register_admitted(provider, "metrics", val, admitted).unwrap();
+        assert!(rev_rx.has_changed().unwrap());
+        let _ = rev_rx.borrow_and_update();
+
+        // Service & method `read` exist, but optional capability `stream` is not implemented yet.
+        assert!(k.check_service_requirement("metrics", &["read".into()], &[]).is_ok());
+        assert_eq!(
+            k.check_service_requirement("metrics", &["read".into()], &["stream".into()]),
+            Err("service 'metrics' missing required capability 'stream'".to_string())
+        );
+
+        // Withdraw removes it and increments service revision.
+        assert!(k.withdraw_now(provider, seq));
+        assert!(rev_rx.has_changed().unwrap());
+        assert!(k.check_service_requirement("metrics", &["read".into()], &[]).is_err());
     }
 }

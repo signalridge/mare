@@ -38,6 +38,8 @@ pub(super) enum Op<'a> {
     HookEvent(&'a str),
     /// Reading a local filesystem path as an image attachment.
     ImagePath,
+    /// Accessing features gated behind `remote_admin` privilege.
+    RemoteAdmin,
 }
 
 /// Structured reason an authorization check was denied.
@@ -302,7 +304,7 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
                 Decision::Deny(DenyReason::PrimaryOnly)
             }
         }
-        Op::GlobalRegistrations | Op::Answerer | Op::SessionLoadByPath => {
+        Op::GlobalRegistrations | Op::Answerer | Op::SessionLoadByPath | Op::RemoteAdmin => {
             if !conn.is_owner() {
                 Decision::Deny(DenyReason::PrimaryOnly)
             } else if conn.is_remote_admin_on(host) {

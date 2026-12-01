@@ -1154,6 +1154,7 @@ impl Conn {
         }
         let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
         host.kernel.set_caller_access(ctx_id, services::caller_access(self, host));
+        host.kernel.set_caller_remote_admin(ctx_id, services::caller_remote_admin(self, host));
         let fiber_uid = tree_hooks::connect_host(self, session_id, host, ctx_id).await;
         if self.closed.get() {
             tree_hooks::disconnect_host(host, ctx_id).await;

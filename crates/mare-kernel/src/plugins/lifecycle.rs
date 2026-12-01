@@ -194,6 +194,7 @@ impl Kernel {
                 held.keys().filter_map(|reg_id| st.callback_lifetimes.remove(reg_id)).collect();
             st.callback_channels.remove(&id);
             st.caller_access.remove(&id);
+            st.caller_remote_admin.remove(&id);
             let r: Vec<_> = held.into_values().collect();
             (r, owner_disposers, lifetime_tokens, plugin)
         };
@@ -213,8 +214,13 @@ impl Kernel {
         self.retry_releases().await;
         self.release_baselines_for_owner(id);
         let mut st = self.st();
+        let had_services = st.services.values().any(|entry| entry.ctx == id);
         st.services.retain(|_, entry| entry.ctx != id);
         st.ctxs.remove(&id);
+        drop(st);
+        if had_services {
+            self.notify_services_changed();
+        }
         let plugin_label = if plugin.is_empty() { "-" } else { plugin.as_str() };
         tracing::debug!(
             target: "mare::plugin_lifecycle",

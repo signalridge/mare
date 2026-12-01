@@ -80,7 +80,7 @@ pub mod session_records;
 pub use outcome::{AgentTerminationReason, CancellationCause};
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "3.1";
+pub const PROTOCOL_VERSION: &str = "3.2";
 /// Longest accepted `prompt` `request_id`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
@@ -479,6 +479,10 @@ pub mod methods {
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
+    /// registered web panels or their availability changed
+    pub const WEBSERVER_PANELS_CHANGED: &str = "webserver/panels-changed";
+    /// mounted static web assets changed
+    pub const WEBSERVER_ASSETS_CHANGED: &str = "webserver/assets-changed";
 
     /// mare → host requests (callbacks)
     /// typed approval request
@@ -579,10 +583,22 @@ pub struct InitializeResult {
     pub session: Option<Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ServerInfo {
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1452,6 +1468,34 @@ pub struct ApprovalRequestResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amendment: Option<Value>,
     /// shown to the model when denied
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Server notification emitted when the set or availability of web panels changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebserverPanelsChangedParams {
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_epoch: Option<String>,
+}
+
+/// Server notification emitted when mounted static web assets change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebserverAssetsChangedParams {
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

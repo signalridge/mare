@@ -132,6 +132,7 @@ pub(super) fn sync_session_tracking(
     let active_hosts: HashMap<&str, &Arc<Host>> = active.iter().map(|r| (r.session_id.as_str(), &r.host)).collect();
     tracking.retain(|sid, (host, _)| active_hosts.get(sid.as_str()).is_some_and(|cur| Arc::ptr_eq(host, cur)));
     for rt in &active {
+        rt.host.kernel.add_service_wake(Arc::downgrade(&conn.sub_wake));
         if !tracking.contains_key(&rt.session_id) {
             let cur = rt.host.kernel.open_cursor_with_wake(
                 Arc::new(|name| (name == proto::event_registry::EVENT_STATUS_CHANGED).then_some(false)),
@@ -359,6 +360,97 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
     true
 }
 
+#[derive(Default)]
+struct WebChangeTracker {
+    initialized: bool,
+    last_assets_rev: u64,
+    last_panels_rev: u64,
+    emitted_panels_rev: u64,
+    last_anchor_sid: Option<String>,
+    last_service_rev: Option<(u64, u64)>,
+    last_readiness: Vec<(String, String, bool, Option<String>)>,
+    last_has_session_panels: bool,
+}
+
+impl WebChangeTracker {
+    fn poll(&mut self, conn: &Rc<Conn>) {
+        if !conn.is_owner() || !conn.is_ready() || conn.closed.get() {
+            return;
+        }
+        let anchor_rt = conn.rpc.anchor_session().ok();
+        let anchor_host = anchor_rt.as_ref().map(|r| r.host.clone()).or_else(|| conn.rpc.anchor_host());
+        let anchor_sid = anchor_rt.as_ref().map(|r| r.session_id.clone());
+        if let Some(ref h) = anchor_host {
+            h.kernel.add_service_wake(Arc::downgrade(&conn.sub_wake));
+        }
+        let web = conn.rpc.manager.web();
+        let (assets_rev, panels_rev) = web.current_revisions();
+        let remote_admin =
+            anchor_host.as_ref().is_some_and(|h| access::authorize(conn, h, access::Op::RemoteAdmin).is_allowed());
+        let kernel_ref = anchor_host.as_ref().map(|h| &h.kernel);
+        let readiness = web.panel_readiness_fingerprint(kernel_ref, remote_admin);
+        let service_rev = kernel_ref.map(|k| (k.id(), k.service_revision()));
+        let has_session_panels = web.list_panels(kernel_ref, remote_admin).iter().any(|p| p.is_session_scoped());
+
+        if !self.initialized {
+            self.initialized = true;
+            self.last_assets_rev = assets_rev;
+            self.last_panels_rev = panels_rev;
+            self.emitted_panels_rev = panels_rev;
+            self.last_anchor_sid = anchor_sid;
+            self.last_service_rev = service_rev;
+            self.last_readiness = readiness;
+            self.last_has_session_panels = has_session_panels;
+            return;
+        }
+
+        if assets_rev > self.last_assets_rev {
+            self.last_assets_rev = assets_rev;
+            if let Some(ch) = web.last_assets_change() {
+                let note = proto::WebserverAssetsChangedParams {
+                    revision: ch.revision,
+                    asset_epoch: ch.asset_epoch,
+                    plugin: ch.plugin,
+                    prefix: ch.prefix,
+                    dist_digest: ch.dist_digest,
+                    reason: ch.reason,
+                };
+                conn.notify(methods::WEBSERVER_ASSETS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            }
+        }
+
+        if panels_rev > self.last_panels_rev {
+            self.last_panels_rev = panels_rev;
+            self.emitted_panels_rev = self.emitted_panels_rev.max(panels_rev);
+            let ch = web.last_panels_change();
+            let note = proto::WebserverPanelsChangedParams {
+                revision: self.emitted_panels_rev,
+                session_id: ch.as_ref().and_then(|c| c.session_id.clone()),
+                reason: ch.as_ref().and_then(|c| c.reason.clone()),
+                asset_epoch: ch.as_ref().and_then(|c| c.asset_epoch.clone()),
+            };
+            conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+        } else if readiness != self.last_readiness
+            || (anchor_sid != self.last_anchor_sid && (has_session_panels || self.last_has_session_panels))
+        {
+            self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1);
+            let reason = if anchor_sid != self.last_anchor_sid { "session_switched" } else { "services_changed" };
+            let note = proto::WebserverPanelsChangedParams {
+                revision: self.emitted_panels_rev,
+                session_id: anchor_sid.clone(),
+                reason: Some(reason.to_string()),
+                asset_epoch: None,
+            };
+            conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+        }
+
+        self.last_anchor_sid = anchor_sid;
+        self.last_service_rev = service_rev;
+        self.last_readiness = readiness;
+        self.last_has_session_panels = has_session_panels;
+    }
+}
+
 /// Spawn the background local task that drains validation and subscribed event cursors across
 /// every active `SessionRuntime`.
 pub(super) fn spawn_event_pump(
@@ -372,6 +464,8 @@ pub(super) fn spawn_event_pump(
     let ev_conn = conn.clone();
     let sub_wake = conn.sub_wake.clone();
     let mut wake_rx = conn.rpc.event_wake.subscribe();
+    let mut web_rx = conn.rpc.manager.web().subscribe_changes();
+    let mut web_tracker = WebChangeTracker::default();
     tokio::task::spawn_local(async move {
         reconcile_session_cursors(&ev_conn, &mut tracking).await;
         loop {
@@ -381,6 +475,7 @@ pub(super) fn spawn_event_pump(
             if !drain_all(&ev_conn, &mut tracking) {
                 break;
             }
+            web_tracker.poll(&ev_conn);
             tokio::select! {
                 biased;
                 _ = &mut notified => {}
@@ -390,12 +485,21 @@ pub(super) fn spawn_event_pump(
                     }
                     let _ = wake_rx.borrow_and_update();
                     reconcile_session_cursors(&ev_conn, &mut tracking).await;
+                    web_tracker.poll(&ev_conn);
+                }
+                res = web_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = web_rx.borrow_and_update();
+                    web_tracker.poll(&ev_conn);
                 }
                 barrier = event_barriers.recv() => {
                     reconcile_session_cursors(&ev_conn, &mut tracking).await;
                     if !drain_all(&ev_conn, &mut tracking) {
                         return;
                     }
+                    web_tracker.poll(&ev_conn);
                     match barrier {
                         Some(tx) => {
                             let _ = tx.send(());

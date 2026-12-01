@@ -37,6 +37,53 @@ local asset_info = object({
 }, { "asset_id", "asset_epoch", "prefix", "dir", "content_hash_status", "provenance_status" })
 asset_info.title = "mare.WebAssetInfo"
 
+local provenance_info = object({
+	status = {
+		type = "string",
+		description = "Verified provenance state: release_verified | commit_pin | local_dev | unverified | mismatch",
+	},
+	commit = string,
+	locked_commit = string,
+	branch = string,
+	["local"] = boolean,
+	dirty = boolean,
+	source_commit = string,
+	release_tag = string,
+}, { "status" })
+provenance_info.title = "mare.WebProvenanceInfo"
+
+local panel_info = object({
+	panel_id = string,
+	plugin = string,
+	title = string,
+	icon = string,
+	slot = string,
+	entry = string,
+	entry_url = string,
+	scope = { type = "string", enum = { "session", "host" } },
+	requires_services = { type = "array", items = S.panel_service_requirement },
+	requires_remote_admin = boolean,
+	order = integer,
+	asset_epoch = string,
+	dist_digest = string,
+	provenance = provenance_info,
+	ready = boolean,
+	unavailable_reason = string,
+}, {
+	"panel_id",
+	"plugin",
+	"title",
+	"slot",
+	"entry",
+	"entry_url",
+	"scope",
+	"requires_services",
+	"requires_remote_admin",
+	"order",
+	"ready",
+})
+panel_info.title = "mare.WebPanelInfo"
+
 local http_method = {
 	type = "string",
 	enum = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "ANY" },
@@ -56,6 +103,28 @@ return {
 				schema = asset_info,
 				required = { "asset_id", "asset_epoch", "prefix", "dir", "content_hash_status", "provenance_status" },
 			},
+			web_provenance_info = {
+				class = "mare.WebProvenanceInfo",
+				schema = provenance_info,
+				required = { "status" },
+			},
+			web_panel_info = {
+				class = "mare.WebPanelInfo",
+				schema = panel_info,
+				required = {
+					"panel_id",
+					"plugin",
+					"title",
+					"slot",
+					"entry",
+					"entry_url",
+					"scope",
+					"requires_services",
+					"requires_remote_admin",
+					"order",
+					"ready",
+				},
+			},
 		},
 		errors = {
 			unknown_route = { doc = "no route with that route_id" },
@@ -67,6 +136,8 @@ return {
 			panel_conflict = {
 				doc = "two declarations for the same panel key differ in their normalized specification",
 			},
+			invalid_panel = { doc = "panel specification is invalid" },
+			panel_limit_reached = { doc = "maximum number of registered panels reached" },
 			stale_mount = { doc = "the referenced panel mount generation or asset snapshot is no longer active" },
 		},
 		methods = {
@@ -101,6 +172,27 @@ return {
 				scope = "host",
 				order = {},
 				result = list_of(asset_info),
+			},
+			list_panels = {
+				doc = "Registered declarative and runtime web panels with capability gating (fails with `unknown_session` when an unknown session_id is supplied).",
+				expose = "both",
+				access = "peer",
+				scope = "host",
+				params = object({ session_id = string }),
+				order = { "..." },
+				result = list_of(panel_info),
+			},
+			register_panel = {
+				doc = "Register a runtime web panel on the host webserver backed by the caller's web assets.",
+				expose = "both",
+				access = "primary",
+				admin = true,
+				scope = "host",
+				registration = true,
+				host_local = true,
+				params = S.panel_spec_v1,
+				order = { "..." },
+				errors = { "panel_conflict", "invalid_asset_dir", "invalid_panel", "panel_limit_reached" },
 			},
 			register_route = {
 				doc = "Register a named HTTP route on the host webserver. Requests are forwarded to the caller handler.",

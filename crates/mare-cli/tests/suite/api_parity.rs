@@ -2591,6 +2591,7 @@ fn admin_declared_set_matches_legacy_admin_policy_without_dead_names() {
         "subagent.register_type",
         "webserver.register_route",
         "webserver.register_assets",
+        "webserver.register_panel",
         "workspace.set_trust",
     ]
     .into_iter()

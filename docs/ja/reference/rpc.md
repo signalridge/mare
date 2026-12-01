@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **3.1**
+プロトコルバージョン: **3.2**
 
 ## メソッド（クライアント → mare）
 
@@ -2897,6 +2897,39 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `release_tag` | `string` |  |  |
 | `source_commit` | `string` |  |  |
 
+#### `webserver.list_panels`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `mare.WebPanelInfo[]` | はい |  |
+
+`data[]` (`mare.WebPanelInfo`):
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `asset_epoch` | `string` |  |  |
+| `dist_digest` | `string` |  |  |
+| `entry` | `string` | はい |  |
+| `entry_url` | `string` | はい |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` | はい |  |
+| `panel_id` | `string` | はい |  |
+| `plugin` | `string` | はい |  |
+| `provenance` | `mare.WebProvenanceInfo` |  |  |
+| `ready` | `boolean` | はい |  |
+| `requires_remote_admin` | `boolean` | はい |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | はい |  |
+| `scope` | `"session" \| "host"` | はい |  |
+| `slot` | `string` | はい |  |
+| `title` | `string` | はい |  |
+| `unavailable_reason` | `string` |  |  |
+
 #### `webserver.list_routes`
 
 パラメーターなし。
@@ -2915,6 +2948,26 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `fallback` | `string` |  |  |
 | `index` | `string` |  |  |
 | `prefix` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+#### `webserver.register_panel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `entry` | `string` | はい |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` |  |  |
+| `panel_id` | `string` | はい |  |
+| `requires_remote_admin` | `boolean` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `scope` | `"session" \| "host"` |  |  |
+| `slot` | `string` | はい |  |
+| `title` | `string` | はい |  |
 
 結果:
 
@@ -3165,6 +3218,30 @@ An event stream is incomplete and this connection will close.
 | `select_id` | `string` | はい |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
+
+### `webserver/assets-changed`
+
+Server notification emitted when mounted static web assets change.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | はい |  |
+| `asset_epoch` | `string \| null` |  |  |
+| `plugin` | `string \| null` |  |  |
+| `prefix` | `string \| null` |  |  |
+| `dist_digest` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+### `webserver/panels-changed`
+
+Server notification emitted when the set or availability of web panels changes.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | はい |  |
+| `session_id` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+| `asset_epoch` | `string \| null` |  |  |
 
 ## 通知（クライアント → mare）
 

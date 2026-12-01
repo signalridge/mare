@@ -299,9 +299,32 @@ async fn handle(
                 .map(|s| s.to_string())
                 .collect();
             methods.extend(super::services::operations(conn, &anchor));
+            let shell_assets = conn.rpc.manager.web().server_asset_info();
+            let build_commit =
+                option_env!("MARE_GIT_COMMIT").filter(|c| !c.is_empty() && *c != "unknown").map(str::to_string);
+            let (commit, locked_commit, branch, local, dirty, dist_digest) = match shell_assets {
+                Some(info) => (
+                    info.commit.or(build_commit),
+                    info.locked_commit,
+                    info.branch,
+                    info.local,
+                    info.dirty,
+                    info.dist_digest,
+                ),
+                None => (build_commit, None, None, None, None, None),
+            };
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
-                server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
+                server: proto::ServerInfo {
+                    name: "mare".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    dist_digest,
+                },
                 capabilities: proto::ServerCapabilities { methods, callbacks: effective_caps },
                 session,
             };

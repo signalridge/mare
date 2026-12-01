@@ -772,8 +772,10 @@ Defined in `types/mare/services/webserver.gen.lua`.
 |---|---|
 | `ctx.webserver:get()` | Status and bound endpoints of the host webserver listener. |
 | `ctx.webserver:list_assets()` | Registered static asset mounts on the host webserver. |
+| `ctx.webserver:list_panels(opts)` | Registered declarative and runtime web panels with capability gating (fails with `unknown_session` when an unknown session_id is supplied). |
 | `ctx.webserver:list_routes()` | Registered HTTP routes on the host webserver. |
 | `ctx.webserver:register_assets(dir, opts)` | Register a static asset directory served under a URL prefix on the host webserver. |
+| `ctx.webserver:register_panel(opts)` | Register a runtime web panel on the host webserver backed by the caller's web assets. |
 | `ctx.webserver:register_route(path, opts)` | Register a named HTTP route on the host webserver. Requests are forwarded to the caller handler. |
 
 ## ctx.workspace
@@ -873,6 +875,7 @@ Defined in `types/mare/host/contracts.lua`.
 | `mare.contracts.permitted(service, method, caller)` | Whether the explicit caller (or unrestricted host call when omitted) may call `service.method`. |
 | `mare.contracts.is_peer(caller)` | Whether the explicit caller is a restricted peer RPC connection (never true for owners or in-process Lua). |
 | `mare.contracts.allows_session_path(caller)` | Whether the explicit caller may address sessions by filesystem path (local/admin owner only). |
+| `mare.contracts.is_remote_admin(caller)` | Whether the explicit caller is permitted to use `requires_remote_admin` features. |
 | `mare.contracts.validate(service, method, value)` | Check `value` against `service.method`'s result contract without calling anything. |
 
 ## mare.crash
@@ -1498,8 +1501,10 @@ Defined in `types/mare/webserver.lua`.
 | `mare.webserver.get()` |  |
 | `mare.webserver.list_routes()` |  |
 | `mare.webserver.list_assets()` |  |
+| `mare.webserver.list_panels(session_id, remote_admin)` |  |
 | `mare.webserver.register_route(owner_name, path, opts)` |  |
 | `mare.webserver.register_assets(owner_name, dir, opts)` |  |
+| `mare.webserver.register_panel(owner_name, spec)` |  |
 
 ## mare.workspace
 

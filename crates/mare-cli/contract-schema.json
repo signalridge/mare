@@ -11314,6 +11314,158 @@
       "type": "object"
     }
   },
+  "webserver.list_panels": {
+    "description": "Registered declarative and runtime web panels with capability gating (fails with `unknown_session` when an unknown session_id is supplied).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "asset_epoch": {
+                "type": "string"
+              },
+              "dist_digest": {
+                "type": "string"
+              },
+              "entry": {
+                "type": "string"
+              },
+              "entry_url": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              },
+              "order": {
+                "type": "integer"
+              },
+              "panel_id": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "provenance": {
+                "additionalProperties": false,
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "commit": {
+                    "type": "string"
+                  },
+                  "dirty": {
+                    "type": "boolean"
+                  },
+                  "local": {
+                    "type": "boolean"
+                  },
+                  "locked_commit": {
+                    "type": "string"
+                  },
+                  "release_tag": {
+                    "type": "string"
+                  },
+                  "source_commit": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Verified provenance state: release_verified | commit_pin | local_dev | unverified | mismatch",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "title": "mare.WebProvenanceInfo",
+                "type": "object"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "requires_remote_admin": {
+                "type": "boolean"
+              },
+              "requires_services": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "capabilities": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "methods": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "service"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "scope": {
+                "enum": [
+                  "session",
+                  "host"
+                ],
+                "type": "string"
+              },
+              "slot": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unavailable_reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "panel_id",
+              "plugin",
+              "title",
+              "slot",
+              "entry",
+              "entry_url",
+              "scope",
+              "requires_services",
+              "requires_remote_admin",
+              "order",
+              "ready"
+            ],
+            "title": "mare.WebPanelInfo",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
   "webserver.list_routes": {
     "description": "Registered HTTP routes on the host webserver.",
     "params": {
@@ -11380,6 +11532,90 @@
       "required": [
         "dir"
       ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    },
+    "admin": true
+  },
+  "webserver.register_panel": {
+    "description": "Register a runtime web panel on the host webserver backed by the caller's web assets.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "panel_id": {
+          "type": "string"
+        },
+        "requires_remote_admin": {
+          "type": "boolean"
+        },
+        "requires_services": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "capabilities": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "service": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "service"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "host"
+          ],
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel_id",
+        "title",
+        "slot",
+        "entry"
+      ],
+      "title": "mare.PanelSpecV1",
       "type": "object"
     },
     "result": {

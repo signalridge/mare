@@ -149,6 +149,8 @@ struct State {
     callback_channels: HashMap<u64, std::rc::Rc<dyn crate::dispatch::service_rpc::CallbackChannel>>,
     /// connection-level access rules registered for a JSON caller's ctx, set by its frontend
     caller_access: HashMap<u64, crate::dispatch::service_rpc::CallerAccess>,
+    /// connection-level remote-admin flag authorizers registered for a JSON caller's ctx
+    caller_remote_admin: HashMap<u64, crate::dispatch::service_rpc::CallerPathAuthorizer>,
     /// the lifetime of each registration whose callbacks cross the wire: cancelled on release
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
 }
@@ -173,6 +175,9 @@ pub struct KernelInner {
     measure_apply: std::sync::atomic::AtomicBool,
     reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
     disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<Option<Vec<tokio_util::sync::CancellationToken>>>>>,
+    /// Monotonic counter incremented whenever live Cordis service providers change.
+    services_changed: tokio::sync::watch::Sender<u64>,
+    service_wakes: Mutex<Vec<std::sync::Weak<tokio::sync::Notify>>>,
 }
 
 #[derive(Clone)]
@@ -202,6 +207,8 @@ impl Kernel {
             measure_apply: std::sync::atomic::AtomicBool::new(mare_shared::profile::startup_profile_enabled()),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
+            services_changed: tokio::sync::watch::channel(0u64).0,
+            service_wakes: Mutex::new(Vec::new()),
         }));
         mare_shared::exec_ctx::init(k.lua());
         k.lua().set_app_data(k.weak());
@@ -238,6 +245,8 @@ impl Kernel {
             measure_apply: std::sync::atomic::AtomicBool::new(false),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
+            services_changed: tokio::sync::watch::channel(0u64).0,
+            service_wakes: Mutex::new(Vec::new()),
         }));
         Ok(k)
     }
@@ -245,6 +254,45 @@ impl Kernel {
     /// Process-unique identifier for this [`Kernel`] instance.
     pub fn id(&self) -> u64 {
         self.0.id
+    }
+
+    /// Monotonic revision incremented whenever Cordis service registrations change.
+    pub fn service_revision(&self) -> u64 {
+        *self.0.services_changed.borrow()
+    }
+
+    /// Subscribe to notifications whenever Cordis service registrations change.
+    pub fn subscribe_services_changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.services_changed.subscribe()
+    }
+
+    /// Register a weak wake notifier triggered whenever live Cordis service registrations change.
+    pub fn add_service_wake(&self, wake: std::sync::Weak<tokio::sync::Notify>) {
+        let mut wakes = self.0.service_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        wakes.retain(|w| w.strong_count() > 0);
+        if !wakes.iter().any(|w| w.as_ptr() == wake.as_ptr()) {
+            wakes.push(wake);
+        }
+    }
+
+    pub(crate) fn notify_services_changed(&self) {
+        self.0.services_changed.send_modify(|rev| *rev += 1);
+        let live: Vec<Arc<tokio::sync::Notify>> = {
+            let mut wakes = self.0.service_wakes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut live = Vec::with_capacity(wakes.len());
+            wakes.retain(|w| {
+                if let Some(arc) = w.upgrade() {
+                    live.push(arc);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for w in live {
+            w.notify_one();
+        }
     }
 
     pub(crate) fn resource_scope(&self) -> u64 {

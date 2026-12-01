@@ -717,8 +717,15 @@ fn schema_catalog_keys_and_notification_names_are_consistent() {
         }
     }
     let notifs = cat["notifications"].as_object().unwrap();
-    for expected in ["fs/changed", "ui/select-updated", "ui/select-closed", "ui/component-updated", "$/cancel_request"]
-    {
+    for expected in [
+        "fs/changed",
+        "webserver/panels-changed",
+        "webserver/assets-changed",
+        "ui/select-updated",
+        "ui/select-closed",
+        "ui/component-updated",
+        "$/cancel_request",
+    ] {
         assert!(notifs.contains_key(expected), "notifications missing {expected}");
     }
     assert!(cat["client_notifications"].as_object().unwrap().contains_key("$/cancel_request"));

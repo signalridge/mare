@@ -75,6 +75,21 @@ pub(super) fn caller_access(conn: &Rc<Conn>, host: &Arc<Host>) -> Option<mare_ke
     })
 }
 
+/// Connection-level `remote_admin` authorizer registered on `host.kernel` for `ensure_session_ctx`.
+pub(super) fn caller_remote_admin(conn: &Rc<Conn>, host: &Arc<Host>) -> Option<mare_kernel::CallerPathAuthorizer> {
+    if conn.is_remote_admin() && !conn.is_remote_transport() {
+        return None;
+    }
+    let conn_weak = Rc::downgrade(conn);
+    let host_weak = Arc::downgrade(host);
+    Some(Rc::new(move || {
+        conn_weak
+            .upgrade()
+            .zip(host_weak.upgrade())
+            .is_some_and(|(conn, host)| access::authorize(&conn, &host, access::Op::RemoteAdmin).is_allowed())
+    }))
+}
+
 /// The remote operations this connection may call on `host`, as `service.method` names.
 pub(super) fn operations(conn: &Conn, host: &Host) -> Vec<String> {
     let mut names = vec![];

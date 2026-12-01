@@ -67,7 +67,7 @@ available when byte caches evict an image.
 
 ## RPC
 
-mare RPC protocol 3.1 includes optional `viewport.supports_artifact_images`. A presenter can declare
+mare RPC protocol 3.2 includes optional `viewport.supports_artifact_images`. A presenter can declare
 `requires_artifact_images=true`; an image-capable consumer that omits the new
 capability receives complete source and a diagnostic, without running that
 presenter. The protocol schema exports `ui_image_resource` and `ui_output_image_key`.

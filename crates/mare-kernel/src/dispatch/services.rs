@@ -646,6 +646,7 @@ impl Kernel {
             },
         );
         drop(st);
+        self.notify_services_changed();
         Ok(seq)
     }
 
@@ -676,7 +677,7 @@ impl Kernel {
     }
 
     /// A service the cordis tree provides, once boot.lua ran.
-    fn cordis_service(&self, name: &str) -> Option<Value> {
+    pub(super) fn cordis_service(&self, name: &str) -> Option<Value> {
         let booted = self.lua().named_registry_value::<mlua::Table>("mare.cordis_boot").ok()?;
         let lookup: mlua::Function = booted.get("service").ok()?;
         match lookup.call::<Value>(name).ok()? {

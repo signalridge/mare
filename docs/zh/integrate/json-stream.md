@@ -13,7 +13,7 @@ mare --json "Run the tests and fix any failures"
 下面是一次从未真正开始的运行的样子。错误的参数仍然以一条 `settled` 记录结束，所以读取方总能得到一个结果：
 
 ```json
-{"type":"session","data":{"protocol_version":"3.1","cwd":"/work/app"}}
+{"type":"session","data":{"protocol_version":"3.2","cwd":"/work/app"}}
 {"type":"turn.failed","data":{"error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"}}}
 {"type":"settled","data":{"text":"","error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"},"exit_code":2,"reason":"usage"}}
 ```

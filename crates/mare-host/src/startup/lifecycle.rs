@@ -497,6 +497,7 @@ impl Host {
             kernel.lua(),
             &mare,
             web.clone(),
+            kernel.weak(),
             instance_id,
             web_session_id.clone(),
             opts.cwd.clone(),

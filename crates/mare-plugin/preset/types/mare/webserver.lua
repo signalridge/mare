@@ -13,6 +13,11 @@ function mare.webserver.list_routes() end
 ---@return mare.WebAssetInfo[]
 function mare.webserver.list_assets() end
 
+---@param session_id? string
+---@param remote_admin? boolean
+---@return mare.WebPanelInfo[]
+function mare.webserver.list_panels(session_id, remote_admin) end
+
 ---@param owner_name string|nil
 ---@param path string
 ---@param opts? { method?: string, handle?: fun(req: table): table }
@@ -24,3 +29,8 @@ function mare.webserver.register_route(owner_name, path, opts) end
 ---@param opts? { prefix?: string, index?: string, fallback?: string }
 ---@return fun()
 function mare.webserver.register_assets(owner_name, dir, opts) end
+
+---@param owner_name string|nil
+---@param spec mare.PanelSpecV1
+---@return fun()
+function mare.webserver.register_panel(owner_name, spec) end

@@ -20,6 +20,12 @@ return {
 			return { data = mare.webserver.list_assets() }
 		end
 
+		function service.list_panels(_, caller, params)
+			local session_id = type(params) == "table" and params.session_id or nil
+			local remote_admin = mare.contracts.is_remote_admin(caller)
+			return { data = mare.webserver.list_panels(session_id, remote_admin) }
+		end
+
 		function service.register_route(_, caller, path, opts)
 			local owner_name = lib.caller_name(caller)
 			return lib.owned(
@@ -35,6 +41,16 @@ return {
 				caller,
 				mare.webserver.register_assets(owner_name, dir, opts),
 				"webserver assets " .. tostring(dir)
+			)
+		end
+
+		function service.register_panel(_, caller, params)
+			local owner_name = lib.caller_name(caller)
+			local panel_id = type(params) == "table" and params.panel_id or ""
+			return lib.owned(
+				caller,
+				mare.webserver.register_panel(owner_name, params),
+				"webserver panel " .. tostring(panel_id)
 			)
 		end
 

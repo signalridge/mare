@@ -13,7 +13,7 @@ mare --json "Run the tests and fix any failures"
 This is what a run that never starts looks like. A bad argument still ends with a `settled` record, so a reader always gets an outcome:
 
 ```json
-{"type":"session","data":{"protocol_version":"3.1","cwd":"/work/app"}}
+{"type":"session","data":{"protocol_version":"3.2","cwd":"/work/app"}}
 {"type":"turn.failed","data":{"error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"}}}
 {"type":"settled","data":{"text":"","error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"},"exit_code":2,"reason":"usage"}}
 ```

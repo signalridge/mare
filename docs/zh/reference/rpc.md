@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **3.1**
+协议版本: **3.2**
 
 ## 方法（客户端 → mare）
 
@@ -2897,6 +2897,39 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `release_tag` | `string` |  |  |
 | `source_commit` | `string` |  |  |
 
+#### `webserver.list_panels`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.WebPanelInfo[]` | 是 |  |
+
+`data[]` (`mare.WebPanelInfo`):
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `asset_epoch` | `string` |  |  |
+| `dist_digest` | `string` |  |  |
+| `entry` | `string` | 是 |  |
+| `entry_url` | `string` | 是 |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` | 是 |  |
+| `panel_id` | `string` | 是 |  |
+| `plugin` | `string` | 是 |  |
+| `provenance` | `mare.WebProvenanceInfo` |  |  |
+| `ready` | `boolean` | 是 |  |
+| `requires_remote_admin` | `boolean` | 是 |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | 是 |  |
+| `scope` | `"session" \| "host"` | 是 |  |
+| `slot` | `string` | 是 |  |
+| `title` | `string` | 是 |  |
+| `unavailable_reason` | `string` |  |  |
+
 #### `webserver.list_routes`
 
 无参数。
@@ -2915,6 +2948,26 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `fallback` | `string` |  |  |
 | `index` | `string` |  |  |
 | `prefix` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+#### `webserver.register_panel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `entry` | `string` | 是 |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` |  |  |
+| `panel_id` | `string` | 是 |  |
+| `requires_remote_admin` | `boolean` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `scope` | `"session" \| "host"` |  |  |
+| `slot` | `string` | 是 |  |
+| `title` | `string` | 是 |  |
 
 结果:
 
@@ -3165,6 +3218,30 @@ An event stream is incomplete and this connection will close.
 | `select_id` | `string` | 是 |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
+
+### `webserver/assets-changed`
+
+Server notification emitted when mounted static web assets change.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | 是 |  |
+| `asset_epoch` | `string \| null` |  |  |
+| `plugin` | `string \| null` |  |  |
+| `prefix` | `string \| null` |  |  |
+| `dist_digest` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+### `webserver/panels-changed`
+
+Server notification emitted when the set or availability of web panels changes.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | 是 |  |
+| `session_id` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+| `asset_epoch` | `string \| null` |  |  |
 
 ## 通知（客户端 → mare）
 

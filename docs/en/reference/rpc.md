@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.1**
+Protocol version: **3.2**
 
 ## Methods (client → mare)
 
@@ -2897,6 +2897,39 @@ Result:
 | `release_tag` | `string` |  |  |
 | `source_commit` | `string` |  |  |
 
+#### `webserver.list_panels`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.WebPanelInfo[]` | yes |  |
+
+`data[]` (`mare.WebPanelInfo`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `asset_epoch` | `string` |  |  |
+| `dist_digest` | `string` |  |  |
+| `entry` | `string` | yes |  |
+| `entry_url` | `string` | yes |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` | yes |  |
+| `panel_id` | `string` | yes |  |
+| `plugin` | `string` | yes |  |
+| `provenance` | `mare.WebProvenanceInfo` |  |  |
+| `ready` | `boolean` | yes |  |
+| `requires_remote_admin` | `boolean` | yes |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | yes |  |
+| `scope` | `"session" \| "host"` | yes |  |
+| `slot` | `string` | yes |  |
+| `title` | `string` | yes |  |
+| `unavailable_reason` | `string` |  |  |
+
 #### `webserver.list_routes`
 
 No parameters.
@@ -2915,6 +2948,26 @@ Result:
 | `fallback` | `string` |  |  |
 | `index` | `string` |  |  |
 | `prefix` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+#### `webserver.register_panel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `entry` | `string` | yes |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` |  |  |
+| `panel_id` | `string` | yes |  |
+| `requires_remote_admin` | `boolean` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `scope` | `"session" \| "host"` |  |  |
+| `slot` | `string` | yes |  |
+| `title` | `string` | yes |  |
 
 Result:
 
@@ -3165,6 +3218,30 @@ An event stream is incomplete and this connection will close.
 | `select_id` | `string` | yes |  |
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
+
+### `webserver/assets-changed`
+
+Server notification emitted when mounted static web assets change.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | yes |  |
+| `asset_epoch` | `string \| null` |  |  |
+| `plugin` | `string \| null` |  |  |
+| `prefix` | `string \| null` |  |  |
+| `dist_digest` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+### `webserver/panels-changed`
+
+Server notification emitted when the set or availability of web panels changes.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | yes |  |
+| `session_id` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+| `asset_epoch` | `string \| null` |  |  |
 
 ## Notifications (client → mare)
 

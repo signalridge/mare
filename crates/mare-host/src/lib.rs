@@ -53,8 +53,8 @@ pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
 pub use web_registry::{
-    AssetResolve, PanelConflictDiagnostic, ProvenanceStatus, WebListenerInfo, WebRegistry, WebRouteRequest,
-    WebRouteResponse,
+    AssetResolve, PanelConflictDiagnostic, ProvenanceInfo, ProvenanceStatus, WebAssetsChange, WebListenerInfo,
+    WebPanelInfo, WebPanelsChange, WebRegistry, WebRouteRequest, WebRouteResponse, WebServerAssetInfo,
 };
 pub use workspace::{
     WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState, resolve_workspace_trust,

@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use mare_kernel::{ErrorValue, Kernel, KernelInner, Origin, ServiceCallError};
 use mare_plugin_manager::{ContentHashStatus, PackageProvenance, TagVerification};
 use mare_shared::web_panel::{
-    MARE_ASSETS_V1_PREFIX, MARE_RESERVED_NAMESPACE, PanelSpecV1, is_valid_sha256_hex, validate_normalized_relative_path,
+    MARE_ASSETS_V1_PREFIX, MARE_RESERVED_NAMESPACE, MAX_PANELS_PER_PLUGIN, PanelSpecV1, is_valid_sha256_hex,
+    validate_normalized_relative_path,
 };
 
 use crate::web_assets::{
@@ -28,6 +29,7 @@ use crate::web_assets::{
 
 const MAX_ROUTES: usize = 256;
 const MAX_ASSETS: usize = 64;
+const MAX_RUNTIME_PANELS: usize = 256;
 const RESERVED_PATHS: &[&str] = &["/readyz", "/healthz", "/rpc"];
 const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "ANY"];
 
@@ -79,6 +81,92 @@ pub struct PanelConflictDiagnostic {
     pub plugin: String,
     pub panel_id: String,
     pub message: String,
+}
+
+/// Verified provenance metadata surfaced on panels and asset mounts.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ProvenanceInfo {
+    pub status: ProvenanceStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_tag: Option<String>,
+}
+
+/// Evaluated panel descriptor returned by `webserver.list_panels`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WebPanelInfo {
+    pub panel_id: String,
+    pub plugin: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub slot: String,
+    pub entry: String,
+    pub entry_url: String,
+    pub scope: String,
+    #[serde(default)]
+    pub requires_services: Vec<mare_shared::web_panel::PanelServiceRequirement>,
+    #[serde(default)]
+    pub requires_remote_admin: bool,
+    pub order: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ProvenanceInfo>,
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+impl WebPanelInfo {
+    /// Whether this panel's lifecycle is scoped to individual sessions (`scope == "session"`).
+    pub fn is_session_scoped(&self) -> bool {
+        self.scope == mare_shared::web_panel::PanelScope::Session.as_str()
+    }
+}
+
+/// Shell asset provenance metadata surfaced on `initialize.server`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebServerAssetInfo {
+    pub commit: Option<String>,
+    pub locked_commit: Option<String>,
+    pub branch: Option<String>,
+    pub local: Option<bool>,
+    pub dirty: Option<bool>,
+    pub dist_digest: Option<String>,
+}
+
+/// Change event emitted when mounted static assets change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebAssetsChange {
+    pub revision: u64,
+    pub asset_epoch: Option<String>,
+    pub plugin: Option<String>,
+    pub prefix: Option<String>,
+    pub dist_digest: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Change event emitted when published panels or panel specs change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebPanelsChange {
+    pub revision: u64,
+    pub session_id: Option<String>,
+    pub reason: Option<String>,
+    pub asset_epoch: Option<String>,
 }
 
 /// Public listener status snapshot returned by `webserver.get`.
@@ -212,14 +300,62 @@ pub struct RegisterAssetsArgs<'a> {
     pub declarative: bool,
 }
 
+#[derive(Clone, Debug)]
+struct RegisteredRuntimePanel {
+    registration_id: String,
+    host_id: u64,
+    plugin: String,
+    spec: PanelSpecV1,
+    asset_id: Option<String>,
+    deferred_prefix: Option<String>,
+    active: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AssetSigEntry {
+    prefix: String,
+    asset_epoch: String,
+    dist_digest: Option<String>,
+    plugin: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PanelSigEntry {
+    plugin: String,
+    panel_id: String,
+    spec: PanelSpecV1,
+    entry_url: String,
+    asset_epoch: Option<String>,
+    dist_digest: Option<String>,
+}
+
+impl RegisteredAsset {
+    fn provenance_info(&self) -> ProvenanceInfo {
+        ProvenanceInfo {
+            status: self.provenance_status,
+            commit: self.commit.clone(),
+            locked_commit: self.locked_commit.clone(),
+            branch: self.branch.clone(),
+            local: self.local,
+            dirty: self.dirty,
+            source_commit: self.source_commit.clone(),
+            release_tag: self.release_tag.clone(),
+        }
+    }
+}
+
 /// Host-wide HTTP route & static asset registry shared across sessions in one [`crate::HostManager`].
 pub struct WebRegistry {
     listener: RefCell<WebListenerInfo>,
     routes: RefCell<Vec<RegisteredRoute>>,
     assets: RefCell<Vec<RegisteredAsset>>,
+    runtime_panels: RefCell<Vec<RegisteredRuntimePanel>>,
     hosts: RefCell<BTreeMap<u64, Weak<KernelInner>>>,
     same_source_conflicts: RefCell<BTreeMap<u64, Vec<PanelConflictDiagnostic>>>,
     panel_conflicts: RefCell<Vec<PanelConflictDiagnostic>>,
+    changes_tx: tokio::sync::watch::Sender<(u64, u64)>,
+    last_assets_change: RefCell<Option<WebAssetsChange>>,
+    last_panels_change: RefCell<Option<WebPanelsChange>>,
     next_seq: Cell<u64>,
 }
 
@@ -235,9 +371,13 @@ impl WebRegistry {
             listener: RefCell::new(WebListenerInfo::default()),
             routes: RefCell::new(Vec::new()),
             assets: RefCell::new(Vec::new()),
+            runtime_panels: RefCell::new(Vec::new()),
             hosts: RefCell::new(BTreeMap::new()),
             same_source_conflicts: RefCell::new(BTreeMap::new()),
             panel_conflicts: RefCell::new(Vec::new()),
+            changes_tx: tokio::sync::watch::channel((0u64, 0u64)).0,
+            last_assets_change: RefCell::new(None),
+            last_panels_change: RefCell::new(None),
             next_seq: Cell::new(1),
         }
     }
@@ -268,14 +408,168 @@ impl WebRegistry {
         self.assets.borrow().clone()
     }
 
+    /// Subscribe to asset/panel change revisions `(assets_revision, panels_revision)`.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<(u64, u64)> {
+        self.changes_tx.subscribe()
+    }
+
+    /// Current `(assets_revision, panels_revision)` counters.
+    pub fn current_revisions(&self) -> (u64, u64) {
+        *self.changes_tx.borrow()
+    }
+
+    /// Latest recorded asset mount change payload, if any.
+    pub fn last_assets_change(&self) -> Option<WebAssetsChange> {
+        self.last_assets_change.borrow().clone()
+    }
+
+    /// Latest recorded panel change payload, if any.
+    pub fn last_panels_change(&self) -> Option<WebPanelsChange> {
+        self.last_panels_change.borrow().clone()
+    }
+
+    /// Whether any declarative or runtime panel is currently registered.
+    pub fn has_any_panels(&self) -> bool {
+        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && !a.panels.is_empty())
+            || self.runtime_panels.borrow().iter().any(|p| p.active)
+    }
+
+    /// Provenance/digest metadata for the active shell UI mount (`/` or `/ui` or `web-ui`), if mounted.
+    pub fn server_asset_info(&self) -> Option<WebServerAssetInfo> {
+        let assets = self.assets.borrow();
+        let mount = assets
+            .iter()
+            .find(|a| a.integrity_error.is_none() && a.prefix == "/")
+            .or_else(|| assets.iter().find(|a| a.integrity_error.is_none() && a.prefix == "/ui"))
+            .or_else(|| assets.iter().find(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some("web-ui")))?;
+        Some(WebServerAssetInfo {
+            commit: mount.commit.clone(),
+            locked_commit: mount.locked_commit.clone(),
+            branch: mount.branch.clone(),
+            local: mount.local,
+            dirty: mount.dirty,
+            dist_digest: mount.dist_digest.clone(),
+        })
+    }
+
+    fn assets_signature(&self) -> Vec<AssetSigEntry> {
+        let mut sig: Vec<_> = self
+            .assets
+            .borrow()
+            .iter()
+            .map(|a| AssetSigEntry {
+                prefix: a.prefix.clone(),
+                asset_epoch: a.asset_epoch.clone(),
+                dist_digest: a.dist_digest.clone(),
+                plugin: a.plugin.clone(),
+            })
+            .collect();
+        sig.sort();
+        sig
+    }
+
+    fn panels_signature(&self) -> Vec<PanelSigEntry> {
+        let assets = self.assets.borrow();
+        let mut by_key: BTreeMap<(String, String), PanelSigEntry> = BTreeMap::new();
+        for a in assets.iter() {
+            if a.integrity_error.is_some() {
+                continue;
+            }
+            let Some(plugin) = a.plugin.as_ref() else { continue };
+            for p in &a.panels {
+                let entry_url = resolve_panel_entry_url(Some(a), None, &p.entry);
+                by_key.insert(
+                    (plugin.clone(), p.panel_id.clone()),
+                    PanelSigEntry {
+                        plugin: plugin.clone(),
+                        panel_id: p.panel_id.clone(),
+                        spec: p.clone(),
+                        entry_url,
+                        asset_epoch: Some(a.asset_epoch.clone()),
+                        dist_digest: a.dist_digest.clone(),
+                    },
+                );
+            }
+        }
+        for rp in self.runtime_panels.borrow().iter() {
+            if !rp.active {
+                continue;
+            }
+            let key = (rp.plugin.clone(), rp.spec.panel_id.clone());
+            if by_key.contains_key(&key) {
+                continue;
+            }
+            let asset = find_asset_for_runtime_panel(&assets, rp);
+            let entry_url = resolve_panel_entry_url(asset, rp.deferred_prefix.as_deref(), &rp.spec.entry);
+            by_key.insert(
+                key,
+                PanelSigEntry {
+                    plugin: rp.plugin.clone(),
+                    panel_id: rp.spec.panel_id.clone(),
+                    spec: rp.spec.clone(),
+                    entry_url,
+                    asset_epoch: asset.map(|a| a.asset_epoch.clone()),
+                    dist_digest: asset.and_then(|a| a.dist_digest.clone()),
+                },
+            );
+        }
+        by_key.into_values().collect()
+    }
+
+    fn notify_changes_if_needed(&self, before_assets: &[AssetSigEntry], before_panels: &[PanelSigEntry], reason: &str) {
+        let after_assets = self.assets_signature();
+        let after_panels = self.panels_signature();
+        let assets_changed = after_assets != before_assets;
+        let panels_changed = after_panels != before_panels;
+        if !assets_changed && !panels_changed {
+            return;
+        }
+        let latest_asset = {
+            let assets = self.assets.borrow();
+            assets.last().map(|a| (a.asset_epoch.clone(), a.plugin.clone(), a.prefix.clone(), a.dist_digest.clone()))
+        };
+        let (mut assets_rev, mut panels_rev) = *self.changes_tx.borrow();
+        if assets_changed {
+            assets_rev = assets_rev.saturating_add(1);
+            let (asset_epoch, plugin, prefix, dist_digest) = match latest_asset.as_ref() {
+                Some((epoch, plugin, prefix, dist_digest)) => {
+                    (Some(epoch.clone()), plugin.clone(), Some(prefix.clone()), dist_digest.clone())
+                }
+                None => (None, None, None, None),
+            };
+            *self.last_assets_change.borrow_mut() = Some(WebAssetsChange {
+                revision: assets_rev,
+                asset_epoch,
+                plugin,
+                prefix,
+                dist_digest,
+                reason: Some(reason.to_string()),
+            });
+        }
+        if panels_changed {
+            panels_rev = panels_rev.saturating_add(1);
+            let asset_epoch = latest_asset.as_ref().map(|(e, _, _, _)| e.clone());
+            *self.last_panels_change.borrow_mut() = Some(WebPanelsChange {
+                revision: panels_rev,
+                session_id: None,
+                reason: Some(reason.to_string()),
+                asset_epoch,
+            });
+        }
+        let _ = self.changes_tx.send((assets_rev, panels_rev));
+    }
+
     #[cfg(test)]
     pub(crate) fn tracked_host_count(&self) -> usize {
         self.hosts.borrow().len()
     }
 
-    /// Remove all routes and decrement asset ownership for a shutting-down host instance.
+    /// Remove all routes, runtime panels, and asset ownership for a shutting-down host instance.
     pub fn remove_host(&self, host_id: u64) {
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
         self.routes.borrow_mut().retain(|r| r.host_id != host_id);
+        self.runtime_panels.borrow_mut().retain(|p| p.host_id != host_id);
         {
             let mut assets = self.assets.borrow_mut();
             for a in assets.iter_mut() {
@@ -286,6 +580,7 @@ impl WebRegistry {
         self.hosts.borrow_mut().remove(&host_id);
         self.same_source_conflicts.borrow_mut().remove(&host_id);
         self.reconcile_global_panels();
+        self.notify_changes_if_needed(&before_assets, &before_panels, "host_closed");
     }
 
     pub fn list_routes(&self) -> Vec<serde_json::Value> {
@@ -434,7 +729,12 @@ impl WebRegistry {
             provenance_status: ProvenanceStatus::LocalDev,
             integrity_error: None,
         };
-        self.insert_registered_asset(input)
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
+        let asset_id = self.insert_registered_asset(input)?;
+        self.reconcile_global_panels();
+        self.notify_changes_if_needed(&before_assets, &before_panels, "assets_registered");
+        Ok(asset_id)
     }
 
     fn insert_registered_asset(&self, input: PreparedMountRegistration<'_>) -> Result<String, ServiceCallError> {
@@ -560,6 +860,8 @@ impl WebRegistry {
     }
 
     pub fn unregister_asset(&self, asset_id: &str) -> bool {
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
         let removed = {
             let mut assets = self.assets.borrow_mut();
             let before = assets.len();
@@ -567,15 +869,282 @@ impl WebRegistry {
             assets.len() != before
         };
         if removed {
+            for rp in self.runtime_panels.borrow_mut().iter_mut() {
+                if rp.asset_id.as_deref() == Some(asset_id) {
+                    rp.asset_id = None;
+                }
+            }
             self.reconcile_global_panels();
+            self.notify_changes_if_needed(&before_assets, &before_panels, "assets_unregistered");
         }
         removed
     }
 
-    /// Recompute HostManager-wide panel uniqueness across all active mounts and synchronize
-    /// published `panels`, `panel_conflicts`, and active kernels' conflict problem lines.
+    /// Register a runtime web panel for `plugin`, returning its disposable `registration_id`.
+    pub fn register_panel(
+        &self,
+        host_id: u64,
+        kernel: Option<&Kernel>,
+        plugin: impl Into<String>,
+        spec: PanelSpecV1,
+    ) -> Result<String, ServiceCallError> {
+        let plugin = plugin.into();
+        if let Some(k) = kernel {
+            self.hosts.borrow_mut().insert(host_id, k.weak());
+        }
+        let spec = mare_shared::web_panel::validate_panel_list(vec![spec])
+            .map_err(|e| service_err("invalid_panel", e))?
+            .into_iter()
+            .next()
+            .expect("single validated panel");
+
+        {
+            let panels = self.runtime_panels.borrow();
+            if panels.len() >= MAX_RUNTIME_PANELS {
+                return Err(service_err(
+                    "panel_limit_reached",
+                    format!("maximum of {MAX_RUNTIME_PANELS} runtime panels reached"),
+                ));
+            }
+            let mut distinct_owned: BTreeSet<String> = self
+                .assets
+                .borrow()
+                .iter()
+                .filter(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some(&plugin))
+                .flat_map(|a| a.declared_panels.iter().map(|p| p.panel_id.clone()))
+                .collect();
+            for p in panels.iter().filter(|p| p.plugin == plugin) {
+                distinct_owned.insert(p.spec.panel_id.clone());
+            }
+            if !distinct_owned.contains(&spec.panel_id) && distinct_owned.len() >= MAX_PANELS_PER_PLUGIN {
+                return Err(service_err(
+                    "panel_limit_reached",
+                    format!("plugin `{plugin}` exceeds maximum of {MAX_PANELS_PER_PLUGIN} panels"),
+                ));
+            }
+
+            if self.assets.borrow().iter().any(|a| {
+                a.integrity_error.is_none()
+                    && a.plugin.as_deref() == Some(&plugin)
+                    && a.declared_panels.iter().any(|d| d.panel_id == spec.panel_id)
+            }) {
+                let msg = format!("panel `{plugin}/{}` is already declared declaratively", spec.panel_id);
+                if let Some(k) = kernel {
+                    k.add_problem(format!("webserver.panel_conflict: {msg}"));
+                }
+                return Err(service_err("panel_conflict", msg));
+            }
+
+            for existing in panels.iter().filter(|p| p.plugin == plugin && p.spec.panel_id == spec.panel_id) {
+                if existing.host_id == host_id {
+                    let msg = format!("panel `{plugin}/{}` is already registered in this host", spec.panel_id);
+                    if let Some(k) = kernel {
+                        k.add_problem(format!("webserver.panel_conflict: {msg}"));
+                    }
+                    return Err(service_err("panel_conflict", msg));
+                }
+                if existing.spec != spec {
+                    let msg = format!(
+                        "panel `{plugin}/{}` conflicts with an existing registration for the same key",
+                        spec.panel_id
+                    );
+                    if let Some(k) = kernel {
+                        k.add_problem(format!("webserver.panel_conflict: {msg}"));
+                    }
+                    if let Some(other_kernel) = self.hosts.borrow().get(&existing.host_id).and_then(Kernel::from_weak) {
+                        other_kernel.add_problem(format!("webserver.panel_conflict: {msg}"));
+                    }
+                    return Err(service_err("panel_conflict", msg));
+                }
+            }
+        }
+
+        let (asset_id, deferred_prefix) = {
+            let assets = self.assets.borrow();
+            let matching_assets: Vec<&RegisteredAsset> =
+                assets.iter().filter(|a| a.plugin.as_deref() == Some(&plugin)).collect();
+            if let Some(active) = matching_assets.iter().copied().find(|a| a.integrity_error.is_none()) {
+                if let Some(idx) = &active.verified_index {
+                    if !idx.files.contains_key(&spec.entry) {
+                        return Err(service_err(
+                            "invalid_asset_dir",
+                            format!("panel entry `{}` not found in plugin `{plugin}` assets", spec.entry),
+                        ));
+                    }
+                } else if !verify_disk_entry(&active.canonical_dir, &spec.entry) {
+                    return Err(service_err(
+                        "invalid_asset_dir",
+                        format!("panel entry `{}` not found in plugin `{plugin}` assets", spec.entry),
+                    ));
+                }
+                (Some(active.asset_id.clone()), None)
+            } else if !matching_assets.is_empty() {
+                return Err(service_err(
+                    "invalid_asset_dir",
+                    format!("plugin `{plugin}` asset mount failed integrity check"),
+                ));
+            } else {
+                drop(assets);
+                let deferred =
+                    kernel.and_then(|k| find_deferred_declarative_web(k, &plugin, &spec.panel_id, &spec.entry));
+                match deferred {
+                    Some(Ok(prefix)) => (None, Some(prefix)),
+                    Some(Err(err)) => return Err(err),
+                    None => {
+                        return Err(service_err(
+                            "invalid_asset_dir",
+                            format!("plugin `{plugin}` must mount web assets before registering panels"),
+                        ));
+                    }
+                }
+            }
+        };
+
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
+        let registration_id = self.alloc_id("panel");
+        self.runtime_panels.borrow_mut().push(RegisteredRuntimePanel {
+            registration_id: registration_id.clone(),
+            host_id,
+            plugin,
+            spec,
+            asset_id,
+            deferred_prefix,
+            active: true,
+        });
+        self.reconcile_global_panels();
+        self.notify_changes_if_needed(&before_assets, &before_panels, "panel_registered");
+        Ok(registration_id)
+    }
+
+    /// Unregister a previously registered runtime panel by `registration_id`.
+    pub fn unregister_panel(&self, registration_id: &str) -> bool {
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
+        let removed = {
+            let mut panels = self.runtime_panels.borrow_mut();
+            let before = panels.len();
+            panels.retain(|p| p.registration_id != registration_id);
+            panels.len() != before
+        };
+        if removed {
+            self.reconcile_global_panels();
+            self.notify_changes_if_needed(&before_assets, &before_panels, "panel_removed");
+        }
+        removed
+    }
+
+    /// Evaluate and list all declarative + runtime web panels deterministically sorted by
+    /// `(order, plugin, panel_id)`, gating `requires_services` against `kernel` and
+    /// `requires_remote_admin` against `remote_admin`.
+    pub fn list_panels(&self, kernel: Option<&Kernel>, remote_admin: bool) -> Vec<WebPanelInfo> {
+        let assets = self.assets.borrow();
+        let mut by_key: BTreeMap<(String, String), WebPanelInfo> = BTreeMap::new();
+
+        for asset in assets.iter() {
+            if asset.integrity_error.is_some() {
+                continue;
+            }
+            let Some(plugin) = asset.plugin.as_ref() else { continue };
+            let provenance = Some(asset.provenance_info());
+            for panel in &asset.panels {
+                let entry_url = resolve_panel_entry_url(Some(asset), None, &panel.entry);
+                let (ready, unavailable_reason) = eval_panel_readiness(panel, kernel, remote_admin);
+                by_key.insert(
+                    (plugin.clone(), panel.panel_id.clone()),
+                    WebPanelInfo {
+                        panel_id: panel.panel_id.clone(),
+                        plugin: plugin.clone(),
+                        title: panel.title.clone(),
+                        icon: panel.icon.clone(),
+                        slot: panel.slot.clone(),
+                        entry: panel.entry.clone(),
+                        entry_url,
+                        scope: panel.scope.as_str().to_string(),
+                        requires_services: panel.requires_services.clone(),
+                        requires_remote_admin: panel.requires_remote_admin,
+                        order: panel.order,
+                        asset_epoch: Some(asset.asset_epoch.clone()),
+                        dist_digest: asset.dist_digest.clone(),
+                        provenance: provenance.clone(),
+                        ready,
+                        unavailable_reason,
+                    },
+                );
+            }
+        }
+
+        for rp in self.runtime_panels.borrow().iter() {
+            if !rp.active {
+                continue;
+            }
+            let key = (rp.plugin.clone(), rp.spec.panel_id.clone());
+            if by_key.contains_key(&key) {
+                continue;
+            }
+            let asset = find_asset_for_runtime_panel(&assets, rp);
+            let entry_url = resolve_panel_entry_url(asset, rp.deferred_prefix.as_deref(), &rp.spec.entry);
+            let (ready, unavailable_reason) = eval_panel_readiness(&rp.spec, kernel, remote_admin);
+            by_key.insert(
+                key,
+                WebPanelInfo {
+                    panel_id: rp.spec.panel_id.clone(),
+                    plugin: rp.plugin.clone(),
+                    title: rp.spec.title.clone(),
+                    icon: rp.spec.icon.clone(),
+                    slot: rp.spec.slot.clone(),
+                    entry: rp.spec.entry.clone(),
+                    entry_url,
+                    scope: rp.spec.scope.as_str().to_string(),
+                    requires_services: rp.spec.requires_services.clone(),
+                    requires_remote_admin: rp.spec.requires_remote_admin,
+                    order: rp.spec.order,
+                    asset_epoch: asset.map(|a| a.asset_epoch.clone()),
+                    dist_digest: asset.and_then(|a| a.dist_digest.clone()),
+                    provenance: asset.map(RegisteredAsset::provenance_info),
+                    ready,
+                    unavailable_reason,
+                },
+            );
+        }
+
+        let mut out: Vec<WebPanelInfo> = by_key.into_values().collect();
+        out.sort_by(|a, b| (a.order, &a.plugin, &a.panel_id).cmp(&(b.order, &b.plugin, &b.panel_id)));
+        out
+    }
+
+    /// Deterministic readiness snapshot `(plugin, panel_id, ready, unavailable_reason)` used to
+    /// detect availability changes driven by Cordis service changes or session switches.
+    pub fn panel_readiness_fingerprint(
+        &self,
+        kernel: Option<&Kernel>,
+        remote_admin: bool,
+    ) -> Vec<(String, String, bool, Option<String>)> {
+        self.list_panels(kernel, remote_admin)
+            .into_iter()
+            .map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason))
+            .collect()
+    }
+
+    fn runtime_panel_entries_for_asset(&self, asset_id: &str, plugin: Option<&str>) -> BTreeSet<String> {
+        self.runtime_panels
+            .borrow()
+            .iter()
+            .filter(|rp| {
+                rp.active
+                    && (rp.asset_id.as_deref() == Some(asset_id)
+                        || (rp.asset_id.is_none() && plugin.is_some() && plugin == Some(rp.plugin.as_str())))
+            })
+            .map(|rp| rp.spec.entry.clone())
+            .collect()
+    }
+
+    /// Recompute HostManager-wide panel uniqueness across all active mounts and runtime panels,
+    /// synchronizing published `panels`, `runtime_panels`, `panel_conflicts`, and active kernels'
+    /// conflict problem lines.
     fn reconcile_global_panels(&self) -> Vec<PanelConflictDiagnostic> {
-        let mut counts_by_key: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut decl_counts_by_key: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut runtime_by_key: BTreeMap<(String, String), Vec<(u64, PanelSpecV1)>> = BTreeMap::new();
         let mut host_declared_keys: BTreeMap<u64, BTreeSet<(String, String)>> = BTreeMap::new();
         let mut cross_mount_conflicts: Vec<PanelConflictDiagnostic> = Vec::new();
         let mut all_conflicts: Vec<PanelConflictDiagnostic> = Vec::new();
@@ -583,6 +1152,8 @@ impl WebRegistry {
 
         {
             let mut assets = self.assets.borrow_mut();
+            let mut runtime_panels = self.runtime_panels.borrow_mut();
+
             for asset in assets.iter() {
                 if asset.integrity_error.is_some() {
                     continue;
@@ -590,11 +1161,17 @@ impl WebRegistry {
                 let Some(plugin) = asset.plugin.as_deref() else { continue };
                 for panel in &asset.declared_panels {
                     let key = (plugin.to_string(), panel.panel_id.clone());
-                    *counts_by_key.entry(key.clone()).or_default() += 1;
+                    *decl_counts_by_key.entry(key.clone()).or_default() += 1;
                     for &owner in &asset.owners {
                         host_declared_keys.entry(owner).or_default().insert(key.clone());
                     }
                 }
+            }
+
+            for rp in runtime_panels.iter() {
+                let key = (rp.plugin.clone(), rp.spec.panel_id.clone());
+                runtime_by_key.entry(key.clone()).or_default().push((rp.host_id, rp.spec.clone()));
+                host_declared_keys.entry(rp.host_id).or_default().insert(key);
             }
 
             let mut poisoned: BTreeSet<(String, String)> = BTreeSet::new();
@@ -607,9 +1184,21 @@ impl WebRegistry {
                     all_conflicts.push(conflict.clone());
                 }
             }
-            for ((plugin, panel_id), count) in counts_by_key {
-                if count > 1 {
-                    poisoned.insert((plugin.clone(), panel_id.clone()));
+
+            let all_keys: BTreeSet<(String, String)> =
+                decl_counts_by_key.keys().cloned().chain(runtime_by_key.keys().cloned()).collect();
+            for (plugin, panel_id) in all_keys {
+                let key = (plugin.clone(), panel_id.clone());
+                let decl_count = decl_counts_by_key.get(&key).copied().unwrap_or(0);
+                let rt_entries = runtime_by_key.get(&key);
+                let rt_conflict = rt_entries.is_some_and(|entries| {
+                    let mut seen_hosts = BTreeSet::new();
+                    let first_spec = &entries[0].1;
+                    entries.iter().any(|(hid, spec)| !seen_hosts.insert(*hid) || spec != first_spec)
+                });
+                let mixed_conflict = decl_count > 0 && rt_entries.is_some_and(|entries| !entries.is_empty());
+                if decl_count > 1 || rt_conflict || mixed_conflict {
+                    poisoned.insert(key);
                     let diag = PanelConflictDiagnostic {
                         code: "webserver.panel_conflict".to_string(),
                         plugin: plugin.clone(),
@@ -640,6 +1229,29 @@ impl WebRegistry {
                     asset.panels = new_panels;
                     asset.asset_epoch = self.alloc_id("epoch");
                 }
+            }
+
+            for rp in runtime_panels.iter_mut() {
+                if rp.asset_id.is_none()
+                    && let Some(asset) =
+                        assets.iter().find(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some(&rp.plugin))
+                {
+                    let entry_present = if let Some(idx) = &asset.verified_index {
+                        idx.files.contains_key(&rp.spec.entry)
+                    } else {
+                        verify_disk_entry(&asset.canonical_dir, &rp.spec.entry)
+                    };
+                    if entry_present {
+                        rp.asset_id = Some(asset.asset_id.clone());
+                        rp.deferred_prefix = None;
+                    }
+                }
+                let integrity_bad = rp
+                    .asset_id
+                    .as_deref()
+                    .and_then(|id| assets.iter().find(|a| a.asset_id == id))
+                    .is_some_and(|a| a.integrity_error.is_some());
+                rp.active = !integrity_bad && !poisoned.contains(&(rp.plugin.clone(), rp.spec.panel_id.clone()));
             }
         }
 
@@ -696,6 +1308,8 @@ impl WebRegistry {
         config: &serde_json::Value,
         include_packages: bool,
     ) {
+        let before_assets = self.assets_signature();
+        let before_panels = self.panels_signature();
         {
             let mut assets = self.assets.borrow_mut();
             for a in assets.iter_mut() {
@@ -1054,6 +1668,7 @@ impl WebRegistry {
                 conflict.message
             );
         }
+        self.notify_changes_if_needed(&before_assets, &before_panels, "reload");
     }
 }
 
@@ -1524,7 +2139,10 @@ impl WebRegistry {
                 .filter(|a| {
                     a.integrity_error.is_none() && a.verified_index.as_ref().is_some_and(|idx| idx.dist_hex == dist_hex)
                 })
-                .any(|a| a.security_panel_entries.contains(&rel_path));
+                .any(|a| {
+                    a.security_panel_entries.contains(&rel_path)
+                        || self.runtime_panel_entries_for_asset(&a.asset_id, a.plugin.as_deref()).contains(&rel_path)
+                });
             let is_html = entry.content_type == "text/html; charset=utf-8";
             let cache_control = if is_html || is_panel_entry {
                 AssetCachePolicy::NoStore.as_header_value()
@@ -1570,7 +2188,8 @@ impl WebRegistry {
             Some(p) => p,
             None => return Err(AssetResolve::BadRequest("invalid asset path")),
         };
-        let panel_entries = mount.security_panel_entries.clone();
+        let mut panel_entries = mount.security_panel_entries.clone();
+        panel_entries.extend(self.runtime_panel_entries_for_asset(&mount.asset_id, mount.plugin.as_deref()));
 
         if let Some(idx) = &mount.verified_index {
             let rel_key = safe_rel
@@ -1810,11 +2429,142 @@ fn safe_relative_subpath(rel: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
+fn find_asset_for_runtime_panel<'a>(
+    assets: &'a [RegisteredAsset],
+    rp: &RegisteredRuntimePanel,
+) -> Option<&'a RegisteredAsset> {
+    rp.asset_id
+        .as_deref()
+        .and_then(|id| assets.iter().find(|a| a.asset_id == id && a.integrity_error.is_none()))
+        .or_else(|| assets.iter().find(|a| a.plugin.as_deref() == Some(&rp.plugin) && a.integrity_error.is_none()))
+}
+
+fn resolve_panel_entry_url(asset: Option<&RegisteredAsset>, deferred_prefix: Option<&str>, entry: &str) -> String {
+    if let Some(a) = asset {
+        if let Some(idx) = &a.verified_index {
+            return format!("{MARE_ASSETS_V1_PREFIX}{}/{entry}", idx.dist_hex);
+        }
+        let base = a.prefix.trim_end_matches('/');
+        return format!("{base}/{entry}");
+    }
+    let base = deferred_prefix.unwrap_or("/").trim_end_matches('/');
+    format!("{base}/{entry}")
+}
+
+fn verify_disk_entry(canonical_dir: &Path, entry: &str) -> bool {
+    let Some(rel) = safe_relative_subpath(entry) else { return false };
+    let candidate = canonical_dir.join(rel);
+    let Ok(canon) = dunce::canonicalize(&candidate) else { return false };
+    canon.starts_with(canonical_dir) && canon.is_file()
+}
+
+fn find_deferred_declarative_web(
+    kernel: &Kernel,
+    plugin: &str,
+    panel_id: &str,
+    entry: &str,
+) -> Option<Result<String, ServiceCallError>> {
+    let defs = kernel.plugin_defs();
+    let default_prefix = format!("/plugins/{}", sanitize_prefix_segment(plugin));
+    for def in &defs {
+        if def.name != plugin {
+            continue;
+        }
+        let Some(src_path) = def.source.path.as_deref() else { continue };
+        let base_dir = if src_path.is_dir() {
+            src_path
+        } else if let Some(p) = src_path.parent() {
+            p
+        } else {
+            continue;
+        };
+
+        let check_mount =
+            |dir_str: &str, prefix_opt: Option<&str>, panels: &[PanelSpecV1]| -> Result<String, ServiceCallError> {
+                if panels.iter().any(|p| p.panel_id == panel_id) {
+                    let msg = format!("panel `{plugin}/{panel_id}` is already declared declaratively");
+                    kernel.add_problem(format!("webserver.panel_conflict: {msg}"));
+                    return Err(service_err("panel_conflict", msg));
+                }
+                let target = base_dir.join(dir_str);
+                let canonical_dir = canonicalize_asset_dir(&target, Some(base_dir))?;
+                if !verify_disk_entry(&canonical_dir, entry) {
+                    return Err(service_err(
+                        "invalid_asset_dir",
+                        format!("panel entry `{entry}` not found in plugin `{plugin}` assets"),
+                    ));
+                }
+                normalize_asset_prefix(prefix_opt.unwrap_or(&default_prefix))
+            };
+
+        if let Some(web) = &def.web {
+            return Some(check_mount(&web.dir, web.prefix.as_deref(), &web.panels));
+        }
+        if let Ok(Some(manifest)) = mare_plugin_manager::manifest(base_dir)
+            && let Some(web) = manifest.web
+        {
+            let manifest_plugin = manifest.name.as_deref().unwrap_or(plugin);
+            if manifest_plugin == plugin {
+                return Some(check_mount(&web.dir, web.prefix.as_deref(), &web.panels));
+            }
+        }
+    }
+    None
+}
+
+fn eval_panel_readiness(panel: &PanelSpecV1, kernel: Option<&Kernel>, remote_admin: bool) -> (bool, Option<String>) {
+    let mut reasons = Vec::new();
+    if panel.requires_remote_admin && !remote_admin {
+        reasons.push("requires remote_admin privilege".to_string());
+    }
+    if !panel.requires_services.is_empty() {
+        match kernel {
+            Some(k) => {
+                for req in &panel.requires_services {
+                    if let Err(reason) = k.check_service_requirement(&req.service, &req.methods, &req.capabilities) {
+                        reasons.push(reason);
+                    }
+                }
+            }
+            None => {
+                for req in &panel.requires_services {
+                    reasons.push(format!("missing active session kernel for required service '{}'", req.service));
+                }
+            }
+        }
+    }
+    let ready = reasons.is_empty();
+    let unavailable_reason = (!ready).then(|| reasons.join("; "));
+    (ready, unavailable_reason)
+}
+
+fn normalize_panel_json_arrays(val: &mut serde_json::Value) {
+    let Some(obj) = val.as_object_mut() else { return };
+    if let Some(reqs) = obj.get_mut("requires_services") {
+        if reqs.as_object().is_some_and(|m| m.is_empty()) {
+            *reqs = serde_json::Value::Array(Vec::new());
+        } else if let Some(arr) = reqs.as_array_mut() {
+            for item in arr.iter_mut() {
+                if let Some(req_obj) = item.as_object_mut() {
+                    for key in ["methods", "capabilities"] {
+                        if let Some(v) = req_obj.get_mut(key)
+                            && v.as_object().is_some_and(|m| m.is_empty())
+                        {
+                            *v = serde_json::Value::Array(Vec::new());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Install `mare.webserver` primitives onto `mare` for the built-in `webserver` service plugin.
 pub(crate) fn install_lua(
     lua: &Lua,
     mare: &Table,
     registry: Rc<WebRegistry>,
+    kernel: Weak<KernelInner>,
     host_id: u64,
     session_id_cell: Rc<RefCell<Option<String>>>,
     cwd: PathBuf,
@@ -1860,6 +2610,54 @@ pub(crate) fn install_lua(
         "list_assets",
         lua.create_function(move |lua, ()| {
             mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(reg_assets.list_assets()))
+        })?,
+    )?;
+
+    let reg_panels = registry.clone();
+    let k_panels = kernel.clone();
+    let sid_panels = session_id_cell.clone();
+    tbl.set(
+        "list_panels",
+        lua.create_function(move |lua, (session_id, remote_admin): (Option<String>, Option<bool>)| {
+            if let Some(requested_sid) = session_id {
+                let trimmed = requested_sid.trim();
+                let current_sid = sid_panels.borrow();
+                if trimmed.is_empty() || current_sid.as_deref() != Some(trimmed) {
+                    return Err(mlua::Error::external(ServiceCallError::Coded(ErrorValue {
+                        code: "unknown_session".to_string(),
+                        message: format!("unknown session `{requested_sid}`"),
+                        data: None,
+                    })));
+                }
+            }
+            let k = Kernel::from_weak(&k_panels);
+            let panels = reg_panels.list_panels(k.as_ref(), remote_admin.unwrap_or(true));
+            let val = serde_json::to_value(panels)
+                .map_err(|e| mlua::Error::external(format!("failed to serialize panels: {e}")))?;
+            mare_shared::lua::json_to_lua(lua, &val)
+        })?,
+    )?;
+
+    let reg_rp = registry.clone();
+    let k_rp = kernel;
+    tbl.set(
+        "register_panel",
+        lua.create_function(move |lua, (owner_name, params): (Option<String>, Value)| {
+            let mut val = mare_shared::lua::strict_lua_to_json(lua, params).map_err(|e| {
+                mlua::Error::external(service_err("invalid_panel", format!("invalid panel specification: {e}")))
+            })?;
+            normalize_panel_json_arrays(&mut val);
+            let spec: PanelSpecV1 = serde_json::from_value(val).map_err(|e| {
+                mlua::Error::external(service_err("invalid_panel", format!("invalid panel specification: {e}")))
+            })?;
+            let plugin = owner_name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "root".to_string());
+            let k = Kernel::from_weak(&k_rp);
+            let reg_id = reg_rp.register_panel(host_id, k.as_ref(), plugin, spec).map_err(mlua::Error::external)?;
+            let reg_drop = Rc::downgrade(&reg_rp);
+            lua.create_function(move |_, ()| {
+                let removed = reg_drop.upgrade().is_some_and(|r| r.unregister_panel(&reg_id));
+                Ok(removed)
+            })
         })?,
     )?;
 
@@ -2043,5 +2841,300 @@ mod tests {
         let after_stale = &registry.assets_snapshot()[0];
         assert_eq!(after_stale.canonical_dir, canon2);
         assert_eq!(after_stale.authoritative_def_revision, 11);
+    }
+
+    fn panel_spec(
+        panel_id: &str,
+        title: &str,
+        slot: &str,
+        entry: &str,
+        order: i32,
+        requires_remote_admin: bool,
+        requires_services: Vec<mare_shared::web_panel::PanelServiceRequirement>,
+    ) -> PanelSpecV1 {
+        PanelSpecV1 {
+            panel_id: panel_id.to_string(),
+            title: title.to_string(),
+            icon: Some("puzzle".to_string()),
+            slot: slot.to_string(),
+            entry: entry.to_string(),
+            scope: mare_shared::web_panel::PanelScope::Session,
+            requires_services,
+            requires_remote_admin,
+            order,
+        }
+    }
+
+    #[test]
+    fn runtime_register_panel_unifies_with_declarative_sorts_gates_and_detects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha_dist = dir.path().join("alpha-dist");
+        let beta_dist = dir.path().join("beta-dist");
+        std::fs::create_dir_all(&alpha_dist).unwrap();
+        std::fs::create_dir_all(&beta_dist).unwrap();
+        let decl_bytes = b"<html>decl</html>";
+        let rt_bytes = b"<html>rt</html>";
+        std::fs::write(alpha_dist.join("decl.html"), decl_bytes).unwrap();
+        std::fs::write(beta_dist.join("rt.html"), rt_bytes).unwrap();
+
+        let alpha_index = index_dist_dir_unmanifested(&alpha_dist).unwrap();
+        let dist_digest = alpha_index.dist_digest.clone();
+        let dist_hex = alpha_index.dist_hex.clone();
+        let verified_index = Some(Arc::new(alpha_index));
+
+        let registry = WebRegistry::new();
+        let mut rx = registry.subscribe_changes();
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let sid = Rc::new(RefCell::new(Some("sess-1".to_string())));
+
+        let decl_spec = panel_spec("z_decl", "Declarative", "main", "decl.html", 20, true, vec![]);
+        registry
+            .insert_registered_asset(PreparedMountRegistration {
+                prefix: "/plugins/alpha".to_string(),
+                canonical_dir: dunce::canonicalize(&alpha_dist).unwrap(),
+                raw_dir: alpha_dist.display().to_string(),
+                index: Some("decl.html"),
+                fallback: None,
+                host_id: 1,
+                owner_session_id: sid.clone(),
+                plugin: Some("alpha".to_string()),
+                declarative: true,
+                source_root: Some(dunce::canonicalize(dir.path()).unwrap()),
+                from_lua: false,
+                lua_source_hash: None,
+                def_revision: 1,
+                verified_index,
+                security_panel_entries: BTreeSet::from(["decl.html".to_string()]),
+                declared_panels: vec![decl_spec.clone()],
+                panels: vec![decl_spec],
+                content_hash: None,
+                content_hash_status: ContentHashStatus::Absent,
+                commit: Some("deadbeef".to_string()),
+                locked_commit: Some("deadbeef".to_string()),
+                branch: Some("main".to_string()),
+                local: Some(false),
+                dirty: Some(false),
+                source_commit: Some("cafebabe".to_string()),
+                release_tag: Some("v1.0.0".to_string()),
+                provenance_status: ProvenanceStatus::ReleaseVerified,
+                integrity_error: None,
+            })
+            .unwrap();
+
+        registry
+            .register_assets(RegisterAssetsArgs {
+                prefix: "/plugins/beta",
+                dir: &beta_dist,
+                root_guard: None,
+                index: Some("rt.html"),
+                fallback: None,
+                host_id: 1,
+                owner_session_id: sid.clone(),
+                plugin: Some("beta".to_string()),
+                declarative: false,
+            })
+            .unwrap();
+
+        let rt_spec = panel_spec(
+            "a_rt",
+            "Runtime",
+            "sidebar",
+            "rt.html",
+            5,
+            false,
+            vec![mare_shared::web_panel::PanelServiceRequirement {
+                service: "svc_a".to_string(),
+                methods: vec!["ping".to_string()],
+                capabilities: vec!["cap_x".to_string()],
+            }],
+        );
+        let reg_id = registry.register_panel(1, Some(&kernel), "beta", rt_spec).unwrap();
+        assert!(rx.has_changed().unwrap());
+        let revs = *rx.borrow_and_update();
+        assert!(revs.0 > 0 && revs.1 > 0);
+
+        // Unified listing sorts by (order, plugin, panel_id) and evaluates readiness.
+        let panels_admin = registry.list_panels(Some(&kernel), true);
+        assert_eq!(panels_admin.len(), 2);
+        assert_eq!(panels_admin[0].plugin, "beta");
+        assert_eq!(panels_admin[0].panel_id, "a_rt");
+        assert_eq!(panels_admin[0].entry_url, "/plugins/beta/rt.html");
+        assert!(!panels_admin[0].ready);
+        assert!(
+            panels_admin[0].unavailable_reason.as_deref().unwrap_or_default().contains("svc_a"),
+            "{:?}",
+            panels_admin[0]
+        );
+
+        assert_eq!(panels_admin[1].plugin, "alpha");
+        assert_eq!(panels_admin[1].panel_id, "z_decl");
+        assert_eq!(panels_admin[1].entry_url, format!("/_mare/assets/v1/{dist_hex}/decl.html"));
+        assert_eq!(panels_admin[1].dist_digest.as_deref(), Some(dist_digest.as_str()));
+        assert_eq!(panels_admin[1].provenance.as_ref().unwrap().status, ProvenanceStatus::ReleaseVerified);
+        assert_eq!(panels_admin[1].provenance.as_ref().unwrap().release_tag.as_deref(), Some("v1.0.0"));
+        assert!(panels_admin[1].ready);
+
+        // Non-remote-admin caller sees `requires_remote_admin = true` panel gated cleanly.
+        let panels_non_admin = registry.list_panels(Some(&kernel), false);
+        assert!(!panels_non_admin[1].ready);
+        assert_eq!(panels_non_admin[1].unavailable_reason.as_deref(), Some("requires remote_admin privilege"));
+
+        // Runtime panel entry gets security `is_panel_entry = true` during HTTP resolve.
+        match registry.resolve_asset("GET", "/plugins/beta/rt.html") {
+            AssetResolve::File { is_panel_entry, cache_control, .. } => {
+                assert!(is_panel_entry, "runtime panel entry must be flagged as panel entrypoint");
+                assert_eq!(cache_control, "no-store");
+            }
+            other => panic!("unexpected resolve result: {other:?}"),
+        }
+
+        // Conflict with declarative panel key returns webserver.panel_conflict + records kernel problem.
+        let conflict_err = registry
+            .register_panel(
+                1,
+                Some(&kernel),
+                "alpha",
+                panel_spec("z_decl", "Dup", "main", "decl.html", 1, false, vec![]),
+            )
+            .unwrap_err();
+        match conflict_err {
+            ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_conflict"),
+            other => panic!("expected panel_conflict, got {other:?}"),
+        }
+        assert!(kernel.problems().iter().any(|p| p.starts_with("webserver.panel_conflict:")));
+
+        // Disposer unregister removes runtime panel and leaves declarative panel intact.
+        assert!(registry.unregister_panel(&reg_id));
+        let after_unreg = registry.list_panels(Some(&kernel), true);
+        assert_eq!(after_unreg.len(), 1);
+        assert_eq!(after_unreg[0].panel_id, "z_decl");
+    }
+
+    #[test]
+    fn runtime_register_panel_enforces_bounds_and_multi_host_co_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("p.html"), "<html>panel</html>").unwrap();
+
+        let registry = WebRegistry::new();
+        let sid = Rc::new(RefCell::new(None));
+        let k1 = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let k2 = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+
+        registry
+            .register_assets(RegisterAssetsArgs {
+                prefix: "/plugins/shared",
+                dir: &dist,
+                root_guard: None,
+                index: None,
+                fallback: None,
+                host_id: 1,
+                owner_session_id: sid.clone(),
+                plugin: Some("shared".to_string()),
+                declarative: false,
+            })
+            .unwrap();
+
+        // Co-ownership across host 1 and host 2 with identical spec deduplicates in list_panels.
+        let spec = panel_spec("co", "Co-Owned", "sidebar", "p.html", 1, false, vec![]);
+        registry.register_panel(1, Some(&k1), "shared", spec.clone()).unwrap();
+        registry.register_panel(2, Some(&k2), "shared", spec.clone()).unwrap();
+        assert_eq!(registry.list_panels(Some(&k1), true).len(), 1);
+
+        // Host 3 registering same key with different title conflicts and poisons both hosts.
+        let mut diff_spec = spec.clone();
+        diff_spec.title = "Different".to_string();
+        let conflict = registry.register_panel(3, Some(&k2), "shared", diff_spec).unwrap_err();
+        match conflict {
+            ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_conflict"),
+            other => panic!("expected panel_conflict, got {other:?}"),
+        }
+
+        // Removing host 1 keeps co-owned panel live for host 2; removing host 2 drops it.
+        registry.remove_host(1);
+        assert_eq!(registry.list_panels(Some(&k2), true).len(), 1);
+        registry.remove_host(2);
+        assert_eq!(registry.list_panels(Some(&k2), true).len(), 0);
+
+        // Enforce MAX_PANELS_PER_PLUGIN = 64.
+        let lim_dir = dir.path().join("lim");
+        std::fs::create_dir_all(&lim_dir).unwrap();
+        std::fs::write(lim_dir.join("p.html"), "<html>lim</html>").unwrap();
+        registry
+            .register_assets(RegisterAssetsArgs {
+                prefix: "/plugins/lim",
+                dir: &lim_dir,
+                root_guard: None,
+                index: None,
+                fallback: None,
+                host_id: 10,
+                owner_session_id: sid.clone(),
+                plugin: Some("lim".to_string()),
+                declarative: false,
+            })
+            .unwrap();
+        for i in 0..MAX_PANELS_PER_PLUGIN {
+            registry
+                .register_panel(
+                    10,
+                    Some(&k1),
+                    "lim",
+                    panel_spec(&format!("p{i}"), "P", "sidebar", "p.html", 0, false, vec![]),
+                )
+                .unwrap();
+        }
+        let over_plugin = registry
+            .register_panel(10, Some(&k1), "lim", panel_spec("p_overflow", "P", "sidebar", "p.html", 0, false, vec![]))
+            .unwrap_err();
+        match over_plugin {
+            ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_limit_reached"),
+            other => panic!("expected panel_limit_reached, got {other:?}"),
+        }
+
+        // Enforce MAX_RUNTIME_PANELS = 256 globally across plugins.
+        for b in 0..4 {
+            let pname = format!("bulk-{b}");
+            let bdir = dir.path().join(&pname);
+            std::fs::create_dir_all(&bdir).unwrap();
+            std::fs::write(bdir.join("p.html"), "<html>b</html>").unwrap();
+            registry
+                .register_assets(RegisterAssetsArgs {
+                    prefix: &format!("/plugins/{pname}"),
+                    dir: &bdir,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: 10,
+                    owner_session_id: sid.clone(),
+                    plugin: Some(pname.clone()),
+                    declarative: false,
+                })
+                .unwrap();
+            let take = if b < 3 { 64 } else { 0 };
+            for i in 0..take {
+                registry
+                    .register_panel(
+                        10,
+                        Some(&k1),
+                        pname.clone(),
+                        panel_spec(&format!("bp{i}"), "B", "sidebar", "p.html", 0, false, vec![]),
+                    )
+                    .unwrap();
+            }
+        }
+        // Now at 64 + 3*64 = 256 runtime panels globally -> next registration fails.
+        let over_global = registry
+            .register_panel(
+                10,
+                Some(&k1),
+                "bulk-3",
+                panel_spec("overflow", "Overflow", "sidebar", "p.html", 0, false, vec![]),
+            )
+            .unwrap_err();
+        match over_global {
+            ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_limit_reached"),
+            other => panic!("expected global panel_limit_reached, got {other:?}"),
+        }
     }
 }

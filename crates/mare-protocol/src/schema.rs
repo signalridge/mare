@@ -13,7 +13,7 @@ use crate::{
     UiDetachParams, UiDetachResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorStateParams,
     UiInputParams, UiNotifyParams, UiOverlayParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
     UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult,
-    UiWidgetParams, events, headless, methods, services,
+    UiWidgetParams, WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,8 @@ pub fn schema() -> Value {
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),
+            WEBSERVER_PANELS_CHANGED: s::<WebserverPanelsChangedParams>(),
+            WEBSERVER_ASSETS_CHANGED: s::<WebserverAssetsChangedParams>(),
         },
         "ui_image_resource": s::<mare_shared::image_resource::Descriptor>(),
         "ui_output_image_key": s::<OutputImageKey>(),

@@ -31,19 +31,25 @@ async fn raw_http_request(addr: std::net::SocketAddr, req: &str) -> String {
 fn webserver_contract_exists_with_api_unification_shapes() {
     let contracts = parse_contracts();
     let ws = contracts.get("webserver").expect("`webserver` service contract must exist");
-    for name in ["get", "list_routes", "list_assets", "register_route", "register_assets"] {
+    for name in
+        ["get", "list_routes", "list_assets", "list_panels", "register_route", "register_assets", "register_panel"]
+    {
         assert!(ws.methods.contains_key(name), "webserver.{name} missing from contract");
     }
-    for err_name in ["panel_conflict", "stale_mount"] {
+    for err_name in ["panel_conflict", "stale_mount", "invalid_panel", "panel_limit_reached"] {
         assert!(ws.errors.contains_key(err_name), "webserver error `{err_name}` missing from contract");
     }
     assert_eq!(ws.methods["get"].access, mare_kernel::contracts::Access::Peer);
     assert_eq!(ws.methods["list_routes"].access, mare_kernel::contracts::Access::Peer);
     assert_eq!(ws.methods["list_assets"].access, mare_kernel::contracts::Access::Peer);
+    assert_eq!(ws.methods["list_panels"].access, mare_kernel::contracts::Access::Peer);
     assert_eq!(ws.methods["register_route"].access, mare_kernel::contracts::Access::Primary);
     assert!(ws.methods["register_route"].registration);
     assert_eq!(ws.methods["register_assets"].access, mare_kernel::contracts::Access::Primary);
     assert!(ws.methods["register_assets"].registration);
+    assert_eq!(ws.methods["register_panel"].access, mare_kernel::contracts::Access::Primary);
+    assert!(ws.methods["register_panel"].registration);
+    assert!(ws.methods["register_panel"].admin);
 
     for (mname, spec) in &ws.methods {
         let text = serde_json::to_string(&spec.result).unwrap();
@@ -1141,6 +1147,149 @@ order = 10
         "asset_epoch must be populated: {local_asset}"
     );
     assert!(local_asset["integrity_error"].is_null(), "unexpected integrity_error: {local_asset}");
+
+    // 5. Verify `webserver.list_panels` includes declarative `local-web-pkg` panel with immutable `/_mare/assets/v1/` URL,
+    //    `provenance`, and evaluated `ready: true`, plus runtime `webserver.register_panel` + `webserver/panels-changed` over WS!
+    ws.send(Message::Text(
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "webserver.list_panels", "params": {} }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let panels_msg: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let panels = panels_msg["result"]["data"].as_array().expect("webserver.list_panels data array");
+    let pkg_panel = panels.iter().find(|p| p["plugin"] == "local-web-pkg" && p["panel_id"] == "overview").unwrap();
+    assert_eq!(pkg_panel["entry_url"], format!("/_mare/assets/v1/{local_dist_hex}/panels/overview.html"));
+    assert_eq!(pkg_panel["dist_digest"], local_dist_digest);
+    assert_eq!(pkg_panel["provenance"]["status"], "local_dev");
+    assert_eq!(pkg_panel["ready"], true);
+
+    let rt_dir = env.work.path().join("ws-rt-assets");
+    std::fs::create_dir_all(&rt_dir).unwrap();
+    std::fs::write(rt_dir.join("index.html"), "<html>rt</html>").unwrap();
+    std::fs::write(rt_dir.join("widget.html"), "<html>widget</html>").unwrap();
+
+    ws.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "webserver.register_assets",
+            "params": { "dir": rt_dir, "prefix": "/ws-rt" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let mut saw_assets_changed = false;
+    loop {
+        let m: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        if m["method"] == "webserver/assets-changed" {
+            saw_assets_changed = true;
+            assert_eq!(m["params"]["prefix"], "/ws-rt");
+        }
+        if m["id"] == 6 {
+            assert!(m["error"].is_null(), "{m}");
+            break;
+        }
+    }
+    if !saw_assets_changed {
+        let m: Value = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let v: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                if v["method"] == "webserver/assets-changed" {
+                    return v;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(m["params"]["prefix"], "/ws-rt");
+    }
+
+    ws.send(Message::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "webserver.register_panel",
+            "params": {
+                "panel_id": "ws_widget",
+                "title": "WS Widget",
+                "slot": "sidebar",
+                "entry": "widget.html",
+                "order": 1
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let reg_panel_id;
+    let mut saw_panels_changed = false;
+    loop {
+        let m: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        if m["method"] == "webserver/panels-changed" {
+            saw_panels_changed = true;
+        }
+        if m["id"] == 7 {
+            assert!(m["error"].is_null(), "{m}");
+            reg_panel_id = m["result"]["registration_id"].as_str().unwrap().to_string();
+            break;
+        }
+    }
+    if !saw_panels_changed {
+        let m: Value = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let v: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                if v["method"] == "webserver/panels-changed" {
+                    return v;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(m["params"]["reason"], "panel_registered");
+    }
+
+    ws.send(Message::Text(
+        json!({ "jsonrpc": "2.0", "id": 8, "method": "webserver.list_panels", "params": {} }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let list2: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let v: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            if v["id"] == 8 {
+                return v;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let rows2 = list2["result"]["data"].as_array().unwrap();
+    assert_eq!(rows2.len(), 3, "{rows2:?}");
+    assert_eq!(rows2[0]["plugin"], "panel-cli");
+    assert_eq!(rows2[0]["order"], 0);
+    assert_eq!(rows2[1]["panel_id"], "ws_widget", "order=1 must sort after order=0 and before order=10: {rows2:?}");
+    assert_eq!(rows2[1]["entry_url"], "/ws-rt/widget.html");
+    assert_eq!(rows2[2]["plugin"], "local-web-pkg");
+    assert_eq!(rows2[2]["panel_id"], "overview");
+    assert_eq!(rows2[2]["order"], 10);
+
+    ws.send(Message::Text(
+        json!({ "jsonrpc": "2.0", "id": 9, "method": "registrations.release", "params": { "registration_id": reg_panel_id } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let v: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        if v["id"] == 9 {
+            assert!(v["error"].is_null(), "{v}");
+            break;
+        }
+    }
 
     drop(ws);
     drop(_stdout);

@@ -208,6 +208,13 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             Ok(Kernel::from_weak(&k).ok_or_else(gone)?.allows_session_path(caller))
         })?,
     )?;
+    let k = kernel.clone();
+    t.set(
+        "is_remote_admin",
+        lua.create_function(move |_, caller: Option<u64>| {
+            Ok(Kernel::from_weak(&k).ok_or_else(gone)?.caller_is_remote_admin(caller))
+        })?,
+    )?;
     t.set(
         "validate",
         lua.create_function(move |_, (service, method, value): (String, String, Value)| {
@@ -245,6 +252,10 @@ impl Kernel {
             && !st.services.get(name).is_some_and(|entry| !entry.lifetime.is_cancelled())
         {
             st.derived.remove(name);
+        }
+        drop(st);
+        if withdrawn.is_some() {
+            self.notify_services_changed();
         }
         withdrawn.is_some()
     }
