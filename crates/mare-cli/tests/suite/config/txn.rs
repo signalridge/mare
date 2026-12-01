@@ -854,3 +854,56 @@ async fn k_same_key_last_write_wins_and_cancel_does_not_abort_started_txn() {
     })
     .await
 }
+
+/// Both ordinary and redacted `option/changed` events emitted by `config_txn.lua` satisfy the
+/// closed `option/changed` event contract schema, with sensitive values redacted and absent.
+#[tokio::test]
+async fn option_changed_txn_emitter_matches_closed_schema_for_ordinary_and_redacted_updates() {
+    local(async {
+        let (_env, h) = host(SRV_INIT).await;
+        exec(&h, "RESET()").await;
+        assert_eq!(write(&h, "OPT_SET({ ['plugins.own.str'] = 'hello' })").await, "ok");
+        assert_eq!(write(&h, "OPT_SET({ ['plugins.own.srv.gh.pin'] = 'sk-txn-secret-sentinel' })").await, "ok");
+
+        let s = state(&h, "srv").await;
+        let changed = s["changed"].as_array().expect("changed array");
+        assert_eq!(changed.len(), 2, "{s}");
+
+        let contracts = h.kernel.list_events();
+        let contract = contracts.iter().find(|c| c.name == "option/changed").expect("option/changed contract missing");
+        assert_eq!(
+            contract.data_schema.get("additionalProperties"),
+            Some(&json!(false)),
+            "option/changed schema must be closed: {}",
+            contract.data_schema
+        );
+        assert!(
+            mare_protocol::validate_schema_at(
+                &contract.data_schema,
+                "#",
+                &json!({ "name": "plugins.own.str", "value": "hello", "extra": 1 }),
+            )
+            .is_err(),
+            "closed option/changed schema must reject unknown fields"
+        );
+
+        let ordinary = &changed[0];
+        assert_eq!(ordinary, &json!({ "name": "plugins.own.str", "value": "hello" }));
+        mare_protocol::validate_schema_at(&contract.data_schema, "#", ordinary)
+            .unwrap_or_else(|e| panic!("ordinary txn event violates schema: {e}: {ordinary}"));
+
+        let redacted = &changed[1];
+        assert_eq!(redacted, &json!({ "name": "plugins.own.srv.gh.pin", "value": "[REDACTED]", "redacted": true }));
+        assert!(
+            !s["changed"].to_string().contains("sk-txn-secret-sentinel"),
+            "raw secret leaked in option/changed payload: {}",
+            s["changed"]
+        );
+        mare_protocol::validate_schema_at(&contract.data_schema, "#", redacted)
+            .unwrap_or_else(|e| panic!("redacted txn event violates schema: {e}: {redacted}"));
+        assert_eq!(eval::<String>(&h, "return TX.CFG_OWN.srv.gh.pin").await, "sk-txn-secret-sentinel");
+
+        h.shutdown().await;
+    })
+    .await
+}

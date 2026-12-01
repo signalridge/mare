@@ -601,6 +601,7 @@
 --- `option/changed` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.option__changed
 ---@field name string
+---@field redacted? boolean
 ---@field value? any
 
 --- Read the current live value of an option inside a config transaction.

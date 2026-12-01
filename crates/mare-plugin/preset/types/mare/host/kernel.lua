@@ -20,11 +20,12 @@ function KernelPrims.handler_failed(plugin, what, err) end
 ---@param name string
 function KernelPrims.unload_modules(name) end
 
---- Transitional: mark plugin `name` active with
---- its owner id in the kernel's active set, or inactive with `nil`.
+--- Record plugin `name` active with its owner id and effective `config` table in the kernel's
+--- active set, or clear it when `owner` is `nil`.
 ---@param name string
 ---@param owner integer|nil
-function KernelPrims.mark_active(name, owner) end
+---@param config? table
+function KernelPrims.mark_active(name, owner, config) end
 
 --- The `task` service (`mare_kernel.plugins.task`): tasks owned by the caller's fiber, aborted
 --- when it unloads. Mixed into contexts as `ctx:after`, `ctx:every`, `ctx:spawn`; a plugin reads

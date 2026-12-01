@@ -98,13 +98,17 @@ function mare.task.now() end
 ---@return ... any
 function mare.task.call_sync(fn, ...) end
 
---- Host-only synchronous publication. A thrown error or yield poisons readiness before
---- returning. Does not roll back callbacks/IO; prepare everything before publishing.
+--- Synchronous publication outside active tool execution. Callable by trusted plugins (refused
+--- inside an active tool call). A thrown error or yield poisons the session and blocks
+--- subsequent admissions until rebuilt. Does not roll back callbacks/IO; prepare everything
+--- before publishing.
 ---@param fn function
 ---@param ... any
 ---@return ... any
 function mare.task.publish(fn, ...) end
---- Host-only unrecoverable publication diagnostic; blocks future admission until rebuilt.
+--- Unrecoverable session-poisoning diagnostic outside active tool execution. Callable by
+--- trusted plugins (refused inside an active tool call); poisons the session and blocks
+--- subsequent admissions until rebuilt.
 ---@param reason string
 function mare.task.fail_session(reason) end
 --- Current unrecoverable session publication diagnostic, or nil when healthy.

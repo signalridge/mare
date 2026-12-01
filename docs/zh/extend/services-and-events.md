@@ -276,7 +276,7 @@ end)
 | `provider/request` | waterfall | 发送之前的 `{ provider, url, headers, body, model }`。 |
 | `llm/usage` | 通知 | 每次 provider 请求之后的用量（`usage.cache_write_1h?` 为 `cache_write` 子集、`usage.cost?`）。 |
 | `compact/before` | bail | `false` 取消一次压缩。 |
-| `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value }`。 |
+| `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value?, redacted? }`；`redacted = true` 表示敏感值已被替换，普通更新会省略该标志。 |
 | `option/apply` | checked | 运行时写入插件选项时、宣布之前的 `{ name = "plugins.<p>.<path>", value }`：所属插件在此应用，出错则写入失败并全部恢复。 |
 | `theme/changed` | 通知 | 主题快照。 |
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |

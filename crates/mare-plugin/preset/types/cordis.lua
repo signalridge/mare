@@ -18,11 +18,33 @@ local cordis = {}
 ---@field kernel mare.host.KernelService kernel introspection and reload (`inject = { "kernel" }`)
 local Context = {}
 
+--- Callable, awaitable effect disposer table returned by `Context:effect`.
+--- Note: `type(dispose) == "table"`, not `"function"`. Call `dispose()` directly to run
+--- cleanup (idempotent; returns a `cordis.Future` when setup or cleanup is async, or `nil`),
+--- or call `dispose:await()` to wait for effect setup to finish and receive the plain cleanup
+--- function.
+---
+--- Example:
+--- ```lua
+--- local dispose = ctx:effect(function()
+---   return function() cleanup() end
+--- end, "my effect")
+--- dispose()
+---
+--- -- Or, when setup may yield:
+--- local release = dispose:await()
+--- release()
+--- ```
+---@class cordis.EffectDisposer
+---@field await fun(self: cordis.EffectDisposer): (fun(): (cordis.Future|nil))
+---@overload fun(): (cordis.Future|nil)
+
 --- An effect of this context's fiber: `execute` runs now and returns its cleanup, which runs when
 --- the fiber unloads (or when the returned disposer is called; it is idempotent).
----@param execute fun(): (fun()|nil)
+--- Returns a callable + `:await()` `cordis.EffectDisposer` table (not a plain `function`).
+---@param execute fun(): (fun()|cordis.Future|nil)
 ---@param label? string
----@return fun() dispose
+---@return cordis.EffectDisposer dispose
 function Context:effect(execute, label) end
 
 --- Listen to `name` for this fiber's lifetime; a boolean is shorthand for `prepend`.

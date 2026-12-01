@@ -276,7 +276,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |
 | `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`). |
 | `compact/before` | bail | `false` cancels a compaction. |
-| `option/changed` | notify | `{ name, value }` after `mare.o.<name> = value` or a reload. |
+| `option/changed` | notify | `{ name, value?, redacted? }` after `mare.o.<name> = value` or a reload; `redacted = true` indicates sensitive values were replaced and the flag is omitted for ordinary updates. |
 | `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |
 | `theme/changed` | notify | A theme snapshot. |
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |

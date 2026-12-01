@@ -116,15 +116,23 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
             '  local k = ctx:get("kernel"); if k then k:plugins() end',  # 43: ok
             '  local p = ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 44: ok
             '  local f = ctx:inject({"bus"}, function(sub) end); f:await(); f:dispose()',  # 45: ok
-            "end",  # 46
-            "---@param svc cordis.Service",  # 47
-            "local function caller_service_types(svc)",  # 48
-            '  svc.ctx.kernel:plugins(); svc.ctx.policy:has_voters("request/ready")',  # 49: ok
-            '  local k = svc.ctx:get("kernel"); if k then k:plugins() end',  # 50: ok
-            '  local p = svc.ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 51: ok
-            '  local u = svc.ctx:get("undeclared"); if u then u:secret() end',  # 52: undefined-field
-            "end",  # 53
-            "mare._where(1)",  # 54: undefined-field (the old alias is no longer public)
+            '  local eff = ctx:effect(function() return function() end end); eff(); local rel = eff:await(); rel()',  # 46: ok
+            '  eff:missing()',  # 47: undefined-field
+            '  ctx:on("option/changed", function(ev) local _ = ev.name, ev.value, ev.redacted end)',  # 48: ok
+            '  ctx:on("option/changed", function(ev) local _ = ev.missing_field end)',  # 49: undefined-field
+            "end",  # 50
+            "---@param kp mare.host.KernelPrims",  # 51
+            "local function host_kernel_prims(kp)",  # 52
+            '  kp.mark_active("demo", 1, {}); kp.mark_active("demo", nil)',  # 53: ok
+            "end",  # 54
+            "---@param svc cordis.Service",  # 55
+            "local function caller_service_types(svc)",  # 56
+            '  svc.ctx.kernel:plugins(); svc.ctx.policy:has_voters("request/ready")',  # 57: ok
+            '  local k = svc.ctx:get("kernel"); if k then k:plugins() end',  # 58: ok
+            '  local p = svc.ctx:get("policy"); if p then p:has_voters("request/ready") end',  # 59: ok
+            '  local u = svc.ctx:get("undeclared"); if u then u:secret() end',  # 60: undefined-field
+            "end",  # 61
+            "mare._where(1)",  # 62: undefined-field (the old alias is no longer public)
         ]
         (workspace / "probe.lua").write_text("\n".join(probe_lines) + "\n")
         owned = workspace / "lua/probe/private.lua"
@@ -158,9 +166,19 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
                 if d["code"] == "undefined-field"
             }
         fields = undef_lines("/probe.lua")
-        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 52, 54}
+        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17, 47, 49, 60, 62}
         if fields != expected_fields:
             raise RuntimeError(f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}")
+        boundary_lines = {
+            (d["range"]["start"]["line"] + 1, d["code"])
+            for uri, ds in reports.items()
+            if uri.endswith("/probe.lua")
+            for d in ds
+            if d["code"] in BOUNDARY_DIAGNOSTICS
+            and (d["range"]["start"]["line"] + 1) in {46, 48, 53}
+        }
+        if boundary_lines:
+            raise RuntimeError(f"unexpected boundary diagnostics on new public API types: {sorted(boundary_lines)}")
         helper_fields = undef_lines("/lua/probe/bad_helper.lua")
         if helper_fields != {1}:
             raise RuntimeError(f"submodule boundary checker regression: expected {{1}}, got {sorted(helper_fields)}")

@@ -695,3 +695,106 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     let status = child.wait_timeout(std::time::Duration::from_secs(30));
     assert!(status.success(), "child failed: {status}");
 }
+
+#[tokio::test]
+async fn task_publish_and_fail_session_allow_trusted_plugins_outside_tools_and_poison_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/trusted_probe.lua"),
+            r#"
+            return {
+                name = "trusted_probe",
+                inject = { "tools" },
+                apply = function(ctx)
+                    mare._trusted_probe_results = {}
+                    ctx.tools:register("probe_task_publish_guard", {
+                        description = "checks publish and fail_session inside active tool execution",
+                        side_effect = "read",
+                        parameters = { type = "object", properties = {}, additionalProperties = false },
+                        execute = function()
+                            local ok_pub, err_pub = pcall(mare.task.publish, function() return "nope" end)
+                            local ok_fail, err_fail = pcall(mare.task.fail_session, "tool poison")
+                            mare._trusted_probe_results.tool_pub_ok = ok_pub
+                            mare._trusted_probe_results.tool_pub_err = tostring(err_pub)
+                            mare._trusted_probe_results.tool_fail_ok = ok_fail
+                            mare._trusted_probe_results.tool_fail_err = tostring(err_fail)
+                            return "checked"
+                        end,
+                    })
+                    ctx:on("probe/run-publish", function()
+                        local val = mare.task.publish(function(x) return x .. ":published" end, "plugin")
+                        mare._trusted_probe_results.plugin_pub_val = val
+                    end)
+                    ctx:on("probe/run-fail-session", function(data)
+                        mare.task.fail_session(data.reason)
+                    end)
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+        crate::common::install_probe_events_plugin(
+            &env,
+            "probe",
+            &[("run-publish", "emit"), ("run-fail-session", "emit")],
+        );
+        let h = env
+            .host()
+            .user_plugins()
+            .faux(json!([
+                { "tool_calls": [{ "name": "probe_task_publish_guard", "arguments": {} }] },
+                { "text": "done" }
+            ]))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+
+        // 1. Inside an active tool call, both publish and fail_session are refused without poisoning.
+        let r = h.prompt("run tool", json!({})).await.unwrap();
+        assert!(r["error"].is_null(), "{r}");
+        let probe_json: String = eval(&h, "return mare.json.encode(mare._trusted_probe_results)").await;
+        let probe: serde_json::Value = serde_json::from_str(&probe_json).unwrap();
+        assert_eq!(probe["tool_pub_ok"], false, "{probe}");
+        assert!(
+            probe["tool_pub_err"].as_str().unwrap_or("").contains("unavailable inside a tool call"),
+            "{probe}"
+        );
+        assert_eq!(probe["tool_fail_ok"], false, "{probe}");
+        assert!(
+            probe["tool_fail_err"].as_str().unwrap_or("").contains("unavailable inside a tool call"),
+            "{probe}"
+        );
+        assert!(eval::<Option<String>>(&h, "return mare.task.session_error()").await.is_none());
+
+        // 2. Trusted plugin outside tool execution can call publish and fail_session, poisoning admission.
+        let poison_json: String = eval(
+            &h,
+            r#"
+            C.cordis:emit("probe/run-publish")
+            local pub = mare._trusted_probe_results.plugin_pub_val
+            local i = S:info()
+            C.cordis:emit("probe/run-fail-session", { reason = "trusted plugin poison" })
+            local ok, err = pcall(A.prompt, A, "blocked", {
+                when_busy = "reject",
+                expected_session = { session_id = i.session_id, session_epoch = i.session_epoch },
+            })
+            return mare.json.encode({ pub = pub, ok = ok, err = tostring(err), session_error = mare.task.session_error() })
+            "#,
+        )
+        .await;
+        let poison_res: serde_json::Value = serde_json::from_str(&poison_json).unwrap();
+        assert_eq!(poison_res["pub"], "plugin:published");
+        assert_eq!(poison_res["ok"], false, "{poison_res}");
+        assert!(poison_res["err"].as_str().unwrap_or("").contains("trusted plugin poison"), "{poison_res}");
+        assert!(
+            poison_res["session_error"].as_str().unwrap_or("").contains("trusted plugin poison"),
+            "{poison_res}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

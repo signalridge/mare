@@ -246,4 +246,94 @@ mod tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn option_changed_runtime_emitter_matches_closed_schema_for_ordinary_and_redacted_updates() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let host = Host::new(HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::<serde_json::Value>::new()));
+                let captured_cb = captured.clone();
+                let cb = lua
+                    .create_function(move |lua, data: Value| {
+                        captured_cb.borrow_mut().push(mare_shared::lua::lua_to_json(lua, data)?);
+                        Ok(())
+                    })
+                    .unwrap();
+                let (ctx, owner) = (host.kernel.host_ctx().unwrap(), host.kernel.host_owner().unwrap());
+                host.kernel.host_on(&ctx, owner, "option/changed", cb, mare_kernel::HostOn::default()).unwrap();
+
+                let emit_fn = mare_shared::lua::core::config::option_changed(lua).unwrap().unwrap();
+                emit_fn.call::<()>(("border", "double")).unwrap();
+
+                let providers_val = mare_shared::lua::json_to_lua(
+                    lua,
+                    &serde_json::json!({
+                        "demo": { "api_key": "sk-runtime-secret-sentinel", "base_url": "https://example.invalid" }
+                    }),
+                )
+                .unwrap();
+                emit_fn.call::<()>(("providers", providers_val)).unwrap();
+
+                for _ in 0..200 {
+                    if captured.borrow().len() >= 2 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let events = captured.borrow().clone();
+                assert_eq!(events.len(), 2, "expected 2 option/changed events, got {events:?}");
+
+                let contracts = host.kernel.list_events();
+                let contract =
+                    contracts.iter().find(|c| c.name == "option/changed").expect("option/changed contract missing");
+                assert_eq!(
+                    contract.data_schema.get("additionalProperties"),
+                    Some(&serde_json::json!(false)),
+                    "option/changed schema must be closed: {}",
+                    contract.data_schema
+                );
+                assert!(
+                    mare_protocol::validate_schema_at(
+                        &contract.data_schema,
+                        "#",
+                        &serde_json::json!({ "name": "border", "value": "double", "extra": 1 }),
+                    )
+                    .is_err(),
+                    "closed option/changed schema must reject unknown fields"
+                );
+
+                let ordinary = &events[0];
+                assert_eq!(ordinary["name"], "border");
+                assert_eq!(ordinary["value"], "double");
+                assert!(ordinary.get("redacted").is_none(), "ordinary update must not set redacted: {ordinary}");
+                mare_protocol::validate_schema_at(&contract.data_schema, "#", ordinary)
+                    .unwrap_or_else(|e| panic!("ordinary event violates schema: {e}: {ordinary}"));
+
+                let redacted = &events[1];
+                assert_eq!(redacted["name"], "providers");
+                assert_eq!(redacted["redacted"], true, "sensitive update must set redacted=true: {redacted}");
+                assert_eq!(redacted["value"]["demo"]["api_key"], "[REDACTED]");
+                assert!(
+                    !redacted.to_string().contains("sk-runtime-secret-sentinel"),
+                    "raw secret leaked in option/changed payload: {redacted}"
+                );
+                mare_protocol::validate_schema_at(&contract.data_schema, "#", redacted)
+                    .unwrap_or_else(|e| panic!("redacted event violates schema: {e}: {redacted}"));
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

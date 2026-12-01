@@ -1,7 +1,7 @@
 ---@meta _
 -- Built-in event-only contract roots (`policy`, `rewrite`, and standalone domain events).
 local S = ...
-local object, string, integer = S.object, S.string, S.integer
+local object, string, integer, boolean = S.object, S.string, S.integer, S.boolean
 local open_object = { type = "object", additionalProperties = true }
 
 local policy_base_props = {
@@ -312,7 +312,7 @@ return {
 				expose = "lua",
 				scope = "host",
 				retain = "last",
-				data = object({ name = string, value = {} }, { "name" }, true),
+				data = object({ name = string, value = {}, redacted = boolean }, { "name" }),
 			},
 			["current"] = {
 				doc = "Read the current live value of an option inside a config transaction.",

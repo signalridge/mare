@@ -1375,8 +1375,8 @@
 | `mare.task.timeout(ms, fn, ...)` | On timeout, closes the callback's Lua scope before returning false, including in a tool context. Independently spawned work and blocking operations can still outlive the callback. |
 | `mare.task.now()` |  |
 | `mare.task.call_sync(fn, ...)` | Synchronous call in the same execution context; yielding is an error. |
-| `mare.task.publish(fn, ...)` | Host-only synchronous publication. A thrown error or yield poisons readiness before returning. Does not roll back callbacks/IO; prepare everything before publishing. |
-| `mare.task.fail_session(reason)` | Host-only unrecoverable publication diagnostic; blocks future admission until rebuilt. |
+| `mare.task.publish(fn, ...)` | Synchronous publication outside active tool execution. Callable by trusted plugins (refused inside an active tool call). A thrown error or yield poisons the session and blocks subsequent admissions until rebuilt. Does not roll back callbacks/IO; prepare everything before publishing. |
+| `mare.task.fail_session(reason)` | Unrecoverable session-poisoning diagnostic outside active tool execution. Callable by trusted plugins (refused inside an active tool call); poisons the session and blocks subsequent admissions until rebuilt. |
 | `mare.task.session_error()` | Current unrecoverable session publication diagnostic, or nil when healthy. |
 | `mare.task.spawn_completion(ctx, fn)` | Start a completion task owned by ctx. Registration failure poisons the Host synchronously. Refused in tool contexts, including full-access/inherited tools. |
 | `mare.task.clock()` |  |
