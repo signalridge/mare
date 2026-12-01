@@ -256,13 +256,19 @@ async fn precheck_llm_options(
     }
 }
 
-/// Query a model's explicit (`session` or `state.json`) `effort` choice before mutation,
-/// returning `(canonical_ref, explicit_effort)` so rollback can restore or clear per-model effort
-/// without cross-contaminating models.
-async fn snapshot_model_explicit_effort(kernel: &Kernel, model_ref: &str) -> Result<(String, Option<J>)> {
+#[derive(Clone)]
+struct ModelEffortSnapshot {
+    canonical_ref: String,
+    session_effort: Option<J>,
+    remembered_effort: Option<J>,
+}
+
+/// Snapshot the exact underlying per-model storage state (`state.params[ref].effort` and
+/// `state.json` `model_params[ref].effort`) without going through resolved/clamped `resolve_params`.
+async fn snapshot_model_effort_storage(kernel: &Kernel, model_ref: &str) -> Result<Option<ModelEffortSnapshot>> {
     let lua = kernel.lua();
     let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
-        return Ok((model_ref.to_string(), None));
+        return Ok(None);
     };
     let probe_fn: Function = lua
         .load(
@@ -270,23 +276,75 @@ async fn snapshot_model_explicit_effort(kernel: &Kernel, model_ref: &str) -> Res
             local llm, ref = ...
             local m = type(llm.resolve) == "function" and llm:resolve(ref) or nil
             local canonical = (type(m) == "table" and type(m.ref) == "string" and m.ref) or ref
-            local res = type(llm.resolve_params) == "function" and llm:resolve_params(m or canonical, { only = { effort = true } }) or nil
-            local src = res and res.sources and res.sources.effort
-            local where = type(src) == "table" and src.where or nil
-            if where == "session" or where == "state.json" then
-                return canonical, res.params and res.params.effort or nil
-            end
-            return canonical, nil
+            local sel = type(llm.get_selection) == "function" and llm:get_selection() or nil
+            local sess = type(sel) == "table"
+                and type(sel.params) == "table"
+                and type(sel.params[canonical]) == "table"
+                and sel.params[canonical].effort
+                or nil
+            local st = mare.state and type(mare.state.read) == "function" and mare.state.read() or nil
+            local rem = type(st) == "table"
+                and type(st.model_params) == "table"
+                and type(st.model_params[canonical]) == "table"
+                and st.model_params[canonical].effort
+                or nil
+            return canonical, sess, rem
             "#,
         )
         .set_name("@core/options_probe_model_effort")
         .into_function()?;
-    let (canonical, effort_val): (String, Value) = probe_fn.call_async((Value::Table(llm_tbl), model_ref)).await?;
-    let explicit = match effort_val {
-        Value::Nil => None,
-        other => Some(mare_shared::lua::lua_to_json(lua, other)?),
+    let (canonical, sess_val, rem_val): (String, Value, Value) =
+        probe_fn.call_async((Value::Table(llm_tbl), model_ref)).await?;
+    let to_opt = |v: Value| -> Result<Option<J>> {
+        match v {
+            Value::Nil => Ok(None),
+            other => Ok(Some(mare_shared::lua::lua_to_json(lua, other)?)),
+        }
     };
-    Ok((canonical, explicit))
+    Ok(Some(ModelEffortSnapshot {
+        canonical_ref: canonical,
+        session_effort: to_opt(sess_val)?,
+        remembered_effort: to_opt(rem_val)?,
+    }))
+}
+
+/// Restore exact per-model `state.remembered` (`state.json` `model_params`) and `state.params[ref]`
+/// without wiping unrelated `state.scoped_params` / `state.scoped_cleared`.
+async fn restore_model_effort_storage(kernel: &Kernel, snap: &ModelEffortSnapshot) -> Result<()> {
+    let lua = kernel.lua();
+    let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
+        return Ok(());
+    };
+    let restore_fn: Function = lua
+        .load(
+            r#"
+            local llm, canonical, sess, rem = ...
+            if type(llm.remember_param) == "function" then
+                llm:remember_param(canonical, "effort", rem)
+            end
+            if sess ~= nil then
+                if type(llm.restore_selection) == "function" then
+                    llm:restore_selection({ effort = sess })
+                elseif type(llm.set_effort) == "function" then
+                    llm:set_effort(sess, { save = false })
+                end
+            elseif type(llm.reset_session_effort) == "function" then
+                llm:reset_session_effort({ model = canonical, keep_scopes = true })
+            end
+            "#,
+        )
+        .set_name("@core/options_restore_model_effort")
+        .into_function()?;
+    let sess_lua = match &snap.session_effort {
+        Some(v) => json_to_lua(lua, v)?,
+        None => Value::Nil,
+    };
+    let rem_lua = match &snap.remembered_effort {
+        Some(v) => json_to_lua(lua, v)?,
+        None => Value::Nil,
+    };
+    restore_fn.call_async::<()>((Value::Table(llm_tbl), snap.canonical_ref.as_str(), sess_lua, rem_lua)).await?;
+    Ok(())
 }
 
 /// Reset transient and remembered effort back to unset on rollback when `effort` had no prior value.
@@ -300,7 +358,7 @@ async fn reset_unset_effort(kernel: &Kernel, model_ref: Option<&str>) -> Result<
             r#"
             local llm, model_ref = ...
             if type(llm.reset_session_effort) == "function" then
-                llm:reset_session_effort()
+                llm:reset_session_effort({ model = model_ref, keep_scopes = true })
             end
             if model_ref ~= nil and type(llm.remember_param) == "function" then
                 llm:remember_param(model_ref, "effort", nil)
@@ -501,8 +559,9 @@ where
     enum Undo {
         Service(&'static str, &'static str, &'static str, J),
         ResetEffort(Option<String>),
-        RestoreModel { model: J, prior_effort: Option<J> },
-        RestoreTargetEffort { target_model: Option<String>, prior_effort: Option<J> },
+        RestoreEffortStorage(ModelEffortSnapshot),
+        RestoreModel { model: J, prior_effort: Option<ModelEffortSnapshot> },
+        RestoreTargetEffort { snapshot: Option<ModelEffortSnapshot>, fallback_model: Option<String> },
         Option(String, Value),
         ManagerOption(String, String, Value),
     }
@@ -510,9 +569,9 @@ where
     let mut done: Vec<Undo> = vec![];
     let mut uncompensated_keys: BTreeSet<String> = BTreeSet::new();
     let old_model = previous.get("model").filter(|old| !old.is_null()).cloned();
-    let old_model_explicit_effort = match old_model.as_ref().and_then(J::as_str) {
-        Some(old_ref) if values.contains_key("model") => {
-            snapshot_model_explicit_effort(kernel, old_ref).await.map_err(internal)?.1
+    let old_model_effort_snapshot = match old_model.as_ref().and_then(J::as_str) {
+        Some(old_ref) if values.contains_key("model") || values.contains_key("effort") => {
+            snapshot_model_effort_storage(kernel, old_ref).await.map_err(internal)?
         }
         _ => None,
     };
@@ -520,28 +579,31 @@ where
         Some(target_ref)
             if values.contains_key("effort") && Some(target_ref) != old_model.as_ref().and_then(J::as_str) =>
         {
-            Some(snapshot_model_explicit_effort(kernel, target_ref).await.map_err(internal)?)
+            snapshot_model_effort_storage(kernel, target_ref).await.map_err(internal)?
         }
         _ => None,
     };
+    let candidate_lua = json_to_lua_with_null(lua, &J::Object(values.clone())).ok();
 
     let result: std::result::Result<(), SetError<E>> = async {
         // Model admission can compact or fail: it goes first, so nothing else is applied yet.
         if let Some(v) = values.get("model") {
             service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await.map_err(SetError::Service)?;
             if let Some(ref old) = old_model {
-                done.push(Undo::RestoreModel { model: old.clone(), prior_effort: old_model_explicit_effort.clone() });
+                done.push(Undo::RestoreModel { model: old.clone(), prior_effort: old_model_effort_snapshot.clone() });
             } else {
                 uncompensated_keys.insert("model".to_string());
             }
         }
         if let Some(v) = values.get("effort") {
             service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await.map_err(SetError::Service)?;
-            if let Some((canonical_target, prior_effort)) = &target_model_snapshot {
-                done.push(Undo::RestoreTargetEffort {
-                    target_model: Some(canonical_target.clone()),
-                    prior_effort: prior_effort.clone(),
-                });
+            if values.contains_key("model")
+                && values.get("model").and_then(J::as_str) != old_model.as_ref().and_then(J::as_str)
+            {
+                let fallback_model = values.get("model").and_then(J::as_str).map(str::to_owned);
+                done.push(Undo::RestoreTargetEffort { snapshot: target_model_snapshot.clone(), fallback_model });
+            } else if let Some(ref snap) = old_model_effort_snapshot {
+                done.push(Undo::RestoreEffortStorage(snap.clone()));
             } else if let Some(old) = previous.get("effort").filter(|old| !old.is_null()) {
                 done.push(Undo::Service("effort", LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, old.clone()));
             } else {
@@ -605,6 +667,7 @@ where
                         lua,
                         kernel,
                         None,
+                        candidate_lua.as_ref(),
                         &err.unwrap_or_else(|| "plugin reload failed".into()),
                     );
                     return Err(SetError::ReloadFailed {
@@ -622,6 +685,7 @@ where
                     lua,
                     kernel,
                     None,
+                    candidate_lua.as_ref(),
                     &err.unwrap_or_else(|| "config write failed".into()),
                 );
                 return Err(invalid(safe));
@@ -649,13 +713,15 @@ where
                     rolled_back_llm = true;
                     ("effort".to_string(), reset_unset_effort(kernel, model_ref.as_deref()).await)
                 }
-                Undo::RestoreTargetEffort { target_model, prior_effort } => {
+                Undo::RestoreEffortStorage(snap) => {
                     rolled_back_llm = true;
-                    let r = match prior_effort {
-                        Some(prev) => service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, prev)
-                            .await
-                            .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err))),
-                        None => reset_unset_effort(kernel, target_model.as_deref()).await,
+                    ("effort".to_string(), restore_model_effort_storage(kernel, &snap).await)
+                }
+                Undo::RestoreTargetEffort { snapshot, fallback_model } => {
+                    rolled_back_llm = true;
+                    let r = match snapshot {
+                        Some(snap) => restore_model_effort_storage(kernel, &snap).await,
+                        None => reset_unset_effort(kernel, fallback_model.as_deref()).await,
                     };
                     ("effort".to_string(), r)
                 }
@@ -665,10 +731,10 @@ where
                         .await
                         .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err)));
                     if model_res.is_ok()
-                        && let Some(prev_effort) = prior_effort
-                        && let Err(err) = service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, prev_effort).await
+                        && let Some(snap) = prior_effort
+                        && let Err(err) = restore_model_effort_storage(kernel, &snap).await
                     {
-                        tracing::warn!("options.set rollback effort restore failed: {}", format_service_error(&err));
+                        tracing::warn!("options.set rollback effort restore failed: {err}");
                         rolled_back.remove("effort");
                         unconfirmed.insert("effort".to_string());
                     }
@@ -723,8 +789,8 @@ where
             let mut committed_keys = plugin_value_keys;
             committed_keys.extend(uncompensated_keys);
             data.committed = CommittedOutcome::Keys(committed_keys.into_iter().collect());
-            data.rolled_back = Some(rolled_back.into_iter().collect());
-            data.unconfirmed = Some(unconfirmed.into_iter().collect());
+            data.rolled_back = (!rolled_back.is_empty()).then(|| rolled_back.into_iter().collect());
+            data.unconfirmed = (!unconfirmed.is_empty()).then(|| unconfirmed.into_iter().collect());
         }
         return Err(e);
     }

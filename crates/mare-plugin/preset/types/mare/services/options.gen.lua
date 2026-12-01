@@ -11,7 +11,7 @@ local M = {}
 ---@return table<string, any>
 function M:get(keys, opts) end
 
---- Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true | string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (omitting optional rolled_back/unconfirmed when empty and recording any rollback or owner settle failures in unconfirmed).
+--- Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal attempts full rollback and raises invalid_arguments (reporting any unconfirmed compensation keys in the message), while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true | string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (committed is true for pure-plugin batches or the committed key list in mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive values are omitted).
 ---@param values table<string, any>
 ---@param opts? {validate_only?: boolean}
 ---@return table

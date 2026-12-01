@@ -620,7 +620,13 @@ return function(prims)
 	local function reload(name, targets)
 		local list = rows()
 		local failures = {}
+		local failedIds = {}
 		local restored, kept, pending = {}, {}, nil
+		for _, row in ipairs(list) do
+			if row.config_error then
+				failedIds[row.id] = true
+			end
+		end
 		local before = {}
 		for id, n in pairs(components_of.applies) do
 			before[id] = n
@@ -703,6 +709,7 @@ return function(prims)
 						loader():replace(dep, component({ name = dep, origin = origins[dep] })):await()
 					end)
 					if not dep_ok then
+						failedIds[dep] = true
 						failures[#failures + 1] = "plugin " .. dep .. " failed: " .. tostring(dep_err)
 						components[dep] = dep_prev
 						if stateOf(dep) == "ACTIVE" then
@@ -727,6 +734,7 @@ return function(prims)
 				loader():replace(name, component({ name = name, origin = origins[name] })):await()
 			end)
 			if not ok then
+				failedIds[name] = true
 				failures[#failures + 1] = "plugin " .. name .. " failed: " .. tostring(err)
 				-- loader:replace has put the old definition back; Rust restores it too
 				components[name] = prev
@@ -853,6 +861,7 @@ return function(prims)
 						tried[id] = true
 						again = true
 						local err = components_of.errors[id] or itemErrors[id]
+						failedIds[id] = true
 						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
 						pcall(function()
 							loader():replace(id, prev[id]):await()
@@ -882,6 +891,11 @@ return function(prims)
 		-- one dump serves the report (what waits, what failed, what runs)
 		local dump = loader():dump(DUMP_NO_EFFECTS)
 		pending = booted.pending(dump)
+		for _, item in ipairs(dump) do
+			if item.state == "FAILED" then
+				failedIds[item.id] = true
+			end
+		end
 		for _, f in ipairs(failed(dump)) do
 			failures[#failures + 1] = f
 		end
@@ -909,7 +923,19 @@ return function(prims)
 				applied[#applied + 1] = id
 			end
 		end
-		return { applied = applied, failures = failures, restored = restored, kept = kept, pending = pending }
+		local failed_plugins = {}
+		for id in pairs(failedIds) do
+			failed_plugins[#failed_plugins + 1] = id
+		end
+		table.sort(failed_plugins)
+		return {
+			applied = applied,
+			failures = failures,
+			failed_plugins = failed_plugins,
+			restored = restored,
+			kept = kept,
+			pending = pending,
+		}
 	end
 	-- start and reload run in the host's own context (prims.run_root), so the fibers they
 	-- build capture the root scope, never the grant of whoever triggered the reload

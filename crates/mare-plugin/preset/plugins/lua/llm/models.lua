@@ -931,13 +931,16 @@ return function(D)
 		return m and params.select(m, { only = { effort = true } }).wanted.effort or nil
 	end
 	-- Drop only the transient choice; remembered/configured defaults stay intact.
-	function llm.reset_session_effort(self, caller)
-		local m = self:current(caller)
+	function llm.reset_session_effort(self, caller, opts)
+		local target = type(opts) == "table" and opts.model or nil
+		local m = target and self:resolve(caller, target) or self:current(caller)
 		if m and state.params[m.ref] then
 			state.params[m.ref].effort = nil
 		end
-		state.scoped_params = {}
-		state.scoped_cleared = {}
+		if not (type(opts) == "table" and opts.keep_scopes == true) then
+			state.scoped_params = {}
+			state.scoped_cleared = {}
+		end
 	end
 	--- the provider can't serve without credentials it lacks — the readiness rule
 	--- (llm/readiness.lua missing_credentials): a provider that needs none (faux without a

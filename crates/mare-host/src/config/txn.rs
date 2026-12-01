@@ -34,10 +34,24 @@ pub(crate) struct ReloadItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum AttemptStatus {
+    Pending,
+    Running,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingPluginReload {
     committed_rev: u64,
     latest_attempt: u64,
-    last_error: Option<String>,
+    status: AttemptStatus,
+}
+
+enum ExecutionPlan {
+    Run,
+    Wait(Rc<tokio::sync::Notify>),
+    Succeeded,
+    Failed(String),
 }
 
 #[derive(Default)]
@@ -46,12 +60,23 @@ pub(crate) struct PendingReloads {
     next_attempt: u64,
     plugins: BTreeMap<String, PendingPluginReload>,
     locks: BTreeMap<String, Rc<tokio::sync::Mutex<()>>>,
+    waiters: BTreeMap<String, Rc<tokio::sync::Notify>>,
 }
 
 impl PendingReloads {
-    /// Per-plugin async mutex serializing reload execution across notifier tasks.
+    /// Per-plugin non-blocking lock used with `try_lock` so reentrant writes cannot deadlock.
     fn plugin_lock(&mut self, plugin: &str) -> Rc<tokio::sync::Mutex<()>> {
         self.locks.entry(plugin.to_string()).or_insert_with(|| Rc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    fn waiter(&mut self, plugin: &str) -> Rc<tokio::sync::Notify> {
+        self.waiters.entry(plugin.to_string()).or_insert_with(|| Rc::new(tokio::sync::Notify::new())).clone()
+    }
+
+    fn notify(&self, plugin: &str) {
+        if let Some(waiter) = self.waiters.get(plugin) {
+            waiter.notify_waiters();
+        }
     }
 
     /// Snapshot current `{ plugin -> committed_rev }` entries for external reload coordination.
@@ -59,9 +84,10 @@ impl PendingReloads {
         self.plugins.iter().map(|(k, v)| (k.clone(), v.committed_rev)).collect()
     }
 
-    /// Record committed non-live plugin changes and schedule retries for any touched plugin
-    /// with an unresolved pending reload from an earlier transaction.
-    fn record_commit(&mut self, reload: &[String], touched: &[String]) -> Vec<ReloadItem> {
+    /// Record committed non-live plugin changes (`reload`, advancing `committed_rev`), live-drift
+    /// reconciliation for non-live owners (`reconcile`, preserving existing `committed_rev`), and
+    /// retries for any touched plugin with an unresolved pending reload.
+    fn record_commit(&mut self, reload: &[String], reconcile: &[String], touched: &[String]) -> Vec<ReloadItem> {
         let mut items = Vec::new();
         let mut scheduled = BTreeSet::new();
         for name in reload {
@@ -72,9 +98,31 @@ impl PendingReloads {
             let committed_rev = self.next_rev;
             self.next_attempt += 1;
             let attempt = self.next_attempt;
-            self.plugins
-                .insert(name.clone(), PendingPluginReload { committed_rev, latest_attempt: attempt, last_error: None });
+            self.plugins.insert(
+                name.clone(),
+                PendingPluginReload { committed_rev, latest_attempt: attempt, status: AttemptStatus::Pending },
+            );
             items.push(ReloadItem { name: name.clone(), committed_rev, attempt });
+        }
+        for name in reconcile {
+            if !scheduled.insert(name.clone()) {
+                continue;
+            }
+            self.next_attempt += 1;
+            let attempt = self.next_attempt;
+            if let Some(entry) = self.plugins.get_mut(name) {
+                entry.latest_attempt = attempt;
+                entry.status = AttemptStatus::Pending;
+                items.push(ReloadItem { name: name.clone(), committed_rev: entry.committed_rev, attempt });
+            } else {
+                self.next_rev += 1;
+                let committed_rev = self.next_rev;
+                self.plugins.insert(
+                    name.clone(),
+                    PendingPluginReload { committed_rev, latest_attempt: attempt, status: AttemptStatus::Pending },
+                );
+                items.push(ReloadItem { name: name.clone(), committed_rev, attempt });
+            }
         }
         for name in touched {
             if scheduled.contains(name) {
@@ -85,32 +133,44 @@ impl PendingReloads {
                 self.next_attempt += 1;
                 let attempt = self.next_attempt;
                 entry.latest_attempt = attempt;
+                entry.status = AttemptStatus::Pending;
                 items.push(ReloadItem { name: name.clone(), committed_rev: entry.committed_rev, attempt });
             }
         }
         items
     }
 
-    /// True when `(committed_rev, attempt)` is still the current un-superseded reload work item.
-    fn should_run_reload(&self, plugin: &str, committed_rev: u64, attempt: u64) -> bool {
-        self.plugins
-            .get(plugin)
-            .is_some_and(|entry| entry.committed_rev == committed_rev && attempt >= entry.latest_attempt)
+    /// Decide whether `(committed_rev, attempt)` should execute reload now, wait on a pending/running
+    /// successor, or answer immediately with the successor's settled outcome.
+    fn plan_execution(&mut self, plugin: &str, committed_rev: u64, attempt: u64) -> ExecutionPlan {
+        let Some((entry_rev, entry_attempt, status)) =
+            self.plugins.get(plugin).map(|e| (e.committed_rev, e.latest_attempt, e.status.clone()))
+        else {
+            return ExecutionPlan::Succeeded;
+        };
+        if entry_rev == committed_rev && attempt >= entry_attempt {
+            return ExecutionPlan::Run;
+        }
+        match status {
+            AttemptStatus::Failed(err) => ExecutionPlan::Failed(err),
+            AttemptStatus::Pending | AttemptStatus::Running => ExecutionPlan::Wait(self.waiter(plugin)),
+        }
     }
 
-    /// When an attempt is skipped as stale at the execution boundary, surface the newer failure if
-    /// the same committed revision already ran a newer attempt and failed.
-    fn failure_for_stale(&self, plugin: &str, committed_rev: u64) -> Option<String> {
-        self.plugins
-            .get(plugin)
-            .filter(|entry| entry.committed_rev == committed_rev)
-            .and_then(|entry| entry.last_error.clone())
+    fn mark_running(&mut self, plugin: &str, committed_rev: u64, attempt: u64) {
+        if let Some(entry) = self.plugins.get_mut(plugin)
+            && entry.committed_rev == committed_rev
+            && attempt >= entry.latest_attempt
+        {
+            entry.status = AttemptStatus::Running;
+        }
     }
 
     /// Clear a pending reload only if no newer committed revision has superseded `committed_rev`.
     pub(crate) fn mark_succeeded(&mut self, plugin: &str, committed_rev: u64) {
         if self.plugins.get(plugin).is_some_and(|entry| entry.committed_rev == committed_rev) {
             self.plugins.remove(plugin);
+            self.notify(plugin);
         }
     }
 
@@ -120,44 +180,104 @@ impl PendingReloads {
             && entry.committed_rev == committed_rev
             && attempt >= entry.latest_attempt
         {
-            entry.last_error = Some(err.to_owned());
+            entry.status = AttemptStatus::Failed(err.to_owned());
+            self.notify(plugin);
         }
     }
 }
 
-/// Scrub pattern-matched credentials and any populated `sensitive = true` config values
-/// (falling back to a deterministic safe summary when short sensitive literals are set).
+fn safe_sensitive_summary(plugin: Option<&str>) -> String {
+    match plugin {
+        Some(name) => format!("plugin {name} reload failed (details omitted: sensitive configuration is set)"),
+        None => "configuration error (details omitted: sensitive configuration is set)".to_string(),
+    }
+}
+
+fn fail_closed_summary(plugin: Option<&str>) -> String {
+    match plugin {
+        Some(name) => format!("plugin {name} reload failed (error details omitted)"),
+        None => "configuration error (error details omitted)".to_string(),
+    }
+}
+
+/// Fail-closed sanitization across pattern-matched credentials, `wire_projection`, and ALL
+/// `sensitive = true` values (materialized config, schema defaults, and uncommitted candidates).
 pub(crate) fn sanitize_config_error(
     lua: &mlua::Lua,
     k: &mare_kernel::Kernel,
     plugin: Option<&str>,
+    candidate: Option<&Value>,
     msg: &str,
 ) -> String {
     let mut out = mare_shared::redact::redact_str(msg);
     out = mare_shared::wire_projection::project_str(lua, &out);
+    let Ok(kcfg_lua) = mare_shared::lua::json_to_lua(lua, &k.config()) else {
+        return fail_closed_summary(plugin);
+    };
+    let Ok(plugin_schemas_opt) = mare_shared::lua::core::config::plugin_schemas(lua) else {
+        return fail_closed_summary(plugin);
+    };
+    let plugin_schemas_val = plugin_schemas_opt.map(Value::Table).unwrap_or(Value::Nil);
+    let candidate_val = candidate.cloned().unwrap_or(Value::Nil);
+
     let collect_fn: mlua::Result<mlua::Function> = lua
         .load(
             r#"
-            local kcfg, plugin_name = ...
+            local kcfg, plugin_schemas, candidate, plugin_name = ...
             local is_sens = mare and mare.config_is_sensitive
-            if type(is_sens) ~= "function" then
-                return {}, false
+            local config_redact = mare and mare.config_redact
+            if type(is_sens) ~= "function" or type(config_redact) ~= "function" then
+                error("mare config redactor unavailable")
             end
-            local secrets, has_short, seen = {}, false, {}
+            local secrets, seen = {}, {}
+            local unsafe_in_target = false
+            local touched_plugins, touched_roots = {}, {}
             local plugin_prefix = plugin_name and ("plugins." .. plugin_name .. ".") or nil
-            local function record(path, val)
-                if type(val) == "string" and val ~= "" then
-                    secrets[#secrets + 1] = val
-                    if #val < 4 then
-                        if not plugin_prefix
-                            or path:sub(1, #plugin_prefix) == plugin_prefix
-                            or path:sub(1, 8) ~= "plugins."
-                        then
-                            has_short = true
-                        end
+
+            local function path_matches_touched(path)
+                for p in pairs(touched_plugins) do
+                    local pref = "plugins." .. p .. "."
+                    if path:sub(1, #pref) == pref then
+                        return true
                     end
                 end
+                for root in pairs(touched_roots) do
+                    if path == root or path:sub(1, #root + 1) == root .. "." then
+                        return true
+                    end
+                end
+                return false
             end
+
+            local function in_target_scope(path)
+                if plugin_prefix then
+                    return path:sub(1, #plugin_prefix) == plugin_prefix
+                end
+                return path_matches_touched(path)
+            end
+
+            local function leaf_is_sensitive(path, val, force_sens)
+                if force_sens or is_sens(path) then
+                    return true
+                end
+                local _, red = config_redact(path, val)
+                return red == true
+            end
+
+            local function record(path, val)
+                if val == nil then return end
+                local scoped = in_target_scope(path)
+                if type(val) == "string" then
+                    if #val >= 4 then
+                        secrets[#secrets + 1] = val
+                    elseif val ~= "" and scoped then
+                        unsafe_in_target = true
+                    end
+                elseif scoped then
+                    unsafe_in_target = true
+                end
+            end
+
             local function walk_leaf(path, val)
                 if type(val) == "table" then
                     if seen[val] then return end
@@ -169,41 +289,139 @@ pub(crate) fn sanitize_config_error(
                 end
                 record(path, val)
             end
-            local function walk(prefix, tbl)
+
+            local function walk(prefix, tbl, force_sens)
                 if type(tbl) ~= "table" or seen[tbl] then return end
                 seen[tbl] = true
                 for key, val in pairs(tbl) do
                     local path = prefix ~= "" and (prefix .. "." .. tostring(key)) or tostring(key)
-                    if is_sens(path) then
-                        walk_leaf(path, val)
-                    elseif type(val) == "table" then
-                        walk(path, val)
+                    if type(val) == "table" then
+                        if force_sens or is_sens(path) then
+                            walk_leaf(path, val)
+                        else
+                            walk(path, val, false)
+                        end
+                    elseif leaf_is_sensitive(path, val, force_sens) then
+                        record(path, val)
                     end
                 end
             end
-            if type(kcfg) == "table" then walk("", kcfg) end
-            if type(mare.config) == "table" then walk("", mare.config) end
-            return secrets, has_short
+
+            local function walk_schema(prefix, entry, parent_sens)
+                if type(entry) ~= "table" then return end
+                local sens = parent_sens or (entry.sensitive == true)
+                if entry.default ~= nil then
+                    if type(entry.default) == "table" then
+                        if sens or is_sens(prefix) then
+                            walk_leaf(prefix, entry.default)
+                        else
+                            walk(prefix, entry.default, false)
+                        end
+                    elseif leaf_is_sensitive(prefix, entry.default, sens) then
+                        record(prefix, entry.default)
+                    end
+                end
+                if type(entry.fields) == "table" then
+                    for fk, fv in pairs(entry.fields) do
+                        walk_schema(prefix .. "." .. tostring(fk), fv, sens)
+                    end
+                end
+                if type(entry.variants) == "table" then
+                    for _, vv in ipairs(entry.variants) do
+                        walk_schema(prefix, vv, sens)
+                    end
+                end
+            end
+
+            local function mark_target_from_path(path)
+                if type(path) ~= "string" then return end
+                local p = path:match("^plugins%.([^%.]+)%.")
+                if p then
+                    touched_plugins[p] = true
+                else
+                    touched_roots[path] = true
+                end
+            end
+
+            if type(candidate) == "table" then
+                if type(candidate.ops) == "table" then
+                    for _, op in ipairs(candidate.ops) do
+                        if type(op) == "table" and type(op.path) == "string" then
+                            mark_target_from_path(op.path)
+                            if op.patch ~= nil then
+                                if type(op.patch) == "table" then
+                                    if is_sens(op.path) then
+                                        walk_leaf(op.path, op.patch)
+                                    else
+                                        walk(op.path, op.patch, false)
+                                    end
+                                elseif leaf_is_sensitive(op.path, op.patch, false) then
+                                    record(op.path, op.patch)
+                                end
+                            end
+                        end
+                    end
+                else
+                    for path, val in pairs(candidate) do
+                        if type(path) == "string" then
+                            mark_target_from_path(path)
+                            if val ~= nil then
+                                if type(val) == "table" then
+                                    if is_sens(path) then
+                                        walk_leaf(path, val)
+                                    else
+                                        walk(path, val, false)
+                                    end
+                                elseif leaf_is_sensitive(path, val, false) then
+                                    record(path, val)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            if type(kcfg) == "table" then walk("", kcfg, false) end
+            if type(mare.config) == "table" then walk("", mare.config, false) end
+            if type(plugin_schemas) == "table" then
+                for pname, schema in pairs(plugin_schemas) do
+                    if type(schema) == "table" then
+                        for key, entry in pairs(schema) do
+                            walk_schema("plugins." .. tostring(pname) .. "." .. tostring(key), entry, false)
+                        end
+                    end
+                end
+            end
+            if type(mare.options) == "table" then
+                for opt_name, def in pairs(mare.options) do
+                    walk_schema(tostring(opt_name), def, false)
+                end
+            end
+
+            return secrets, unsafe_in_target
             "#,
         )
         .set_name("@core/txn_collect_sensitive")
         .into_function();
-    if let Ok(func) = collect_fn
-        && let Ok(kcfg_lua) = mare_shared::lua::json_to_lua(lua, &k.config())
-        && let Ok((mut secrets, has_short)) = func.call::<(Vec<String>, bool)>((kcfg_lua, plugin))
-    {
-        if has_short {
-            return match plugin {
-                Some(name) => format!("plugin {name} reload failed (details omitted: sensitive configuration is set)"),
-                None => "configuration error (details omitted: sensitive configuration is set)".to_string(),
-            };
-        }
-        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        secrets.dedup();
-        for secret in secrets {
-            if secret.len() >= 4 && out.contains(&secret) {
-                out = out.replace(&secret, "[REDACTED]");
-            }
+
+    let Ok(func) = collect_fn else {
+        return fail_closed_summary(plugin);
+    };
+    let Ok((mut secrets, unsafe_in_target)) =
+        func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val, plugin))
+    else {
+        return fail_closed_summary(plugin);
+    };
+
+    if unsafe_in_target {
+        return safe_sensitive_summary(plugin);
+    }
+
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    for secret in secrets {
+        if secret.len() >= 4 && out.contains(&secret) {
+            out = out.replace(&secret, "[REDACTED]");
         }
     }
     out
@@ -261,42 +479,98 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
     let mut failed_messages: Vec<String> = Vec::new();
     for item in &n.reload {
         let name = &item.name;
-        let lock = pending.borrow_mut().plugin_lock(name);
-        let _guard = lock.lock().await;
-        if !pending.borrow().should_run_reload(name, item.committed_rev, item.attempt) {
-            if let Some(prev_err) = pending.borrow().failure_for_stale(name, item.committed_rev) {
-                failed_plugins.push(name.clone());
-                failed_messages.push(format!("plugin {name} reload failed: {prev_err}"));
-            }
-            continue;
-        }
-        let definitions = k.def_names();
-        let cfg = k.config();
-        let enabled = cfg
-            .get(mare_shared::PLUGINS_KEY)
-            .and_then(|p| p.get(name))
-            .and_then(|p| p.get("enabled"))
-            .and_then(|v| v.as_bool())
-            != Some(false);
-        if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
-            let err = match k.reload_report(Some(name)).await {
-                Ok(report) if report.failures.is_empty() => None,
-                Ok(report) => Some(report.failures.join("; ")),
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(err) = err {
-                let redacted = sanitize_config_error(&lua, &k, Some(name), &err);
-                pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
-                failed_plugins.push(name.clone());
-                failed_messages.push(format!("plugin {name} reload failed: {redacted}"));
-                if n.reply.is_none() {
-                    k.add_problem(format!("plugin {name} reload after a runtime option write failed: {redacted}"));
+        loop {
+            let plan = pending.borrow_mut().plan_execution(name, item.committed_rev, item.attempt);
+            match plan {
+                ExecutionPlan::Succeeded => break,
+                ExecutionPlan::Failed(prev_err) => {
+                    failed_plugins.push(name.clone());
+                    let msg = if prev_err.starts_with(&format!("plugin {name} reload failed")) {
+                        prev_err
+                    } else {
+                        format!("plugin {name} reload failed: {prev_err}")
+                    };
+                    failed_messages.push(msg);
+                    break;
                 }
-            } else {
-                pending.borrow_mut().mark_succeeded(name, item.committed_rev);
+                ExecutionPlan::Wait(waiter) => {
+                    waiter.notified().await;
+                }
+                ExecutionPlan::Run => {
+                    let lock = pending.borrow_mut().plugin_lock(name);
+                    let Ok(_guard) = lock.try_lock() else {
+                        let busy_err = "reload already in progress; retry afterwards";
+                        pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, busy_err);
+                        failed_plugins.push(name.clone());
+                        failed_messages.push(format!("plugin {name} reload failed: {busy_err}"));
+                        break;
+                    };
+                    pending.borrow_mut().mark_running(name, item.committed_rev, item.attempt);
+                    struct ReloadGuard {
+                        pending: Rc<RefCell<PendingReloads>>,
+                        plugin: String,
+                        rev: u64,
+                        attempt: u64,
+                        settled: bool,
+                    }
+                    impl Drop for ReloadGuard {
+                        fn drop(&mut self) {
+                            if !self.settled {
+                                self.pending.borrow_mut().mark_failed(
+                                    &self.plugin,
+                                    self.rev,
+                                    self.attempt,
+                                    "plugin reload cancelled before completion",
+                                );
+                            }
+                        }
+                    }
+                    let mut guard = ReloadGuard {
+                        pending: pending.clone(),
+                        plugin: name.clone(),
+                        rev: item.committed_rev,
+                        attempt: item.attempt,
+                        settled: false,
+                    };
+                    let definitions = k.def_names();
+                    let cfg = k.config();
+                    let enabled = cfg
+                        .get(mare_shared::PLUGINS_KEY)
+                        .and_then(|p| p.get(name))
+                        .and_then(|p| p.get("enabled"))
+                        .and_then(|v| v.as_bool())
+                        != Some(false);
+                    if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
+                        let err = match k.reload_report(Some(name)).await {
+                            Ok(report) if report.failures.is_empty() => None,
+                            Ok(report) => Some(report.failures.join("; ")),
+                            Err(e) => Some(e.to_string()),
+                        };
+                        if let Some(err) = err {
+                            let redacted = sanitize_config_error(&lua, &k, Some(name), None, &err);
+                            pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
+                            failed_plugins.push(name.clone());
+                            let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
+                                redacted.clone()
+                            } else {
+                                format!("plugin {name} reload failed: {redacted}")
+                            };
+                            failed_messages.push(msg);
+                            if n.reply.is_none() {
+                                k.add_problem(format!(
+                                    "plugin {name} reload after a runtime option write failed: {redacted}"
+                                ));
+                            }
+                        } else {
+                            pending.borrow_mut().mark_succeeded(name, item.committed_rev);
+                        }
+                    } else {
+                        pending.borrow_mut().mark_succeeded(name, item.committed_rev);
+                    }
+                    guard.settled = true;
+                    break;
+                }
             }
-        } else {
-            pending.borrow_mut().mark_succeeded(name, item.committed_rev);
         }
     }
     if let Some((reply, values)) = n.reply {
@@ -309,7 +583,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                 if let Some(Value::String(s)) = values.get(1)
                     && let Ok(text) = s.to_str()
                 {
-                    prefix_msg = Some(text.to_owned());
+                    prefix_msg = Some(sanitize_config_error(&lua, &k, None, None, &text));
                 }
                 if let Some(Value::Table(info)) = values.get(2)
                     && let Ok(Some(list)) = info.get::<Option<Vec<String>>>("unconfirmed")
@@ -317,11 +591,10 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                     unconfirmed = list;
                 }
             }
-            let combined_raw = match prefix_msg {
+            let combined = match prefix_msg {
                 Some(prev) => format!("{prev}; {}", failed_messages.join("; ")),
                 None => failed_messages.join("; "),
             };
-            let combined = sanitize_config_error(&lua, &k, None, &combined_raw);
             let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins, &unconfirmed));
         } else {
             let _ = reply.send(values);
@@ -398,6 +671,7 @@ fn start_worker(
             drop(h);
             next += 1;
             running.set(next);
+            let job_snapshot = job.clone();
             // fetched every time: a config reload reinstalls the config layer
             let run = mare_shared::lua::core::config::config_run(&lua);
             let result: mlua::Result<Table> = match run {
@@ -409,12 +683,12 @@ fn start_worker(
                 Ok(r) => match answer(&lua, &r) {
                     Ok(x) => x,
                     Err(e) => {
-                        let safe = sanitize_config_error(&lua, &k, None, &e.to_string());
+                        let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &e.to_string());
                         AnswerOutcome::err(failure(&lua, &safe))
                     }
                 },
                 Err(e) => {
-                    let safe = sanitize_config_error(&lua, &k, None, &e.to_string());
+                    let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &e.to_string());
                     AnswerOutcome::err(failure(&lua, &safe))
                 }
             };
@@ -422,7 +696,7 @@ fn start_worker(
                 && outcome.values.first().is_some_and(Value::is_nil)
                 && let Ok(text) = s.to_str()
             {
-                let safe = sanitize_config_error(&lua, &k, None, &text);
+                let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &text);
                 if safe != text.as_ref()
                     && let Ok(safe_str) = lua.create_string(&safe)
                 {
@@ -430,7 +704,7 @@ fn start_worker(
                 }
             }
             let reload_items = if outcome.committed {
-                pending.borrow_mut().record_commit(&outcome.reload, &outcome.touched)
+                pending.borrow_mut().record_commit(&outcome.reload, &outcome.reconcile, &outcome.touched)
             } else {
                 Vec::new()
             };
@@ -480,30 +754,39 @@ struct AnswerOutcome {
     values: Vec<Value>,
     notices: Vec<Table>,
     reload: Vec<String>,
+    reconcile: Vec<String>,
     touched: Vec<String>,
     committed: bool,
 }
 
 impl AnswerOutcome {
     fn err(values: Vec<Value>) -> Self {
-        Self { values, notices: vec![], reload: vec![], touched: vec![], committed: false }
+        Self { values, notices: vec![], reload: vec![], reconcile: vec![], touched: vec![], committed: false }
     }
 }
 
-/// `_config_run`'s result `{ ok, msg?, info?, notices?, reload?, touched? }` → the caller's answer,
-/// the announcements, the plugins to reload, and all touched plugins.
+/// `_config_run`'s result `{ ok, msg?, info?, notices?, reload?, reconcile?, touched? }` → the caller's answer,
+/// the announcements, the plugins with committed config reloads, live-reconcile plugins, and touched plugins.
 fn answer(lua: &mlua::Lua, r: &Table) -> mlua::Result<AnswerOutcome> {
     let notices: Vec<Table> = r.get::<Option<Vec<Table>>>("notices")?.unwrap_or_default();
     let reload: Vec<String> = r.get::<Option<Vec<String>>>("reload")?.unwrap_or_default();
+    let reconcile: Vec<String> = r.get::<Option<Vec<String>>>("reconcile")?.unwrap_or_default();
     let touched: Vec<String> = r.get::<Option<Vec<String>>>("touched")?.unwrap_or_default();
     if r.get::<bool>("ok")? {
-        return Ok(AnswerOutcome { values: vec![Value::Boolean(true)], notices, reload, touched, committed: true });
+        return Ok(AnswerOutcome {
+            values: vec![Value::Boolean(true)],
+            notices,
+            reload,
+            reconcile,
+            touched,
+            committed: true,
+        });
     }
     let msg: Value = r.get("msg")?;
     let info: Value = r.get("info")?;
     let committed = matches!(&info, Value::Table(t) if t.get::<Option<bool>>("committed").ok().flatten() == Some(true));
     let msg = if msg.is_nil() { Value::String(lua.create_string("config write failed")?) } else { msg };
-    Ok(AnswerOutcome { values: vec![Value::Nil, msg, info], notices, reload, touched, committed })
+    Ok(AnswerOutcome { values: vec![Value::Nil, msg, info], notices, reload, reconcile, touched, committed })
 }
 
 /// Primitives `config_txn.lua` uses inside a transaction.
@@ -629,10 +912,12 @@ mod tests {
         notice.set("message", "n1").unwrap();
         with_reload.set("notices", lua.create_sequence_from([notice]).unwrap()).unwrap();
         with_reload.set("reload", lua.create_sequence_from(["statusline"]).unwrap()).unwrap();
+        with_reload.set("reconcile", lua.create_sequence_from(["coldplug"]).unwrap()).unwrap();
         with_reload.set("touched", lua.create_sequence_from(["statusline"]).unwrap()).unwrap();
         let reload_outcome = answer(&lua, &with_reload).unwrap();
         assert_eq!(reload_outcome.notices.len(), 1);
         assert_eq!(reload_outcome.reload, vec!["statusline"]);
+        assert_eq!(reload_outcome.reconcile, vec!["coldplug"]);
         assert_eq!(reload_outcome.touched, vec!["statusline"]);
 
         let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()], &[]);
@@ -645,46 +930,72 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_config_error_fails_closed_when_collector_is_unavailable() {
+        let lua = mlua::Lua::new();
+        let kernel = mare_kernel::Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+        // `lua` has no `mare.config_is_sensitive`: must NOT return raw free text!
+        let leaked = "raw plugin failure quoting topsecret-sentinel";
+        let out = sanitize_config_error(&lua, &kernel, Some("coldplug"), None, leaked);
+        assert!(!out.contains("topsecret-sentinel"), "fail-closed summary must omit raw free text: {out}");
+        assert_eq!(out, "plugin coldplug reload failed (error details omitted)");
+
+        let precommit_out = sanitize_config_error(&lua, &kernel, None, None, leaked);
+        assert!(!precommit_out.contains("topsecret-sentinel"), "{precommit_out}");
+        assert_eq!(precommit_out, "configuration error (error details omitted)");
+    }
+
+    #[test]
     fn pending_reloads_tracks_revisions_and_blocks_stale_completions() {
         let mut pending = PendingReloads::default();
 
         // 1. Initial non-live change schedules rev 1 / attempt 1.
-        let r1 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
+        let r1 = pending.record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
         assert_eq!(r1, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 1 }]);
-        assert!(pending.should_run_reload("coldplug", 1, 1));
+        assert!(matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Run));
+        pending.mark_running("coldplug", 1, 1);
         pending.mark_failed("coldplug", 1, 1, "rejected");
         assert_eq!(
             pending.plugins.get("coldplug"),
-            Some(&PendingPluginReload { committed_rev: 1, latest_attempt: 1, last_error: Some("rejected".into()) })
+            Some(&PendingPluginReload {
+                committed_rev: 1,
+                latest_attempt: 1,
+                status: AttemptStatus::Failed("rejected".into()),
+            })
         );
 
-        // 2. Same-value retry has empty `reload` from diff, but `touched` keeps `committed_rev = 1` and bumps attempt.
-        let r2 = pending.record_commit(&[], &["coldplug".into()]);
+        // 2. Same-value retry with owner reconciliation (`reconcile`) keeps `committed_rev = 1` and bumps attempt.
+        let r2 = pending.record_commit(&[], &["coldplug".into()], &["coldplug".into()]);
         assert_eq!(r2, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 2 }]);
-        assert!(!pending.should_run_reload("coldplug", 1, 1), "superseded attempt 1 must not execute reload");
-        assert!(pending.should_run_reload("coldplug", 1, 2));
+        assert!(
+            matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Wait(_)),
+            "superseded attempt 1 must wait while successor attempt 2 is pending"
+        );
+        assert!(matches!(pending.plan_execution("coldplug", 1, 2), ExecutionPlan::Run));
 
         // Stale attempt 1 failure cannot overwrite attempt 2 once attempt 2 fails or succeeds.
+        pending.mark_running("coldplug", 1, 2);
         pending.mark_failed("coldplug", 1, 2, "still rejected");
         pending.mark_failed("coldplug", 1, 1, "stale err");
-        assert_eq!(pending.plugins["coldplug"].last_error.as_deref(), Some("still rejected"));
-        assert_eq!(pending.failure_for_stale("coldplug", 1).as_deref(), Some("still rejected"));
+        assert_eq!(pending.plugins["coldplug"].status, AttemptStatus::Failed("still rejected".into()));
+        assert!(
+            matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Failed(ref m) if m == "still rejected")
+        );
 
-        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 completion cannot clear it or run reload.
-        let r3 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
+        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 waits on rev 2 and cannot clear it.
+        let r3 = pending.record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
         assert_eq!(r3, vec![ReloadItem { name: "coldplug".into(), committed_rev: 2, attempt: 3 }]);
-        assert!(!pending.should_run_reload("coldplug", 1, 2), "superseded rev 1 must not execute reload");
-        assert_eq!(pending.failure_for_stale("coldplug", 1), None);
-        assert!(pending.should_run_reload("coldplug", 2, 3));
+        assert!(matches!(pending.plan_execution("coldplug", 1, 2), ExecutionPlan::Wait(_)));
+        assert!(matches!(pending.plan_execution("coldplug", 2, 3), ExecutionPlan::Run));
         pending.mark_succeeded("coldplug", 1);
         assert!(pending.plugins.contains_key("coldplug"), "older rev 1 must not clear rev 2");
         pending.mark_failed("coldplug", 1, 2, "stale fail");
-        assert_eq!(pending.plugins["coldplug"].last_error, None);
+        assert_eq!(pending.plugins["coldplug"].status, AttemptStatus::Pending);
 
-        // 4. Matching rev 2 success clears pending state; late rev 1 failure cannot resurrect or run reload.
+        // 4. Matching rev 2 success clears pending state; stale attempt sees Succeeded, late rev 1 cannot resurrect it.
         pending.mark_succeeded("coldplug", 2);
         assert!(!pending.plugins.contains_key("coldplug"));
-        assert!(!pending.should_run_reload("coldplug", 2, 3));
+        assert!(matches!(pending.plan_execution("coldplug", 2, 3), ExecutionPlan::Succeeded));
+        assert!(matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Succeeded));
         pending.mark_failed("coldplug", 1, 1, "late");
         assert!(!pending.plugins.contains_key("coldplug"));
     }

@@ -359,11 +359,11 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
           name = "coldplug",
           config_schema = {
             mode = { type = "string", default = "ok", desc = "reloads plugin" },
-            secret_token = { type = "string", sensitive = true, desc = "secret" },
+            opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
           },
           apply = function(_, cfg)
             if cfg.mode == "boom" then
-              error("coldplug rejected boom (secret=" .. tostring(cfg.secret_token) .. ")")
+              error("coldplug rejected boom (opaque=" .. tostring(cfg.opaque_handle) .. ")")
             end
             mare._coldplug_mode = cfg.mode
           end,
@@ -383,7 +383,7 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
     // 1. Pure plugin batch reload failure returns structured `options.reload_failed` without leaking sensitive values.
     let rpc_secret = "rpc-arbitrary-sentinel-value-77";
     let pure_err =
-        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.secret_token": rpc_secret }));
+        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.opaque_handle": rpc_secret }));
     assert!(!pure_err.to_string().contains(rpc_secret), "secret leaked in RPC error: {pure_err}");
     assert_eq!(pure_err["error"]["data"]["code"], "options.reload_failed", "{pure_err}");
     assert_eq!(
@@ -402,6 +402,22 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
         let m = rpc.read();
         if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
             initial_changed += 1;
+        }
+    }
+
+    // Short (< 4 byte) sensitive value also never leaks over RPC.
+    let short_rpc_secret = "z7";
+    let short_err =
+        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.opaque_handle": short_rpc_secret }));
+    assert_eq!(short_err["error"]["data"]["code"], "options.reload_failed", "{short_err}");
+    assert!(
+        !short_err["error"]["message"].as_str().unwrap_or_default().contains(short_rpc_secret),
+        "short sensitive value leaked in RPC error: {short_err}"
+    );
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
+            break;
         }
     }
 
@@ -463,10 +479,13 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
             "kind": "reload_failed",
             "committed": ["plugins.coldplug.mode"],
             "plugins": ["coldplug"],
-            "rolled_back": ["border", "model", "plugins.allow_insecure", "plugins.concurrency"],
-            "unconfirmed": []
+            "rolled_back": ["border", "model", "plugins.allow_insecure", "plugins.concurrency"]
         }),
         "{mixed_err}"
+    );
+    assert!(
+        mixed_err["error"]["data"]["data"].get("unconfirmed").is_none(),
+        "empty unconfirmed must be omitted: {mixed_err}"
     );
     assert_eq!(get(&mut rpc, "model"), "faux/echo");
     assert_eq!(get(&mut rpc, "border"), "rounded");

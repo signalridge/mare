@@ -13,8 +13,12 @@ use crate::{Kernel, OverrideRefusal, PluginDef};
 pub struct ReloadReport {
     pub applied: Vec<String>,
     pub failures: Vec<String>,
+    /// Plugins structurally identified as failing preparation, startup/apply, or cycle admission.
+    pub failed_plugins: Vec<String>,
     /// Plugins whose new definition failed and that were restored to run on their previous one.
     pub restored: Vec<String>,
+    /// Plugins whose new definition could not replace the running one, so the old one was kept.
+    pub kept: Vec<String>,
     /// plugins left waiting for a service nobody provides (Cordis PENDING; not a failure), with
     /// the services they wait for
     pub pending: Vec<String>,
@@ -220,6 +224,7 @@ impl Kernel {
 
     async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
         let mut failures = Vec::new();
+        let mut failed_plugins: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if let Some(n) = name
             && !self.st().defs.iter().any(|d| d.name == n)
         {
@@ -261,6 +266,7 @@ impl Kernel {
                     let message = format!("{e} (keeping the running definition)");
                     self.st().problems.push(message.clone());
                     failures.push(message);
+                    failed_plugins.insert(d.name.clone());
                     new_defs.push(d.clone());
                 }
             }
@@ -289,6 +295,7 @@ impl Kernel {
                     format!("plugin {n}: new definition can't start ({}); keeping the running one", c.reason());
                 self.st().problems.push(message.clone());
                 failures.push(message);
+                failed_plugins.insert(n.clone());
                 new_defs[i] = old.clone();
                 targets.retain(|t| t != n);
             }
@@ -314,13 +321,16 @@ impl Kernel {
             }
             self.st().problems.push(format!("plugin {n} re-enabled on its previous definition"));
         }
-        // plugins whose new definition cannot start and that keep running on the previous one
-        for n in report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default() {
-            if let Some(old) = old_defs.get(&n)
-                && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == n)
+        let kept = report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default();
+        for n in &kept {
+            if let Some(old) = old_defs.get(n)
+                && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == *n)
             {
                 *slot = old.clone();
             }
+        }
+        for n in report.get::<Option<Vec<String>>>("failed_plugins")?.unwrap_or_default() {
+            failed_plugins.insert(n);
         }
         for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
             self.st().problems.push(msg.clone());
@@ -349,7 +359,14 @@ impl Kernel {
             failures.extend(km_diags);
         }
         self.emit("kernel/reloaded", MultiValue::new()).await;
-        Ok(ReloadReport { applied, failures, restored, pending })
+        Ok(ReloadReport {
+            applied,
+            failures,
+            failed_plugins: failed_plugins.into_iter().collect(),
+            restored,
+            kept,
+            pending,
+        })
     }
 }
 

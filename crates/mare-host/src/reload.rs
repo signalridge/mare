@@ -90,6 +90,13 @@ impl Host {
         }
         // just started on the new config: nothing to reload
         self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
+        let is_disabled = |cfg: &serde_json::Value, name: &str| {
+            cfg.get(mare_shared::PLUGINS_KEY)
+                .and_then(|p| p.get(name))
+                .and_then(|p| p.get("enabled"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+        };
         {
             let mut pending_reloads = self.pending_option_reloads.borrow_mut();
             for (name, &rev) in &opt_pending {
@@ -114,24 +121,23 @@ impl Host {
             match self.kernel.apply_rows_report().await {
                 Ok(report) => {
                     self.reload_pending.borrow_mut().clear();
-                    if report.failures.is_empty() && report.restored.is_empty() && failed_prep.is_empty() {
-                        let mut pending_reloads = self.pending_option_reloads.borrow_mut();
-                        for (name, &rev) in &opt_pending {
-                            pending_reloads.mark_succeeded(name, rev);
-                        }
-                    } else {
+                    if !report.failures.is_empty() {
                         self.reload_retry.borrow_mut().extend(pending.iter().cloned());
-                        let mut pending_reloads = self.pending_option_reloads.borrow_mut();
-                        for (name, &rev) in &opt_pending {
-                            let clean = report.applied.iter().any(|a| a == name)
-                                && !report.restored.iter().any(|r| r == name)
-                                && !failed_prep.contains(name)
-                                && !report.failures.iter().any(|msg| msg.contains(name.as_str()));
-                            if clean {
-                                pending_reloads.mark_succeeded(name, rev);
-                            } else {
-                                self.reload_retry.borrow_mut().insert(name.clone());
-                            }
+                    }
+                    let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+                    for (name, &rev) in &opt_pending {
+                        let settled = !failed_prep.contains(name)
+                            && !report.failed_plugins.iter().any(|p| p == name)
+                            && !report.restored.iter().any(|r| r == name)
+                            && !report.kept.iter().any(|k| k == name)
+                            && (report.applied.iter().any(|a| a == name)
+                                || !definitions.contains(name)
+                                || started.contains(name)
+                                || (is_disabled(&new, name) && !self.kernel.plugin_active(name)));
+                        if settled {
+                            pending_reloads.mark_succeeded(name, rev);
+                        } else {
+                            self.reload_retry.borrow_mut().insert(name.clone());
                         }
                     }
                     reloaded.extend(pending);
@@ -286,26 +292,33 @@ impl Host {
         self.reload_pending.borrow_mut().clear();
         if report.failures.is_empty() && report.restored.is_empty() {
             self.reload_retry.borrow_mut().clear();
-            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
-            let defs = self.kernel.def_names();
-            for (name, &rev) in &opt_pending {
-                let def_failed = failures.iter().any(|f| f.plugin == *name);
-                if !def_failed && (!defs.contains(name) || reloaded.iter().any(|a| a == name)) {
-                    pending_reloads.mark_succeeded(name, rev);
-                }
-            }
         } else {
             self.reload_retry.borrow_mut().extend(self.kernel.def_names());
             self.reload_retry.borrow_mut().extend(report.restored.iter().cloned());
+        }
+        {
             let mut pending_reloads = self.pending_option_reloads.borrow_mut();
             let defs = self.kernel.def_names();
+            let is_disabled = |name: &str| {
+                config
+                    .get(mare_shared::PLUGINS_KEY)
+                    .and_then(|p| p.get(name))
+                    .and_then(|p| p.get("enabled"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false)
+            };
             for (name, &rev) in &opt_pending {
-                let clean = !failures.iter().any(|f| f.plugin == *name)
+                let settled = !failures.iter().any(|f| f.plugin == *name)
+                    && !report.failed_plugins.iter().any(|p| p == name)
                     && !report.restored.iter().any(|r| r == name)
-                    && !report.failures.iter().any(|msg| msg.contains(name.as_str()))
-                    && (!defs.contains(name) || reloaded.iter().any(|a| a == name));
-                if clean {
+                    && !report.kept.iter().any(|k| k == name)
+                    && (reloaded.iter().any(|a| a == name)
+                        || !defs.contains(name)
+                        || (is_disabled(name) && !self.kernel.plugin_active(name)));
+                if settled {
                     pending_reloads.mark_succeeded(name, rev);
+                } else {
+                    self.reload_retry.borrow_mut().insert(name.clone());
                 }
             }
         }

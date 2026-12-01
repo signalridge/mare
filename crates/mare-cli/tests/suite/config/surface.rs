@@ -798,19 +798,22 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
               config_schema = {
                 mode = { type = "string", default = "ok", desc = "reloads plugin" },
                 live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
-                secret_token = { type = "string", sensitive = true, desc = "secret" },
+                opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
+                default_badge = {
+                  type = "string",
+                  sensitive = true,
+                  default = "schema-default-badge-99",
+                  desc = "default opaque",
+                },
               },
-              apply = function(ctx, cfg)
-                ctx:on("option/current", function(ev)
-                  if ev.name == "plugins.coldplug.mode" then
-                    return mare._coldplug_mode
-                  end
-                end)
+              apply = function(_, cfg)
                 mare._coldplug_applies = (mare._coldplug_applies or 0) + 1
                 if cfg.mode == "boom" then
                   error(
-                    "coldplug rejected boom (secret="
-                      .. tostring(cfg.secret_token)
+                    "coldplug rejected boom (opaque="
+                      .. tostring(cfg.opaque_handle)
+                      .. ", badge="
+                      .. tostring(cfg.default_badge)
                       .. ", token=sk-proj-0123456789abcdefABCDEF0123456789)"
                   )
                 end
@@ -833,6 +836,12 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             &h,
             r#"
             mare._opt_changed = {}
+            C.cordis:on("option/current", function(ev)
+              if ev.name == "plugins.coldplug.mode" then
+                mare._option_current_reads = (mare._option_current_reads or 0) + 1
+                return mare._coldplug_mode
+              end
+            end)
             C.cordis:on("option/changed", function(ev)
               mare._opt_changed[#mare._opt_changed + 1] = { name = ev.name, value = ev.value, redacted = ev.redacted }
             end)
@@ -869,21 +878,41 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             }
         };
 
-        // 1. Pre-commit refusal raises `invalid_arguments` with no reload_failed data.
+        // 1. Pre-commit refusal raises `invalid_arguments` with no reload_failed data and protects sensitive candidates.
         exec(&h, "C.cordis:emit('own/refuse', true)").await;
-        let pre_err = opt_set(json!({ "values": { "border": "thick", "plugins.own.num": 77 } })).await;
+        let precommit_secret = "precommit-opaque-sentinel-88";
+        let pre_err = opt_set(json!({
+            "values": {
+                "border": "thick",
+                "plugins.coldplug.opaque_handle": precommit_secret,
+                "plugins.own.num": 77,
+            }
+        }))
+        .await;
         assert_eq!(pre_err["ok"], false, "{pre_err}");
         assert_eq!(pre_err["code"], "invalid_arguments", "{pre_err}");
         assert!(pre_err.get("data").is_none() || pre_err["data"].is_null(), "{pre_err}");
+        assert!(!pre_err.to_string().contains(precommit_secret), "{pre_err}");
+        assert!(!pre_err.to_string().contains("schema-default-badge-99"), "{pre_err}");
         exec(&h, "C.cordis:emit('own/refuse', false)").await;
 
-        // 2. Pure plugin batch post-commit reload failure returns structured `options.reload_failed`.
+        // 2. Pure plugin batch post-commit reload failure returns structured `options.reload_failed`,
+        //    even when only a schema-default `sensitive = true` option exists or an opaque handle is passed.
+        exec(&h, "mare._opt_changed = {}").await;
+        let default_only_err = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
+        assert_eq!(default_only_err["ok"], false, "{default_only_err}");
+        assert_eq!(default_only_err["code"], "options.reload_failed", "{default_only_err}");
+        assert!(
+            !default_only_err.to_string().contains("schema-default-badge-99"),
+            "schema default sensitive value must not leak: {default_only_err}"
+        );
+
         exec(&h, "mare._opt_changed = {}").await;
         let secret = "arbitrary-non-pattern-sentinel-42";
         let pure_err = opt_set(json!({
             "values": {
                 "plugins.coldplug.mode": "boom",
-                "plugins.coldplug.secret_token": secret,
+                "plugins.coldplug.opaque_handle": secret,
             }
         }))
         .await;
@@ -900,9 +929,16 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         );
         let pure_str = pure_err.to_string();
         assert!(!pure_str.contains(secret), "secret must not leak in error: {pure_str}");
+        assert!(!pure_str.contains("schema-default-badge-99"), "schema default must not leak: {pure_str}");
         assert!(!pure_str.contains("sk-proj-"), "provider key pattern must be redacted: {pure_str}");
 
-        // 3. Same-value retry must NOT mask reload failure and must NOT emit duplicate option/changed.
+        // 3. Same-value retry exercises non-empty `option/current` reconciliation drift while emitting ZERO duplicate `option/changed`.
+        assert_eq!(
+            eval::<String>(&h, "return mare._coldplug_mode").await,
+            "ok",
+            "live runtime value must remain 'ok' after failed reload"
+        );
+        let reads_before: i64 = eval(&h, "return mare._option_current_reads or 0").await;
         exec(&h, "mare._opt_changed = {}").await;
         let retry_err = opt_set(json!({
             "values": {
@@ -910,6 +946,8 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             }
         }))
         .await;
+        let reads_after: i64 = eval(&h, "return mare._option_current_reads or 0").await;
+        assert!(reads_after > reads_before, "expected option/current probe during retry ({reads_before} -> {reads_after})");
         assert_eq!(retry_err["ok"], false, "same-value retry must surface reload failure: {retry_err}");
         assert_eq!(retry_err["code"], "options.reload_failed", "{retry_err}");
         assert_eq!(
@@ -958,10 +996,13 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                 "kind": "reload_failed",
                 "committed": ["plugins.coldplug.mode"],
                 "plugins": ["coldplug"],
-                "rolled_back": ["border", "effort", "model", "plugins.allow_insecure", "plugins.concurrency"],
-                "unconfirmed": []
+                "rolled_back": ["border", "effort", "model", "plugins.allow_insecure", "plugins.concurrency"]
             }),
             "{mixed_err}"
+        );
+        assert!(
+            mixed_err["data"].get("unconfirmed").is_none(),
+            "empty unconfirmed must be omitted: {mixed_err}"
         );
         let mixed_str = mixed_err.to_string();
         assert!(!mixed_str.contains(secret), "secret must not leak in mixed batch retry: {mixed_str}");
@@ -991,7 +1032,7 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         let short_err = opt_set(json!({
             "values": {
                 "plugins.coldplug.mode": "boom",
-                "plugins.coldplug.secret_token": short_secret,
+                "plugins.coldplug.opaque_handle": short_secret,
             }
         }))
         .await;
@@ -1084,15 +1125,27 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
             }
         };
 
-        // Start on `alt/one` with explicit `effort = "low"`, while `faux/echo` keeps its own default `"medium"`.
-        assert_eq!(opt_set(json!({ "values": { "effort": "low" } })).await["ok"], true);
-        let initial = opt_get(json!({ "keys": ["model", "effort"] })).await;
-        assert_eq!((initial["model"].clone(), initial["effort"].clone()), (json!("alt/one"), json!("low")));
+        // Give BOTH models distinct explicit efforts (`faux/echo` -> `"high"`, `alt/one` -> `"low"`),
+        // plus an active scoped effort on `alt/one` (`review` -> `"medium"`).
+        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo", "effort": "high" } })).await["ok"], true);
+        assert_eq!(opt_set(json!({ "values": { "model": "alt/one", "effort": "low" } })).await["ok"], true);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            LLM:set_effort("medium", { scope_name = "review" })
+            LLM:set_active_scope("review")
+            "#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return LLM:global_effort('alt/one')").await, "low");
+        assert_eq!(eval::<String>(&h, "return LLM:scoped_effort('review', 'alt/one')").await, "medium");
+        assert_eq!(eval::<String>(&h, "return LLM:global_effort('faux/echo')").await, "high");
 
         let mixed = opt_set(json!({
             "values": {
                 "model": "faux/echo",
-                "effort": "high",
+                "effort": "low",
                 "plugins.coldplug.mode": "boom",
             }
         }))
@@ -1105,22 +1158,29 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
                 "kind": "reload_failed",
                 "committed": ["plugins.coldplug.mode"],
                 "plugins": ["coldplug"],
-                "rolled_back": ["effort", "model"],
-                "unconfirmed": []
+                "rolled_back": ["effort", "model"]
             }),
             "{mixed}"
         );
-        let after = opt_get(json!({ "keys": ["model", "effort"] })).await;
-        assert_eq!(after["model"], "alt/one", "{after}");
-        assert_eq!(after["effort"], "low", "{after}");
-
-        // Switching to `faux/echo` afterwards must still observe its own default `"medium"`, NOT `alt/one`'s `"low"` or `"high"`.
-        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
-        let echo_state = opt_get(json!({ "keys": ["model", "effort"] })).await;
+        assert_eq!(opt_get(json!({ "keys": ["model"] })).await["model"], "alt/one");
         assert_eq!(
-            (echo_state["model"].clone(), echo_state["effort"].clone()),
-            (json!("faux/echo"), json!("medium")),
-            "rolled-back effort must not cross-contaminate target model: {echo_state}"
+            eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
+            "low",
+            "prior model global effort must remain 'low'"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return LLM:scoped_effort('review', 'alt/one')").await,
+            "medium",
+            "scoped effort must not be wiped during rollback"
+        );
+
+        // Switching to `faux/echo` afterwards must still observe its own explicit `"high"`,
+        // NOT `alt/one`'s `"low"`, the rolled-back `"low"`, or its default `"medium"`.
+        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
+        assert_eq!(
+            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
+            "high",
+            "target model's own explicit effort 'high' must remain intact after rollback"
         );
 
         h.shutdown().await;
@@ -1226,6 +1286,7 @@ async fn pending_option_reloads_survive_config_reload_and_sync_with_host_reloads
                 mode = { type = "string", default = "ok", desc = "reloads plugin" },
               },
               apply = function(_, cfg)
+                mare._coldplug_applies = (mare._coldplug_applies or 0) + 1
                 if cfg.mode == "boom" then error("coldplug rejected boom") end
                 mare._coldplug_mode = cfg.mode
               end,
@@ -1274,18 +1335,218 @@ async fn pending_option_reloads_survive_config_reload_and_sync_with_host_reloads
             "reload_config failure must preserve pending option reload: {retry_after_cfg_reload}"
         );
 
-        // 3. `/reload config` back to clean `ok` clears `PendingReloads`; same-value `ok` write succeeds cleanly.
+        // 3. `/reload config` back to clean `ok` genuinely applies `coldplug` and clears `PendingReloads`:
+        //    subsequent same-value `ok` write must succeed WITHOUT re-running `coldplug.apply`.
+        let applies_before_cfg_ok: i64 = eval(&h, "return mare._coldplug_applies").await;
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
         let cfg_reload_ok = h.reload_config().await.unwrap();
         assert_eq!(cfg_reload_ok["failures"], json!([]), "{cfg_reload_ok}");
+        let applies_after_cfg_ok: i64 = eval(&h, "return mare._coldplug_applies").await;
+        assert_eq!(applies_after_cfg_ok, applies_before_cfg_ok + 1, "reload_config must genuinely apply coldplug");
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
         assert_eq!(opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await["ok"], true);
+        assert_eq!(
+            eval::<i64>(&h, "return mare._coldplug_applies").await,
+            applies_after_cfg_ok,
+            "cleared PendingReloads must not re-apply on subsequent same-value ok write"
+        );
 
-        // 4. Repeat failure then full `/reload` to clean state also clears `PendingReloads`.
+        // 4. Repeat failure then full `/reload` genuinely reloads `coldplug` and clears `PendingReloads`.
         let err2 = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
         assert_eq!(err2["code"], "options.reload_failed", "{err2}");
+        let applies_before_full: i64 = eval(&h, "return mare._coldplug_applies").await;
         let full_reload = h.reload_all().await.unwrap();
         assert_eq!(full_reload["notices"], json!([]), "{full_reload}");
+        let applies_after_full: i64 = eval(&h, "return mare._coldplug_applies").await;
+        assert_eq!(applies_after_full, applies_before_full + 1, "reload_all must genuinely apply coldplug");
         assert_eq!(opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await["ok"], true);
+        assert_eq!(
+            eval::<i64>(&h, "return mare._coldplug_applies").await,
+            applies_after_full,
+            "cleared PendingReloads after full reload must not re-apply on same-value ok write"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn post_commit_stale_task_waits_for_running_successor_and_surfaces_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return {
+              name = "coldplug",
+              config_schema = {
+                mode = { type = "string", default = "init", desc = "reloads plugin" },
+              },
+              apply = function(_, cfg)
+                mare._coldplug_modes = mare._coldplug_modes or {}
+                mare._coldplug_modes[#mare._coldplug_modes + 1] = cfg.mode
+                if cfg.mode == "boom" then
+                  mare._v2_apply_entered = true
+                  for _ = 1, 2000 do
+                    if mare._release_v2_apply then break end
+                    mare.task.sleep(5)
+                  end
+                  error("coldplug v2 boom")
+                end
+                mare._coldplug_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            mare._v1_notice_entered = false
+            mare._release_v1_notice = false
+            mare._v2_apply_entered = false
+            mare._release_v2_apply = false
+            C.cordis:on("option/changed", function(ev)
+              if ev.name == "plugins.coldplug.mode" and ev.value == "v1" then
+                mare._v1_notice_entered = true
+                for _ = 1, 2000 do
+                  if mare._release_v1_notice then break end
+                  mare.task.sleep(5)
+                end
+              end
+            end)
+            "#,
+        )
+        .await;
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        let first_done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let first_done_ref = first_done.clone();
+        let first_fut = opt_set(json!({ "values": { "plugins.coldplug.mode": "v1" } }));
+        let first = tokio::task::spawn_local(async move {
+            let res = first_fut.await;
+            first_done_ref.set(true);
+            res
+        });
+
+        wait_until(WAIT_SECS, "v1 option/changed entered", || async {
+            eval::<bool>(&h, "return mare._v1_notice_entered == true").await
+        })
+        .await;
+
+        // Start successor v2 (`mode = "boom"`), which blocks inside `coldplug.apply` (`Running`).
+        let second = tokio::task::spawn_local(opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })));
+        wait_until(WAIT_SECS, "v2 entered coldplug.apply", || async {
+            eval::<bool>(&h, "return mare._v2_apply_entered == true").await
+        })
+        .await;
+
+        // Release v1 from `option/changed` WHILE v2 is still running: v1 MUST wait (NOT return ok!).
+        exec(&h, "mare._release_v1_notice = true").await;
+        exec(&h, "mare.task.sleep(30)").await;
+        assert!(!first_done.get(), "stale v1 task must NOT answer while successor v2 reload is still running");
+
+        // Release v2 to fail: BOTH v2 and waiting v1 must surface `options.reload_failed`, and v1 must NEVER have applied!
+        exec(&h, "mare._release_v2_apply = true").await;
+        let second_res = tokio::time::timeout(std::time::Duration::from_secs(5), second).await.unwrap().unwrap();
+        let first_res = tokio::time::timeout(std::time::Duration::from_secs(5), first).await.unwrap().unwrap();
+        assert_eq!(second_res["code"], "options.reload_failed", "{second_res}");
+        assert_eq!(first_res["code"], "options.reload_failed", "stale v1 must surface v2 failure: {first_res}");
+        let applied_modes = eval::<String>(&h, "return table.concat(mare._coldplug_modes or {}, ',')").await;
+        assert!(
+            !applied_modes.contains("v1"),
+            "stale v1 must never have been applied during v2 lifecycle: {applied_modes}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reentrant_config_write_during_reload_fails_fast_without_deadlock() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/reentplug.lua"),
+            r#"return {
+              name = "reentplug",
+              config_schema = {
+                mode = { type = "string", default = "init", desc = "reloads plugin" },
+              },
+              apply = function(ctx, cfg)
+                mare._reent_applies = (mare._reent_applies or 0) + 1
+                if cfg.mode == "trigger" then
+                  local opts = ctx:get("options")
+                  local ok, err = pcall(function()
+                    opts:set({ ["plugins.reentplug.mode"] = "nested" })
+                  end)
+                  mare._nested_ok = ok
+                  mare._nested_err = ok and "" or tostring(err)
+                end
+                mare._reent_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        let outer = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            opt_set(json!({ "values": { "plugins.reentplug.mode": "trigger" } })),
+        )
+        .await
+        .expect("reentrant write inside reload lifecycle must not deadlock");
+        assert_eq!(outer["ok"], true, "{outer}");
+        assert!(eval::<bool>(&h, "return mare._nested_ok == false").await);
+        let nested_err = eval::<String>(&h, "return mare._nested_err").await;
+        assert!(
+            nested_err.contains("options.reload_failed") && nested_err.contains("reload already in progress"),
+            "reentrant write must fail fast with busy reload error: {nested_err}"
+        );
+
+        // Subsequent non-reentrant retry settles cleanly to `"nested"`.
+        let recover = opt_set(json!({ "values": { "plugins.reentplug.mode": "nested" } })).await;
+        assert_eq!(recover["ok"], true, "{recover}");
+        assert_eq!(eval::<String>(&h, "return mare._reent_mode").await, "nested");
 
         h.shutdown().await;
     })
