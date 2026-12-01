@@ -19,6 +19,11 @@ function M:drain() end
 ---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}
 function M:get(subagent_id) end
 
+--- Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children).
+---@param subagent_id string
+---@return {active_items?: table[], active_turn?: table<string, any>, error?: {code: string, data?: any, message: string}, has_session_file: boolean, live: boolean, messages?: table[], queue?: table<string, any>, seq?: integer, session_epoch?: string, state?: string, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", status_info?: table<string, any>, subagent_id: string}
+function M:get_transcript(subagent_id) end
+
 --- List subagents started in this host (optionally paginated by cursor and limit).
 ---@param opts? {cursor?: string, limit?: integer}
 ---@return {data: ({ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string})[], next_cursor?: string}

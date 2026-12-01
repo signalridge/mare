@@ -81,6 +81,7 @@ mlua.workspace = true
 mare-store.workspace = true
 jiff.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 url.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }

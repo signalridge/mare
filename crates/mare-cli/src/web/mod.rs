@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
-use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -369,7 +368,7 @@ pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
             }
             WebTokenKind::RuntimeFile => {
                 let Some(token) = runtime_token.as_deref() else { continue };
-                urls.push(format!("{}/?token={token}", validated.base));
+                urls.push(format!("{}/ui/?token={token}", validated.base));
             }
         }
     }
@@ -675,6 +674,11 @@ pub(crate) async fn start_host_webserver(
     };
 
     eprintln!("mare webserver listening on {url}");
+    if rpc.manager.web().has_ui_mount() {
+        eprintln!("  web ui: {url}/ui/");
+    } else {
+        eprintln!("  web ui: not installed ({url}/ui/ shows setup instructions)");
+    }
     eprintln!("  readyz: {url}/readyz");
     eprintln!("  ws rpc: {ws_url}");
     match &banner_token_path {
@@ -878,7 +882,9 @@ async fn read_limited_body(
             buf.extend_from_slice(&data);
         }
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    String::from_utf8(buf).map_err(|_| {
+        Box::new(no_store_error_response(StatusCode::BAD_REQUEST, "request body must be valid UTF-8", false))
+    })
 }
 
 fn no_store_error_response(status: StatusCode, msg: &'static str, head_only: bool) -> hyper::Response<ServeBody> {
@@ -915,6 +921,95 @@ fn split_etag_header(raw: &str) -> impl Iterator<Item = &str> {
     parts.into_iter()
 }
 
+const WEB_RECOVERY_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mare Web UI not installed</title>
+<style>
+  :root { color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }
+  body { max-width: 44rem; margin: 4rem auto; padding: 0 1.5rem; line-height: 1.6; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+  pre { padding: 0.9rem 1rem; border-radius: 8px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); overflow-x: auto; }
+  .note { opacity: 0.8; font-size: 0.95em; }
+</style>
+</head>
+<body>
+<h1>mare Web UI is not installed</h1>
+<p>The host HTTP/WebSocket RPC server is running, but no web UI plugin is currently mounted at <code>/ui/</code> or <code>/</code>.</p>
+<p>To install and enable the official browser UI (<code>signalridge/mare-web</code>):</p>
+<pre><code>-- ~/.config/mare/init.lua
+mare.plugins.add { "signalridge/mare-web" }</code></pre>
+<p>Or launch <code>mare --web</code> online without <code>--no-web-ui</code> or <code>MARE_OFFLINE=1</code> to bootstrap it automatically, then run <code>mare web url</code> to open <code>/ui/</code>.</p>
+<p class="note">Headless WebSocket RPC remains available at <code>/rpc</code> and health probes at <code>/readyz</code>.</p>
+</body>
+</html>
+"#;
+
+fn recovery_html_response(head_only: bool) -> hyper::Response<ServeBody> {
+    let body = if head_only { empty_body() } else { full_body(WEB_RECOVERY_HTML) };
+    hyper::Response::builder()
+        .status(StatusCode::OK)
+        .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(http::header::CONTENT_LENGTH, WEB_RECOVERY_HTML.len())
+        .header("x-content-type-options", "nosniff")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap_or_else(|_| plain_status_response(StatusCode::OK, "mare Web UI is not installed"))
+}
+
+fn redirect_to_ui_response(head_only: bool) -> hyper::Response<ServeBody> {
+    let _ = head_only;
+    hyper::Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(http::header::LOCATION, "/ui/")
+        .header("x-content-type-options", "nosniff")
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .body(empty_body())
+        .unwrap_or_else(|_| plain_status_response(StatusCode::SEE_OTHER, "/ui/"))
+}
+
+/// RFC 9110 §12.5.3 `Accept-Encoding` negotiation for `gzip` (honoring `q=0` exclusions and `*`).
+fn accepts_gzip_encoding(headers: &HeaderMap) -> bool {
+    let mut saw_gzip: Option<bool> = None;
+    let mut saw_wildcard: Option<bool> = None;
+    for val in headers.get_all(http::header::ACCEPT_ENCODING) {
+        let Ok(raw) = val.to_str() else { continue };
+        for token in raw.split(',') {
+            let mut parts = token.trim().split(';');
+            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            if coding.is_empty() {
+                continue;
+            }
+            let mut q_ok = true;
+            for param in parts {
+                let p = param.trim().to_ascii_lowercase();
+                if let Some(q_raw) = p.strip_prefix("q=") {
+                    q_ok = q_raw.trim().parse::<f32>().is_ok_and(|q| q > 0.0);
+                }
+            }
+            match coding.as_str() {
+                "gzip" | "x-gzip" => saw_gzip = Some(q_ok),
+                "*" => saw_wildcard = Some(saw_wildcard.unwrap_or(false) || q_ok),
+                _ => {}
+            }
+        }
+    }
+    saw_gzip.or(saw_wildcard).unwrap_or(false)
+}
+
+/// RFC 9110 §13.1.2: `If-None-Match` uses weak ETag comparison (`W/` ignored).
+fn if_none_match_str_matches(raw_values: &[String], etag: &str) -> bool {
+    let server_opaque = strip_weak_etag_prefix(etag);
+    raw_values.iter().any(|raw| {
+        split_etag_header(raw).any(|candidate| {
+            let trimmed = candidate.trim();
+            !trimmed.is_empty() && (trimmed == "*" || strip_weak_etag_prefix(trimmed) == server_opaque)
+        })
+    })
+}
+
 /// RFC 9110 §13.1.2: `If-None-Match` uses weak ETag comparison (`W/` ignored).
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     let server_opaque = strip_weak_etag_prefix(etag);
@@ -943,11 +1038,24 @@ fn asset_response(
     req_headers: &HeaderMap,
     panel_entries_allowed: bool,
     head_only_req: bool,
+    is_get_or_head: bool,
+    req_path: &str,
+    ctx: &ServerCtx,
 ) -> hyper::Response<ServeBody> {
     match resolved {
-        AssetResolve::NotMatched | AssetResolve::NotFound => {
+        AssetResolve::NotMatched => {
+            if is_get_or_head {
+                if req_path == "/" && ctx.rpc.manager.web().has_prefix_mount("/ui") {
+                    return redirect_to_ui_response(head_only_req);
+                }
+                if !ctx.rpc.manager.web().has_ui_mount() && (req_path == "/" || req_path == "/ui" || req_path == "/ui/")
+                {
+                    return recovery_html_response(head_only_req);
+                }
+            }
             no_store_error_response(StatusCode::NOT_FOUND, "not found", head_only_req)
         }
+        AssetResolve::NotFound => no_store_error_response(StatusCode::NOT_FOUND, "not found", head_only_req),
         AssetResolve::MethodNotAllowed => {
             no_store_error_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", head_only_req)
         }
@@ -963,6 +1071,7 @@ fn asset_response(
             cache_control,
             is_panel_entry,
             bytes,
+            content_encoding,
             head_only,
         } => {
             if is_panel_entry && !panel_entries_allowed {
@@ -972,12 +1081,28 @@ fn asset_response(
                     head_only,
                 );
             }
+            let is_negotiable = mare_host::web_assets::is_compressible_content_type(content_type)
+                && content_length >= mare_host::web_assets::GZIP_MIN_BODY_BYTES as u64;
+            let client_accepts_gzip = !head_only && accepts_gzip_encoding(req_headers);
+            let gzip_etag;
+            let selected_etag = if is_negotiable
+                && client_accepts_gzip
+                && (content_encoding == Some("gzip") || if_none_match_matches(req_headers, &etag))
+            {
+                gzip_etag = format!("W/{etag}");
+                gzip_etag.as_str()
+            } else {
+                etag.as_str()
+            };
             if if_none_match_matches(req_headers, &etag) {
                 let mut builder = hyper::Response::builder()
                     .status(StatusCode::NOT_MODIFIED)
                     .header("x-content-type-options", "nosniff")
                     .header(http::header::CACHE_CONTROL, cache_control)
-                    .header(http::header::ETAG, &etag);
+                    .header(http::header::ETAG, selected_etag);
+                if is_negotiable {
+                    builder = builder.header(http::header::VARY, "Accept-Encoding");
+                }
                 builder = apply_panel_entry_headers(builder, is_panel_entry);
                 if let Some(dd) = &dist_digest {
                     builder = builder.header("mare-dist-digest", dd);
@@ -986,14 +1111,27 @@ fn asset_response(
                     no_store_error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error", true)
                 });
             }
-            let body = if head_only { empty_body() } else { full_body(Bytes::from(bytes)) };
+            let (body, resp_len) = if head_only {
+                (empty_body(), content_length)
+            } else if content_encoding.is_some() {
+                let len = bytes.len() as u64;
+                (full_body(bytes), len)
+            } else {
+                (full_body(bytes), content_length)
+            };
             let mut builder = hyper::Response::builder()
                 .status(StatusCode::OK)
                 .header(http::header::CONTENT_TYPE, content_type)
-                .header(http::header::CONTENT_LENGTH, content_length)
+                .header(http::header::CONTENT_LENGTH, resp_len)
                 .header("x-content-type-options", "nosniff")
                 .header(http::header::CACHE_CONTROL, cache_control)
-                .header(http::header::ETAG, &etag);
+                .header(http::header::ETAG, selected_etag);
+            if is_negotiable {
+                builder = builder.header(http::header::VARY, "Accept-Encoding");
+            }
+            if let Some(encoding) = content_encoding {
+                builder = builder.header(http::header::CONTENT_ENCODING, encoding);
+            }
             builder = apply_panel_entry_headers(builder, is_panel_entry);
             if let Some(dd) = &dist_digest {
                 builder = builder.header("mare-dist-digest", dd);
@@ -1020,14 +1158,21 @@ fn take_asset_read_hook() -> Option<Box<dyn FnOnce() + Send>> {
     BEFORE_ASSET_READ.with(|slot| slot.borrow_mut().take())
 }
 
-async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> AssetResolve {
+async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str, req_headers: &HeaderMap) -> AssetResolve {
     match ctx.rpc.manager.web().prepare_asset_lookup(method, path) {
-        Err(early) => early,
+        Err(early) => *early,
         Ok(prepared) => {
             let expected_asset_id = prepared.asset_id().to_string();
             let expected_asset_epoch = prepared.asset_epoch().to_string();
             let expected_dist_digest = prepared.dist_digest().map(str::to_string);
             let expected_panel_entries = prepared.panel_entries().clone();
+            let inm_values: Vec<String> = req_headers
+                .get_all(http::header::IF_NONE_MATCH)
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(str::to_string))
+                .collect();
+            let has_inm = !inm_values.is_empty();
+            let accept_gzip = method.eq_ignore_ascii_case("GET") && accepts_gzip_encoding(req_headers);
             #[cfg(test)]
             let hook = take_asset_read_hook();
             if let Some(host) = ctx.rpc.anchor_host()
@@ -1036,7 +1181,12 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> Asse
                     if let Some(hook) = hook {
                         hook();
                     }
-                    mare_host::web_registry::resolve_prepared_asset(prepared)
+                    mare_host::web_registry::resolve_prepared_asset_with(
+                        prepared,
+                        has_inm,
+                        |etag| if_none_match_str_matches(&inm_values, etag),
+                        accept_gzip,
+                    )
                 })
             {
                 match handle.await {
@@ -1180,8 +1330,9 @@ async fn handle_http_request(
 
     let panel_entries_allowed = ctx.is_loopback_bind || ctx.has_tls;
     let head_only_req = req.method() == Method::HEAD;
-    let resolved = resolve_static_asset(&ctx, &method, &path).await;
-    Ok(asset_response(resolved, req.headers(), panel_entries_allowed, head_only_req))
+    let is_get_or_head = head_only_req || req.method() == Method::GET;
+    let resolved = resolve_static_asset(&ctx, &method, &path, req.headers()).await;
+    Ok(asset_response(resolved, req.headers(), panel_entries_allowed, head_only_req, is_get_or_head, &path, &ctx))
 }
 
 #[cfg(test)]

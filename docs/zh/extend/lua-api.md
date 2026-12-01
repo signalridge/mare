@@ -573,6 +573,7 @@
 | `ctx.subagent:cancel(subagent_id)` | Request cancellation of a subagent and its descendants. |
 | `ctx.subagent:drain()` | Close admission and wait for the current session's subagents and completion notices. |
 | `ctx.subagent:get(subagent_id)` | Get a subagent by its subagent_id (or unique name). |
+| `ctx.subagent:get_transcript(subagent_id)` | Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children). |
 | `ctx.subagent:list(opts)` | List subagents started in this host (optionally paginated by cursor and limit). |
 | `ctx.subagent:list_types()` | List current subagent type definitions in bytewise name order. |
 | `ctx.subagent:register_type(definition, opts)` | Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates. |

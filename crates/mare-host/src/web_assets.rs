@@ -2,8 +2,9 @@
 //! and canonical `mare-dist-v1` digest computation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use mare_shared::web_panel::{
@@ -45,6 +46,9 @@ pub struct WebBuildManifest {
     pub files: Vec<WebBuildFileEntry>,
 }
 
+/// Minimum uncompressed byte length before applying HTTP gzip compression.
+pub const GZIP_MIN_BODY_BYTES: usize = 256;
+
 /// Verified immutable static asset file held in a generation snapshot.
 #[derive(Clone, Debug)]
 pub struct VerifiedAssetEntry {
@@ -55,6 +59,24 @@ pub struct VerifiedAssetEntry {
     pub etag: String,
     pub content_type: &'static str,
     pub bytes: Bytes,
+    pub gzip_bytes: Arc<OnceLock<Option<Bytes>>>,
+}
+
+/// Whether `content_type` represents a compressible static text asset.
+pub fn is_compressible_content_type(content_type: &str) -> bool {
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    mime.starts_with("text/") || matches!(mime, "application/javascript" | "application/json" | "image/svg+xml")
+}
+
+/// Gzip-compress `raw` when at least [`GZIP_MIN_BODY_BYTES`] and strictly smaller than `raw`.
+pub fn compress_gzip_if_smaller(raw: &[u8]) -> Option<Bytes> {
+    if raw.len() < GZIP_MIN_BODY_BYTES {
+        return None;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 2), flate2::Compression::fast());
+    encoder.write_all(raw).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < raw.len()).then(|| Bytes::from(compressed))
 }
 
 /// Verified immutable snapshot of all files in a static asset mount.
@@ -223,6 +245,7 @@ fn walk_and_hash_dist_dir(canonical_dir: &Path) -> Result<(BTreeMap<String, Veri
                     etag,
                     content_type,
                     bytes: Bytes::from(buf),
+                    gzip_bytes: Arc::new(OnceLock::new()),
                 },
             );
         }

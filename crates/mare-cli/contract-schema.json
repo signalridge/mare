@@ -7319,6 +7319,112 @@
       "type": "object"
     }
   },
+  "subagent.get_transcript": {
+    "description": "Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active_items": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "active_turn": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "data": {},
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "has_session_file": {
+          "description": "Whether this child persists a JSONL transcript file on disk.",
+          "type": "boolean"
+        },
+        "live": {
+          "description": "True while the child host is actively running and attached.",
+          "type": "boolean"
+        },
+        "messages": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "queue": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_epoch": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        "status_info": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "live",
+        "status",
+        "has_session_file"
+      ],
+      "type": "object"
+    }
+  },
   "subagent.list": {
     "description": "List subagents started in this host (optionally paginated by cursor and limit).",
     "params": {

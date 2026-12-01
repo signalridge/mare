@@ -1904,6 +1904,32 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `task` | `string` |  |  |
 | `type` | `string` |  |  |
 
+#### `subagent.get_transcript`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subagent_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `active_items` | `object[]` |  |  |
+| `active_turn` | `object` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `has_session_file` | `boolean` | はい | Whether this child persists a JSONL transcript file on disk. |
+| `live` | `boolean` | はい | True while the child host is actively running and attached. |
+| `messages` | `object[]` |  |  |
+| `queue` | `object` |  |  |
+| `seq` | `integer` |  |  |
+| `session_epoch` | `string` |  |  |
+| `state` | `string` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
+| `status_info` | `object` |  |  |
+| `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
+
 #### `subagent.list`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -3290,6 +3316,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
 | `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+| `origin` | `ApprovalOrigin \| null` |  | Subagent origin metadata when the request originated from a delegated child subagent. |
 
 結果: `ApprovalRequestResult`
 

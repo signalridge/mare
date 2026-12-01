@@ -1144,6 +1144,45 @@ return {
 				end
 				return info
 			end,
+			get_transcript = function(_, _, subagent_id)
+				require_runtime()
+				local ok, reader_or_err = pcall(mare.subagent.open_transcript, subagent_id)
+				if not ok then
+					local info = find_lost(subagent_id)
+					if info then
+						local session = svc.session
+						local path = session and transcript_paths(session)(info.subagent_id) or nil
+						local messages
+						if path then
+							local rok, entries = pcall(mare.store.read, path, { lenient = true })
+							if rok and type(entries) == "table" then
+								messages = mare.json.array()
+								for _, e in ipairs(entries) do
+									if type(e) == "table" and e.type == "message" and type(e.message) == "table" then
+										messages[#messages + 1] = e.message
+									end
+								end
+							end
+						end
+						return {
+							subagent_id = info.subagent_id,
+							live = false,
+							status = "interrupted",
+							has_session_file = path ~= nil,
+							messages = messages,
+							error = info.error and lib.copy_deep(info.error) or nil,
+						}
+					end
+					local msg = tostring(reader_or_err)
+					if msg:find("unknown subagent:", 1, true) then
+						lib.fail("subagent.unknown_subagent", msg)
+					end
+					error(reader_or_err, 0)
+				end
+				local snap = reader_or_err:snapshot()
+				pcall(reader_or_err.close, reader_or_err)
+				return snap
+			end,
 			wait = function(_, _, subagent_id, opts)
 				require_runtime()
 				if type(opts) == "table" and opts.timeout_ms ~= nil then

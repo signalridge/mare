@@ -1048,3 +1048,110 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn subagent_approval_forwards_origin_metadata_over_rpc() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let child_script = json!([turn("child_ran"), {"text": "child done"}]);
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": child_script.to_string() }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let parent_sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            initialize(&mut cr, &mut cw, 1, true).await;
+
+            // Spawn a child subagent with explicit identity metadata that triggers an approval.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "subagent.start",
+                    "params": {
+                        "session_id": parent_sid,
+                        "prompt": "touch child_ran",
+                        "name": "worker-alpha",
+                        "label": "Worker Alpha",
+                        "task": "Write child_ran marker",
+                        "run_id": "run-42",
+                        "phase": "verify"
+                    }
+                }),
+            )
+            .await;
+            let started = loop {
+                let m = next(&mut cr, "subagent.start reply").await;
+                if m["id"] == 2 {
+                    break m;
+                }
+            };
+            assert!(started["error"].is_null(), "subagent.start failed: {started}");
+            let subagent_id = started["result"]["subagent_id"].as_str().unwrap().to_string();
+
+            let saw_origin = loop {
+                let m = next(&mut cr, "child approval.request").await;
+                if m["method"] == "approval.request" {
+                    rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "decision": "allow" } }))
+                        .await;
+                    break Some(m["params"]["origin"].clone());
+                }
+            };
+            let origin = saw_origin.expect("expected approval.request");
+            assert_eq!(origin["subagent_id"].as_str(), Some(subagent_id.as_str()), "origin: {origin}");
+            assert!(
+                origin["agent_id"].as_str().is_some_and(|s| s.starts_with("agent-")),
+                "origin missing agent_id: {origin}"
+            );
+            assert_eq!(origin["name"].as_str(), Some("worker-alpha"), "origin: {origin}");
+            assert_eq!(origin["label"].as_str(), Some("Worker Alpha"), "origin: {origin}");
+            assert_eq!(origin["task"].as_str(), Some("Write child_ran marker"), "origin: {origin}");
+            assert_eq!(origin["run_id"].as_str(), Some("run-42"), "origin: {origin}");
+            assert_eq!(origin["phase"].as_str(), Some("verify"), "origin: {origin}");
+            assert_eq!(origin["parent_session_id"].as_str(), Some(parent_sid.as_str()), "origin: {origin}");
+
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "subagent.wait", "params": { "session_id": parent_sid, "subagent_id": subagent_id } }),
+            )
+            .await;
+            let waited = loop {
+                let m = next(&mut cr, "subagent.wait reply").await;
+                if m["id"] == 3 {
+                    break m;
+                }
+            };
+            assert_eq!(waited["result"]["status"].as_str(), Some("completed"), "{waited}");
+            assert!(dir.path().join("child_ran").exists(), "approved child tool must have run");
+
+            drop((cw, cr));
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}

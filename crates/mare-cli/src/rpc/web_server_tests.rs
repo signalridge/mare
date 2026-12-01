@@ -640,7 +640,7 @@ async fn web_static_assets_fallback_traversal_symlink_and_pkg_manifest() {
     match reg.resolve_asset("GET", "/app/main.js") {
         mare_host::AssetResolve::File { content_type, bytes, head_only, cache_control, etag, .. } => {
             assert_eq!(content_type, "application/javascript; charset=utf-8");
-            assert_eq!(bytes, b"console.log(1);");
+            assert_eq!(&bytes[..], b"console.log(1);");
             assert!(!head_only);
             assert_eq!(cache_control, "private, no-cache");
             assert!(etag.starts_with("\"sha256-") && etag.ends_with('"'));
@@ -661,14 +661,14 @@ async fn web_static_assets_fallback_traversal_symlink_and_pkg_manifest() {
     match reg.resolve_asset("GET", "/app/dashboard") {
         mare_host::AssetResolve::File { content_type, bytes, .. } => {
             assert_eq!(content_type, "text/html; charset=utf-8");
-            assert_eq!(bytes, b"<h1>app</h1>");
+            assert_eq!(&bytes[..], b"<h1>app</h1>");
         }
         other => panic!("SPA fallback failed: {other:?}"),
     }
     match reg.resolve_asset("GET", "/app/v1.0/dashboard") {
         mare_host::AssetResolve::File { content_type, bytes, .. } => {
             assert_eq!(content_type, "text/html; charset=utf-8");
-            assert_eq!(bytes, b"<h1>app</h1>");
+            assert_eq!(&bytes[..], b"<h1>app</h1>");
         }
         other => panic!("SPA fallback with dotted parent segment failed: {other:?}"),
     }
@@ -4529,6 +4529,305 @@ async fn panel_classification_flip_mid_read_is_rejected_and_retried_safely() {
             tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), manager.shutdown_all()).await.unwrap();
             drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn dynamic_route_rejects_invalid_utf8_body_with_400_and_preserves_valid_utf8() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, _cr, _cw, task, sid) = setup_web_rpc(json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": "utf8-test-token-0123456789abcdef"
+                }
+            }))
+            .await;
+
+            let cfg = rpc.anchor_host().unwrap().config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+            let token = "utf8-test-token-0123456789abcdef";
+
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let calls_cb = calls.clone();
+            let owner = Rc::new(RefCell::new(Some(sid)));
+            rpc.manager
+                .web()
+                .register_route(
+                    "POST",
+                    "/utf8-echo",
+                    1,
+                    owner,
+                    Some("utf8-test".into()),
+                    Rc::new(move |req| {
+                        calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Box::pin(async move {
+                            Ok(mare_host::WebRouteResponse {
+                                status: 200,
+                                headers: std::collections::BTreeMap::new(),
+                                body: req.body,
+                            })
+                        })
+                    }),
+                )
+                .unwrap();
+
+            // Invalid UTF-8 bytes must be rejected with 400 Bad Request before invoking the handler.
+            let mut bad_req = format!(
+                "POST /utf8-echo HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: 3\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            bad_req.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(&bad_req).await.unwrap();
+            let mut bad_buf = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut bad_buf)).await;
+            let bad_resp = String::from_utf8_lossy(&bad_buf);
+            assert!(
+                bad_resp.starts_with("HTTP/1.1 400"),
+                "invalid UTF-8 dynamic route body must return 400 Bad Request, got: {bad_resp}"
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "handler must not run on invalid UTF-8");
+
+            // Valid multi-byte UTF-8 body is forwarded verbatim.
+            let valid_body = "hello 世界 🚀";
+            let valid_req = format!(
+                "POST /utf8-echo HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{valid_body}",
+                valid_body.len()
+            );
+            let valid_resp = raw_http(addr, &valid_req).await;
+            assert!(valid_resp.starts_with("HTTP/1.1 200"), "{valid_resp}");
+            let (_, body) = split_http_head_body(&valid_resp);
+            assert_eq!(body, valid_body);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            task.abort();
+            let _ = task.await;
+            tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304() {
+    use std::io::Read as _;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, _cr, _cw, task, sid) = setup_web_rpc(json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": "gzip-test-token-0123456789abcdef"
+                }
+            }))
+            .await;
+            let work = tempfile::tempdir().unwrap();
+            let dist = work.path().join("dist");
+            std::fs::create_dir_all(&dist).unwrap();
+            let large_js = "export const message = '".to_string() + &"a".repeat(2048) + "';\n";
+            let tiny_js = "export const x = 1;\n";
+            let binary_png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a].repeat(128);
+            std::fs::write(dist.join("app.js"), large_js.as_bytes()).unwrap();
+            std::fs::write(dist.join("tiny.js"), tiny_js.as_bytes()).unwrap();
+            std::fs::write(dist.join("logo.png"), &binary_png).unwrap();
+
+            let cfg = rpc.anchor_host().unwrap().config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+            let token = "gzip-test-token-0123456789abcdef";
+
+            rpc.manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/ui",
+                    dir: &dist,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: rpc.anchor_host().unwrap().instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    plugin: Some("web-ui".into()),
+                    declarative: false,
+                })
+                .unwrap();
+
+            // Raw TCP helper returning exact head + raw bytes.
+            let raw_bytes = |req: String| async move {
+                let mut s = TcpStream::connect(addr).await.unwrap();
+                s.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut buf)).await;
+                let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let head = String::from_utf8_lossy(&buf[..split]).to_string();
+                (head, buf[split + 4..].to_vec())
+            };
+
+            // 1. `Accept-Encoding: br, gzip` compresses compressible JS >= 256B with Vary: Accept-Encoding.
+            let (gz_head, gz_body) = raw_bytes(format!(
+                "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: br, gzip\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(gz_head.starts_with("HTTP/1.1 200"), "{gz_head}");
+            assert_eq!(header_value(&gz_head, "content-encoding").as_deref(), Some("gzip"), "{gz_head}");
+            assert!(
+                header_value(&gz_head, "vary").is_some_and(|v| v.to_ascii_lowercase().contains("accept-encoding")),
+                "missing Vary: Accept-Encoding: {gz_head}"
+            );
+            assert!(gz_body.len() < large_js.len(), "compressed body must be smaller than raw");
+            let mut decoded = String::new();
+            flate2::read::GzDecoder::new(gz_body.as_slice()).read_to_string(&mut decoded).unwrap();
+            assert_eq!(decoded, large_js);
+            let gz_etag = header_value(&gz_head, "etag").expect("ETag on gzip response");
+
+            // 2. Conditional If-None-Match with the gzip ETag returns 304 without Content-Encoding or body.
+            let (cond_head, cond_body) = raw_bytes(format!(
+                "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nIf-None-Match: {gz_etag}\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(cond_head.starts_with("HTTP/1.1 304"), "{cond_head}");
+            assert!(cond_body.is_empty());
+            assert!(header_value(&cond_head, "content-encoding").is_none(), "{cond_head}");
+            assert!(
+                header_value(&cond_head, "vary").is_some_and(|v| v.to_ascii_lowercase().contains("accept-encoding")),
+                "304 must include Vary: Accept-Encoding: {cond_head}"
+            );
+
+            // 3. `Accept-Encoding: gzip;q=0` serves uncompressed with Vary: Accept-Encoding.
+            let (id_head, id_body) = raw_bytes(format!(
+                "GET /ui/app.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip;q=0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(id_head.starts_with("HTTP/1.1 200"), "{id_head}");
+            assert!(header_value(&id_head, "content-encoding").is_none(), "{id_head}");
+            assert!(header_value(&id_head, "vary").is_some_and(|v| v.to_ascii_lowercase().contains("accept-encoding")));
+            assert_eq!(id_body, large_js.as_bytes());
+
+            // 4. Tiny JS (< 256B) and binary PNG are never gzip-encoded.
+            let (tiny_head, tiny_body) = raw_bytes(format!(
+                "GET /ui/tiny.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(tiny_head.starts_with("HTTP/1.1 200"), "{tiny_head}");
+            assert!(header_value(&tiny_head, "content-encoding").is_none(), "{tiny_head}");
+            assert_eq!(tiny_body, tiny_js.as_bytes());
+
+            let (png_head, png_body) = raw_bytes(format!(
+                "GET /ui/logo.png HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(png_head.starts_with("HTTP/1.1 200"), "{png_head}");
+            assert!(header_value(&png_head, "content-encoding").is_none(), "{png_head}");
+            assert_eq!(png_body, binary_png);
+
+            task.abort();
+            let _ = task.await;
+            tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn fallback_recovery_page_and_root_redirect_behavior() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, _cr, _cw, task, sid) = setup_web_rpc(json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": "fallback-test-token-0123456789abcdef"
+                }
+            }))
+            .await;
+
+            let cfg = rpc.anchor_host().unwrap().config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+            let token = "fallback-test-token-0123456789abcdef";
+
+            // 1. With no UI mount registered, `/` and `/ui/` return the static HTML recovery page (200),
+            //    `HEAD /ui/` returns 200 with empty body, while unknown paths like `/missing` still return 404.
+            for path in ["/", "/ui", "/ui/"] {
+                let resp = raw_http(
+                    addr,
+                    &format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                let (head, body) = split_http_head_body(&resp);
+                assert!(head.starts_with("HTTP/1.1 200"), "expected 200 recovery page at {path}, got: {resp}");
+                assert!(head.to_ascii_lowercase().contains("content-type: text/html; charset=utf-8"), "{head}");
+                assert!(head.to_ascii_lowercase().contains("cache-control: no-store"), "{head}");
+                assert!(body.contains("signalridge/mare-web"), "recovery page must explain how to install mare-web: {body}");
+            }
+            let head_ui = raw_http(
+                addr,
+                &format!("HEAD /ui/ HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            let (head_ui_h, head_ui_b) = split_http_head_body(&head_ui);
+            assert!(head_ui_h.starts_with("HTTP/1.1 200"), "{head_ui}");
+            assert!(head_ui_b.is_empty(), "HEAD /ui/ must have empty body: {head_ui}");
+
+            let missing = raw_http(
+                addr,
+                &format!("GET /nope HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+
+            // 2. Once `/ui` is mounted, `/ui/` serves the UI and `/` redirects (`303`) to `/ui/`.
+            let work = tempfile::tempdir().unwrap();
+            let dist = work.path().join("dist");
+            std::fs::create_dir_all(&dist).unwrap();
+            std::fs::write(dist.join("index.html"), "<html>mounted-ui</html>").unwrap();
+            rpc.manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/ui",
+                    dir: &dist,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: rpc.anchor_host().unwrap().instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    plugin: Some("web-ui".into()),
+                    declarative: false,
+                })
+                .unwrap();
+
+            let root_redir = raw_http(
+                addr,
+                &format!("GET / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(root_redir.starts_with("HTTP/1.1 303"), "expected 303 redirect to /ui/ when /ui is mounted: {root_redir}");
+            assert_eq!(header_value(&root_redir, "location").as_deref(), Some("/ui/"), "{root_redir}");
+
+            let ui_ok = raw_http(
+                addr,
+                &format!("GET /ui/ HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(ui_ok.starts_with("HTTP/1.1 200"), "{ui_ok}");
+            assert!(ui_ok.contains("<html>mounted-ui</html>"), "{ui_ok}");
+
+            task.abort();
+            let _ = task.await;
+            tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
         })
         .await;
 }

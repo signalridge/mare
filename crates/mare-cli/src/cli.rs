@@ -105,6 +105,9 @@ pub(crate) struct Cli {
     /// Bind address (`HOST:PORT`) for the host HTTP/WebSocket RPC listener (`--web`)
     #[arg(long, value_name = "ADDR", conflicts_with_all = ["print", "json"])]
     pub(crate) web_listen: Option<String>,
+    /// Disable automatic installation of `signalridge/mare-web` when starting `--web` / `--web-listen`
+    #[arg(long, conflicts_with_all = ["print", "json"])]
+    pub(crate) no_web_ui: bool,
     /// Override config values: --set plugins.tools.edit_mode=replace
     #[arg(long = "set", value_name = "KEY=VALUE", global = true, value_parser = mare_config::parse_override)]
     pub(crate) set: Vec<(String, serde_json::Value)>,

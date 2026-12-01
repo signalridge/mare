@@ -1036,6 +1036,7 @@ order = 10
     assert!(url_stderr.trim().is_empty(), "unexpected stderr on success: {url_stderr}");
     let login_url = url_stdout.lines().next().expect("login URL line").trim().to_string();
     let parsed = url::Url::parse(&login_url).unwrap();
+    assert_eq!(parsed.path(), "/ui/", "mare web url must emit /ui/ entry path: {login_url}");
     let host_port = format!("{}:{}", parsed.host_str().unwrap(), parsed.port().unwrap());
     let addr: std::net::SocketAddr = host_port.parse().unwrap();
     let token = parsed.query_pairs().find(|(k, _)| k == "token").unwrap().1.into_owned();
@@ -1046,6 +1047,10 @@ order = 10
         raw_http_request(addr, &format!("GET {req_target} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"))
             .await;
     assert!(login_resp.starts_with("HTTP/1.1 303"), "expected 303 from CLI login URL: {login_resp}");
+    assert!(
+        login_resp.to_ascii_lowercase().contains("\nlocation: /ui/\r\n"),
+        "303 login redirect must preserve /ui/ Location: {login_resp}"
+    );
     assert!(
         login_resp.to_ascii_lowercase().contains("cache-control: no-store"),
         "303 login redirect must include Cache-Control: no-store: {login_resp}"
@@ -1299,4 +1304,215 @@ order = 10
         tokio::task::spawn_blocking(move || child.wait_timeout(Duration::from_secs(10))),
     )
     .await;
+}
+
+fn spawn_web_listener_until_banner(
+    env: &TestEnv,
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> (ChildGroup, String, String) {
+    let mut cmd = mare_cmd();
+    cmd.env("MARE_HOME", env.home.path())
+        .env("MARE_SANDBOX_BACKEND", "none")
+        .args([
+            "--web-listen",
+            "127.0.0.1:0",
+            "--model",
+            "faux/echo",
+            "--set",
+            r#"webserver.accept_partial=["fs_host_protect"]"#,
+        ])
+        .args(extra_args)
+        .current_dir(&env.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = ChildGroup::spawn(&mut cmd).unwrap();
+    let mut stderr = BufReader::new(child.0.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        loop {
+            let mut line = String::new();
+            match stderr.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let _ = tx.send(line);
+                }
+            }
+        }
+    });
+    let mut banner = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!rem.is_zero(), "timed out waiting for web banner; stderr:\n{banner}");
+        match rx.recv_timeout(rem) {
+            Ok(line) => {
+                banner.push_str(&line);
+                if line.contains("auth:") {
+                    break;
+                }
+            }
+            Err(_) => panic!("timed out waiting for web banner; stderr:\n{banner}"),
+        }
+    }
+    std::thread::spawn(move || while rx.recv().is_ok() {});
+
+    let url_out = mare_cmd()
+        .env("MARE_HOME", env.home.path())
+        .args(["web", "url"])
+        .current_dir(&env.cwd)
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(url_out.status.success(), "mare web url failed: {}", String::from_utf8_lossy(&url_out.stderr));
+    let login_url = String::from_utf8_lossy(&url_out.stdout).lines().next().unwrap().trim().to_string();
+    (child, banner, login_url)
+}
+
+async fn exchange_login_cookie(login_url: &str) -> (std::net::SocketAddr, String, String, String) {
+    let parsed = url::Url::parse(login_url).unwrap();
+    assert_eq!(parsed.path(), "/ui/", "mare web url must target /ui/: {login_url}");
+    let host_port = format!("{}:{}", parsed.host_str().unwrap(), parsed.port().unwrap());
+    let addr: std::net::SocketAddr = host_port.parse().unwrap();
+    let req_target = format!("{}?{}", parsed.path(), parsed.query().unwrap());
+    let resp =
+        raw_http_request(addr, &format!("GET {req_target} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"))
+            .await;
+    assert!(resp.starts_with("HTTP/1.1 303"), "expected 303 on login URL: {resp}");
+    let cookie_pair = resp
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("set-cookie").then(|| v.trim().split(';').next().unwrap().to_string())
+        })
+        .expect("Set-Cookie header on 303");
+    (addr, host_port, cookie_pair, resp)
+}
+
+#[tokio::test]
+async fn web_auto_bootstrap_installs_ui_and_respects_opt_outs() {
+    // Prepare a local bare-style git mirror matching `plugins.url_format = "file://.../repos/%s.git"`.
+    let repos_dir = tempfile::tempdir().unwrap();
+    let ui_repo = repos_dir.path().join("signalridge/mare-web.git");
+    std::fs::create_dir_all(ui_repo.join("plugins/web-ui/dist")).unwrap();
+    std::fs::write(ui_repo.join("mare-plugin.toml"), "name = \"signalridge/mare-web\"\n").unwrap();
+    std::fs::write(
+        ui_repo.join("plugins/web-ui/init.lua"),
+        r#"
+return {
+  name = "web-ui",
+  web = {
+    dir = "dist",
+    prefix = "/ui",
+    index = "index.html",
+    fallback = "index.html",
+  },
+  apply = function(_ctx) end,
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(ui_repo.join("plugins/web-ui/dist/index.html"), "<html>bootstrapped-ui-ok</html>").unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "init"],
+    ] {
+        let out = fixture_git(&ui_repo).args(&args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let url_format = format!("file://{}/%s.git", repos_dir.path().display());
+    let url_format_arg = format!("plugins.url_format={url_format:?}");
+
+    // 1. Default `mare --web-listen` auto-installs `signalridge/mare-web`, prints `/ui/` banner,
+    //    redirects `/` -> `/ui/`, and serves the installed UI at `/ui/`.
+    {
+        let env_auto = TestEnv::new().await;
+        let (child_auto, banner_auto, login_auto) =
+            spawn_web_listener_until_banner(&env_auto, &["--set", &url_format_arg], &[]);
+        assert!(
+            banner_auto.contains("/ui/\n") || banner_auto.contains("/ui/\r\n"),
+            "expected /ui/ in banner:\n{banner_auto}"
+        );
+        assert!(!banner_auto.contains("not installed"), "installed UI should not show recovery note:\n{banner_auto}");
+        let (addr, host_port, cookie, _) = exchange_login_cookie(&login_auto).await;
+        let ui_resp = raw_http_request(
+            addr,
+            &format!("GET /ui/ HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(ui_resp.starts_with("HTTP/1.1 200"), "GET /ui/ failed: {ui_resp}");
+        assert!(ui_resp.contains("<html>bootstrapped-ui-ok</html>"), "{ui_resp}");
+        let root_resp = raw_http_request(
+            addr,
+            &format!("GET / HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(root_resp.starts_with("HTTP/1.1 303"), "GET / must redirect to /ui/: {root_resp}");
+        assert!(root_resp.to_ascii_lowercase().contains("\nlocation: /ui/\r\n"), "{root_resp}");
+        drop(child_auto);
+    }
+
+    // 2. Opt-outs (`--no-web-ui`, `webserver.auto_install=false`, `MARE_OFFLINE=1`) skip install and serve recovery HTML.
+    for (label, extra_args, extra_env) in [
+        ("--no-web-ui", vec!["--set", &url_format_arg, "--no-web-ui"], vec![]),
+        ("auto_install=false", vec!["--set", &url_format_arg, "--set", "webserver.auto_install=false"], vec![]),
+        ("MARE_OFFLINE=1", vec!["--set", &url_format_arg], vec![("MARE_OFFLINE", "1")]),
+    ] {
+        let env_opt = TestEnv::new().await;
+        let (child_opt, banner_opt, login_opt) = spawn_web_listener_until_banner(&env_opt, &extra_args, &extra_env);
+        assert!(banner_opt.contains("not installed"), "{label} must emit recovery note:\n{banner_opt}");
+        let (addr, host_port, cookie, _) = exchange_login_cookie(&login_opt).await;
+        let rec_resp = raw_http_request(
+            addr,
+            &format!("GET /ui/ HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(rec_resp.starts_with("HTTP/1.1 200"), "{label} recovery GET /ui/: {rec_resp}");
+        assert!(rec_resp.to_ascii_lowercase().contains("cache-control: no-store"), "{label}: {rec_resp}");
+        assert!(rec_resp.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "{label}: {rec_resp}");
+        assert!(rec_resp.contains("Web UI not installed"), "{label}: {rec_resp}");
+        drop(child_opt);
+    }
+
+    // 3. Existing user UI plugin skips `signalridge/mare-web` installation and serves the custom UI.
+    {
+        let env_custom = TestEnv::new().await;
+        let custom_ui = env_custom.config_dir().join("plugins/web-ui");
+        std::fs::create_dir_all(custom_ui.join("dist")).unwrap();
+        std::fs::write(
+            custom_ui.join("init.lua"),
+            r#"
+return {
+  name = "web-ui",
+  web = { dir = "dist", prefix = "/ui", index = "index.html", fallback = "index.html" },
+  apply = function(_ctx) end,
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(custom_ui.join("dist/index.html"), "<html>custom-existing-ui</html>").unwrap();
+        let (child_custom, banner_custom, login_custom) =
+            spawn_web_listener_until_banner(&env_custom, &["--set", &url_format_arg], &[]);
+        assert!(
+            !banner_custom.contains("installing signalridge/mare-web"),
+            "existing UI must skip auto-install:\n{banner_custom}"
+        );
+        let (addr, host_port, cookie, _) = exchange_login_cookie(&login_custom).await;
+        let custom_resp = raw_http_request(
+            addr,
+            &format!("GET /ui/ HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(custom_resp.starts_with("HTTP/1.1 200"), "{custom_resp}");
+        assert!(custom_resp.contains("<html>custom-existing-ui</html>"), "{custom_resp}");
+        assert!(
+            !env_custom.config_dir().join("mare-lock.json").exists(),
+            "must not install signalridge/mare-web when custom UI exists"
+        );
+        drop(child_custom);
+    }
 }

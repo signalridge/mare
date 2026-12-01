@@ -239,6 +239,7 @@ mare.options = mare.options
 			luals_type = "mare.WebserverOpts",
 			default = {
 				enabled = false,
+				auto_install = true,
 				host = "127.0.0.1",
 				port = 0,
 				trusted_hosts = {},
@@ -252,7 +253,7 @@ mare.options = mare.options
 				ws_pong_timeout_ms = 10000,
 				accept_partial = {},
 			},
-			desc = "Host HTTP/WebSocket RPC listener: { enabled, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
+			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
 		},
 		border = {
 			type = "string",

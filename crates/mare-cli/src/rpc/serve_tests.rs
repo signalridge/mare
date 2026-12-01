@@ -5726,3 +5726,170 @@ async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_ca
         })
         .await;
 }
+
+#[tokio::test]
+async fn subagent_get_transcript_inspects_live_and_finished_ephemeral_children_over_rpc() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let started_flag = dir.path().join("child-started");
+            let release_flag = dir.path().join("child-release");
+            let gate_cmd = format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.05; done",
+                started_flag.display(),
+                release_flag.display()
+            );
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "provider-faux": {
+                            "script_json": json!([
+                                {"tool_calls": [{"name": "bash", "arguments": {"command": gate_cmd}}]},
+                                {"text": "child finished"}
+                            ])
+                            .to_string()
+                        }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let parent_sid = super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, 1).await;
+            assert!(init["error"].is_null(), "{init}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "subagent.start",
+                    "params": {
+                        "session_id": parent_sid,
+                        "prompt": "run gated step",
+                        "name": "ephemeral-worker",
+                        "tools": ["bash"]
+                    }
+                }),
+            )
+            .await;
+            let started = read_reply(&mut cr, 2).await;
+            assert!(started["error"].is_null(), "{started}");
+            let subagent_id = started["result"]["subagent_id"].as_str().unwrap().to_string();
+
+            // Wait until the child is actively mid-tool inside its turn.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while !started_flag.exists() {
+                assert!(tokio::time::Instant::now() < deadline, "timed out waiting for child bash gate");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            // Inspect LIVE ephemeral child transcript over RPC while still running.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": subagent_id }
+                }),
+            )
+            .await;
+            let live_snap = read_reply(&mut cr, 3).await;
+            assert!(live_snap["error"].is_null(), "subagent.get_transcript failed: {live_snap}");
+            assert_eq!(live_snap["result"]["subagent_id"], subagent_id);
+            assert_eq!(live_snap["result"]["live"], true);
+            assert_eq!(live_snap["result"]["status"], "running");
+            assert_eq!(live_snap["result"]["has_session_file"], false);
+            assert!(live_snap["result"]["messages"].as_array().is_some_and(|m| !m.is_empty()), "{live_snap}");
+
+            // Unblock `bash` gate and wait for child completion.
+            std::fs::write(&release_flag, b"go").unwrap();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "subagent.wait",
+                    "params": { "session_id": parent_sid, "subagent_id": subagent_id }
+                }),
+            )
+            .await;
+            let waited = read_reply(&mut cr, 4).await;
+            assert_eq!(waited["result"]["status"], "completed", "{waited}");
+
+            // Inspect FINISHED ephemeral child transcript over RPC.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": "ephemeral-worker" }
+                }),
+            )
+            .await;
+            let done_snap = read_reply(&mut cr, 5).await;
+            assert!(done_snap["error"].is_null(), "finished subagent.get_transcript failed: {done_snap}");
+            assert_eq!(done_snap["result"]["subagent_id"], subagent_id);
+            assert_eq!(done_snap["result"]["live"], false);
+            assert_eq!(done_snap["result"]["status"], "completed");
+            assert_eq!(done_snap["result"]["has_session_file"], false);
+            assert!(
+                done_snap["result"]["messages"]
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|x| x.to_string().contains("child finished"))),
+                "finished transcript must retain assistant reply: {done_snap}"
+            );
+
+            // Unknown subagent returns `subagent.unknown_subagent`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": "does-not-exist" }
+                }),
+            )
+            .await;
+            let missing = read_reply(&mut cr, 6).await;
+            assert_eq!(missing["error"]["data"]["code"], "subagent.unknown_subagent", "{missing}");
+
+            drop((cw, cr));
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}

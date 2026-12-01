@@ -48,6 +48,24 @@ local subagent_wait_result = object({
 	stop_reason = string,
 	final_status = { type = "object", additionalProperties = true },
 }, { "subagent_id", "status", "timed_out" })
+local subagent_transcript_snapshot = object({
+	subagent_id = { type = "string", description = "Unique identifier (child session id) of the subagent." },
+	live = { type = "boolean", description = "True while the child host is actively running and attached." },
+	status = subagent_status,
+	has_session_file = {
+		type = "boolean",
+		description = "Whether this child persists a JSONL transcript file on disk.",
+	},
+	session_epoch = string,
+	seq = integer,
+	messages = { type = "array", items = { type = "object" } },
+	state = string,
+	queue = { type = "object", additionalProperties = true },
+	active_turn = { type = "object", additionalProperties = true },
+	active_items = { type = "array", items = { type = "object" } },
+	status_info = { type = "object", additionalProperties = true },
+	error = structured_error,
+}, { "subagent_id", "live", "status", "has_session_file" })
 return {
 	["subagent"] = {
 		doc = "Isolated child subagents running in host-managed VMs and tasks.",
@@ -139,6 +157,16 @@ return {
 				params = object({ subagent_id = string }, { "subagent_id" }),
 				order = { "subagent_id" },
 				result = subagent_info,
+				errors = { "unknown_subagent" },
+			},
+			get_transcript = {
+				doc = "Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children).",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({ subagent_id = string }, { "subagent_id" }),
+				order = { "subagent_id" },
+				result = subagent_transcript_snapshot,
 				errors = { "unknown_subagent" },
 			},
 			wait = {

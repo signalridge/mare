@@ -598,6 +598,10 @@ async fn run_mode(
             if run_stdio {
                 detach_protocol_stdout();
             }
+            let mut opts = opts;
+            if (cli.web || cli.web_listen.is_some()) && !run_stdio && !cli.clean && !cli.no_web_ui {
+                opts.args["auto_web_ui"] = serde_json::Value::Bool(true);
+            }
             let manager = mare_host::HostManager::new();
             let rt = manager.create_session(opts.clone()).await.map_err(|e| anyhow::anyhow!("{e}"))?;
             if let Err(code) = prepare_non_tui_host(&rt.host, cli.strict_config, false, None).await {

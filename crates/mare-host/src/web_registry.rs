@@ -282,7 +282,8 @@ pub enum AssetResolve {
         dist_digest: Option<String>,
         cache_control: &'static str,
         is_panel_entry: bool,
-        bytes: Vec<u8>,
+        bytes: bytes::Bytes,
+        content_encoding: Option<&'static str>,
         head_only: bool,
     },
 }
@@ -436,6 +437,28 @@ impl WebRegistry {
     pub fn has_any_panels(&self) -> bool {
         self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && !a.panels.is_empty())
             || self.runtime_panels.borrow().iter().any(|p| p.active)
+    }
+
+    /// Whether any active asset mount or route serves the given URL prefix (e.g. `"/ui"`).
+    pub fn has_prefix_mount(&self, prefix: &str) -> bool {
+        let Some(norm) = normalize_asset_prefix(prefix).ok() else { return false };
+        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.prefix == norm)
+            || self.routes.borrow().iter().any(|r| {
+                (r.method == "GET" || r.method == "ANY")
+                    && (r.path == norm || r.path == format!("{norm}/") || prefix_matches(&norm, &r.path))
+            })
+    }
+
+    /// Whether a web shell UI mount or route (`"/"`, `"/ui"`, or `web-ui` plugin) is active.
+    pub fn has_ui_mount(&self) -> bool {
+        self.assets.borrow().iter().any(|a| {
+            a.integrity_error.is_none()
+                && (a.prefix == "/" || a.prefix == "/ui" || a.plugin.as_deref() == Some("web-ui"))
+        }) || self
+            .routes
+            .borrow()
+            .iter()
+            .any(|r| (r.method == "GET" || r.method == "ANY") && (r.path == "/" || r.path == "/ui" || r.path == "/ui/"))
     }
 
     /// Provenance/digest metadata for the active shell UI mount (`/` or `/ui` or `web-ui`), if mounted.
@@ -2035,6 +2058,7 @@ pub enum PreparedAsset {
         cache_control: &'static str,
         is_panel_entry: bool,
         bytes: bytes::Bytes,
+        gzip_cache: Arc<std::sync::OnceLock<Option<bytes::Bytes>>>,
         head_only: bool,
     },
     DiskLookup {
@@ -2080,7 +2104,18 @@ impl PreparedAsset {
 /// Resolve the filesystem path, permissions, file type, size limit, and (for `GET`) file bytes
 /// for a [`PreparedAsset`] on a blocking thread.
 pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
-    use std::io::Read;
+    resolve_prepared_asset_with(prepared, false, |_| false, false)
+}
+
+/// Resolve a [`PreparedAsset`] with optional `If-None-Match` short-circuiting and gzip caching,
+/// avoiding byte copies on `HEAD` / `304 Not Modified` and reusing shared `Bytes` snapshots.
+pub fn resolve_prepared_asset_with(
+    prepared: PreparedAsset,
+    has_if_none_match: bool,
+    etag_matches: impl FnOnce(&str) -> bool,
+    accept_gzip: bool,
+) -> AssetResolve {
+    use std::io::{Read, Seek, SeekFrom};
 
     match prepared {
         PreparedAsset::VerifiedSnapshot {
@@ -2091,18 +2126,44 @@ pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
             cache_control,
             is_panel_entry,
             bytes,
+            gzip_cache,
             head_only,
             ..
-        } => AssetResolve::File {
-            content_type,
-            content_length,
-            etag,
-            dist_digest,
-            cache_control,
-            is_panel_entry,
-            bytes: if head_only { Vec::new() } else { bytes.to_vec() },
-            head_only,
-        },
+        } => {
+            if head_only || (has_if_none_match && etag_matches(&etag)) {
+                return AssetResolve::File {
+                    content_type,
+                    content_length,
+                    etag,
+                    dist_digest,
+                    cache_control,
+                    is_panel_entry,
+                    bytes: bytes::Bytes::new(),
+                    content_encoding: None,
+                    head_only,
+                };
+            }
+            let gzip_bytes = if accept_gzip && crate::web_assets::is_compressible_content_type(content_type) {
+                gzip_cache.get_or_init(|| crate::web_assets::compress_gzip_if_smaller(&bytes)).clone()
+            } else {
+                None
+            };
+            let (body_bytes, content_encoding) = match gzip_bytes {
+                Some(gz) => (gz, Some("gzip")),
+                None => (bytes, None),
+            };
+            AssetResolve::File {
+                content_type,
+                content_length,
+                etag,
+                dist_digest,
+                cache_control,
+                is_panel_entry,
+                bytes: body_bytes,
+                content_encoding,
+                head_only,
+            }
+        }
         PreparedAsset::DiskLookup {
             canonical_dir,
             index,
@@ -2179,9 +2240,32 @@ pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
                     dist_digest,
                     cache_control,
                     is_panel_entry,
-                    bytes: Vec::new(),
+                    bytes: bytes::Bytes::new(),
+                    content_encoding: None,
                     head_only: true,
                 };
+            }
+            if has_if_none_match {
+                let Ok((raw_sha, content_length)) = stream_file_sha256(&mut file, MAX_STATIC_FILE_BYTES) else {
+                    return AssetResolve::TooLarge;
+                };
+                let (_, etag) = strong_etag_from_raw(&raw_sha);
+                if etag_matches(&etag) {
+                    return AssetResolve::File {
+                        content_type,
+                        content_length,
+                        etag,
+                        dist_digest,
+                        cache_control,
+                        is_panel_entry,
+                        bytes: bytes::Bytes::new(),
+                        content_encoding: None,
+                        head_only: false,
+                    };
+                }
+                if file.seek(SeekFrom::Start(0)).is_err() {
+                    return AssetResolve::NotFound;
+                }
             }
             let mut bytes = Vec::with_capacity(meta.len() as usize);
             if file.take(MAX_STATIC_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
@@ -2192,14 +2276,25 @@ pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
             }
             let raw_sha: [u8; 32] = Sha256::digest(&bytes).into();
             let (_, etag) = strong_etag_from_raw(&raw_sha);
+            let content_length = bytes.len() as u64;
+            let gzip_bytes = if accept_gzip && crate::web_assets::is_compressible_content_type(content_type) {
+                crate::web_assets::compress_gzip_if_smaller(&bytes)
+            } else {
+                None
+            };
+            let (body_bytes, content_encoding) = match gzip_bytes {
+                Some(gz) => (gz, Some("gzip")),
+                None => (bytes::Bytes::from(bytes), None),
+            };
             AssetResolve::File {
                 content_type,
-                content_length: bytes.len() as u64,
+                content_length,
                 etag,
                 dist_digest,
                 cache_control,
                 is_panel_entry,
-                bytes,
+                bytes: body_bytes,
+                content_encoding,
                 head_only: false,
             }
         }
@@ -2208,30 +2303,30 @@ pub fn resolve_prepared_asset(prepared: PreparedAsset) -> AssetResolve {
 
 impl WebRegistry {
     /// Validate mount prefix, reserved immutable namespace, HTTP method, and decoded relative path.
-    pub fn prepare_asset_lookup(&self, method: &str, req_path: &str) -> Result<PreparedAsset, AssetResolve> {
+    pub fn prepare_asset_lookup(&self, method: &str, req_path: &str) -> Result<PreparedAsset, Box<AssetResolve>> {
         let head_only = method.eq_ignore_ascii_case("HEAD");
         let is_get_or_head = head_only || method.eq_ignore_ascii_case("GET");
 
         if req_path == MARE_RESERVED_NAMESPACE || req_path.starts_with(&format!("{MARE_RESERVED_NAMESPACE}/")) {
             let Some(rest) = req_path.strip_prefix(MARE_ASSETS_V1_PREFIX) else {
-                return Err(AssetResolve::NotMatched);
+                return Err(Box::new(AssetResolve::NotMatched));
             };
             if !is_get_or_head {
-                return Err(AssetResolve::MethodNotAllowed);
+                return Err(Box::new(AssetResolve::MethodNotAllowed));
             }
             let Some((dist_hex, raw_rel)) = rest.split_once('/') else {
-                return Err(AssetResolve::NotFound);
+                return Err(Box::new(AssetResolve::NotFound));
             };
             let decoded_rel = match percent_decode_path(raw_rel) {
                 Ok(s) => s,
-                Err(msg) => return Err(AssetResolve::BadRequest(msg)),
+                Err(msg) => return Err(Box::new(AssetResolve::BadRequest(msg))),
             };
             let rel_path = match validate_normalized_relative_path(&decoded_rel) {
                 Ok(p) => p,
-                Err(_) => return Err(AssetResolve::BadRequest("invalid immutable asset path")),
+                Err(_) => return Err(Box::new(AssetResolve::BadRequest("invalid immutable asset path"))),
             };
             if !is_valid_sha256_hex(dist_hex) {
-                return Err(AssetResolve::NotFound);
+                return Err(Box::new(AssetResolve::NotFound));
             }
             let assets = self.assets.borrow();
             let Some((mount, entry)) = assets.iter().find_map(|a| {
@@ -2243,7 +2338,7 @@ impl WebRegistry {
                     .filter(|idx| idx.dist_hex == dist_hex)
                     .and_then(|idx| idx.files.get(&rel_path).map(|e| (a, e)))
             }) else {
-                return Err(AssetResolve::NotFound);
+                return Err(Box::new(AssetResolve::NotFound));
             };
             let mut panel_entries = BTreeSet::new();
             for a in assets.iter().filter(|a| {
@@ -2270,6 +2365,7 @@ impl WebRegistry {
                 cache_control,
                 is_panel_entry,
                 bytes: entry.bytes.clone(),
+                gzip_cache: entry.gzip_bytes.clone(),
                 head_only,
             });
         }
@@ -2278,17 +2374,17 @@ impl WebRegistry {
             let assets = self.assets.borrow();
             assets.iter().filter(|a| prefix_matches(&a.prefix, req_path)).max_by_key(|a| a.prefix.len()).cloned()
         };
-        let Some(mount) = mount else { return Err(AssetResolve::NotMatched) };
+        let Some(mount) = mount else { return Err(Box::new(AssetResolve::NotMatched)) };
         if !is_get_or_head {
-            return Err(AssetResolve::MethodNotAllowed);
+            return Err(Box::new(AssetResolve::MethodNotAllowed));
         }
         if mount.integrity_error.is_some() {
-            return Err(AssetResolve::NotFound);
+            return Err(Box::new(AssetResolve::NotFound));
         }
         let rel_raw = strip_mount_prefix(&mount.prefix, req_path);
         let rel_decoded = match percent_decode_path(rel_raw) {
             Ok(s) => s,
-            Err(msg) => return Err(AssetResolve::BadRequest(msg)),
+            Err(msg) => return Err(Box::new(AssetResolve::BadRequest(msg))),
         };
         let candidate_rel = if rel_decoded.is_empty() || rel_decoded.ends_with('/') {
             format!("{rel_decoded}{}", mount.index)
@@ -2297,7 +2393,7 @@ impl WebRegistry {
         };
         let safe_rel = match safe_relative_subpath(&candidate_rel) {
             Some(p) => p,
-            None => return Err(AssetResolve::BadRequest("invalid asset path")),
+            None => return Err(Box::new(AssetResolve::BadRequest("invalid asset path"))),
         };
         let mut panel_entries = mount.security_panel_entries.clone();
         panel_entries.extend(self.runtime_panel_entries_for_asset(&mount));
@@ -2327,7 +2423,7 @@ impl WebRegistry {
                     {
                         (fb_entry, true)
                     } else {
-                        return Err(AssetResolve::NotFound);
+                        return Err(Box::new(AssetResolve::NotFound));
                     }
                 }
             };
@@ -2349,6 +2445,7 @@ impl WebRegistry {
                 cache_control,
                 is_panel_entry,
                 bytes: entry.bytes.clone(),
+                gzip_cache: entry.gzip_bytes.clone(),
                 head_only,
             });
         }
@@ -2420,7 +2517,7 @@ impl WebRegistry {
     pub fn resolve_asset(&self, method: &str, req_path: &str) -> AssetResolve {
         match self.prepare_asset_lookup(method, req_path) {
             Ok(prepared) => resolve_prepared_asset(prepared),
-            Err(early) => early,
+            Err(early) => *early,
         }
     }
 }
@@ -3515,7 +3612,7 @@ mod tests {
         match registry.resolve_asset("GET", "/plugins/plug/dyn.html") {
             AssetResolve::File { is_panel_entry, bytes, .. } => {
                 assert!(is_panel_entry);
-                assert_eq!(bytes, b"<html>dyn-v2</html>");
+                assert_eq!(&bytes[..], b"<html>dyn-v2</html>");
             }
             other => panic!("unexpected resolve result: {other:?}"),
         }
@@ -4536,5 +4633,134 @@ entry = "b.html"
         registry.reconcile_global_panels();
         registry.notify_changes_if_needed(&before_assets_2, &before_panels_2, "mixed_some_and_none");
         assert_eq!(registry.last_panels_change().unwrap().asset_epoch, None);
+    }
+
+    #[test]
+    fn verified_snapshot_reuses_shared_bytes_without_copy_and_skips_bytes_on_head_and_304() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        let js_payload = format!("export const data = '{}';\n", "z".repeat(1024));
+        std::fs::write(dist.join("app.js"), js_payload.as_bytes()).unwrap();
+        let raw_sha: [u8; 32] = Sha256::digest(js_payload.as_bytes()).into();
+        let dist_digest = crate::web_assets::compute_dist_digest([("app.js", js_payload.len() as u64, &raw_sha)]);
+        std::fs::write(
+            dir.path().join("web-build.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "plugin": "zero-copy",
+                "dist_digest": dist_digest,
+                "files": [{
+                    "path": "app.js",
+                    "size": js_payload.len(),
+                    "sha256": format!("sha256:{}", hex::encode(raw_sha)),
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let canonical_dist = dunce::canonicalize(&dist).unwrap();
+        let (_manifest, verified_index) = crate::web_assets::verify_build_manifest_and_index(
+            dir.path(),
+            &canonical_dist,
+            "web-build.json",
+            "zero-copy",
+        )
+        .unwrap();
+        let expected_ptr = verified_index.files["app.js"].bytes.as_ptr();
+        let expected_etag = verified_index.files["app.js"].etag.clone();
+
+        let registry = WebRegistry::default();
+        let sid = Rc::new(RefCell::new(Some("s-zc".to_string())));
+        registry
+            .insert_registered_asset(PreparedMountRegistration {
+                prefix: "/ui".to_string(),
+                canonical_dir: canonical_dist,
+                raw_dir: dist.display().to_string(),
+                index: Some("app.js"),
+                fallback: None,
+                host_id: 1,
+                owner_session_id: sid,
+                plugin: Some("zero-copy".to_string()),
+                declarative: true,
+                source_root: Some(dunce::canonicalize(dir.path()).unwrap()),
+                from_lua: false,
+                lua_source_hash: None,
+                def_revision: 1,
+                verified_index: Some(Arc::new(verified_index)),
+                security_panel_entries: BTreeSet::new(),
+                declared_panels: vec![],
+                panels: vec![],
+                content_hash: None,
+                content_hash_status: ContentHashStatus::Absent,
+                commit: None,
+                locked_commit: None,
+                branch: None,
+                local: Some(true),
+                dirty: None,
+                source_commit: None,
+                release_tag: None,
+                provenance_status: ProvenanceStatus::LocalDev,
+                integrity_error: None,
+            })
+            .unwrap();
+
+        // Uncompressed GET shares the exact same buffer pointer (zero copy).
+        let prep_get = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        match resolve_prepared_asset_with(prep_get, false, |_| false, false) {
+            AssetResolve::File { bytes, content_encoding, .. } => {
+                assert_eq!(
+                    bytes.as_ptr(),
+                    expected_ptr,
+                    "verified snapshot GET must share Bytes buffer without copying"
+                );
+                assert!(content_encoding.is_none());
+            }
+            other => panic!("unexpected resolve: {other:?}"),
+        }
+
+        // Conditional GET (304) and HEAD return empty Bytes without touching or copying the snapshot buffer.
+        let prep_304 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        match resolve_prepared_asset_with(prep_304, true, |etag| etag == expected_etag, true) {
+            AssetResolve::File { bytes, content_encoding, etag, .. } => {
+                assert_eq!(etag, expected_etag);
+                assert!(bytes.is_empty(), "304 must not copy or carry asset bytes");
+                assert!(content_encoding.is_none(), "304 must not compress");
+            }
+            other => panic!("unexpected resolve: {other:?}"),
+        }
+
+        let prep_head = registry.prepare_asset_lookup("HEAD", "/ui/app.js").unwrap();
+        match resolve_prepared_asset_with(prep_head, false, |_| false, true) {
+            AssetResolve::File { bytes, content_encoding, head_only, .. } => {
+                assert!(head_only);
+                assert!(bytes.is_empty(), "HEAD must not copy asset bytes");
+                assert!(content_encoding.is_none(), "HEAD must not compress");
+            }
+            other => panic!("unexpected resolve: {other:?}"),
+        }
+
+        // Gzip GET compresses once and caches shared compressed Bytes pointer across requests.
+        let prep_gz1 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        let gz_ptr1 = match resolve_prepared_asset_with(prep_gz1, false, |_| false, true) {
+            AssetResolve::File { bytes, content_encoding, .. } => {
+                assert_eq!(content_encoding, Some("gzip"));
+                assert!(bytes.len() < js_payload.len());
+                bytes.as_ptr()
+            }
+            other => panic!("unexpected resolve: {other:?}"),
+        };
+        let prep_gz2 = registry.prepare_asset_lookup("GET", "/ui/app.js").unwrap();
+        match resolve_prepared_asset_with(prep_gz2, false, |_| false, true) {
+            AssetResolve::File { bytes, content_encoding, .. } => {
+                assert_eq!(content_encoding, Some("gzip"));
+                assert_eq!(
+                    bytes.as_ptr(),
+                    gz_ptr1,
+                    "subsequent gzip GET must reuse cached Bytes without recompression"
+                );
+            }
+            other => panic!("unexpected resolve: {other:?}"),
+        }
     }
 }

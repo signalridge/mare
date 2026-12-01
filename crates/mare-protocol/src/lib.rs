@@ -1386,6 +1386,29 @@ impl PermissionGrantScope {
     }
 }
 
+/// Subagent attribution attached to an `approval.request` when triggered by a child subagent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_epoch: Option<String>,
+}
+
 /// `approval.request` (mare → host): a tool call or a network host needs approval.
 /// No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1440,6 +1463,9 @@ pub struct ApprovalRequestParams {
     /// Requested maximum lifetime, when this is a structured permission request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<PermissionGrantScope>,
+    /// Subagent origin metadata when the request originated from a delegated child subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ApprovalOrigin>,
 }
 
 // Omission keeps legacy full-approval behavior; an explicit null must not accidentally

@@ -375,7 +375,7 @@ impl Host {
             }
         }
         mare_shared::lua::core::config::set_policy_points(&lua, points)?;
-        let config = if opts.load_init {
+        let mut config = if opts.load_init {
             evaluate_config(
                 &lua,
                 &mare,
@@ -390,6 +390,12 @@ impl Host {
             // --clean / --clean still use the option registry for invocation overrides.
             crate::config::eval::apply_clean_cli(&lua, &mare, &opts.config, &cli_flag_paths)?
         };
+        if opts.load_init
+            && !opts.no_user_plugins
+            && opts.args.get("auto_web_ui").and_then(|v| v.as_bool()) == Some(true)
+        {
+            maybe_inject_default_web_ui(&mut config, &opts.cwd, opts.project_trusted);
+        }
         // Expose `mare.config_sources()` and `mare.config_warnings()` before plugins start so
         // plugins such as `permissions` and `approvals` can inspect whether an option came from
         // the `cli` layer during `apply()`.
@@ -832,6 +838,87 @@ impl Host {
         mare_plugin::flush_lua_cov(self.lua());
         mare_binding::peers::session_cell(self.lua()).set(None);
         crate::ShutdownReport { unconfirmed_tasks, unconfirmed_trees }
+    }
+}
+
+const DEFAULT_WEB_UI_PACKAGE: &str = "signalridge/mare-web";
+
+fn dir_has_web_plugin(dir: &std::path::Path) -> bool {
+    if dir.join("web-ui").exists() || dir.join("web-ui.lua").exists() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && let Ok(Some(manifest)) = mare_plugin_manager::manifest(&p)
+            && manifest.web.is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn maybe_inject_default_web_ui(config: &mut serde_json::Value, cwd: &std::path::Path, project_trusted: bool) {
+    if config.pointer("/webserver/auto_install").and_then(|v| v.as_bool()) == Some(false) {
+        return;
+    }
+    if config.pointer("/plugins/web-ui/enabled").and_then(|v| v.as_bool()) == Some(false) {
+        return;
+    }
+    if let Some(arr) = config.get("packages").and_then(|v| v.as_array()) {
+        for item in arr {
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            if name == DEFAULT_WEB_UI_PACKAGE || name.ends_with("/mare-web") || name == "mare-web" || name == "web-ui" {
+                return;
+            }
+            if let Some(dir) = item.get("dir").and_then(|v| v.as_str()) {
+                let p = std::path::Path::new(dir);
+                if dir_has_web_plugin(&p.join("plugins"))
+                    || mare_plugin_manager::manifest(p).ok().flatten().is_some_and(|m| m.web.is_some())
+                {
+                    return;
+                }
+            }
+        }
+    }
+    if dir_has_web_plugin(&mare_shared::paths::user_plugins_dir()) {
+        return;
+    }
+    if project_trusted
+        && let Some(mare_dir) = mare_shared::project::resource_root(cwd).mare_dir()
+        && dir_has_web_plugin(&mare_dir.join("plugins"))
+    {
+        return;
+    }
+    if mare_plugin_manager::installed(config).into_iter().any(|pkg| dir_has_web_plugin(&pkg.dir.join("plugins"))) {
+        return;
+    }
+    let url_format = config
+        .pointer("/plugins/url_format")
+        .and_then(|v| v.as_str())
+        .unwrap_or(mare_plugin_manager::DEFAULT_URL_FORMAT);
+    let url = mare_plugin_manager::source::expand(DEFAULT_WEB_UI_PACKAGE, url_format);
+    let already_cloned = mare_plugin_manager::checkout_dir(&url).join(".git").exists();
+    if !already_cloned && mare_shared::env::is_offline_env() {
+        eprintln!(
+            "mare: MARE_OFFLINE is set; skipping automatic {DEFAULT_WEB_UI_PACKAGE} install (recovery page active at /ui/)"
+        );
+        return;
+    }
+    if !already_cloned {
+        eprintln!(
+            "mare: no web UI plugin detected; installing {DEFAULT_WEB_UI_PACKAGE} (pass --no-web-ui or set webserver.auto_install = false to skip)..."
+        );
+    }
+    if let Some(obj) = config.as_object_mut() {
+        let pkgs = obj.entry("packages").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        if let Some(arr) = pkgs.as_array_mut() {
+            arr.push(serde_json::json!({ "name": DEFAULT_WEB_UI_PACKAGE }));
+        }
     }
 }
 

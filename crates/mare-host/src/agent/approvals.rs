@@ -16,9 +16,13 @@ pub(super) fn origin_of(child_id: u64, subagent_id: &str, spec: &serde_json::Val
         Some(if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line })
     });
     let mut o = serde_json::json!({ "agent_id": format!("agent-{child_id}"), "subagent_id": subagent_id });
-    for (k, v) in
-        [("label", s("label").or_else(|| s("name"))), ("task", task), ("run_id", s("run_id")), ("phase", s("phase"))]
-    {
+    for (k, v) in [
+        ("name", s("name")),
+        ("label", s("label").or_else(|| s("name"))),
+        ("task", task),
+        ("run_id", s("run_id")),
+        ("phase", s("phase")),
+    ] {
         if let Some(v) = v {
             o[k] = v.into();
         }

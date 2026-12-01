@@ -25,6 +25,26 @@ fn approval_detail_preview_text(info: &J) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+fn non_empty_origin_field(v: &J, key: &str) -> Option<String> {
+    v.get(key).and_then(J::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn extract_approval_origin(raw: Option<&J>) -> Option<proto::ApprovalOrigin> {
+    let v = raw.filter(|v| v.is_object())?;
+    let origin = proto::ApprovalOrigin {
+        subagent_id: non_empty_origin_field(v, "subagent_id"),
+        agent_id: non_empty_origin_field(v, "agent_id"),
+        name: non_empty_origin_field(v, "name"),
+        label: non_empty_origin_field(v, "label"),
+        task: non_empty_origin_field(v, "task"),
+        run_id: non_empty_origin_field(v, "run_id"),
+        phase: non_empty_origin_field(v, "phase"),
+        parent_session_id: non_empty_origin_field(v, "parent_session_id"),
+        parent_session_epoch: non_empty_origin_field(v, "parent_session_epoch"),
+    };
+    (origin != proto::ApprovalOrigin::default()).then_some(origin)
+}
+
 /// Prefer the tool-authored `approval_detail.preview` over raw arguments so a tool with an
 /// ordinary `arguments.input` description and a real preview never sends `input` as a diff.
 fn resolve_approval_diff(args: &J, info: &J) -> Option<String> {
@@ -231,6 +251,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                         side_effect: s(info, "side_effect"),
                         unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),
                         proposed_amendment: verdict.get("amendment").cloned().filter(|v| !v.is_null()),
+                        origin: extract_approval_origin(call.get("origin").or_else(|| info.get("origin"))),
                         host: None,
                     }
                 } else {
@@ -248,6 +269,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                         host: peer_host,
                         cwd: host.cwd.to_string_lossy().into(),
                         reason: s(req, "reason"),
+                        origin: extract_approval_origin(req.get("origin")),
                         ..Default::default()
                     }
                 };

@@ -1904,6 +1904,32 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `task` | `string` |  |  |
 | `type` | `string` |  |  |
 
+#### `subagent.get_transcript`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subagent_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `active_items` | `object[]` |  |  |
+| `active_turn` | `object` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `has_session_file` | `boolean` | 是 | Whether this child persists a JSONL transcript file on disk. |
+| `live` | `boolean` | 是 | True while the child host is actively running and attached. |
+| `messages` | `object[]` |  |  |
+| `queue` | `object` |  |  |
+| `seq` | `integer` |  |  |
+| `session_epoch` | `string` |  |  |
+| `state` | `string` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
+| `status_info` | `object` |  |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
+
 #### `subagent.list`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -3290,6 +3316,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
 | `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+| `origin` | `ApprovalOrigin \| null` |  | Subagent origin metadata when the request originated from a delegated child subagent. |
 
 结果: `ApprovalRequestResult`
 

@@ -5178,6 +5178,17 @@
                 "type": "null"
               }
             ]
+          },
+          "origin": {
+            "description": "Subagent origin metadata when the request originated from a delegated child subagent.",
+            "anyOf": [
+              {
+                "$ref": "#/callbacks/approval.request/params/$defs/ApprovalOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -5240,6 +5251,66 @@
               "turn",
               "session"
             ]
+          },
+          "ApprovalOrigin": {
+            "description": "Subagent attribution attached to an `approval.request` when triggered by a child subagent.",
+            "type": "object",
+            "properties": {
+              "subagent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "agent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_session_epoch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       },
