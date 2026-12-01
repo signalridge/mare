@@ -786,16 +786,35 @@ mod tests {
         let dir_a = root.join(OsString::from_vec(b"proj-\x80".to_vec()));
         let dir_b = root.join(OsString::from_vec(b"proj-\xff".to_vec()));
         let dir_rep = root.join("proj-\u{FFFD}");
-        std::fs::create_dir_all(&dir_a).unwrap();
-        std::fs::create_dir_all(&dir_b).unwrap();
-        std::fs::create_dir_all(&dir_rep).unwrap();
 
-        set_at(&trust_path, &dir_a, true).unwrap();
-        set_at(&trust_path, &dir_b, false).unwrap();
+        // Lossless key encoding must stay distinct across all Unix platforms (including filesystems
+        // such as macOS APFS that reject non-UTF-8 filenames with EILSEQ on disk).
+        let key_a = encode_os_key(&dir_a).unwrap();
+        let key_b = encode_os_key(&dir_b).unwrap();
+        let key_rep = encode_os_key(&dir_rep).unwrap();
+        assert!(key_a.starts_with(UNIX_BYTES_PREFIX));
+        assert!(key_b.starts_with(UNIX_BYTES_PREFIX));
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, key_rep);
+        assert_ne!(key_b, key_rep);
 
-        assert_eq!(lookup_at(&trust_path, &dir_a).unwrap(), Some(true));
-        assert_eq!(lookup_at(&trust_path, &dir_b).unwrap(), Some(false));
-        assert_eq!(lookup_at(&trust_path, &dir_rep).unwrap(), None);
+        match std::fs::create_dir_all(&dir_a) {
+            Ok(()) => {
+                std::fs::create_dir_all(&dir_b).unwrap();
+                std::fs::create_dir_all(&dir_rep).unwrap();
+
+                set_at(&trust_path, &dir_a, true).unwrap();
+                set_at(&trust_path, &dir_b, false).unwrap();
+
+                assert_eq!(lookup_at(&trust_path, &dir_a).unwrap(), Some(true));
+                assert_eq!(lookup_at(&trust_path, &dir_b).unwrap(), Some(false));
+                assert_eq!(lookup_at(&trust_path, &dir_rep).unwrap(), None);
+            }
+            // macOS APFS rejects non-UTF-8 filenames in VFS (EILSEQ = 92).
+            #[cfg(target_os = "macos")]
+            Err(err) if err.raw_os_error() == Some(92) => {}
+            Err(err) => panic!("failed to create non-UTF-8 test dir {}: {err}", dir_a.display()),
+        }
     }
 
     #[test]
