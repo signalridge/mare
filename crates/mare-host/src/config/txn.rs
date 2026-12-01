@@ -24,6 +24,7 @@ type Reply = oneshot::Sender<Vec<Value>>;
 struct Job {
     job: Value,
     reply: Reply,
+    options_txn: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -711,6 +712,7 @@ struct Notice {
     pre_sensitive: Option<SensitiveSnapshot>,
     guard: Option<PendingBatchGuard>,
     reply: Option<(Reply, Vec<Value>)>,
+    options_txn: Option<(u64, u64)>,
 }
 
 fn payload(lua: &mlua::Lua, path: &str, value: Value) -> mlua::Result<MultiValue> {
@@ -733,6 +735,7 @@ impl Notifier {
             pre_sensitive: None,
             guard: None,
             reply: None,
+            options_txn: None,
         });
     }
 }
@@ -758,54 +761,58 @@ fn start_notifier(host: Weak<Host>, pending: Rc<RefCell<PendingReloads>>) -> Not
 /// structured reload error without rolling back the committed plugin config).
 async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<PendingReloads>>, n: Notice) {
     let _batch_guard = n.guard;
-    for t in n.notices {
-        k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
-    }
-    let mut failed_plugins: Vec<String> = Vec::new();
-    let mut failed_messages: Vec<String> = Vec::new();
-    for item in &n.reload {
-        let name = &item.name;
-        loop {
-            let plan = pending.borrow_mut().plan_execution(name, item.committed_rev, item.attempt);
-            match plan {
-                ExecutionPlan::Succeeded => break,
-                ExecutionPlan::Failed(prev_err) => {
-                    failed_plugins.push(name.clone());
-                    let msg = if prev_err.starts_with(&format!("plugin {name} reload failed")) {
-                        prev_err
-                    } else {
-                        format!("plugin {name} reload failed: {prev_err}")
-                    };
-                    failed_messages.push(msg);
-                    break;
-                }
-                ExecutionPlan::Wait(waiter) => {
-                    waiter.notified().await;
-                }
-                ExecutionPlan::Run => {
-                    let lock = pending.borrow_mut().plugin_lock(name);
-                    let Ok(_guard) = lock.try_lock() else {
-                        let busy_err = "reload already in progress; retry afterwards";
-                        pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, busy_err);
+    let pre_sensitive = n.pre_sensitive;
+    let has_reply = n.reply.is_some();
+    let notices = n.notices;
+    let reload = n.reload;
+    let (mut failed_plugins, failed_messages) = txn_scope::scope_options_txn(n.options_txn, async {
+        for t in notices {
+            k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
+        }
+        let mut failed_plugins: Vec<String> = Vec::new();
+        let mut failed_messages: Vec<String> = Vec::new();
+        for item in &reload {
+            let name = &item.name;
+            loop {
+                let plan = pending.borrow_mut().plan_execution(name, item.committed_rev, item.attempt);
+                match plan {
+                    ExecutionPlan::Succeeded => break,
+                    ExecutionPlan::Failed(prev_err) => {
                         failed_plugins.push(name.clone());
-                        failed_messages.push(format!("plugin {name} reload failed: {busy_err}"));
+                        let msg = if prev_err.starts_with(&format!("plugin {name} reload failed")) {
+                            prev_err
+                        } else {
+                            format!("plugin {name} reload failed: {prev_err}")
+                        };
+                        failed_messages.push(msg);
                         break;
-                    };
-                    pending.borrow_mut().mark_running(name, item.committed_rev, item.attempt);
-                    let definitions = k.def_names();
-                    let cfg = k.config();
-                    let enabled = cfg
-                        .get(mare_shared::PLUGINS_KEY)
-                        .and_then(|p| p.get(name))
-                        .and_then(|p| p.get("enabled"))
-                        .and_then(|v| v.as_bool())
-                        != Some(false);
-                    if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
-                        // Snapshot sensitive config BEFORE reload_report().await so concurrent writes
-                        // during async suspension cannot strip secrets that were active at reload time.
-                        let pre_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
-                        let err =
-                            match k.reload_report(Some(name)).await {
+                    }
+                    ExecutionPlan::Wait(waiter) => {
+                        waiter.notified().await;
+                    }
+                    ExecutionPlan::Run => {
+                        let lock = pending.borrow_mut().plugin_lock(name);
+                        let Ok(_guard) = lock.try_lock() else {
+                            let busy_err = "reload already in progress; retry afterwards";
+                            pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, busy_err);
+                            failed_plugins.push(name.clone());
+                            failed_messages.push(format!("plugin {name} reload failed: {busy_err}"));
+                            break;
+                        };
+                        pending.borrow_mut().mark_running(name, item.committed_rev, item.attempt);
+                        let definitions = k.def_names();
+                        let cfg = k.config();
+                        let enabled = cfg
+                            .get(mare_shared::PLUGINS_KEY)
+                            .and_then(|p| p.get(name))
+                            .and_then(|p| p.get("enabled"))
+                            .and_then(|v| v.as_bool())
+                            != Some(false);
+                        if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
+                            // Snapshot sensitive config BEFORE reload_report().await so concurrent writes
+                            // during async suspension cannot strip secrets that were active at reload time.
+                            let pre_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                            let err = match k.reload_report(Some(name)).await {
                                 Ok(report) => {
                                     if !report.failures.is_empty() {
                                         Some(report.failures.join("; "))
@@ -839,39 +846,42 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                                 }
                                 Err(e) => Some(e.to_string()),
                             };
-                        if let Some(err) = err {
-                            let post_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
-                            let mut snaps = Vec::with_capacity(3);
-                            if let Some(ref pre_commit) = n.pre_sensitive {
-                                snaps.push(pre_commit);
-                            }
-                            snaps.push(&pre_reload_sensitive);
-                            snaps.push(&post_reload_sensitive);
-                            let redacted = sanitize_with_snapshots(&lua, Some(name), None, &snaps, &err);
-                            pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
-                            failed_plugins.push(name.clone());
-                            let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
-                                redacted.clone()
+                            if let Some(err) = err {
+                                let post_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                                let mut snaps = Vec::with_capacity(3);
+                                if let Some(ref pre_commit) = pre_sensitive {
+                                    snaps.push(pre_commit);
+                                }
+                                snaps.push(&pre_reload_sensitive);
+                                snaps.push(&post_reload_sensitive);
+                                let redacted = sanitize_with_snapshots(&lua, Some(name), None, &snaps, &err);
+                                pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
+                                failed_plugins.push(name.clone());
+                                let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
+                                    redacted.clone()
+                                } else {
+                                    format!("plugin {name} reload failed: {redacted}")
+                                };
+                                failed_messages.push(msg);
+                                if !has_reply {
+                                    k.add_problem(format!(
+                                        "plugin {name} reload after a runtime option write failed: {redacted}"
+                                    ));
+                                }
                             } else {
-                                format!("plugin {name} reload failed: {redacted}")
-                            };
-                            failed_messages.push(msg);
-                            if n.reply.is_none() {
-                                k.add_problem(format!(
-                                    "plugin {name} reload after a runtime option write failed: {redacted}"
-                                ));
+                                pending.borrow_mut().mark_succeeded(name, item.committed_rev);
                             }
                         } else {
                             pending.borrow_mut().mark_succeeded(name, item.committed_rev);
                         }
-                    } else {
-                        pending.borrow_mut().mark_succeeded(name, item.committed_rev);
+                        break;
                     }
-                    break;
                 }
             }
         }
-    }
+        (failed_plugins, failed_messages)
+    })
+    .await;
     if let Some((reply, values)) = n.reply {
         if !failed_plugins.is_empty() {
             failed_plugins.sort();
@@ -938,7 +948,8 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifie
                         start_worker(host, rx, running.clone(), notifier, pending);
                     }
                     let (tx, rx) = oneshot::channel();
-                    let _ = jobs_tx.send(Job { job, reply: tx });
+                    let options_txn = txn_scope::current_options_txn();
+                    let _ = jobs_tx.send(Job { job, reply: tx, options_txn });
                     match rx.await {
                         Ok(values) => Ok(MultiValue::from_vec(values)),
                         Err(_) => Err(mlua::Error::runtime("the config writer stopped")),
@@ -960,7 +971,7 @@ fn start_worker(
 ) {
     tokio::task::spawn_local(async move {
         let mut next = 0u64;
-        while let Some(Job { job, reply }) = rx.recv().await {
+        while let Some(Job { job, reply, options_txn }) = rx.recv().await {
             if reply.is_closed() {
                 continue; // the caller was cancelled before its write started
             }
@@ -974,7 +985,10 @@ fn start_worker(
             // fetched every time: a config reload reinstalls the config layer
             let run = mare_shared::lua::core::config::config_run(&lua);
             let result: mlua::Result<Table> = match run {
-                Ok(run) => txn_scope::scope(next, run.call_async::<Table>(job)).await,
+                Ok(run) => {
+                    txn_scope::scope_options_txn(options_txn, txn_scope::scope(next, run.call_async::<Table>(job)))
+                        .await
+                }
                 Err(e) => Err(e),
             };
             running.set(0);
@@ -1032,6 +1046,7 @@ fn start_worker(
                     pre_sensitive,
                     guard,
                     reply: Some((reply, outcome.values)),
+                    options_txn,
                 });
             }
         }
@@ -1929,6 +1944,7 @@ mare.config_sensitive('plugins.secret_alias.cred')
                     pre_sensitive: Some(pre_snap),
                     guard: Some(guard),
                     reply: Some((reply_tx, vec![Value::Boolean(true)])),
+                    options_txn: None,
                 };
                 let announce_task =
                     tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice));
@@ -2062,6 +2078,7 @@ mare.config_sensitive('plugins.secret_alias.cred')
                     pre_sensitive: Some(pre_snap),
                     guard: Some(guard),
                     reply: Some((reply_tx, vec![Value::Boolean(true)])),
+                    options_txn: None,
                 };
                 let announce_task =
                     tokio::task::spawn_local(announce(lua.clone(), host.kernel.clone(), pending.clone(), notice));
@@ -2183,7 +2200,7 @@ mare.config_sensitive('plugins.secret_alias.cred')
                 //    `PendingBatchGuard` immediately after `record_commit()`).
                 let prior = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
                 let (reply_tx1, reply_rx1) = tokio::sync::oneshot::channel();
-                job_tx.send(Job { job: make_job("next1"), reply: reply_tx1 }).unwrap();
+                job_tx.send(Job { job: make_job("next1"), reply: reply_tx1, options_txn: None }).unwrap();
 
                 let notice1 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
                     .await
@@ -2228,7 +2245,7 @@ mare.config_sensitive('plugins.secret_alias.cred')
                 //    and abort `announce()` while awaiting `option/changed` listener.
                 lua.load("mare._arm_pause_on_changed = true").exec().unwrap();
                 let (reply_tx2, reply_rx2) = tokio::sync::oneshot::channel();
-                job_tx.send(Job { job: make_job("next2"), reply: reply_tx2 }).unwrap();
+                job_tx.send(Job { job: make_job("next2"), reply: reply_tx2, options_txn: None }).unwrap();
 
                 let notice2 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
                     .await

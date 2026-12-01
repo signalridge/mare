@@ -273,6 +273,7 @@ impl EventLog {
         let mut st = self.lock();
         if limits.max_event_bytes != st.limits.max_event_bytes {
             for pending in &mut st.pending_retained {
+                pending.encoded_bytes = 0;
                 pending.projected.invalidate_wire_bounds();
             }
             for retained in st.retained.values_mut() {

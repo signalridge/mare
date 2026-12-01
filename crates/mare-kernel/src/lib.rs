@@ -181,6 +181,8 @@ pub struct KernelInner {
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
     options_write_gate: Arc<tokio::sync::Mutex<()>>,
+    next_options_batch: AtomicU64,
+    active_options_batch: AtomicU64,
     reload_generation: AtomicU64,
     policy_epoch: AtomicU64,
     measure_apply: std::sync::atomic::AtomicBool,
@@ -214,6 +216,8 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
+            next_options_batch: AtomicU64::new(0),
+            active_options_batch: AtomicU64::new(0),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(mare_shared::profile::startup_profile_enabled()),
@@ -256,6 +260,8 @@ impl Kernel {
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
+            next_options_batch: AtomicU64::new(0),
+            active_options_batch: AtomicU64::new(0),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(false),
@@ -348,6 +354,25 @@ impl Kernel {
 
     pub fn options_write_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(&self.0.options_write_gate)
+    }
+
+    pub fn begin_options_batch(&self) -> u64 {
+        let seq = self.0.next_options_batch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.0.active_options_batch.store(seq, std::sync::atomic::Ordering::SeqCst);
+        seq
+    }
+
+    pub fn end_options_batch(&self, seq: u64) {
+        let _ = self.0.active_options_batch.compare_exchange(
+            seq,
+            0,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    pub fn active_options_batch(&self) -> u64 {
+        self.0.active_options_batch.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn measure_apply_enabled(&self) -> bool {

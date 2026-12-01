@@ -1041,6 +1041,14 @@ function mare.config_clear(path)
 	end
 	state.runtime_base[path] = nil
 	bump_write_seq(path)
+	if path == "plugins" then
+		local mgr_defaults = mare.options and mare.options.plugins and mare.options.plugins.default
+		if type(mgr_defaults) == "table" then
+			for mk in pairs(mgr_defaults) do
+				bump_write_seq("plugins." .. tostring(mk))
+			end
+		end
+	end
 	if base.existed then
 		C[path] = deepcopy(base.value)
 	else
@@ -1224,9 +1232,7 @@ option_proxy = function(name, path)
 			local full_key = key .. "." .. tostring(k)
 			record(full_key, state.layer_runtime or nil, where())
 			bump_write_seq(full_key)
-			if name ~= "plugins" then
-				bump_write_seq(name)
-			end
+			bump_write_seq(name)
 			if state.option_changed then
 				state.option_changed(name, C[name])
 			end

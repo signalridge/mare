@@ -107,9 +107,12 @@ impl Host {
         let sync_ws = weak_ws.clone();
         mare_shared::lua::core::config::set_sync_kernel_option(
             &lua,
-            mare_shared::lua::reg::internal_sync_fn(&lua, move |lua, (name, present, value): (String, bool, Value)| {
-                apply_kernel_option(lua, &sync_k, &sync_ws, &name, present, value)
-            })?,
+            mare_shared::lua::reg::internal_sync_fn(
+                &lua,
+                move |lua, (name, present, value): (String, bool, Value)| {
+                    apply_kernel_option(lua, &sync_k, &sync_ws, &name, present, value)
+                },
+            )?,
         )?;
         let announce_notifier = notifier.clone();
         mare_shared::lua::core::config::set_announce_option_changed(

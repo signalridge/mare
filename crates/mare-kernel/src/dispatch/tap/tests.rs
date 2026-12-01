@@ -1527,8 +1527,9 @@ async fn set_limits_shrink_rebounds_pending_and_retained_and_retained_does_not_p
         .unwrap();
 
     // 2. Shrink `max_event_bytes` to 320 via `set_limits` while `pending_retained` and `st.retained` hold entries,
-    //    and free ring space by bumping `max_bytes` so pending_retained flushes cleanly.
-    log.set_limits(EventLogLimits { capacity: 16, max_bytes: 4096, max_event_bytes: 320, ..EventLogLimits::default() });
+    //    keeping `max_bytes` FIXED at 600 (< prior ~640B encoded_bytes) so `flush_retained_locked` must re-bound
+    //    using the reset `pending.encoded_bytes = 0` without increasing ring capacity.
+    log.set_limits(EventLogLimits { capacity: 16, max_bytes: 600, max_event_bytes: 320, ..EventLogLimits::default() });
     log.admit_json("host/flush", serde_json::json!({ "ok": true })).await.unwrap();
 
     let mut flushed_status = None;
