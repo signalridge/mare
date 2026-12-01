@@ -1500,3 +1500,156 @@ async fn sync_subagent_and_wait_tool_content_signals_output_truncation() {
     })
     .await;
 }
+
+/// #683 & #691: Recovered interrupted subagent records stay scoped to their owning parent
+/// session across `/new` and `/resume`, and record retrieval failures warn instead of
+/// silently masquerading as empty history.
+#[tokio::test]
+async fn recovered_subagent_records_are_scoped_to_owning_parent_session_and_warn_on_read_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let session_with_lost = env.write_session(
+            "with-lost.jsonl",
+            &[
+                json!({
+                    "type": "message",
+                    "entry_id": "m1",
+                    "parent_entry_id": null,
+                    "message": { "role": "user", "content": "start child" }
+                }),
+                json!({
+                    "type": "custom",
+                    "kind": "subagent",
+                    "data": {
+                        "event": "start",
+                        "subagent_id": "lost-sa-1",
+                        "name": "worker-lost",
+                        "label": "lost-task",
+                        "type": "general",
+                        "started_at_ms": 1000
+                    }
+                }),
+            ],
+        );
+        let other_clean_session = env.write_session(
+            "clean-other.jsonl",
+            &[json!({
+                "type": "message",
+                "entry_id": "m1",
+                "parent_entry_id": null,
+                "message": { "role": "user", "content": "clean" }
+            })],
+        );
+
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+        global(&h, "LOST_SESSION", session_with_lost.to_string_lossy().to_string());
+        global(&h, "CLEAN_SESSION", other_clean_session.to_string_lossy().to_string());
+
+        // 1. Load session A with an interrupted subagent record -> visible in A.
+        let (in_a_list, in_a_got, in_a_wait): (usize, bool, String) = eval(
+            &h,
+            r#"
+            S:load({ path = LOST_SESSION })
+            local sub = C.cordis:get("subagent")
+            local list = sub:list()
+            local got = sub:get("lost-sa-1")
+            local w = sub:wait("lost-sa-1")
+            return #list.data, got ~= nil and got.status == "interrupted", w.status
+            "#,
+        )
+        .await;
+        assert_eq!(in_a_list, 1);
+        assert!(in_a_got);
+        assert_eq!(in_a_wait, "interrupted");
+
+        // 2. Switch to a brand new session (/new) -> recovered record from A must be gone.
+        let (after_new_list, after_new_get_ok, after_new_tool): (usize, bool, String) = eval(
+            &h,
+            r#"
+            S:create()
+            local sub = C.cordis:get("subagent")
+            local list = sub:list()
+            local ok_get = pcall(sub.get, sub, "lost-sa-1")
+            local tres = T:execute(
+                { id = "sa-list-new", name = "subagent_list", arguments = {} },
+                { on_state = function() return true end }
+            )
+            return #list.data, ok_get, tostring(tres.content)
+            "#,
+        )
+        .await;
+        assert_eq!(after_new_list, 0, "new session must not inherit recovered subagents from previous session");
+        assert!(!after_new_get_ok, "subagent:get must not resolve previous session's lost subagent after /new");
+        assert_eq!(after_new_tool, "No subagents.");
+
+        // 3. Reload A, then switch to clean session B (/resume) -> recovered record must be gone.
+        let (after_resume_list, after_resume_get_ok, after_resume_wait_ok): (usize, bool, bool) = eval(
+            &h,
+            r#"
+            S:load({ path = LOST_SESSION })
+            assert(#C.cordis:get("subagent"):list().data == 1)
+            S:load({ path = CLEAN_SESSION })
+            local sub = C.cordis:get("subagent")
+            return #sub:list().data, pcall(sub.get, sub, "lost-sa-1"), pcall(sub.wait, sub, "lost-sa-1")
+            "#,
+        )
+        .await;
+        assert_eq!(after_resume_list, 0, "resumed clean session must not inherit previous session's lost subagents");
+        assert!(!after_resume_get_ok);
+        assert!(!after_resume_wait_ok);
+
+        // 4. Persisted subagent record retrieval failure must log/notify instead of failing silently (#691).
+        let warned: bool = eval(
+            &h,
+            r#"
+            local warns = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                if level == "warn" then warns[#warns + 1] = tostring(msg) end
+                return orig_log(level, msg, ...)
+            end
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "subagent" then error("injected subagent read failure") end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("bus"):emit("session/loaded", {})
+            mare.log = orig_log
+            S.list_records = orig_list
+            for _, w in ipairs(warns) do
+                if w:find("injected subagent read failure", 1, true) then return true end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(warned, "subagent session/loaded must log/report record retrieval failures");
+        h.shutdown().await;
+
+        // 5. P1-3: In a fresh session (lost_owner == nil), calling subagent:list() / get() / wait()
+        // must only reset lost state and never clear live session `rendered_end_entries`.
+        let h_fresh = env.host().builtins(&["ui", "subagent", "agents", "session"]).no_session().build().await;
+        expose(&h_fresh);
+        let dedup_preserved: bool = eval(
+            &h_fresh,
+            r#"
+            local r = mare.ui.get_entry_renderer("subagent")
+            assert(r and r.compact, "subagent entry renderer must exist")
+            local e1 = { entry_id = "end-1", data = { event = "end", subagent_id = "live-sa-1", status = "completed", label = "w1" } }
+            local e2 = { entry_id = "end-2", data = { event = "end", subagent_id = "live-sa-1", status = "completed", label = "w1" } }
+            local first_line = r.compact(e1)
+            assert(first_line ~= nil, "first end entry must render")
+            local sub = C.cordis:get("subagent")
+            local _ = sub:list()
+            pcall(sub.get, sub, "nonexistent")
+            local second_line = r.compact(e2)
+            return second_line == nil
+            "#,
+        )
+        .await;
+        h_fresh.shutdown().await;
+        assert!(dedup_preserved, "subagent:list/get in a fresh session must not wipe rendered_end_entries dedup");
+    })
+    .await;
+}

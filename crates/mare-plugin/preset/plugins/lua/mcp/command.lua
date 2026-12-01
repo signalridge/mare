@@ -18,48 +18,65 @@ return function(D, args)
 	local tools_lines = D.tools_lines
 	local tools_text = D.tools_text
 
+	local lib = require("mare_lib")
 	local function details(e)
 		local st = state_of(e)
 		local kind, where = transport_of(e)
 		local count = #(e.tools or {})
 		local hint = zero_tools_hint(e, st)
+		local err_str = e.error
+				and st ~= "connected"
+				and (" — " .. lib.sanitize_label(mare.mcp.redact(tostring(e.error))))
+			or ""
 		local body = {
-			("state: %s%s"):format(st, e.error and st ~= "connected" and (" — " .. e.error) or ""),
-			("source: %s (%s)"):format(e.source, e.file),
-			("transport: %s %s"):format(kind, where),
-			("tier: %s, %d tools%s"):format(e.tier, count, hint and (" — " .. hint) or ""),
+			("state: %s%s"):format(lib.sanitize_label(st), err_str),
+			("source: %s (%s)"):format(lib.sanitize_label(e.source), lib.sanitize_label(e.file)),
+			("transport: %s %s"):format(lib.sanitize_label(kind), lib.sanitize_label(where)),
+			("tier: %s, %d tools%s"):format(
+				lib.sanitize_label(e.tier),
+				count,
+				hint and (" — " .. lib.sanitize_label(hint)) or ""
+			),
 		}
 		if login_pending(e.name) then
 			body[#body + 1] = "login: in progress"
 		end
 		if #(e.missing or {}) > 0 then
-			body[#body + 1] = "missing variables: " .. table.concat(e.missing, ", ")
+			local missing = {}
+			for i, m in ipairs(e.missing) do
+				missing[i] = lib.sanitize_label(m)
+			end
+			body[#body + 1] = "missing variables: " .. table.concat(missing, ", ")
 		end
 		local tail = e.client and e.client:stderr() or {}
 		if #tail > 0 then
 			body[#body + 1] = "stderr:"
 			for i = math.max(1, #tail - 5), #tail do
-				body[#body + 1] = "  " .. tail[i]
+				body[#body + 1] = "  " .. lib.sanitize_label(tail[i])
 			end
 		end
 		return body
 	end
 	local function run_action(act, e)
+		local sname = lib.sanitize_label(e.name)
 		if act == "cancel_login" then
 			local ok, cancelled = pcall(actions.cancel_login, e.name)
 			if not ok then
-				mare.ui.notify(("MCP cancel %s: %s"):format(e.name, tostring(cancelled)), "error")
+				mare.ui.notify(("MCP cancel %s: %s"):format(sname, lib.sanitize_label(cancelled)), "error")
 			elseif cancelled then
-				mare.ui.notify("Cancelled MCP login for " .. e.name, "info")
+				mare.ui.notify("Cancelled MCP login for " .. sname, "info")
 			else
-				mare.ui.notify("No MCP login in progress for " .. e.name, "info")
+				mare.ui.notify("No MCP login in progress for " .. sname, "info")
 			end
 			return
 		end
 		local ok, res, err = pcall(function()
 			if act == "login" then
 				return actions.login(e.name, function(url)
-					mare.ui.notify("Opened the browser to log in to " .. e.name .. ": " .. url, "info")
+					mare.ui.notify(
+						"Opened the browser to log in to " .. sname .. ": " .. lib.sanitize_label(url),
+						"info"
+					)
 				end)
 			end
 			return actions[act](e.name)
@@ -68,13 +85,13 @@ return function(D, args)
 			if act == "login" and tostring(res):find("OAuth login cancelled", 1, true) then
 				return
 			end
-			mare.ui.notify(("MCP %s %s: %s"):format(act, e.name, tostring(res)), "error")
+			mare.ui.notify(("MCP %s %s: %s"):format(act, sname, lib.sanitize_label(res)), "error")
 		elseif act == "logout" then
-			mare.ui.notify(res and ("Forgot the MCP tokens for " .. e.name) or ("No stored MCP tokens for " .. e.name))
+			mare.ui.notify(res and ("Forgot the MCP tokens for " .. sname) or ("No stored MCP tokens for " .. sname))
 		elseif res == false then
-			mare.ui.notify(("MCP %s %s failed: %s"):format(act, e.name, tostring(err or e.error)), "error")
+			mare.ui.notify(("MCP %s %s failed: %s"):format(act, sname, lib.sanitize_label(err or e.error)), "error")
 		else
-			mare.ui.notify(("MCP %s: %s done"):format(e.name, act), "success")
+			mare.ui.notify(("MCP %s: %s done"):format(sname, act), "success")
 		end
 	end
 	local function interactive(filter)
@@ -86,12 +103,17 @@ return function(D, args)
 			local count = #(e.tools or {})
 			local hint = zero_tools_hint(e, st)
 			local logging_in = login_pending(e.name)
-			local state_tag = logging_in and (st .. ", logging in") or st
+			local state_tag = lib.sanitize_label(logging_in and (st .. ", logging in") or st)
+			local sname = lib.sanitize_label(e.name)
+			local ssource = lib.sanitize_label(e.source)
+			local skind = lib.sanitize_label(kind)
+			local swhere = lib.sanitize_label(where)
+			local shint = hint and lib.sanitize_label(hint) or nil
 			items[#items + 1] = {
-				label = hint and ("%s  [%s, %d tools]"):format(e.name, state_tag, count)
-					or ("%s  [%s]"):format(e.name, state_tag),
-				detail = hint and ("%s · %s · %s %s"):format(hint, e.source, kind, where)
-					or ("%s · %s %s · %d tools"):format(e.source, kind, where, count),
+				label = shint and ("%s  [%s, %d tools]"):format(sname, state_tag, count)
+					or ("%s  [%s]"):format(sname, state_tag),
+				detail = shint and ("%s · %s · %s %s"):format(shint, ssource, skind, swhere)
+					or ("%s · %s %s · %d tools"):format(ssource, skind, swhere, count),
 			}
 		end
 		local i = mare.ui.select({ title = "MCP servers", items = items, filter = filter or "" })
@@ -146,10 +168,11 @@ return function(D, args)
 				labels[#labels + 1] = a:sub(1, 1):upper() .. a:sub(2)
 			end
 		end
-		local j = mare.ui.select({ title = "MCP " .. e.name, body = details(e), items = labels })
+		local sname = lib.sanitize_label(e.name)
+		local j = mare.ui.select({ title = "MCP " .. sname, body = details(e), items = labels })
 		local act = j and keys[j]
 		if act == "tools" then
-			mare.ui.overlay("MCP " .. e.name .. " tools", tools_lines(e))
+			mare.ui.overlay("MCP " .. sname .. " tools", tools_lines(e))
 		elseif act == "login" then
 			ctx:spawn(function()
 				run_action("login", e)
@@ -163,7 +186,7 @@ return function(D, args)
 	local e = servers[name]
 	if sub == "login" then
 		if not e then
-			return ui.notify("no MCP server named " .. tostring(name), "error")
+			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		ctx:spawn(function()
 			run_action("login", e)
@@ -171,22 +194,22 @@ return function(D, args)
 		return
 	elseif sub == "cancel" then
 		if not e then
-			return mare.ui.notify("no MCP server named " .. tostring(name), "error")
+			return mare.ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		run_action("cancel_login", e)
 		return
 	elseif sub == "logout" or sub == "reconnect" or sub == "enable" or sub == "disable" then
 		if not e then
-			return ui.notify("no MCP server named " .. tostring(name), "error")
+			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		run_action(sub, e)
 		return
 	elseif sub == "tools" then
 		if not e then
-			return ui.notify("no MCP server named " .. tostring(name), "error")
+			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		if mare.ui.connected() then
-			mare.ui.overlay("MCP " .. name .. " tools", tools_lines(e))
+			mare.ui.overlay("MCP " .. lib.sanitize_label(name) .. " tools", tools_lines(e))
 		else
 			mare.ui.notify(tools_text(e))
 		end
@@ -200,7 +223,7 @@ return function(D, args)
 		lines[#lines + 1] = summary_line(x)
 	end
 	for _, err in ipairs(config_errors) do
-		lines[#lines + 1] = "config error: " .. err
+		lines[#lines + 1] = "config error: " .. lib.sanitize_label(err)
 	end
 	mare.ui.notify(#lines > 0 and table.concat(lines, "\n") or "No MCP servers configured")
 end

@@ -2,14 +2,12 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
-	local truncate_utf8 = require("mare_lib").truncate_utf8
+	local lib = require("mare_lib")
+	local truncate_utf8 = lib.truncate_utf8
 	local result_codes = require("tools.result_codes")
 	local function truncate_result(res)
 		if type(res.output_notice) == "string" and type(res.content) == "string" then
-			res.content = mare.text.retain(
-				res.content,
-				{ max_bytes = MAX_BYTES, max_lines = MAX_LINES, suffix = res.output_notice }
-			)
+			res.content = lib.retain_with_notice(res.content, MAX_BYTES, MAX_LINES, res.output_notice)
 			return res
 		end
 		if res.no_truncate then

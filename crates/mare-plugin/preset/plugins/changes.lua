@@ -41,23 +41,66 @@ return {
 		local current
 		local configured_dir
 		local configured_session_id
+		local ephemeral_dirs = {}
+		local current_ephemeral_dir
+		local lib = require("mare_lib")
 
-		-- no session file (--no-session): a per-run directory under the state dir, removed when
-		-- the run ends
-		local run_dir = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
-		local function journal_dir()
+		-- no session file (--no-session): a fresh per-session directory under the state dir,
+		-- isolated across session transitions and removed when superseded or when the run ends
+		local function new_ephemeral_dir()
+			local d = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
+			ephemeral_dirs[d] = true
+			return d
+		end
+		local function remove_ephemeral_dir(dir)
+			if dir and ephemeral_dirs[dir] then
+				local ok, err = true, nil
+				if mare.fs.exists(dir) then
+					ok, err = pcall(mare.fs.remove, dir, true)
+					if not ok then
+						mare.log(
+							"warn",
+							"Failed to remove ephemeral snapshot directory " .. tostring(dir) .. ": " .. tostring(err)
+						)
+					end
+				end
+				if ok or not mare.fs.exists(dir) then
+					ephemeral_dirs[dir] = nil
+				end
+			end
+		end
+		local function journal_dir(force_new_ephemeral)
 			local info = svc.session and svc.session:info() or {}
 			-- a new session has no file until its first message, but its path is already fixed:
 			-- the journal goes next to it from the start (deleted and resumed with it)
 			local p = info.path or info.planned
 			if p then
+				current_ephemeral_dir = nil
 				return p .. ".snapshots"
 			end
-			return run_dir
+			local sid = info.session_id
+			if force_new_ephemeral or not current_ephemeral_dir or sid ~= configured_session_id then
+				current_ephemeral_dir = new_ephemeral_dir()
+			end
+			return current_ephemeral_dir
 		end
-		local function configure()
-			local dir = journal_dir()
-			local sid = svc.session and svc.session:info().session_id or nil
+		local function read_turn_records()
+			if not (svc.session and svc.session.list_records) then
+				return {}
+			end
+			local recs, rec_err = lib.all_records(svc.session, "changes/turn")
+			if not recs then
+				mare.log("warn", "Failed to read changes/turn records from session: " .. tostring(rec_err))
+				return nil, rec_err
+			end
+			return recs
+		end
+		local function configure(ev)
+			local prev_dir = configured_dir
+			local info = svc.session and svc.session:info() or {}
+			local sid = info.session_id
+			local force_new = type(ev) == "table" and (ev.reason == "new" or ev.reason == "fork")
+			local dir = journal_dir(force_new)
 			if dir ~= configured_dir or sid ~= configured_session_id then
 				turns_meta = {}
 				order = {}
@@ -65,11 +108,15 @@ return {
 				configured_session_id = sid
 			end
 			mare.snapshot.configure({ dir = dir, cap_bytes = cfg.cap_bytes })
+			if prev_dir and prev_dir ~= dir then
+				remove_ephemeral_dir(prev_dir)
+			end
 			current = nil
 			-- where each turn started in the conversation (for "files and conversation"),
 			-- recorded in the session so a resumed session still knows
-			if svc.session and svc.session.list_records then
-				for _, r in ipairs(require("mare_lib").all_records(svc.session, "changes/turn") or {}) do
+			local recs = read_turn_records()
+			if recs then
+				for _, r in ipairs(recs) do
 					if type(r) == "table" and r.turn then
 						local prev = turns_meta[r.turn]
 						if not prev then
@@ -100,8 +147,8 @@ return {
 		ctx:effect(function()
 			return function()
 				mare.snapshot.configure(nil)
-				if mare.fs.exists(run_dir) then
-					pcall(mare.fs.remove, run_dir, true)
+				for dir in pairs(ephemeral_dirs) do
+					remove_ephemeral_dir(dir)
 				end
 			end
 		end, "cleanup")
@@ -459,9 +506,10 @@ return {
 
 		local function fresh_turn_meta(turn_id)
 			local mem = turns_meta[turn_id]
-			if svc.session and svc.session.list_records then
+			local recs = read_turn_records()
+			if recs then
 				local merged
-				for _, r in ipairs(require("mare_lib").all_records(svc.session, "changes/turn") or {}) do
+				for _, r in ipairs(recs) do
 					if type(r) == "table" and r.turn == turn_id then
 						if not merged then
 							merged = {

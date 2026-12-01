@@ -2927,4 +2927,68 @@ function M.context_display_usage(ctx, usage_service, compact_service)
 	return used, false, compact_svc
 end
 
+--- Strip ANSI sequences, control bytes, and invisible Unicode format characters while
+--- preserving newlines.
+function M.sanitize_text(value)
+	if value == nil then
+		return ""
+	end
+	local s = mare.text.sanitize(tostring(value))
+	return mare.text.strip_invisible(s)
+end
+
+--- Normalize untrusted external values into a single-line safe diagnostic label.
+function M.sanitize_label(value)
+	return (M.sanitize_text(value):gsub("%s+", " "):match("^%s*(.-)%s*$"))
+end
+
+--- Retain `text` within `(max_bytes, max_lines)` with `suffix` appended, compacting
+--- `suffix` instead of raising when the budget cannot accommodate the full notice.
+function M.retain_with_notice(text, max_bytes, max_lines, suffix)
+	local ok, retained = pcall(mare.text.retain, text, {
+		max_bytes = max_bytes,
+		max_lines = max_lines,
+		suffix = suffix,
+	})
+	if ok then
+		return retained
+	end
+	max_bytes = math.max(0, math.floor(tonumber(max_bytes) or 0))
+	max_lines = math.max(0, math.floor(tonumber(max_lines) or 0))
+	if max_bytes <= 0 or max_lines <= 0 then
+		return ""
+	end
+	local notice = tostring(suffix or ""):gsub("^\n+", ""):gsub("\n+$", "")
+	local lines = {}
+	for line in (notice .. "\n"):gmatch("([^\n]*)\n") do
+		if line ~= "" or #lines > 0 then
+			lines[#lines + 1] = line
+			if #lines >= max_lines then
+				break
+			end
+		end
+	end
+	notice = table.concat(lines, "\n")
+	if notice == "" then
+		local out = mare.text.truncate(tostring(text or ""), {
+			max_bytes = max_bytes,
+			max_lines = max_lines,
+			keep = "head",
+		})
+		-- `mare.text.truncate` appends `\n[… N lines omitted …]`, which can exceed `max_lines` when `max_lines == 1`.
+		local kept = {}
+		for line in (out .. "\n"):gmatch("([^\n]*)\n") do
+			if #kept >= max_lines then
+				break
+			end
+			kept[#kept + 1] = line
+		end
+		notice = table.concat(kept, "\n")
+	end
+	if #notice <= max_bytes then
+		return notice
+	end
+	return mare.text.cut(notice, max_bytes)
+end
+
 return M

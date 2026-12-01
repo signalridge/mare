@@ -228,7 +228,13 @@ fn default_init_lua() -> String {
 pub fn init() -> Result<Vec<String>> {
     let rt = ensure()?;
     let cfg = mare_shared::paths::config_dir();
-    std::fs::create_dir_all(&cfg)?;
+    let state = mare_shared::paths::state_dir();
+    let pkg_types = mare_plugin_manager::types_dir();
+    init_in(&rt, &cfg, &state, &pkg_types)
+}
+
+fn init_in(rt: &Path, cfg: &Path, state: &Path, pkg_types: &Path) -> Result<Vec<String>> {
+    std::fs::create_dir_all(cfg)?;
     let mut out = vec![];
     let init = cfg.join("init.lua");
     if init.exists() {
@@ -242,15 +248,21 @@ pub fn init() -> Result<Vec<String>> {
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime.version": "Lua 5.5",
         // mare's own types, then the packages' `types/`
-        "workspace.library": [rt.join("types").to_string_lossy(), mare_plugin_manager::types_dir().to_string_lossy()],
+        "workspace.library": [rt.join("types").to_string_lossy(), pkg_types.to_string_lossy()],
         "workspace.checkThirdParty": false,
         "diagnostics.globals": ["mare", "ui"],
     });
     let text = serde_json::to_string_pretty(&json)? + "\n";
     // a .luarc.json the user changed is theirs: only a missing one, or one still exactly as mare
     // last wrote it (recorded next to the state), is (re)written
-    let record = mare_shared::paths::state_dir().join("luarc.generated");
-    let current = std::fs::read_to_string(&luarc).ok();
+    let record = state.join("luarc.generated");
+    let current = match std::fs::symlink_metadata(&luarc) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("failed to inspect {}", luarc.display())),
+        Ok(_) => Some(
+            std::fs::read_to_string(&luarc).with_context(|| format!("failed to read existing {}", luarc.display()))?,
+        ),
+    };
     let ours = current.is_none()
         || current.as_deref() == Some(text.as_str())
         || std::fs::read_to_string(&record).ok().is_some_and(|prev| current.as_deref() == Some(prev.as_str()));
@@ -448,5 +460,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(rt_dir.join("plugins/a.lua")).unwrap(), "v2");
         assert!(rt_dir.join("skills/new_skill/SKILL.md").is_file());
         assert!(!rt_dir.join("plugins/old_only.lua").exists(), "stale files from previous version must be gone");
+    }
+
+    #[test]
+    fn init_preserves_unreadable_luarc_and_returns_error() {
+        let tmp = TestDir::new("init-unreadable-luarc");
+        let rt_dir = tmp.path().join("runtime");
+        let cfg_dir = tmp.path().join("config");
+        let state_dir = tmp.path().join("state");
+        let pkg_types = tmp.path().join("pkg-types");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+
+        let luarc = cfg_dir.join(".luarc.json");
+        let non_utf8 = b"{ \"custom\": \"\xff\xfe\" }\n";
+        std::fs::write(&luarc, non_utf8).unwrap();
+
+        let err = init_in(&rt_dir, &cfg_dir, &state_dir, &pkg_types).unwrap_err();
+        assert!(err.to_string().contains(".luarc.json"), "{err:#}");
+        assert_eq!(std::fs::read(&luarc).unwrap(), non_utf8, "unreadable .luarc.json must not be overwritten");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = cfg_dir.join(".luarc.json");
+            let orig = br#"{ "custom": true }"#;
+            std::fs::write(&locked, orig).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let res = init_in(&rt_dir, &cfg_dir, &state_dir, &pkg_types);
+            // Restore permissions before asserting so cleanup succeeds even if running non-root.
+            let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600));
+            if unsafe { libc::geteuid() } != 0 {
+                assert!(res.is_err(), "init must fail closed on unreadable .luarc.json");
+                assert_eq!(std::fs::read(&locked).unwrap(), orig, "chmod 000 .luarc.json must be preserved");
+            }
+        }
     }
 }

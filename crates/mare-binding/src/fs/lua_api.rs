@@ -55,6 +55,90 @@ pub(super) fn fs_failure_tuple(lua: &Lua, error: &FsFailure) -> mlua::Result<Mul
     ]))
 }
 
+/// Detect whether the directory/volume hosting `existing_ancestor` resolves names
+/// case-insensitively (`pathconf(_PC_CASE_SENSITIVE)` on macOS, `FileCaseSensitiveInfo`
+/// on Windows, and WSL `/mnt/<drive>`, `FS_CASEFOLD_FL`, or case-insensitive filesystem magic
+/// on Linux). Regular files, FIFOs, and other non-directory entries query their parent
+/// directory and open non-blockingly (`O_NONBLOCK | O_NOFOLLOW` on Linux).
+fn path_is_case_insensitive(existing_ancestor: &Path, physical: &Path) -> bool {
+    let target = match std::fs::symlink_metadata(existing_ancestor) {
+        Ok(m) if !m.is_dir() => existing_ancestor.parent().unwrap_or(existing_ancestor),
+        _ => existing_ancestor,
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let _ = physical;
+        if let Ok(c_path) = CString::new(target.as_os_str().as_bytes()) {
+            let v = unsafe { libc::pathconf(c_path.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+            return v == 0;
+        }
+        false
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+        };
+        const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+        let _ = physical;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        if let Ok(file) = opts.open(target) {
+            let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle() as _,
+                    FileCaseSensitiveInfo,
+                    (&mut info as *mut FILE_CASE_SENSITIVE_INFO).cast(),
+                    std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+                )
+            };
+            if ok != 0 {
+                return (info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) == 0;
+            }
+        }
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        if mare_shared::paths::is_wsl_mount_path(physical) || mare_shared::paths::is_wsl_mount_path(target) {
+            return true;
+        }
+        if let Ok(file) =
+            std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(target)
+        {
+            // ext4 / f2fs per-directory casefold flag (`FS_IOC_GETFLAGS`, `FS_CASEFOLD_FL`).
+            const FS_CASEFOLD_FL: libc::c_long = 0x4000_0000;
+            let req = ((2usize << 30) | (std::mem::size_of::<libc::c_long>() << 16) | ((b'f' as usize) << 8) | 1)
+                as libc::Ioctl;
+            let mut flags: libc::c_long = 0;
+            if unsafe { libc::ioctl(file.as_raw_fd(), req, &mut flags) } == 0 && (flags & FS_CASEFOLD_FL) != 0 {
+                return true;
+            }
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } == 0 {
+                let ft = u64::from(st.f_type as u32);
+                // FAT/vfat (0x4d44), exFAT (0x2011bab0), NTFS3 (0x5346544e), CIFS (0xff534d42), SMB2 (0xfe534d42)
+                if matches!(ft, 0x4d44 | 0x2011_bab0 | 0x5346_544e | 0xff53_4d42 | 0xfe53_4d42) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (target, physical);
+        false
+    }
+}
+
 fn exec_denied_message(error: &mlua::Error) -> Option<String> {
     error
         .chain()
@@ -175,6 +259,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let identity = mare_store::file_identity(&path.existing_ancestor)
                 .ok_or_else(|| rt_err("cannot determine path identity"))?;
             out.set("identity", identity)?;
+            out.set("case_insensitive", path_is_case_insensitive(&path.existing_ancestor, &path.physical))?;
             Ok(out)
         })?,
     )?;

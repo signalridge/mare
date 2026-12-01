@@ -11,7 +11,7 @@ return {
 	-- `task` gives ctx:spawn, commands is followed below
 	inject = { "ui", "task" },
 	config_schema = {
-		history_max = { type = "integer", default = 500, desc = "Most history entries kept." },
+		history_max = { type = "integer", default = 500, min = 0, desc = "Most history entries kept." },
 	},
 	apply = function(ctx, cfg)
 		if mare.mode ~= "tui" then
@@ -20,6 +20,9 @@ return {
 		local hist_path = mare.paths.state .. "/lua-history"
 
 		local function load_history()
+			if (tonumber(cfg.history_max) or 0) <= 0 then
+				return {}
+			end
 			local s = mare.fs.read(hist_path)
 			local out = {}
 			for line in (s or ""):gmatch("[^\n]+") do
@@ -28,9 +31,14 @@ return {
 			return out
 		end
 		local function save_history(entry)
+			local limit = math.max(0, math.floor(tonumber(cfg.history_max) or 0))
+			if limit == 0 then
+				pcall(mare.fs.remove, hist_path)
+				return
+			end
 			local h = load_history()
 			h[#h + 1] = (entry:gsub("\n", "\\n"))
-			while #h > cfg.history_max do
+			while #h > limit do
 				table.remove(h, 1)
 			end
 			pcall(mare.fs.write, hist_path, table.concat(h, "\n") .. "\n", { mode = 384 })

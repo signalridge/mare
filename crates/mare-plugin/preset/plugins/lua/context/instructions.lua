@@ -26,12 +26,51 @@ return function(D)
 	local startup_files = {} -- path / realpath / content -> true: files in the system prompt
 	local omitted_docs = {} -- startup files left out because the budget ran out
 	local TRUNCATED = "\n[truncated: instruction files exceed the size limit]"
-	-- a path separator, a path's parent directory and one path component: Windows paths
-	-- (mare.cwd, mare.fs.resolve) use `\` and may mix in `/`; elsewhere `\` is an ordinary
-	-- file name character (as in permissions/escalation.lua)
-	local SEP = mare.os == "windows" and "[/\\]" or "/"
-	local PARENT = mare.os == "windows" and "^(.*)[/\\][^/\\]+$" or "^(.*)/[^/]+$"
+	-- one path component: Windows paths (mare.cwd, mare.fs.resolve) use `\` and may mix in `/`;
+	-- elsewhere `\` is an ordinary file name character (as in permissions/escalation.lua)
 	local PART = mare.os == "windows" and "[^/\\]+" or "[^/]+"
+	local function join_dir(dir, part)
+		local last = dir:sub(-1)
+		if last == "/" or (mare.os == "windows" and last == "\\") then
+			return dir .. part
+		end
+		local sep = (mare.os == "windows" and dir:find("\\", 1, true)) and "\\" or "/"
+		return dir .. sep .. part
+	end
+	local function norm_seps(p)
+		if type(p) ~= "string" then
+			return nil
+		end
+		if mare.os == "windows" then
+			p = p:gsub("\\", "/")
+		end
+		if #p > 1 and not p:match("^%a:/$") then
+			p = p:gsub("/+$", "")
+		end
+		return p
+	end
+	local function relative_subpath(child, parent, case_insensitive)
+		local c, p = norm_seps(child), norm_seps(parent)
+		if not c or not p or not mare.fs.path_within(c, p, true) then
+			return nil
+		end
+		local cmp_c = case_insensitive and c:lower() or c
+		local cmp_p = case_insensitive and p:lower() or p
+		local plen = #cmp_p
+		if cmp_c:sub(1, plen) ~= cmp_p then
+			return nil
+		end
+		if cmp_p == "/" or cmp_p:match("^%a:/$") then
+			return c:sub(plen + 1)
+		end
+		local sep = c:sub(plen + 1, plen + 1)
+		if sep == "" then
+			return ""
+		elseif sep == "/" then
+			return c:sub(plen + 2)
+		end
+		return nil
+	end
 	local warned_docs = {}
 	--- one instruction file: BOM stripped, invalid UTF-8
 	--- replaced; nil when missing, blank, or unreadable — a read error is logged (once per
@@ -88,11 +127,13 @@ return function(D)
 			end
 			if is_untrusted() then
 				read_opts.no_follow = true
-				local rel_l = (type(rp.logical) == "string" and type(rr.logical) == "string")
-						and rp.logical:sub(#rr.logical + 1)
-					or nil
-				local rel_p = rp.physical:sub(#rr.physical + 1)
-				if not rel_l or rel_l ~= rel_p then
+				local ci = rp.case_insensitive == true or rr.case_insensitive == true
+				local rel_l = relative_subpath(rp.logical, rr.logical, ci)
+				local rel_p = relative_subpath(rp.physical, rr.physical, ci)
+				local rel_eq = rel_l ~= nil
+					and rel_p ~= nil
+					and (ci and rel_l:lower() == rel_p:lower() or rel_l == rel_p)
+				if not rel_eq then
 					if not warned_docs[p] then
 						warned_docs[p] = true
 						mare.log("warn", ("instruction file %s follows symlink in untrusted workspace"):format(p))
@@ -141,7 +182,7 @@ return function(D)
 		--- the first usable file of `dir` (AGENTS.override.md, AGENTS.md, CLAUDE.md)
 		local function pick(dir, scope)
 			for _, name in ipairs(cfg.files) do
-				local p = dir .. "/" .. name
+				local p = join_dir(dir, name)
 				local s = read_doc(p, { scope = scope, project_root = scope ~= "user" and project_root or nil })
 				if s then
 					local real = mare.fs.realpath(p)
@@ -254,22 +295,38 @@ return function(D)
 		if type(path) ~= "string" then
 			return res
 		end
-		local abs = mare.fs.resolve(path)
-		local base = mare.cwd
-		if abs:sub(1, #base) ~= base or not abs:sub(#base + 1, #base + 1):match("^" .. SEP .. "$") then
+		local ok_rp, rp = pcall(mare.fs.resolve_path, path)
+		local ok_rb, rb = pcall(mare.fs.resolve_path, mare.cwd)
+		if not (ok_rp and ok_rb and type(rp) == "table" and type(rb) == "table") then
 			return res
 		end
-		local rel_dir = abs:sub(#base + 2):match(PARENT)
-		if not rel_dir then
+		local ci = rp.case_insensitive == true or rb.case_insensitive == true
+		local rel = relative_subpath(rp.logical, rb.logical, ci)
+		if rel then
+			if
+				type(rp.physical) == "string"
+				and type(rb.physical) == "string"
+				and not mare.fs.path_within(rp.physical, rb.physical, true)
+			then
+				return res
+			end
+		else
+			rel = relative_subpath(rp.physical, rb.physical, ci)
+		end
+		if not rel then
+			return res
+		end
+		local rel_dir = norm_seps(rel):match("^(.*)/[^/]+$")
+		if not rel_dir or rel_dir == "" then
 			return res
 		end
 		local _, root = D.ancestor_dirs()
 		local project_root = root or mare.cwd
-		local blocks, dir = {}, base
+		local blocks, dir = {}, mare.cwd
 		for part in rel_dir:gmatch(PART) do
-			dir = dir .. "/" .. part
+			dir = join_dir(dir, part)
 			for _, name in ipairs(cfg.files) do
-				local p = dir .. "/" .. name
+				local p = join_dir(dir, name)
 				if included[p] or startup_files[p] then
 					break
 				end

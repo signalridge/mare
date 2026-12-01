@@ -130,19 +130,47 @@ pub fn cut(s: &[u8], n: usize, tail: bool, chars: bool) -> &[u8] {
     }
 }
 
-/// Cap a single line at `max` chars, returning `(line, was_capped)`.
-fn cap_line(l: &str, max: usize) -> (std::borrow::Cow<'_, str>, bool) {
-    if max == 0 || l.chars().count() <= max {
+/// Cap a single line at `max_chars` characters and `max_bytes` UTF-8 bytes, returning
+/// `(line, was_capped)`. When `max_bytes > 0`, the capped line (including any truncation
+/// suffix) is guaranteed not to exceed `max_bytes` UTF-8 bytes.
+fn cap_line(l: &str, max_chars: usize, max_bytes: usize) -> (std::borrow::Cow<'_, str>, bool) {
+    let char_over = max_chars > 0 && l.chars().count() > max_chars;
+    let byte_over = max_bytes > 0 && l.len() > max_bytes;
+    if !char_over && !byte_over {
         return (std::borrow::Cow::Borrowed(l), false);
     }
-    let head: String = l.chars().take(max).collect();
-    (std::borrow::Cow::Owned(format!("{head}… [line truncated]")), true)
+    const FULL_SUFFIX: &str = "… [line truncated]";
+    const SHORT_SUFFIX: &str = "…";
+    let (content_bytes, suffix) = if max_bytes == 0 || max_bytes > FULL_SUFFIX.len() {
+        (if max_bytes == 0 { usize::MAX } else { max_bytes - FULL_SUFFIX.len() }, FULL_SUFFIX)
+    } else if max_bytes > SHORT_SUFFIX.len() {
+        (max_bytes - SHORT_SUFFIX.len(), SHORT_SUFFIX)
+    } else {
+        (max_bytes, "")
+    };
+    let char_limit = if max_chars == 0 { usize::MAX } else { max_chars };
+    let mut head = String::new();
+    for (chars_seen, (idx, ch)) in l.char_indices().enumerate() {
+        if chars_seen >= char_limit || idx + ch.len_utf8() > content_bytes {
+            break;
+        }
+        head.push(ch);
+    }
+    (std::borrow::Cow::Owned(format!("{head}{suffix}")), true)
 }
 
 /// Truncate by lines and bytes (whichever limit hits first). Never returns partial lines.
 pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_line_chars: usize) -> Truncated {
-    // a single line longer than half the byte budget is cut by itself, so head/tail never
-    // come back empty (e.g. minified files)
+    // A single line longer than half the byte budget is cut by itself so head/tail never
+    // come back empty (even for multi-byte UTF-8 lines or small budgets). Reserve 1 byte for
+    // the line separator used when measuring line budget (`len + 1`).
+    let half_budget = (max_bytes / 2).saturating_sub(1);
+    let side_budget = match keep {
+        Keep::Middle => max_bytes / 2,
+        Keep::Head | Keep::Tail => max_bytes,
+    }
+    .saturating_sub(1);
+    let line_byte_cap = if half_budget > 0 { half_budget } else { side_budget };
     let line_cap = match max_line_chars {
         0 => max_bytes / 2,
         n => n.min(max_bytes / 2),
@@ -151,7 +179,7 @@ pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_lin
     let mut lines: Vec<std::borrow::Cow<str>> = s
         .split('\n')
         .map(|l| {
-            let (line, capped) = cap_line(l, line_cap);
+            let (line, capped) = cap_line(l, line_cap, line_byte_cap);
             any_line_capped |= capped;
             line
         })
@@ -570,5 +598,28 @@ mod tests {
         assert_eq!(bg2_text, format!("中{pad}结尾"), "2nd read must deliver complete '中' + tail");
         assert_eq!(bg2_dropped, 0);
         assert!(bg2_done);
+    }
+
+    #[test]
+    fn truncate_caps_multibyte_lines_within_byte_budget_for_small_limits() {
+        // Multi-byte line exceeding half-budget: char count (40 chars) < 50 (max_bytes/2),
+        // yet 120 UTF-8 bytes > max_bytes (100). Previously cap_line left it > max_bytes
+        // and head truncation produced shown_lines == 0, stalling read pagination.
+        let line1 = "中".repeat(40);
+        let input = format!("{line1}\nsecond line\n");
+        let r = truncate(&input, 200, 100, Keep::Head, 0);
+        assert!(r.truncated, "expected truncation");
+        assert!(r.shown_lines >= 1, "first line must fit inside byte budget, got shown_lines={}", r.shown_lines);
+        assert!(r.text.lines().next().unwrap().len() <= 100);
+
+        // Very small byte budget (25 bytes < marker length + 6): must still fit a line prefix
+        // instead of returning 0 shown lines.
+        let r_small = truncate("abcdefghijklmnopqrstuvwxyz\nsecond\n", 200, 25, Keep::Head, 0);
+        assert!(r_small.truncated);
+        assert!(
+            r_small.shown_lines >= 1,
+            "small budget must still show line 1, got shown_lines={}",
+            r_small.shown_lines
+        );
     }
 }

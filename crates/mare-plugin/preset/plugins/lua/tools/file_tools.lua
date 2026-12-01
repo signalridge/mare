@@ -257,8 +257,13 @@ return function(D)
 			local cut, info = mare.text.truncate(body, { max_lines = limit, max_bytes = MAX_BYTES, keep = "head" })
 			local last = math.min(total, offset + limit - 1)
 			if info.truncated then
-				body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
-				last = offset + info.shown_lines - 1
+				if info.shown_lines > 0 then
+					body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
+					last = offset + info.shown_lines - 1
+				else
+					body = ("[line %d omitted: exceeds %d-byte budget]"):format(offset, MAX_BYTES)
+					last = math.min(total, offset)
+				end
 			end
 			if last < total then
 				body = body

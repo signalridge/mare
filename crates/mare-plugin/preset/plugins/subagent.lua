@@ -29,7 +29,7 @@ return {
 		-- Background subagents the model starts are recorded in the parent session (`start`, then
 		-- `end` once the result is delivered). A resumed session settles every `start` without an
 		-- `end` whose child is gone: the process that ran it exited, so it was interrupted.
-		local lost, lost_order = {}, {} -- subagent_id -> interrupted subagent info (loaded session)
+		local lost, lost_order, lost_owner = {}, {}, nil -- subagent_id -> interrupted subagent info (loaded session)
 		local function now_ms()
 			return lib.to_epoch_ms(mare.task.now())
 		end
@@ -101,6 +101,29 @@ return {
 			return current ~= nil
 				and owner.session_id == current.session_id
 				and owner.session_epoch == current.session_epoch
+		end
+		local function current_session_owner()
+			local info = svc.session and svc.session:info()
+			if not info then
+				return nil
+			end
+			return { session_id = info.session_id, session_epoch = info.session_epoch }
+		end
+		local session_owner = current_session_owner()
+		local function owner_active(owner)
+			return type(owner) == "table"
+				and type(owner.session_id) == "string"
+				and owner.session_id ~= ""
+				and current_owner_matches(owner)
+		end
+		local function reset_lost_state()
+			lost, lost_order, lost_owner = {}, {}, nil
+		end
+		local function reset_session_state()
+			reset_lost_state()
+			ended_recorded = {}
+			rendered_end_entries = {}
+			session_owner = current_session_owner()
 		end
 		local function begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
 			record({
@@ -235,12 +258,20 @@ return {
 				end,
 			})
 		end)
-		ctx:on("session/new", function()
-			ended_recorded = {}
-			rendered_end_entries = {}
+		ctx:on("session/new", reset_session_state)
+		ctx:on("session/changed", function()
+			if not owner_active(session_owner) then
+				reset_session_state()
+			elseif not owner_active(lost_owner) then
+				reset_lost_state()
+			end
 		end)
 		local function find_lost(ref)
 			if type(ref) ~= "string" then
+				return nil
+			end
+			if not owner_active(lost_owner) then
+				reset_lost_state()
 				return nil
 			end
 			if lost[ref] then
@@ -270,6 +301,10 @@ return {
 				seen[item.subagent_id] = true
 				out[#out + 1] = item
 			end
+			if not owner_active(lost_owner) then
+				reset_lost_state()
+				return out
+			end
 			for _, id in ipairs(lost_order) do
 				if not seen[id] then
 					out[#out + 1] = lib.copy_deep(lost[id])
@@ -296,14 +331,27 @@ return {
 			end
 		end
 		ctx:on("session/loaded", function()
-			lost, lost_order = {}, {}
-			ended_recorded = {}
+			reset_session_state()
 			local session = svc.session
 			if not (session and session.list_records) then
 				return
 			end
+			local records, rec_err = lib.all_records(session, "subagent")
+			if not records then
+				mare.log("warn", "Failed to read subagent records from session: " .. tostring(rec_err))
+				if svc.agent then
+					svc.agent:notify(
+						"[warning: subagent recovery records could not be read from the session ("
+							.. lib.sanitize_label(rec_err)
+							.. "); interrupted subagents may not appear]",
+						{ wake = false }
+					)
+				end
+				return
+			end
+			lost_owner = current_session_owner()
 			local started, ended, order = {}, {}, {}
-			for _, r in ipairs(lib.all_records(session, "subagent") or {}) do
+			for _, r in ipairs(records) do
 				local id = r.subagent_id
 				if type(id) == "string" and r.event == "start" then
 					if not started[id] then

@@ -550,7 +550,8 @@ return function(D)
 			elseif j then
 				j.suppress = true
 				j.notified = true
-				if j.status == "running" then
+				local was_running = j.status == "running"
+				if was_running then
 					j.kill_requested = true
 					j.kill_reason = "session changed"
 					if drop_all then
@@ -562,8 +563,13 @@ return function(D)
 					else
 						stop_handle(j)
 					end
+					j.status = "cancelled"
+					j.ended_at_ms = j.ended_at_ms or math.floor(now())
 				end
 				jobs[id] = nil
+				if was_running then
+					changed(j)
+				end
 			end
 		end
 		order = kept
@@ -593,8 +599,16 @@ return function(D)
 		end
 		local sid, sepoch = session_identity(D.svc.session)
 		local open = {}
-		local recs = require("mare_lib").all_records(D.svc.session, "job")
-		for _, r in ipairs(recs or {}) do
+		local recs, rec_err = require("mare_lib").all_records(D.svc.session, "job")
+		if not recs then
+			local msg = "Failed to read background job records from session: " .. tostring(rec_err)
+			mare.log("warn", msg)
+			if ui and ui.notify then
+				pcall(ui.notify, msg, "warning")
+			end
+			return
+		end
+		for _, r in ipairs(recs) do
 			if r.event == "start" and r.job_id then
 				open[r.job_id] = r
 			elseif r.event == "end" and r.job_id then

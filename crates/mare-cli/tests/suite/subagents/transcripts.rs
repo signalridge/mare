@@ -606,3 +606,55 @@ async fn child_transcript_input_error_is_not_accepted_by_the_ephemeral_recorder(
     })
     .await
 }
+
+/// #686: `session:child` must use exclusive creation (`create_new`) so repeated calls across
+/// separate writer lifetimes never reuse or append onto a pre-existing child transcript.
+#[tokio::test]
+async fn session_child_refuses_to_reuse_or_append_existing_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["subagent", "agents"]).build().await;
+        expose(&h);
+        let (first_path, second_ok, second_err, default_first_path, default_second_ok, default_second_err): (
+            String,
+            bool,
+            String,
+            String,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local c1 = assert(S:child({ run_id = "r_dup", seq = 1, label = "worker" }))
+            c1.append({ type = "message", message = { role = "assistant", content = "first-only" } })
+            c1.close()
+
+            local ok2, err2 = pcall(S.child, S, { run_id = "r_dup", seq = 1, label = "worker" })
+
+            local d1 = assert(S:child({ run_id = "r_default" }))
+            d1.append({ type = "message", message = { role = "assistant", content = "default-first" } })
+            d1.close()
+
+            local ok_d2, err_d2 = pcall(S.child, S, { run_id = "r_default" })
+            return c1.path, ok2, tostring(err2), d1.path, ok_d2, tostring(err_d2)
+            "#,
+        )
+        .await;
+        assert!(!second_ok, "second S:child on existing path must fail, got path={first_path}");
+        assert!(
+            second_err.contains("already exists"),
+            "expected already_exists error on duplicate S:child, got: {second_err}"
+        );
+        assert!(!default_second_ok, "second S:child with omitted seq/label must fail, got path={default_first_path}");
+        assert!(
+            default_second_err.contains("already exists"),
+            "expected already_exists error on omitted seq/label collision, got: {default_second_err}"
+        );
+
+        let contents = std::fs::read_to_string(&first_path).unwrap();
+        let header_count = contents.lines().filter(|l| l.contains(r#""type":"session""#)).count();
+        assert_eq!(header_count, 1, "existing child transcript must keep exactly one session header: {contents}");
+        h.shutdown().await;
+    })
+    .await;
+}

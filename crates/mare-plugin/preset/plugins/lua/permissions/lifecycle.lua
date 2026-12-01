@@ -190,7 +190,10 @@ return function(D)
 		if not session then
 			return false
 		end
-		local recs = require("mare_lib").all_records(session, "permission/preset", { branch = "current" }) or {}
+		local recs, rec_err = require("mare_lib").all_records(session, "permission/preset", { branch = "current" })
+		if not recs then
+			return nil, "permission preset could not be restored from the session: " .. tostring(rec_err)
+		end
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
 			if type(last.source) ~= "string" or not TRUSTED_PRESET_SOURCES[last.source] then
@@ -385,13 +388,17 @@ return function(D)
 		elseif err then
 			permission_failure(err)
 		elseif not restored then
-			local modes_ok, modes = pcall(function()
-				return D.svc.session
-						and require("mare_lib").all_records(D.svc.session, "sandbox/mode", { branch = "current" })
-					or {}
+			local modes_ok, modes, modes_err = pcall(function()
+				if not D.svc.session then
+					return {}
+				end
+				return require("mare_lib").all_records(D.svc.session, "sandbox/mode", { branch = "current" })
 			end)
-			if not modes_ok then
-				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
+			if not modes_ok or not modes then
+				permission_failure(
+					"permission sandbox could not be restored from the session: "
+						.. tostring(modes_ok and modes_err or modes)
+				)
 			elseif #modes == 0 then
 				apply_initial("resume", perm_ceiling, sb_ceiling)
 			elseif not mare.trusted or perm_ceiling ~= nil or type(sb_ceiling) == "table" then

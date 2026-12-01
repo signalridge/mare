@@ -50,7 +50,17 @@ return function(D)
 				return nil, "session writer request was cancelled or its owner changed"
 			end
 			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
-			local file = mare.store.open(path, { auxiliary = true })
+			local ok_open, file = pcall(mare.store.open, path, { auxiliary = true, create_new = true })
+			if not ok_open then
+				local msg = tostring(file)
+				if msg:lower():find("already exists", 1, true) then
+					require("mare_lib").fail(
+						"session.already_exists",
+						("sub-session transcript already exists: %s"):format(path)
+					)
+				end
+				error(file, 0)
+			end
 			local id = mare.crypto.uuid()
 			local _, header_lossy = file:append({
 				type = "session",

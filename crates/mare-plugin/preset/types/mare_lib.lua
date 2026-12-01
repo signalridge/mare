@@ -682,4 +682,24 @@ function M.check_request_body_limit(req, endpoint, wire, fallback_cfg) end
 ---@return integer, boolean, table|nil
 function M.context_display_usage(ctx, usage_service, compact_service) end
 
+--- Strip ANSI sequences, control bytes, and invisible Unicode format characters while
+--- preserving newlines.
+---@param value any
+---@return string
+function M.sanitize_text(value) end
+
+--- Normalize untrusted external values into a single-line safe diagnostic label.
+---@param value any
+---@return string
+function M.sanitize_label(value) end
+
+--- Retain `text` within `(max_bytes, max_lines)` with `suffix` appended, compacting `suffix`
+--- instead of erroring when the budget is smaller than `suffix`.
+---@param text string
+---@param max_bytes integer
+---@param max_lines integer
+---@param suffix string
+---@return string
+function M.retain_with_notice(text, max_bytes, max_lines, suffix) end
+
 return M

@@ -68,9 +68,10 @@ function mare.fs.write(p, data, opts) end
 ---@return string
 function mare.fs.realpath(p) end
 ---Resolve the logical and physical forms of a path, failing if its identity is ambiguous.
+---`case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix).
 ---@param path string
 ---@param base? string
----@return {logical: string, physical: string, identity: string}
+---@return {logical: string, physical: string, identity: string, case_insensitive: boolean}
 function mare.fs.resolve_path(path, base) end
 ---Current project resource root, or the session working directory when no root is present.
 ---@return string

@@ -25,29 +25,59 @@ return function(D)
 			end
 			return table.concat(out, " ")
 		end
-		body = body:gsub("%${@:(%d+):(%d+)}", function(n, l)
-			return slice(tonumber(n), tonumber(l))
-		end)
-		body = body:gsub("%${@:(%d+)}", function(n)
-			return slice(tonumber(n))
-		end)
-		body = body:gsub("%${@:%-(.-)}", function(d)
-			return #argv > 0 and slice(1) or d
-		end)
-		body = body:gsub("%${(%d+):%-(.-)}", function(i, d)
-			local v = argv[tonumber(i)]
-			return (v and v ~= "") and v or d
-		end)
-		body = body:gsub("%$ARGUMENTS", function()
-			return slice(1)
-		end)
-		body = body:gsub("%$@", function()
-			return slice(1)
-		end)
-		body = body:gsub("%$(%d)", function(i)
-			return argv[tonumber(i)] or ""
-		end)
-		return body
+		local out = {}
+		local pos, len = 1, #body
+		while pos <= len do
+			local dollar = body:find("$", pos, true)
+			if not dollar then
+				out[#out + 1] = body:sub(pos)
+				break
+			end
+			if dollar > pos then
+				out[#out + 1] = body:sub(pos, dollar - 1)
+			end
+			local s, e, rep
+			local c1, c2
+			s, e, c1, c2 = body:find("^%${@:(%d+):(%d+)}", dollar)
+			if s then
+				rep = slice(tonumber(c1), tonumber(c2))
+			else
+				s, e, c1 = body:find("^%${@:(%d+)}", dollar)
+				if s then
+					rep = slice(tonumber(c1))
+				else
+					s, e, c1 = body:find("^%${@:%-(.-)}", dollar)
+					if s then
+						rep = #argv > 0 and slice(1) or c1
+					else
+						s, e, c1, c2 = body:find("^%${(%d+):%-(.-)}", dollar)
+						if s then
+							local v = argv[tonumber(c1)]
+							rep = (v and v ~= "") and v or c2
+						elseif body:sub(dollar, dollar + 9) == "$ARGUMENTS" then
+							s, e = dollar, dollar + 9
+							rep = slice(1)
+						elseif body:sub(dollar, dollar + 1) == "$@" then
+							s, e = dollar, dollar + 1
+							rep = slice(1)
+						else
+							s, e, c1 = body:find("^%$(%d)", dollar)
+							if s then
+								rep = argv[tonumber(c1)] or ""
+							end
+						end
+					end
+				end
+			end
+			if s then
+				out[#out + 1] = rep
+				pos = e + 1
+			else
+				out[#out + 1] = "$"
+				pos = dollar + 1
+			end
+		end
+		return table.concat(out)
 	end
 	context.expand_template = function(_, _, body, args)
 		return expand_template(body, args)

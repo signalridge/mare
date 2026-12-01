@@ -271,6 +271,7 @@ return function(D)
 			command = call and D.rules.command_text(call, v and v.info),
 			decision = d,
 			source = ev.source,
+			reason = ev.reason,
 			permissions = ev.permissions,
 			scope = ev.scope,
 		})

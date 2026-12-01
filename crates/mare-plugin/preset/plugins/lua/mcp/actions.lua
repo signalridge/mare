@@ -75,24 +75,39 @@ return function(D)
 		end
 		return "no tools exposed — check server config or logs"
 	end
+	local _lib
+	local function lib()
+		if not _lib then
+			_lib = require("mare_lib")
+		end
+		return _lib
+	end
 	local function summary_line(e)
+		local L = lib()
 		local st = state_of(e)
 		local kind, where = transport_of(e)
 		local count = #(e.tools or {})
-		local extra = e.error and st ~= "connected" and ("  — " .. mare.mcp.redact(tostring(e.error))) or ""
+		local extra = e.error
+				and st ~= "connected"
+				and ("  — " .. L.sanitize_label(mare.mcp.redact(tostring(e.error))))
+			or ""
 		if #(e.missing or {}) > 0 then
-			extra = extra .. "  (missing variables: " .. table.concat(e.missing, ", ") .. ")"
+			local missing = {}
+			for i, m in ipairs(e.missing) do
+				missing[i] = L.sanitize_label(m)
+			end
+			extra = extra .. "  (missing variables: " .. table.concat(missing, ", ") .. ")"
 		end
 		local hint = zero_tools_hint(e, st)
 		if hint then
-			extra = extra .. "  (" .. hint .. ")"
+			extra = extra .. "  (" .. L.sanitize_label(hint) .. ")"
 		end
 		return ("%-20s %-15s %-8s %-8s %s  %d tools%s"):format(
-			e.name,
-			st,
-			e.source,
-			e.tier,
-			kind .. " " .. where,
+			L.sanitize_label(e.name),
+			L.sanitize_label(st),
+			L.sanitize_label(e.source),
+			L.sanitize_label(e.tier),
+			L.sanitize_label(kind) .. " " .. L.sanitize_label(where),
 			count,
 			extra
 		)
@@ -424,17 +439,22 @@ return function(D)
 		return had
 	end
 	local function tools_lines(e)
+		local L = lib()
 		local lines = {}
 		for _, t in ipairs(e.tools or {}) do
-			lines[#lines + 1] = ("%s  [%s]"):format(e.names[t.name] or t.name, tool_tier(e, t.name))
-			for l in clean_meta(tostring(t.description or "")):gmatch("[^\n]+") do
+			lines[#lines + 1] = ("%s  [%s]"):format(
+				L.sanitize_label(e.names[t.name] or t.name),
+				L.sanitize_label(tool_tier(e, t.name))
+			)
+			for l in L.sanitize_text(clean_meta(tostring(t.description or ""))):gmatch("[^\n]+") do
 				lines[#lines + 1] = "  " .. l
 			end
-			lines[#lines + 1] = "  schema: " .. mare.json.encode(clean_schema(t.inputSchema) or { type = "object" })
+			lines[#lines + 1] = "  schema: "
+				.. L.sanitize_text(mare.json.encode(clean_schema(t.inputSchema) or { type = "object" }))
 		end
 		if #lines == 0 then
 			local hint = zero_tools_hint(e, state_of(e))
-			lines[1] = hint and ("(connected, 0 tools — " .. hint .. ")") or "(no tools known yet)"
+			lines[1] = hint and ("(connected, 0 tools — " .. L.sanitize_label(hint) .. ")") or "(no tools known yet)"
 		end
 		return lines
 	end

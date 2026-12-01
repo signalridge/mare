@@ -487,7 +487,7 @@
 | `ctx.session:archive(session_id)` | Archive a saved inactive session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:available()` | Whether the session store is usable now (`false, reason` under `--no-session`, in a child agent, or during a persistence fault). |
 | `ctx.session:baseline_cut()` | Non-yielding snapshot cut of in-memory session entries. |
-| `ctx.session:child(opts)` | Open a sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller. |
+| `ctx.session:child(opts)` | Create a new sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller; fails if a transcript already exists at the target path. |
 | `ctx.session:children(run_id)` | List sub-session transcript files, newest run first. |
 | `ctx.session:claim_operation(identity, cancel)` | Claim or replay a generic idempotent operation; concurrent duplicates wait on the same writer. |
 | `ctx.session:close(session_id, opts)` | Unload the active session runtime and release its lock without exiting the host. |
@@ -948,7 +948,7 @@
 | `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
 | `mare.fs.write(p, data, opts)` | Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure. Active tool execution context policy refusals and malformed arguments raise a Lua error. `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
-| `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. |
+| `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. `case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix). |
 | `mare.fs.project_root()` | Current project resource root, or the session working directory when no root is present. |
 | `mare.fs.compile_path_glob(pattern, base)` | Compile a separator-aware absolute or base-relative path glob. |
 | `mare.fs.path_within(path, root, conservative)` |  |

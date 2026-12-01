@@ -306,9 +306,21 @@ return {
 		end
 		-- coroutines judging a sub-agent's call for the host (rule_verdict): nothing is logged
 		local quiet = setmetatable({}, { __mode = "k" })
+		local record_seq = 0
+		local copy = lib.copy_deep
 		local function record(kind, data)
 			if svc.session and not quiet[coroutine.running()] then
-				pcall(svc.session.add_record, svc.session, "permission/" .. kind, data)
+				local payload = type(data) == "table" and copy(data) or data
+				if type(payload) == "table" then
+					if payload.seq == nil then
+						record_seq = record_seq + 1
+						payload.seq = record_seq
+					end
+					if payload.at_ms == nil and mare.task and mare.task.now then
+						payload.at_ms = lib.to_epoch_ms(mare.task.now())
+					end
+				end
+				pcall(svc.session.add_record, svc.session, "permission/" .. kind, payload)
 			end
 		end
 		-- missing roots are skipped with a one-time notice (permissions.writable_roots)
@@ -316,7 +328,6 @@ return {
 		local function existing_dirs(list)
 			return roots.existing(ctx, list)
 		end
-		local copy = lib.copy_deep
 
 		-- `mare doctor` / `/doctor`: configured writable directories that don't exist are skipped
 		-- as sandbox roots; say so instead of staying silent

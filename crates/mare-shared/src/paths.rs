@@ -343,7 +343,8 @@ pub fn resolve_path_checked(
     Ok(ResolvedPath { logical, physical, existing_ancestor })
 }
 
-fn is_wsl_mount_path(path: &Path) -> bool {
+/// Whether `path` sits under a Windows drive mount inside WSL (`/mnt/<drive>[/... ]`).
+pub fn is_wsl_mount_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
     let mut bytes = rest.bytes();

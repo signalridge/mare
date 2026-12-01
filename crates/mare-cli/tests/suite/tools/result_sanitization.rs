@@ -294,3 +294,118 @@ async fn legacy_tools_provider_without_capabilities_registers_cleanly() {
     })
     .await;
 }
+
+/// #699: Externally sourced diagnostic labels across `mcp/command.lua`, `commands/doctor.lua`,
+/// and `permissions/command.lua` must be sanitized at human-readable / plain output boundaries
+/// without stripping legitimate multi-line body text or altering structured arguments.
+#[tokio::test]
+async fn diagnostic_formatters_sanitize_external_labels_at_output_boundaries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("doctor-ext.lua"),
+            r#"
+            return {
+                name = "doctor-ext",
+                inject = { "bus" },
+                apply = function(ctx)
+                    ctx:on("kernel/doctor", function(checks)
+                        checks[#checks + 1] = {
+                            ok = false,
+                            warn = true,
+                            name = "ext\27[31m-chk\27[0m\nforged",
+                            detail = "line1 \27[32mgreen\27[0m\u{202E}bidi\nlegit line2",
+                        }
+                    end)
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let h = env.host().builtins(&["mcp", "commands", "permissions"]).user_plugins().no_session().build().await;
+        expose(&h);
+
+        let (perm_out, mcp_out, doctor_out, doctor_body_ok): (String, String, String, bool) = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            assert(type(lib.sanitize_label) == "function", "mare_lib.sanitize_label must exist")
+
+            -- 1. permissions/command.lua /permission log plain output + structured arg preservation
+            local overlay_text = nil
+            local orig_overlay = mare.ui.overlay
+            mare.ui.overlay = function(title, node)
+                overlay_text = tostring(title) .. "\n" .. mare.ui.render_text(node, 200)
+            end
+            local S = C.cordis:get("session")
+            if S then
+                S:add_record("permission/result", {
+                    tool = "bash",
+                    command = "echo \27[31mred\27[0m\nforged-cmd",
+                    decision = "deny",
+                    scope = "write:\27[33m/tmp\27[0m\u{202E}",
+                    reason = "bad\27[31m-reason\27[0m\nnextline",
+                })
+                C.cordis:get("commands"):run("/permission log")
+            else
+                -- In --no-session, test /permission <bad> error notification boundary
+                local notes = {}
+                local orig_notify = mare.ui.notify
+                mare.ui.notify = function(msg) notes[#notes + 1] = tostring(msg) end
+                C.cordis:get("commands"):run("/permission bad\27[31m-arg\27[0m\u{202E}")
+                mare.ui.notify = orig_notify
+                overlay_text = table.concat(notes, "\n")
+            end
+            mare.ui.overlay = orig_overlay
+
+            -- 2. mcp/command.lua /mcp plain output boundaries
+            local mcp_notes = {}
+            local orig_notify = mare.ui.notify
+            mare.ui.notify = function(msg) mcp_notes[#mcp_notes + 1] = tostring(msg) end
+            C.cordis:get("commands"):run("/mcp login srv\27[31m-ansi\27[0m\u{202E}\nforged")
+            mare.ui.notify = orig_notify
+
+            -- 3. commands/doctor.lua check labels and multi-line body preservation
+            local checks = C.cordis:get("commands"):run("/doctor")
+            local doctor_rendered = ""
+            if type(checks) == "table" then
+                local parts = {}
+                for _, c in ipairs(checks) do
+                    parts[#parts + 1] = tostring(c.name) .. ": " .. tostring(c.detail)
+                end
+                doctor_rendered = table.concat(parts, "\n")
+            end
+            local orig_overlay2 = mare.ui.overlay
+            local orig_connected = mare.ui.connected
+            local doc_overlay = ""
+            mare.ui.connected = function() return true end
+            mare.ui.overlay = function(title, node)
+                doc_overlay = mare.ui.render_text(node, 200)
+            end
+            C.cordis:get("commands"):run("/doctor")
+            mare.ui.overlay = orig_overlay2
+            mare.ui.connected = orig_connected
+
+            return tostring(overlay_text), table.concat(mcp_notes, "\n"), doc_overlay .. "\n" .. doctor_rendered,
+                doc_overlay:find("legit line2", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        for (label, text) in [("permissions", &perm_out), ("mcp", &mcp_out), ("doctor", &doctor_out)] {
+            assert!(!text.contains('\x1b'), "{label} output contained raw ANSI escape: {text:?}");
+            assert!(!text.contains('\u{202E}'), "{label} output contained raw bidi override: {text:?}");
+        }
+        assert!(mcp_out.contains("srv-ansi"), "mcp output should preserve clean text: {mcp_out:?}");
+        assert!(
+            !doctor_out.contains("ext-chk\nforged"),
+            "doctor check name label must collapse embedded newlines: {doctor_out:?}"
+        );
+        assert!(doctor_body_ok, "doctor must preserve legitimate multi-line check detail body: {doctor_out:?}");
+    })
+    .await;
+}

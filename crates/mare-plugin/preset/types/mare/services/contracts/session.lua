@@ -361,6 +361,7 @@ return {
 			},
 		},
 		errors = {
+			already_exists = { doc = "a file already exists at the requested path" },
 			already_loaded = { doc = "the target session is already loaded in the host" },
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_item = { doc = "no semantic item with that id in the requested session" },
@@ -974,7 +975,7 @@ return {
 				result = boolean,
 			},
 			child = {
-				doc = "Open a sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller.",
+				doc = "Create a new sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller; fails if a transcript already exists at the target path.",
 				lua_unchecked = true,
 				params = object({
 					run_id = string,
@@ -984,6 +985,7 @@ return {
 				}, { "run_id" }, true),
 				order = { "..." },
 				result = object({ path = string, session_id = string }, { "path", "session_id" }, true),
+				errors = { "already_exists" },
 				lua_result = "{path: string, session_id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}",
 			},
 			children = {

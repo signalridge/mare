@@ -27,8 +27,9 @@ return function(D)
 			title = title .. " (untrusted folder)"
 		end
 		-- what this host's sandbox can actually enforce
+		local lib = require("mare_lib")
 		local caps = mare.proc.sandbox.capabilities()
-		title = title .. "  ·  sandbox " .. tostring(caps.summary or caps.mechanism)
+		title = title .. "  ·  sandbox " .. lib.sanitize_label(caps.summary or caps.mechanism)
 		if is_partial() then
 			title = title .. "  ·  PARTIAL (some sandbox controls unavailable)"
 		end
@@ -36,7 +37,7 @@ return function(D)
 		if i and (PRESETS[i] ~= P.preset or not P.sandbox_ready) then
 			local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify("permission: " .. tostring(err), "warning")
+				mare.ui.notify("permission: " .. lib.sanitize_label(err), "warning")
 			end
 		end
 	end
@@ -55,7 +56,7 @@ return function(D)
 			end
 			local ok, err = set_preset(next_preset, { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify("permission: " .. tostring(err), "warning")
+				mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
 			end
 		end)
 	end, {
@@ -69,54 +70,154 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- commands
 	---------------------------------------------------------------------------
+	local LOG_KINDS = {
+		"permission/preset",
+		"permission/request",
+		"permission/result",
+		"permission/auto",
+		"permission/grant",
+	}
+	local LOG_KIND_SET = {}
+	for _, k in ipairs(LOG_KINDS) do
+		LOG_KIND_SET[k] = true
+	end
 	local function show_log()
+		local lib = require("mare_lib")
 		local lines = {}
 		local recs = {}
+		local read_errors = {}
+		local records_by_kind = {}
+		local failed_kinds = {}
 		if D.svc.session then
-			for _, kind in ipairs({
-				"permission/preset",
-				"permission/request",
-				"permission/result",
-				"permission/auto",
-				"permission/grant",
-			}) do
-				for _, r in ipairs(require("mare_lib").all_records(D.svc.session, kind) or {}) do
-					recs[#recs + 1] = { kind = kind, data = r }
+			for _, kind in ipairs(LOG_KINDS) do
+				local list, err = lib.all_records(D.svc.session, kind)
+				if not list then
+					failed_kinds[kind] = true
+					local msg = lib.sanitize_label(err or "unknown read error")
+					read_errors[#read_errors + 1] = ("%s: %s"):format(kind, msg)
+					mare.log("warn", ("permission log failed to read %s: %s"):format(kind, tostring(err)))
+				else
+					records_by_kind[kind] = list
 				end
 			end
+		end
+		local matched_counts = {}
+		if D.svc.session and D.svc.session.entries then
+			local ok_e, entries = pcall(D.svc.session.entries, D.svc.session)
+			if ok_e and type(entries) == "table" then
+				for idx, e in ipairs(entries) do
+					if
+						type(e) == "table"
+						and e.type == "custom"
+						and type(e.kind) == "string"
+						and LOG_KIND_SET[e.kind]
+						and not failed_kinds[e.kind]
+						and (e.kind ~= "permission/preset" or e.provenance == "session-host")
+					then
+						matched_counts[e.kind] = (matched_counts[e.kind] or 0) + 1
+						recs[#recs + 1] = {
+							kind = e.kind,
+							data = type(e.data) == "table" and e.data or {},
+							group = 2,
+							tier = 1,
+							primary = idx,
+							tie = idx,
+						}
+					end
+				end
+			end
+		end
+		local seq_fallback = 0
+		for _, kind in ipairs(LOG_KINDS) do
+			local list = records_by_kind[kind]
+			if list then
+				local prefix_count = math.max(0, #list - (matched_counts[kind] or 0))
+				for i = 1, prefix_count do
+					seq_fallback = seq_fallback + 1
+					local d = type(list[i]) == "table" and list[i] or {}
+					local at_ms = tonumber(d.at_ms)
+					local seq = tonumber(d.seq)
+					recs[#recs + 1] = {
+						kind = kind,
+						data = d,
+						group = 1,
+						tier = at_ms and 1 or (seq and 2 or 3),
+						primary = at_ms or seq or seq_fallback,
+						tie = seq or seq_fallback,
+					}
+				end
+			end
+		end
+		table.sort(recs, function(a, b)
+			if a.group ~= b.group then
+				return a.group < b.group
+			end
+			if a.tier ~= b.tier then
+				return a.tier < b.tier
+			end
+			if a.primary ~= b.primary then
+				return a.primary < b.primary
+			end
+			return a.tie < b.tie
+		end)
+		for _, msg in ipairs(read_errors) do
+			lines[#lines + 1] = ui.Line({
+				ui.Span("error   "):hl("MareError"),
+				ui.Span("failed to load " .. msg):hl("MareError"),
+			})
 		end
 		for _, r in ipairs(recs) do
 			local d = r.data
 			local ok, profile = pcall(D.escalation.inc_text, d.permissions or {})
-			local detail = ok and profile ~= "" and ("  " .. mare.text.sanitize(profile)) or ""
+			local detail = (ok and type(profile) == "string" and profile ~= "")
+					and ("  " .. lib.sanitize_label(profile))
+				or ""
+			local scope = d.scope and ("  " .. lib.sanitize_label(d.scope)) or ""
+			local why = (type(d.reason) == "string" and d.reason ~= "") and d.reason
+				or ((type(d.justification) == "string" and d.justification ~= "") and d.justification or nil)
+			local reason_part = why and ("  — " .. lib.sanitize_label(why)) or ""
 			if r.kind == "permission/preset" then
-				lines[#lines + 1] = ui.Line({ ui.Span("preset → " .. tostring(d.preset)):hl("MareAccent") })
+				local src = (type(d.source) == "string" and d.source ~= "")
+						and ("  (" .. lib.sanitize_label(d.source) .. ")")
+					or ""
+				lines[#lines + 1] = ui.Line({
+					ui.Span("preset → " .. lib.sanitize_label(d.preset)):hl("MareAccent"),
+					ui.Span(src):hl("MareDim"),
+				})
 			elseif r.kind == "permission/request" then
 				lines[#lines + 1] = ui.Line({
 					ui.Span("request "):hl("MareDim"),
-					ui.Span(tostring(d.command or d.tool)),
-					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
-					ui.Span(d.result and ("  " .. d.result) or ""):hl("MareWarning"),
+					ui.Span(lib.sanitize_label(d.command or d.tool)),
+					ui.Span(scope .. detail):hl("MareMuted"),
+					ui.Span(d.result and ("  " .. lib.sanitize_label(d.result)) or ""):hl("MareWarning"),
+					ui.Span(reason_part):hl("MareDim"),
 				})
 			elseif r.kind == "permission/auto" then
 				lines[#lines + 1] = ui.Line({
 					ui.Span("auto    "):hl("MareDim"),
-					ui.Span(tostring(d.command or d.tool)),
-					ui.Span("  allowed: " .. tostring(d.basis)):hl("MareSuccess"),
-					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
+					ui.Span(lib.sanitize_label(d.command or d.tool)),
+					ui.Span("  allowed: " .. lib.sanitize_label(d.basis)):hl("MareSuccess"),
+					ui.Span(scope .. detail):hl("MareMuted"),
+					ui.Span(reason_part):hl("MareDim"),
 				})
 			elseif r.kind == "permission/grant" then
 				lines[#lines + 1] = ui.Line({
 					ui.Span("grant   "):hl("MareDim"),
-					ui.Span(tostring(d.tool)),
-					ui.Span("  " .. tostring(d.scope or "call") .. detail):hl("MareSuccess"),
+					ui.Span(lib.sanitize_label(d.tool)),
+					ui.Span("  " .. lib.sanitize_label(d.scope or "call") .. detail):hl("MareSuccess"),
+					ui.Span(reason_part):hl("MareDim"),
 				})
 			else
+				local dec = lib.sanitize_label(d.decision)
+				local src = (type(d.source) == "string" and d.source ~= "")
+						and (" (" .. lib.sanitize_label(d.source) .. ")")
+					or ""
 				lines[#lines + 1] = ui.Line({
 					ui.Span("result  "):hl("MareDim"),
-					ui.Span(tostring(d.command or d.tool)),
-					ui.Span("  " .. tostring(d.decision)):hl(d.decision == "deny" and "MareError" or "MareSuccess"),
-					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
+					ui.Span(lib.sanitize_label(d.command or d.tool)),
+					ui.Span("  " .. dec .. src):hl(d.decision == "deny" and "MareError" or "MareSuccess"),
+					ui.Span(scope .. detail):hl("MareMuted"),
+					ui.Span(reason_part):hl("MareDim"),
 				})
 			end
 		end
@@ -138,24 +239,25 @@ return function(D)
 					return show_log()
 				end
 				if args == "caps" then
+					local lib = require("mare_lib")
 					local caps = mare.proc.sandbox.capabilities(mare.cwd)
 					-- Windows, workspace containing %TEMP%: say so
-					local temp = caps.temp and ("\n" .. caps.temp) or ""
+					local temp = caps.temp and ("\n" .. lib.sanitize_label(caps.temp)) or ""
 					return mare.ui.notify(
 						"sandbox "
-							.. tostring(caps.summary)
+							.. lib.sanitize_label(caps.summary)
 							.. "\n"
-							.. tostring(caps.escalation_reads)
+							.. lib.sanitize_label(caps.escalation_reads)
 							.. temp
 							.. "\nnetwork rules: "
-							.. tostring(caps.network_scope),
+							.. lib.sanitize_label(caps.network_scope),
 						"info"
 					)
 				end
 				if args ~= "" then
 					local ok, err = set_preset(args, { source = "user", confirm = true })
 					if not ok then
-						mare.ui.notify("permission: " .. tostring(err), "warning")
+						mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
 					end
 					return
 				end
@@ -168,7 +270,7 @@ return function(D)
 			run = function()
 				local ok, err = set_preset("full-access", { source = "user", confirm = true })
 				if not ok and err ~= "cancelled" then
-					mare.ui.notify("permission: " .. tostring(err), "warning")
+					mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
 				end
 			end,
 		})

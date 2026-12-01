@@ -52,15 +52,42 @@ return function(D)
 	-- symlink or another spelling of the same file finds them;
 	-- a file that doesn't exist yet is keyed by its resolved path. Computed at record time, so
 	-- an atomic replace (new inode) re-keys the record with the edit that caused it.
+	local function path_key(path, abs_path)
+		local abs = abs_path or mare.fs.resolve(path)
+		local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
+		local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
+		local pat = mare.os == "windows" and "^(.*)[/\\]([^/\\]+)$" or "^(.*)/([^/]+)$"
+		local dir, name = abs:match(pat)
+		if dir == "" then
+			dir = "/"
+		elseif mare.os == "windows" and dir and dir:match("^%a:$") then
+			dir = dir .. "\\"
+		end
+		local real
+		if dir and name then
+			local rdir = mare.fs.realpath(dir)
+			local last = rdir:sub(-1)
+			local sep = (last == "/" or (mare.os == "windows" and last == "\\")) and ""
+				or ((mare.os == "windows" and rdir:find("\\", 1, true)) and "\\" or "/")
+			real = rdir .. sep .. name
+		else
+			real = mare.fs.realpath(abs)
+		end
+		if mare.os == "windows" then
+			real = real:gsub("\\", "/")
+		end
+		return ci and real:lower() or real, ci
+	end
 	local function obs_key(path)
-		return mare.fs.identity(path) or ("path:" .. path)
+		return mare.fs.identity(path) or ("path:" .. path_key(path, path))
 	end
 	local function record(path, obs)
 		observed[obs_key(path)] = obs
+		local pk = path_key(path, path)
 		if obs and obs.kind == "present" then
-			observed_paths[path] = true
+			observed_paths[pk] = true
 		else
-			observed_paths[path] = nil
+			observed_paths[pk] = nil
 		end
 		ctx.bus:emit("fs/observed", { path = path, observation = obs })
 	end
@@ -107,7 +134,7 @@ return function(D)
 			local prior = observed[obs_key(path)]
 			if verb == "edit" or cur then
 				if not prior then
-					if cur and observed_paths[path] then
+					if cur and observed_paths[path_key(path, path)] then
 						return nil,
 							("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
 								tool,
@@ -211,11 +238,18 @@ return function(D)
 				-- which a canonicalized file path is not)
 				local id = mare.fs.identity(p)
 				local abs = mare.fs.resolve(p)
-				local dir, name = abs:match("^(.*)[/\\]([^/\\]+)$")
-				local real = dir and dir ~= "" and (mare.fs.realpath(dir) .. "/" .. name) or mare.fs.realpath(abs)
+				local real, ci = path_key(p, abs)
 				local ks = { "path:" .. real }
 				if id then
-					ks[2] = "id:" .. tostring(id)
+					ks[#ks + 1] = "id:" .. tostring(id)
+					local target_real = mare.fs.realpath(abs)
+					if mare.os == "windows" then
+						target_real = target_real:gsub("\\", "/")
+					end
+					if ci then
+						target_real = target_real:lower()
+					end
+					ks[#ks + 1] = "path:" .. target_real
 				end
 				for _, k in ipairs(ks) do
 					if not seen[k] then

@@ -48,7 +48,7 @@ function M:available() end
 ---@return table<string, any>
 function M:baseline_cut() end
 
---- Open a sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller.
+--- Create a new sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller; fails if a transcript already exists at the target path.
 ---@param opts {label?: string, meta?: table<string, any>, run_id: string, seq?: integer, [string]: any}
 ---@return {path: string, session_id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
 function M:child(opts) end

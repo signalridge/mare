@@ -2059,3 +2059,145 @@ return {{
     })
     .await;
 }
+
+/// #689: Prompt template expansion must be single-pass so placeholder tokens inside user
+/// arguments or default values stay literal instead of being recursively substituted.
+#[tokio::test]
+async fn prompt_template_expansion_preserves_literal_placeholder_syntax_in_arguments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = context_host(&env, json!({})).await;
+        let (single, sliced, arg_all, with_default): (String, String, String, String) = eval(
+            &h,
+            r#"
+            local single = X:expand_template("first=$1 second=$2", '"$2" literal')
+            local sliced = X:expand_template("slice=${@:1:1} rest=${@:2}", '"$2" "$ARGUMENTS" tail')
+            local arg_all = X:expand_template("all=$ARGUMENTS", '"$1" "$@" "${@:1}"')
+            local with_default = X:expand_template("def=${1:-$2} next=$2", '"" real_two')
+            return single, sliced, arg_all, with_default
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(single, "first=$2 second=literal");
+        assert_eq!(sliced, "slice=$2 rest=$ARGUMENTS tail");
+        assert_eq!(arg_all, "all=$1 $@ ${@:1}");
+        assert_eq!(with_default, "def=$2 next=real_two");
+    })
+    .await;
+}
+
+/// #697: Subdirectory instruction discovery must work when the workspace is a filesystem root
+/// or a resolved path alias (e.g., symlinked workspace root accessed via physical path),
+/// while still blocking symlink escapes outside the project root.
+#[tokio::test]
+async fn subdir_instructions_work_for_filesystem_roots_and_path_aliases() {
+    local(async {
+        let env = TestEnv::new().await;
+        let real_ws = env.work.path().join("real-ws");
+        let sub = real_ws.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("AGENTS.md"), "SUBDIR_ALIAS_RULE").unwrap();
+        std::fs::write(sub.join("note.txt"), "hello\n").unwrap();
+
+        let outside = env.work.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("AGENTS.md"), "OUTSIDE_SECRET_RULE").unwrap();
+        std::fs::write(outside.join("out.txt"), "outside\n").unwrap();
+
+        #[cfg(unix)]
+        let ws_path = {
+            let link_ws = env.work.path().join("link-ws");
+            std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+            std::os::unix::fs::symlink(&outside, real_ws.join("escape")).unwrap();
+            link_ws
+        };
+        #[cfg(not(unix))]
+        let ws_path = real_ws.clone();
+
+        let mut b = env.host().builtins(&["file-ref"]).faux(json!([])).no_session();
+        b.opts.cwd = ws_path.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+
+        // 1. Reading via the physical alias (`real_ws/sub/note.txt`) when `mare.cwd` is `link_ws`
+        // must still discover `sub/AGENTS.md`.
+        let phys_note = dunce::canonicalize(sub.join("note.txt")).unwrap();
+        let (alias_content, escape_content, root_case_ok): (String, String, bool) = eval(
+            &h,
+            &format!(
+                r#"
+                local r1 = T:execute({{ id = "r1", name = "read", arguments = {{ path = {phys:?} }} }}, {{}})
+                assert(r1 and not r1.is_error)
+
+                local r_esc = T:execute({{ id = "r_esc", name = "read", arguments = {{ path = "escape/out.txt" }} }}, {{}})
+                local esc_txt = r_esc and tostring(r_esc.content) or ""
+
+                -- 2. Verify filesystem-root workspace (`mare.cwd == "/"`) path containment and walk.
+                local root_cwd = mare.os == "windows" and "C:\\" or "/"
+                local root_file = mare.os == "windows" and "C:\\sub\\note.txt" or "/sub/note.txt"
+                local orig_cwd = mare.cwd
+                local orig_resolve = mare.fs.resolve
+                local orig_resolve_path = mare.fs.resolve_path
+                local orig_read = mare.fs.read
+                local orig_stat = mare.fs.stat
+                local orig_realpath = mare.fs.realpath
+                local orig_exists = mare.fs.exists
+                mare.cwd = root_cwd
+                mare.fs.resolve = function(p) return p end
+                mare.fs.resolve_path = function(p)
+                    local norm = mare.os == "windows" and p:gsub("\\", "/") or p
+                    return {{ logical = norm, physical = norm, identity = "id:" .. norm }}
+                end
+                mare.fs.realpath = function(p) return p end
+                mare.fs.exists = function(p)
+                    return p == (mare.os == "windows" and "C:\\/sub/AGENTS.md" or "/sub/AGENTS.md")
+                        or p == "/sub/AGENTS.md"
+                        or p == "C:\\sub\\AGENTS.md"
+                end
+                mare.fs.stat = function(p)
+                    if p == "/sub/AGENTS.md" or p == "C:\\sub\\AGENTS.md" or p == "C:\\/sub/AGENTS.md" then
+                        return {{ kind = "file", size = 10, mtime = 1 }}
+                    end
+                    return nil
+                end
+                mare.fs.read = function(p)
+                    if p == "/sub/AGENTS.md" or p == "C:\\sub\\AGENTS.md" or p == "C:\\/sub/AGENTS.md" then
+                        return "ROOT_SUBDIR_RULE"
+                    end
+                    return nil
+                end
+                local root_res = C.cordis:get("bus"):waterfall("tool/after", {{
+                    result = {{ content = "file body" }},
+                    call = {{ id = "r_root", name = "read", arguments = {{ path = root_file }} }},
+                    operation = {{}},
+                }})
+                mare.cwd = orig_cwd
+                mare.fs.resolve = orig_resolve
+                mare.fs.resolve_path = orig_resolve_path
+                mare.fs.read = orig_read
+                mare.fs.stat = orig_stat
+                mare.fs.realpath = orig_realpath
+                mare.fs.exists = orig_exists
+                local root_txt = type(root_res.result.content) == "string" and root_res.result.content or ""
+                return tostring(r1.content), esc_txt, root_txt:find("ROOT_SUBDIR_RULE", 1, true) ~= nil
+                "#,
+                phys = phys_note.to_string_lossy().as_ref(),
+            ),
+        )
+        .await;
+        h.shutdown().await;
+        assert!(
+            alias_content.contains("SUBDIR_ALIAS_RULE"),
+            "reading via physical path alias must discover subdir AGENTS.md: {alias_content}"
+        );
+        assert!(
+            !escape_content.contains("OUTSIDE_SECRET_RULE"),
+            "symlink escaping workspace must not load external AGENTS.md: {escape_content}"
+        );
+        assert!(root_case_ok, "filesystem root workspace must discover /sub/AGENTS.md");
+    })
+    .await;
+}
