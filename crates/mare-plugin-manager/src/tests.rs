@@ -1310,3 +1310,229 @@ fn clean_removes_legacy_refs_when_deleting_unreferenced_checkout() {
     assert!(!pre_delete_legacy_refs.exists(), "pre-delete legacy `.refs` must be removed even after dir removal");
     assert!(!fallback_refs.exists(), "stale fallback legacy `.refs` must be pruned when checkout is deleted");
 }
+
+#[test]
+fn unregister_multi_package_lock_preserves_remaining_canonical_refs_and_prunes_legacy_a() {
+    use sha2::{Digest, Sha256};
+
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let proj_other = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
+
+    let url_a_third = "https://github.com/ORGa/repoA.git";
+    let url_a_query = "https://github.com/orga/repoa.git";
+    let url_b = "https://github.com/OrgB/RepoB.git";
+    let dir_a_third = crate::checkout_dir(url_a_third);
+    let dir_a_query = crate::checkout_dir(url_a_query);
+    let dir_b = crate::checkout_dir(url_b);
+    let lock = proj.path().join(".mare/mare-lock.json");
+    let other_lock = proj_other.path().join(".mare/mare-lock.json");
+
+    let mut lf = crate::LockFile::default();
+    lf.packages.insert(
+        "OrgA/RepoA".into(),
+        crate::LockEntry {
+            url: url_a_third.into(),
+            commit: "a".repeat(40),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    lf.packages.insert(
+        "OrgB/RepoB".into(),
+        crate::LockEntry {
+            url: url_b.into(),
+            commit: "b".repeat(40),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&lock, &lf).unwrap();
+
+    // Seed A with a third-spelling legacy `.refs` directory and register B canonically under `lock`.
+    let a_third_hex = hex::encode(Sha256::digest(dir_a_third.to_string_lossy().as_bytes()));
+    let lock_hex = hex::encode(Sha256::digest(lock.to_string_lossy().as_bytes()));
+    let legacy_a_refs = mare_shared::paths::packages_dir().join(".locks").join(format!("{a_third_hex}.refs"));
+    std::fs::create_dir_all(&legacy_a_refs).unwrap();
+    let legacy_a_file = legacy_a_refs.join(&lock_hex);
+    std::fs::write(
+        &legacy_a_file,
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": lock }).to_string(),
+    )
+    .unwrap();
+
+    crate::lock::register_checkout_reference(&dir_b, &lock).unwrap();
+    let canon_b_refs = crate::lock::checkout_lock_path(&dir_b).with_extension("refs");
+    assert!(canon_b_refs.is_dir());
+
+    // Drop A from the shared lockfile while keeping B, then unregister A.
+    lf.packages.remove("OrgA/RepoA");
+    crate::lock::write_lock(&lock, &lf).unwrap();
+    crate::lock::unregister_checkout_reference_if_unused(&dir_a_query, &lock).unwrap();
+
+    assert!(!legacy_a_file.exists(), "dropped A's legacy `.refs` file must be removed");
+    assert!(!legacy_a_refs.exists(), "empty dropped A legacy `.refs` dir must be pruned");
+    assert!(canon_b_refs.is_dir(), "remaining active package B's canonical `.refs` dir must remain intact");
+    assert_eq!(
+        crate::lock::other_scope_reference(&dir_b, &other_lock, None, false).unwrap().as_deref(),
+        Some(lock.as_path()),
+        "B must remain discoverable via its canonical `.refs` entry"
+    );
+}
+
+#[test]
+fn concurrent_in_flight_checkout_registration_preserved_by_fallback_scan_and_cleanup() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj_a = tempfile::tempdir().unwrap();
+    let proj_b_in_flight = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let dir_a = crate::checkout_dir("https://github.com/org/repo-a.git");
+    let dir_b = crate::checkout_dir("https://github.com/org/repo-b.git");
+    let own_lock = proj_a.path().join(".mare/mare-lock.json");
+    let lock_in_flight = proj_b_in_flight.path().join(".mare/mare-lock.json");
+    crate::lock::write_lock(&own_lock, &crate::LockFile::default()).unwrap();
+
+    // Simulate another worker holding checkout_lock(&dir_b) between register_checkout_reference
+    // and writing `lock_in_flight` to disk (so `lock_in_flight` is still `NotFound`).
+    let b_lock_guard = crate::lock::checkout_lock(&dir_b).unwrap();
+    crate::lock::register_checkout_reference(&dir_b, &lock_in_flight).unwrap();
+    assert!(!lock_in_flight.exists());
+    let canon_b_refs = crate::lock::checkout_lock_path(&dir_b).with_extension("refs");
+    let count_refs = || std::fs::read_dir(&canon_b_refs).map(|it| it.count()).unwrap_or(0);
+    assert_eq!(count_refs(), 1);
+
+    // Fallback scan & cleanups for checkout A must not delete the in-flight `.refs` entry for B.
+    assert!(crate::lock::other_scope_reference(&dir_a, &own_lock, None, true).unwrap().is_none());
+    assert_eq!(count_refs(), 1, "read-only fallback scan must preserve in-flight `.refs`");
+
+    crate::lock::unregister_checkout_reference_if_unused(&dir_a, &own_lock).unwrap();
+    assert_eq!(count_refs(), 1, "unregister fallback must skip locked `.refs` dir");
+
+    crate::lock::remove_all_checkout_references_with(&dir_a, &[]);
+    assert_eq!(count_refs(), 1, "remove_all fallback must skip locked `.refs` dir");
+
+    // Once the writer commits `lock_in_flight` and drops `checkout_lock(&dir_b)`, B's canonical
+    // `.refs` still survives unlocked cleanups of A because it references active package B.
+    let mut lf_b = crate::LockFile::default();
+    lf_b.packages.insert(
+        "org/repo-b".into(),
+        crate::LockEntry {
+            url: "https://github.com/org/repo-b.git".into(),
+            commit: "5".repeat(40),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&lock_in_flight, &lf_b).unwrap();
+    drop(b_lock_guard);
+
+    crate::lock::unregister_checkout_reference_if_unused(&dir_a, &own_lock).unwrap();
+    crate::lock::remove_all_checkout_references_with(&dir_a, &[]);
+    assert_eq!(count_refs(), 1, "committed canonical `.refs` for active B must survive cleanup of A");
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_uses_pre_delete_refs_snapshot_when_symlinked_mare_home_hides_deleted_canon_alias() {
+    use sha2::{Digest, Sha256};
+
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let real_home = tempfile::tempdir().unwrap();
+    let alias_root = tempfile::tempdir().unwrap();
+    let alias_home = alias_root.path().join("mare-home");
+    std::os::unix::fs::symlink(real_home.path(), &alias_home).unwrap();
+    let proj_clean = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", &alias_home) };
+    let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let seed = remote.path().join("LegacyPreDeleteRepo");
+    let bare = remote.path().join("LegacyPreDeleteRepo.git");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return {}\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+    git(remote.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&seed, &["push", "-u", "origin", "main"]);
+
+    let url = "https://example.com/LegacyOrg/LegacyPreDeleteRepo.git";
+    let dir_on_disk = crate::checkout_dir(url);
+    std::fs::create_dir_all(dir_on_disk.parent().unwrap()).unwrap();
+    git(remote.path(), &["clone", bare.to_str().unwrap(), dir_on_disk.to_str().unwrap()]);
+    assert!(dir_on_disk.exists());
+
+    // Own lockfile actively holds an unrelated package `other/pkg`, so both `other_scope_reference`
+    // (same `own_key`) and post-delete fallback cleanup (`other/pkg` still active) skip this entry.
+    let other_url = "https://example.com/other/pkg.git";
+    let own_lock = proj_clean.path().join(".mare/mare-lock.json");
+    let mut lf = crate::LockFile::default();
+    lf.packages.insert(
+        "other/pkg".into(),
+        crate::LockEntry {
+            url: other_url.into(),
+            commit: "6".repeat(40),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&own_lock, &lf).unwrap();
+
+    // Seed `sha256(dunce::canonicalize(&dir_on_disk)).refs/<own_lock>` (mixed-case path under `real_home`).
+    let canon_p = dunce::canonicalize(&dir_on_disk).unwrap();
+    let canon_hex = hex::encode(Sha256::digest(canon_p.to_string_lossy().as_bytes()));
+    let canon_refs = mare_shared::paths::packages_dir().join(".locks").join(format!("{canon_hex}.refs"));
+    assert_ne!(canon_refs, crate::lock::checkout_lock_path(&dir_on_disk).with_extension("refs"));
+    assert!(
+        crate::lock::checkout_reference_dirs(&dir_on_disk).contains(&canon_refs),
+        "while checkout exists, pre-delete snapshot captures mixed-case canonical path"
+    );
+
+    let own_hex =
+        hex::encode(Sha256::digest(crate::lock::lockfile_identity_key(&own_lock).to_string_lossy().as_bytes()));
+    std::fs::create_dir_all(&canon_refs).unwrap();
+    std::fs::write(
+        canon_refs.join(own_hex),
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": own_lock }).to_string(),
+    )
+    .unwrap();
+
+    let cfg_clean = serde_json::json!({
+        "__plugin_project_dir": proj_clean.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [
+            { "name": "other/pkg", "url": other_url, "project_lock": true }
+        ],
+    });
+    crate::ops::clean::remove_unused(&cfg_clean, false, &mut |_| ()).unwrap();
+
+    assert!(!dir_on_disk.exists(), "unreferenced checkout must be deleted");
+    assert!(
+        !crate::lock::checkout_reference_dirs(&dir_on_disk).contains(&canon_refs),
+        "after deletion, canonicalized symlink alias is no longer discoverable without pre-delete snapshot"
+    );
+    assert!(!canon_refs.exists(), "pre_delete_refs snapshot must remove `canon_refs` cleanly");
+    assert!(crate::lock::read_lock_at(&own_lock).unwrap().packages.contains_key("other/pkg"));
+}
