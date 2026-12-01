@@ -962,6 +962,30 @@ impl Kernel {
         methods: &[String],
         capabilities: &[String],
     ) -> Result<(), String> {
+        self.check_service_requirement_inner(service, methods, capabilities, false, true)
+    }
+
+    /// Evaluate whether `service` satisfies a web panel's RPC service requirement for a caller with
+    /// `remote_admin` privileges: required methods and capabilities must be implemented, exported to
+    /// RPC (`expose = "both"`), and allowed for the caller's `remote_admin` status.
+    pub fn check_service_requirement_for_rpc(
+        &self,
+        service: &str,
+        methods: &[String],
+        capabilities: &[String],
+        remote_admin: bool,
+    ) -> Result<(), String> {
+        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin)
+    }
+
+    fn check_service_requirement_inner(
+        &self,
+        service: &str,
+        methods: &[String],
+        capabilities: &[String],
+        rpc_only: bool,
+        remote_admin: bool,
+    ) -> Result<(), String> {
         let state = self.st();
         let Some(entry) = state.live_service(service) else {
             drop(state);
@@ -970,6 +994,18 @@ impl Kernel {
             }
             return Err(format!("missing required service '{service}'"));
         };
+        let check_rpc_spec = |kind: &str, name: &str, spec: &super::contracts::MethodSpec| -> Result<(), String> {
+            if !rpc_only {
+                return Ok(());
+            }
+            if !spec.remote() {
+                return Err(format!("service '{service}' {kind} '{name}' is not exported to RPC"));
+            }
+            if spec.admin && !remote_admin {
+                return Err(format!("service '{service}' {kind} '{name}' requires remote_admin privilege"));
+            }
+            Ok(())
+        };
         for method in methods {
             let Some(spec) = entry.contract.methods.get(method) else {
                 return Err(format!("service '{service}' missing required method '{method}'"));
@@ -977,19 +1013,32 @@ impl Kernel {
             if !implemented(entry, method) {
                 return Err(format!("service '{service}' missing required method '{method}'"));
             }
+            check_rpc_spec("method", method, spec)?;
             for cap_name in &spec.requires_capabilities {
-                let ok = entry.contract.capabilities.get(cap_name).is_some_and(|cap| implemented(entry, &cap.method));
-                if !ok {
+                let Some(cap) = entry.contract.capabilities.get(cap_name) else {
+                    return Err(format!(
+                        "service '{service}' method '{method}' missing required capability '{cap_name}'"
+                    ));
+                };
+                if !implemented(entry, &cap.method) {
                     return Err(format!(
                         "service '{service}' method '{method}' missing required capability '{cap_name}'"
                     ));
                 }
+                if let Some(cap_spec) = entry.contract.methods.get(&cap.method) {
+                    check_rpc_spec("capability", cap_name, cap_spec)?;
+                }
             }
         }
         for capability in capabilities {
-            let ok = entry.contract.capabilities.get(capability).is_some_and(|cap| implemented(entry, &cap.method));
-            if !ok {
+            let Some(cap) = entry.contract.capabilities.get(capability) else {
                 return Err(format!("service '{service}' missing required capability '{capability}'"));
+            };
+            if !implemented(entry, &cap.method) {
+                return Err(format!("service '{service}' missing required capability '{capability}'"));
+            }
+            if let Some(cap_spec) = entry.contract.methods.get(&cap.method) {
+                check_rpc_spec("capability", capability, cap_spec)?;
             }
         }
         Ok(())
@@ -2488,5 +2537,148 @@ mod tests {
         assert!(k.withdraw_now(provider, seq));
         assert!(rev_rx.has_changed().unwrap());
         assert!(k.check_service_requirement("metrics", &["read".into()], &[]).is_err());
+    }
+
+    #[test]
+    fn check_service_requirement_for_rpc_enforces_expose_both_and_remote_admin() {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let lua = k.lua();
+        let provider = k.open_owner("rpc_svc_prov", "user").unwrap();
+        let opts: Table = lua
+            .load(
+                r#"return {
+                    contract = {
+                        capabilities = {
+                            lua_cap = { doc = "lua only cap", method = "local_only" },
+                            admin_cap = { doc = "admin rpc cap", method = "admin_op" },
+                            public_cap = { doc = "public rpc cap", method = "public_op" },
+                        },
+                        methods = {
+                            local_only = {
+                                doc = "lua only method",
+                                expose = "lua",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            admin_op = {
+                                doc = "admin rpc method",
+                                expose = "both",
+                                admin = true,
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            public_op = {
+                                doc = "public rpc method",
+                                expose = "both",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let impl_tbl = lua.create_table().unwrap();
+        for m in ["local_only", "admin_op", "public_op"] {
+            impl_tbl.set(m, lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap()).unwrap();
+        }
+        let val = Value::Table(impl_tbl);
+        let admitted = k.admit_service(provider, "svc", &val, Some(opts), false).unwrap();
+        k.register_admitted(provider, "svc", val, admitted).unwrap();
+
+        // Direct Lua requirement still sees all implemented methods/capabilities, whereas RPC
+        // gating rejects `expose = "lua"` and checks caller `remote_admin` for `admin = true`.
+        assert!(k.check_service_requirement("svc", &["local_only".into()], &[]).is_ok());
+        assert_eq!(
+            k.check_service_requirement_for_rpc("svc", &["local_only".into()], &[], true),
+            Err("service 'svc' method 'local_only' is not exported to RPC".to_string())
+        );
+        assert_eq!(
+            k.check_service_requirement_for_rpc("svc", &[], &["lua_cap".into()], true),
+            Err("service 'svc' capability 'lua_cap' is not exported to RPC".to_string())
+        );
+        assert_eq!(
+            k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &[], false),
+            Err("service 'svc' method 'admin_op' requires remote_admin privilege".to_string())
+        );
+        assert_eq!(
+            k.check_service_requirement_for_rpc("svc", &[], &["admin_cap".into()], false),
+            Err("service 'svc' capability 'admin_cap' requires remote_admin privilege".to_string())
+        );
+        assert!(k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &["admin_cap".into()], true).is_ok());
+        assert!(
+            k.check_service_requirement_for_rpc("svc", &["public_op".into()], &["public_cap".into()], false).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_cordis_provide_and_withdraw_notify_services_changed() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let mare = k.lua().create_table().unwrap();
+                let task = k.lua().create_table().unwrap();
+                task.set(
+                    "token",
+                    k.lua()
+                        .create_function(|_, ()| {
+                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                        })
+                        .unwrap(),
+                )
+                .unwrap();
+                task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                mare.set("task", task).unwrap();
+                mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                k.lua().globals().set("mare", mare).unwrap();
+                let booted = k.cordis_boot().unwrap();
+                let mut rev_rx = k.subscribe_services_changed();
+                let _ = rev_rx.borrow_and_update();
+
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_err());
+
+                let globals = k.lua().globals();
+                globals.set("__test_booted", booted).unwrap();
+                k.lua()
+                    .load(
+                        r#"
+                        local root = __test_booted.test_ctx().cordis
+                        __test_fiber = root:plugin({
+                            name = "plain-provider",
+                            apply = function(ctx)
+                                ctx:provide("plain_cordis_svc", { ok = true })
+                            end,
+                        })
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                    if rev_rx.has_changed().unwrap() {
+                        break;
+                    }
+                }
+
+                assert!(rev_rx.has_changed().unwrap(), "providing a plain Cordis service must bump service_revision");
+                let _ = rev_rx.borrow_and_update();
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_ok());
+
+                k.lua().load("__test_fiber:dispose()").exec().unwrap();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                    if rev_rx.has_changed().unwrap() {
+                        break;
+                    }
+                }
+
+                assert!(rev_rx.has_changed().unwrap(), "disposing a plain Cordis provider must bump service_revision");
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_err());
+            })
+            .await;
     }
 }

@@ -4257,6 +4257,13 @@ return {
             )
             .await;
             let (init_r, _) = read_reply_collecting_notifs(&mut cr1, 1).await;
+            assert!(rt.host.kernel.service_has_capability("webserver", "panel"));
+            assert!(
+                rt.host
+                    .kernel
+                    .check_service_requirement_for_rpc("webserver", &["list_panels".into()], &["panel".into()], false)
+                    .is_ok()
+            );
             let shell_digest = manager.web().server_asset_info().unwrap().dist_digest.unwrap();
             assert_eq!(init_r["result"]["server"]["dist_digest"], shell_digest, "{init_r}");
             assert_eq!(init_r["result"]["server"]["local"], true, "{init_r}");
@@ -4406,6 +4413,120 @@ return {
             drop(cw2);
             let _ = tokio::time::timeout(Duration::from_secs(3), t1).await;
             let _ = tokio::time::timeout(Duration::from_secs(3), t2).await;
+            tokio::time::timeout(Duration::from_secs(3), manager.shutdown_all()).await.unwrap();
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn panel_classification_flip_mid_read_is_rejected_and_retried_safely() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let work = tempfile::tempdir().unwrap();
+            let dist = work.path().join("race-dist");
+            std::fs::create_dir_all(&dist).unwrap();
+            std::fs::write(dist.join("p.html"), "<html>panel</html>").unwrap();
+
+            let cfg = json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": "toctou-race-token-0123456789abcdef"
+                }
+            });
+            let opts = HostOptions {
+                cwd: work.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: cfg,
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager.clone(), opts, rt.host.clone(), Some(sid.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+            let token = "toctou-race-token-0123456789abcdef";
+
+            manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/plugins/race",
+                    dir: &dist,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: rt.host.instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    plugin: Some("race".into()),
+                    declarative: false,
+                })
+                .unwrap();
+
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            crate::web::before_next_asset_read(move || {
+                let _ = entered_tx.send(());
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            let req = format!(
+                "GET /plugins/race/p.html HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            );
+            let req_clone = req.clone();
+            let race_fut = tokio::task::spawn_local(async move { raw_http(addr, &req_clone).await });
+            tokio::time::timeout(Duration::from_secs(3), entered_rx).await.unwrap().unwrap();
+
+            // Register `p.html` as a runtime panel while the non-panel file read is in flight!
+            manager
+                .web()
+                .register_panel(
+                    rt.host.instance_id,
+                    Some(&rt.host.kernel),
+                    "race",
+                    mare_shared::web_panel::PanelSpecV1 {
+                        panel_id: "race_panel".into(),
+                        title: "Race Panel".into(),
+                        icon: None,
+                        slot: "sidebar".into(),
+                        entry: "p.html".into(),
+                        scope: mare_shared::web_panel::PanelScope::Session,
+                        requires_services: vec![],
+                        requires_remote_admin: false,
+                        order: 1,
+                    },
+                )
+                .unwrap();
+
+            release_tx.send(()).unwrap();
+            let raced_resp = tokio::time::timeout(Duration::from_secs(3), race_fut).await.unwrap().unwrap();
+            assert!(
+                raced_resp.starts_with("HTTP/1.1 404"),
+                "classification flip mid-read must abort stale response with 404, got: {raced_resp}"
+            );
+
+            // Subsequent request sees the updated `is_panel_entry = true` security headers.
+            let fresh_resp = raw_http(addr, &req).await;
+            assert!(fresh_resp.starts_with("HTTP/1.1 200"), "{fresh_resp}");
+            let lower = fresh_resp.to_ascii_lowercase();
+            assert!(
+                lower.contains("content-security-policy: sandbox allow-scripts; frame-ancestors 'self'"),
+                "expected sandbox CSP header on panel entry: {fresh_resp}"
+            );
+            assert!(
+                lower.contains("x-frame-options: sameorigin"),
+                "expected X-Frame-Options: SAMEORIGIN header on panel entry: {fresh_resp}"
+            );
+
+            tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), manager.shutdown_all()).await.unwrap();
             drop(guard);
         })

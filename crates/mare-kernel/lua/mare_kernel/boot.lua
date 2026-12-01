@@ -161,6 +161,11 @@ return function(prims)
 			)
 		end
 	end, { global = true })
+	root:on("internal/service", function(_, name)
+		if type(name) == "string" and prims.contracts and prims.contracts.service_changed then
+			prims.contracts.service_changed(name)
+		end
+	end, { global = true })
 	-- mare.Service: built once over prims and reachable to
 	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)
 	local service_class, bind_service_root = require("mare_kernel.service")(prims)

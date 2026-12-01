@@ -92,6 +92,12 @@ local http_method = {
 return {
 	["webserver"] = {
 		doc = "Host-level HTTP/WebSocket listener, named routes, and static plugin asset mounts.",
+		capabilities = {
+			panel = {
+				method = "list_panels",
+				doc = "Host web panel registry discovery and capability gating.",
+			},
+		},
 		types = {
 			panel_spec_v1 = {
 				class = "mare.PanelSpecV1",

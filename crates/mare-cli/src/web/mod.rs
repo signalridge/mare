@@ -1027,6 +1027,7 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> Asse
             let expected_asset_id = prepared.asset_id().to_string();
             let expected_asset_epoch = prepared.asset_epoch().to_string();
             let expected_dist_digest = prepared.dist_digest().map(str::to_string);
+            let expected_panel_entries = prepared.panel_entries().clone();
             #[cfg(test)]
             let hook = take_asset_read_hook();
             if let Some(host) = ctx.rpc.anchor_host()
@@ -1045,6 +1046,7 @@ async fn resolve_static_asset(ctx: &ServerCtx, method: &str, path: &str) -> Asse
                             &expected_asset_id,
                             &expected_asset_epoch,
                             expected_dist_digest.as_deref(),
+                            &expected_panel_entries,
                         ) =>
                     {
                         res

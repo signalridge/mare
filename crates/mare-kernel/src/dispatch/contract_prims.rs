@@ -215,6 +215,19 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
             Ok(Kernel::from_weak(&k).ok_or_else(gone)?.caller_is_remote_admin(caller))
         })?,
     )?;
+    let k = kernel.clone();
+    t.set(
+        "service_changed",
+        lua.create_function(move |_, name: String| {
+            if let Some(kernel) = Kernel::from_weak(&k) {
+                let is_live_contract = kernel.st().live_service(&name).is_some();
+                if !is_live_contract {
+                    kernel.notify_services_changed();
+                }
+            }
+            Ok(())
+        })?,
+    )?;
     t.set(
         "validate",
         lua.create_function(move |_, (service, method, value): (String, String, Value)| {

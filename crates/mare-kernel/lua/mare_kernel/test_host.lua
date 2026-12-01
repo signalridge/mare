@@ -34,6 +34,11 @@ return function(outer, test_prims, helpers, opts)
 			)
 		end
 	end, { global = true })
+	root:on("internal/service", function(_, name)
+		if type(name) == "string" and test_prims.contracts and test_prims.contracts.service_changed then
+			test_prims.contracts.service_changed(name)
+		end
+	end, { global = true })
 
 	local bus = require("mare_kernel.bus")(root, test_prims)
 	local task_fiber = root:use(require("mare_kernel.plugins.task"), { prims = test_prims })
