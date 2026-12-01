@@ -2870,3 +2870,94 @@ async fn observed_credential_store_refuses_to_resurrect_after_logout_or_overwrit
     let kept = store.load().await.unwrap().unwrap();
     assert_eq!(token_generation(&kept), token_generation(&gen_login));
 }
+
+#[tokio::test]
+async fn cancelled_logout_at_holds_cross_process_refresh_lock_until_blocking_unlink_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("cancel-logout.json");
+    let store = FileCredentialStore(cred_path.clone());
+    store.save_bearer("acc-1").await.unwrap();
+
+    let (entered_rx, release_tx) = install_test_blocking_pause(&cred_path, "logout");
+    let path_bg = cred_path.clone();
+    let handle = tokio::spawn(async move { logout_at(&path_bg).await });
+
+    // Wait until `logout_at` is inside `spawn_blocking`, then abort/drop its async future.
+    entered_rx.await.unwrap();
+    handle.abort();
+    let _ = handle.await;
+
+    // Cross-process lock file (opened independently via OS file handle) AND in-process guard must
+    // still be exclusively locked while the orphaned blocking unlink is in flight.
+    let sibling_lock = mare_shared::paths::sibling_lock_path(&cred_path);
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&sibling_lock).unwrap();
+    assert!(
+        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "OS refresh lock must stay held while cancelled logout_at finishes blocking unlink"
+    );
+    drop(f);
+    assert!(
+        store.acquire_refresh_guard_with(Duration::from_millis(40)).await.is_err(),
+        "refresh guard contention must remain active until blocking unlink exits"
+    );
+
+    // Release the blocking unlink and wait briefly for cleanup; lock must free cleanly.
+    let _ = release_tx.send(());
+    let reacquired = store.acquire_refresh_guard_with(Duration::from_secs(2)).await;
+    assert!(reacquired.is_ok(), "refresh lock should release once blocking unlink finishes");
+    assert!(!cred_path.exists());
+}
+
+#[tokio::test]
+async fn cancelled_save_if_present_and_matching_holds_cross_process_refresh_lock_until_blocking_write_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("cancel-save.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-1", "token_type": "Bearer", "refresh_token": "rt-1" },
+        "granted_scopes": [],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-2", "token_type": "Bearer", "refresh_token": "rt-2" },
+        "granted_scopes": [],
+        "token_received_at": 200
+    }))
+    .unwrap();
+    store.save(gen1.clone()).await.unwrap();
+
+    let refresh_guard = store.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await.unwrap();
+    let (entered_rx, release_tx) = install_test_blocking_pause(&cred_path, "save_matching");
+    let store_bg = FileCredentialStore(cred_path.clone());
+    let g1 = gen1.clone();
+    let g2 = gen2.clone();
+    let save_handle = tokio::spawn(async move { store_bg.save_if_present_and_matching(&g2, Some(&g1)).await });
+
+    // Once blocking write has entered past generation check, drop outer refresh_guard and abort save future.
+    entered_rx.await.unwrap();
+    drop(refresh_guard);
+    save_handle.abort();
+    let _ = save_handle.await;
+
+    // Cross-process OS lock and refresh guard must stay held while blocking write proceeds.
+    let sibling_lock = mare_shared::paths::sibling_lock_path(&cred_path);
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&sibling_lock).unwrap();
+    assert!(
+        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "OS refresh lock must stay held while cancelled save_if_present_and_matching finishes write_private"
+    );
+    drop(f);
+    assert!(
+        store.acquire_refresh_guard_with(Duration::from_millis(40)).await.is_err(),
+        "concurrent refresh/logout must wait for active blocking write"
+    );
+
+    let _ = release_tx.send(());
+    let reacquired = store.acquire_refresh_guard_with(Duration::from_secs(2)).await;
+    assert!(reacquired.is_ok());
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(token_generation(&stored), token_generation(&gen2));
+}

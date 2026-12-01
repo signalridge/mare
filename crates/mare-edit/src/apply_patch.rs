@@ -454,14 +454,15 @@ fn classify_move(src: &Path, dest: &Path) -> Result<MoveKind, PatchError> {
     }
     let src_parent = src.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let dest_parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let Ok(real_src_dir) = canonical_dir(src_parent) else {
-        return Ok(MoveKind::DistinctEntries);
-    };
-    let Ok(real_dest_dir) = canonical_dir(dest_parent) else {
-        return Ok(MoveKind::DistinctEntries);
-    };
+    let real_src_dir = canonical_dir(src_parent).map_err(|e| map_err("canonicalize parent directory", src, e))?;
+    let real_dest_dir = canonical_dir(dest_parent).map_err(|e| map_err("canonicalize parent directory", dest, e))?;
     if real_src_dir != real_dest_dir {
-        return Ok(MoveKind::DistinctEntries);
+        let src_dir_id = entry_id(&real_src_dir).map_err(|e| map_err("inspect", &real_src_dir, e))?;
+        let dest_dir_id = entry_id(&real_dest_dir).map_err(|e| map_err("inspect", &real_dest_dir, e))?;
+        match (src_dir_id, dest_dir_id) {
+            (Some(a), Some(b)) if a == b => {}
+            _ => return Ok(MoveKind::DistinctEntries),
+        }
     }
     let Some(src_name) = src.file_name() else {
         return Err(PatchError::Apply(format!("cannot inspect move source name {}", src.display())));
@@ -481,24 +482,54 @@ fn classify_move(src: &Path, dest: &Path) -> Result<MoveKind, PatchError> {
     if src_exact && dest_exact {
         return Ok(MoveKind::DistinctEntries);
     }
-    if !src_exact && dest_exact {
-        return Ok(MoveKind::SameEntry);
+    // Disambiguate which member(s) in `real_src_dir` share `src_id` (case-aliased hardlinks vs single entry).
+    let mut same_id: Vec<std::ffi::OsString> = Vec::new();
+    for n in &names {
+        let entry_path = real_src_dir.join(n);
+        if entry_id(&entry_path).map_err(|e| map_err("inspect", &entry_path, e))? == Some(src_id) {
+            same_id.push(n.clone());
+        }
     }
-    if src_exact {
-        return Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir });
+    if same_id.len() == 1 {
+        let only = &same_id[0];
+        return if only.as_os_str() == dest_name {
+            Ok(MoveKind::SameEntry)
+        } else {
+            Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir })
+        };
     }
-    // Neither spelling appeared verbatim: confirm there is an entry in `real_src_dir` with `src_id`.
-    let matching_count =
-        names.iter().filter(|n| entry_id(&real_src_dir.join(n)).ok().flatten() == Some(src_id)).count();
-    if matching_count == 1 {
-        Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir })
-    } else {
-        Err(PatchError::Apply(format!(
-            "cannot tell whether {} and {} refer to the same directory entry",
-            src.display(),
-            dest.display()
-        )))
+    if same_id.len() >= 2 {
+        let resolve_member = |target: &std::ffi::OsStr| -> Option<usize> {
+            if let Some(pos) = same_id.iter().position(|n| n.as_os_str() == target) {
+                return Some(pos);
+            }
+            let target_lower = target.to_string_lossy().to_lowercase();
+            let mut matches = same_id
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.to_string_lossy().to_lowercase() == target_lower)
+                .map(|(idx, _)| idx);
+            match (matches.next(), matches.next()) {
+                (Some(idx), None) => Some(idx),
+                _ => None,
+            }
+        };
+        if let (Some(si), Some(di)) = (resolve_member(src_name), resolve_member(dest_name)) {
+            if si != di {
+                return Ok(MoveKind::DistinctEntries);
+            }
+            return if same_id[si].as_os_str() == dest_name {
+                Ok(MoveKind::SameEntry)
+            } else {
+                Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir })
+            };
+        }
     }
+    Err(PatchError::Apply(format!(
+        "cannot tell whether {} and {} refer to the same directory entry",
+        src.display(),
+        dest.display()
+    )))
 }
 
 fn view_key(path: &Path) -> PathBuf {
@@ -851,11 +882,17 @@ fn entry_exists(path: &Path) -> bool {
 }
 
 fn commit_case_only_rename(src: &Path, dest: &Path, real_dir: &Path) -> Result<(), PatchError> {
+    let src_name =
+        src.file_name().ok_or_else(|| PatchError::Apply(format!("invalid move source {}", src.display())))?;
     let dest_name =
         dest.file_name().ok_or_else(|| PatchError::Apply(format!("invalid move destination {}", dest.display())))?;
+    // Operate inside `real_dir` so aliased/bind-mounted parent paths never cross mount boundaries.
+    let src_in_dir = real_dir.join(src_name);
+    let dest_in_dir = real_dir.join(dest_name);
     let io_err = |context: String, source: std::io::Error| PatchError::Io { context, source };
-    rename_entry(src, dest)
-        .map_err(|source| io_err(format!("failed to rename {} to {}", src.display(), dest.display()), source))?;
+    rename_entry(&src_in_dir, &dest_in_dir).map_err(|source| {
+        io_err(format!("failed to rename {} to {}", src_in_dir.display(), dest_in_dir.display()), source)
+    })?;
 
     let check_listed = || -> Result<bool, PatchError> {
         let names = dir_entry_names(real_dir)
@@ -887,11 +924,11 @@ fn commit_case_only_rename(src: &Path, dest: &Path, real_dir: &Path) -> Result<(
         ))
     })?;
 
-    rename_entry(src, &tmp)
-        .map_err(|source| io_err(format!("failed to rename {} to {}", src.display(), tmp.display()), source))?;
-    if let Err(source) = rename_entry(&tmp, dest) {
-        let _ = rename_entry(&tmp, src);
-        return Err(io_err(format!("failed to rename {} to {}", tmp.display(), dest.display()), source));
+    rename_entry(&src_in_dir, &tmp)
+        .map_err(|source| io_err(format!("failed to rename {} to {}", src_in_dir.display(), tmp.display()), source))?;
+    if let Err(source) = rename_entry(&tmp, &dest_in_dir) {
+        let _ = rename_entry(&tmp, &src_in_dir);
+        return Err(io_err(format!("failed to rename {} to {}", tmp.display(), dest_in_dir.display()), source));
     }
     if !check_listed()? {
         return Err(PatchError::Apply(format!(
@@ -1575,5 +1612,103 @@ mod tests {
         let err3 = apply_patch(&patch, &d3).unwrap_err().to_string();
         assert!(err3.contains("cannot verify directory entries"), "{err3}");
         assert_eq!(fs::read_to_string(&src3).unwrap(), "before\n");
+    }
+
+    #[test]
+    fn case_aliased_hardlink_moves_classify_as_distinct_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dunce::canonicalize(dir.path()).unwrap();
+        let foo = d.join("Foo.txt");
+        let bar = d.join("Bar.txt");
+        fs::write(&foo, "shared\n").unwrap();
+        fs::hard_link(&foo, &bar).unwrap();
+
+        let d_id = d.clone();
+        let _reset = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                // Emulate case-insensitive lookup inside `d`: `foo.txt` -> `Foo.txt`, `bar.txt` -> `Bar.txt`.
+                let target = if p.parent() == Some(d_id.as_path()) {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if name.eq_ignore_ascii_case("foo.txt") {
+                        d_id.join("Foo.txt")
+                    } else if name.eq_ignore_ascii_case("bar.txt") {
+                        d_id.join("Bar.txt")
+                    } else {
+                        p.to_path_buf()
+                    }
+                } else {
+                    p.to_path_buf()
+                };
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    match std::fs::symlink_metadata(&target) {
+                        Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(e) => Err(e),
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = target;
+                    Ok(None)
+                }
+            })),
+            read_dir: None,
+            rename: None,
+        });
+
+        // Both `foo.txt -> Bar.txt` (!src_exact && dest_exact) and `Foo.txt -> bar.txt`
+        // (src_exact && !dest_exact) refer to two distinct hardlink entries sharing `src_id`.
+        assert_eq!(classify_move(&d.join("foo.txt"), &bar).unwrap(), MoveKind::DistinctEntries);
+        assert_eq!(classify_move(&foo, &d.join("bar.txt")).unwrap(), MoveKind::DistinctEntries);
+    }
+
+    #[test]
+    fn bind_mounted_parent_case_only_rename_preserves_file_and_avoids_exdev() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let mount_a = root.join("mount_a");
+        let mount_b = root.join("mount_b");
+        fs::create_dir_all(&mount_a).unwrap();
+        fs::create_dir_all(&mount_b).unwrap();
+        let src = mount_a.join("Readme.txt");
+        let dest = mount_b.join("README.txt");
+        fs::write(&src, "hello\n").unwrap();
+
+        let ma = mount_a.clone();
+        let mb = mount_b.clone();
+        let ma_rn = mount_a.clone();
+        let mb_rn = mount_b.clone();
+        let dir_id = EntryId(99, 1000);
+        let file_id = EntryId(99, 2000);
+        let _reset = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                if p == ma || p == mb {
+                    return Ok(Some(dir_id));
+                }
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if (p.parent() == Some(ma.as_path()) || p.parent() == Some(mb.as_path()))
+                    && (name == "Readme.txt" || name == "README.txt")
+                {
+                    return Ok(Some(file_id));
+                }
+                Ok(None)
+            })),
+            read_dir: None,
+            rename: Some(Box::new(move |from, to| {
+                // Reject any cross-mount rename (`mount_a/...` -> `mount_b/...`) with EXDEV-style error.
+                if from.parent() == Some(ma_rn.as_path()) && to.parent() == Some(mb_rn.as_path()) {
+                    return Some(Err(std::io::Error::other("injected EXDEV cross-mount rename")));
+                }
+                None
+            })),
+        });
+
+        assert_eq!(classify_move(&src, &dest).unwrap(), MoveKind::CaseOnlyRename { real_dir: mount_a.clone() });
+        let patch = "*** Begin Patch\n*** Update File: mount_a/Readme.txt\n*** Move to: mount_b/README.txt\n@@\n-hello\n+updated\n*** End Patch\n";
+        let changes = apply_patch(patch, &root).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(fs::read_to_string(mount_a.join("README.txt")).unwrap(), "updated\n");
     }
 }

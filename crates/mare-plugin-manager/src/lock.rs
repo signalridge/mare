@@ -230,8 +230,43 @@ pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {
     acquire_file_lock(&checkout_lock_path(checkout_dir))
 }
 
+fn sha256_hex(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()))
+}
+
 fn checkout_reference_dir(checkout_dir: &Path) -> PathBuf {
     checkout_lock_path(checkout_dir).with_extension("refs")
+}
+
+fn legacy_checkout_reference_dir(checkout_dir: &Path) -> PathBuf {
+    mare_shared::paths::packages_dir().join(".locks").join(format!("{}.refs", sha256_hex(checkout_dir)))
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !paths.contains(&candidate) {
+        paths.push(candidate);
+    }
+}
+
+/// Canonical `.refs` directory plus any pre-upgrade legacy raw-path `.refs` directories that may
+/// hold references written before volume-aware identity normalization.
+fn checkout_reference_dirs(checkout_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    push_unique_path(&mut dirs, checkout_reference_dir(checkout_dir));
+    push_unique_path(&mut dirs, legacy_checkout_reference_dir(checkout_dir));
+    if checkout_dir.exists()
+        && let Ok(canon) = dunce::canonicalize(checkout_dir)
+    {
+        push_unique_path(&mut dirs, legacy_checkout_reference_dir(&canon));
+        let pkg_root = mare_shared::paths::packages_dir();
+        if let Ok(canon_root) = dunce::canonicalize(&pkg_root)
+            && let Ok(rel) = canon.strip_prefix(&canon_root)
+        {
+            push_unique_path(&mut dirs, legacy_checkout_reference_dir(&pkg_root.join(rel)));
+        }
+    }
+    dirs
 }
 
 pub(crate) const CHECKOUT_REFERENCE_VERSION: u32 = 1;
@@ -241,11 +276,22 @@ pub(crate) fn is_valid_commit_sha(s: &str) -> bool {
 }
 
 fn checkout_reference_file(checkout_dir: &Path, lockfile: &Path) -> PathBuf {
-    use sha2::{Digest, Sha256};
-    let key = lockfile_identity_key(lockfile);
-    let hash = Sha256::digest(key.to_string_lossy().as_bytes());
-    let name = hex::encode(hash);
-    checkout_reference_dir(checkout_dir).join(name)
+    checkout_reference_dir(checkout_dir).join(sha256_hex(&lockfile_identity_key(lockfile)))
+}
+
+fn checkout_reference_file_names(lockfile: &Path) -> Vec<String> {
+    let mut names = vec![sha256_hex(&lockfile_identity_key(lockfile))];
+    let raw = sha256_hex(lockfile);
+    if !names.contains(&raw) {
+        names.push(raw);
+    }
+    if let Ok(canon) = dunce::canonicalize(lockfile) {
+        let canon_hex = sha256_hex(&canon);
+        if !names.contains(&canon_hex) {
+            names.push(canon_hex);
+        }
+    }
+    names
 }
 
 /// Record the lock file using this checkout while the caller holds its checkout lock.
@@ -256,10 +302,27 @@ pub(crate) fn register_checkout_reference(checkout_dir: &Path, lockfile: &Path) 
 
 /// Remove a single scope's checkout reference file while holding the checkout lock.
 pub(crate) fn unregister_checkout_reference(checkout_dir: &Path, lockfile: &Path) {
-    let refs = checkout_reference_dir(checkout_dir);
-    let path = checkout_reference_file(checkout_dir, lockfile);
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_dir(refs);
+    let names = checkout_reference_file_names(lockfile);
+    let own_key = lockfile_identity_key(lockfile);
+    for refs in checkout_reference_dirs(checkout_dir) {
+        for name in &names {
+            let _ = std::fs::remove_file(refs.join(name));
+        }
+        // Also remove legacy files whose recorded `lockfile` resolves to `own_key` under another alias.
+        if let Ok(entries) = std::fs::read_dir(&refs) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Ok(data) = std::fs::read_to_string(&path)
+                    && let Ok(record) = parse_versioned_json_object::<serde_json::Value>(&data, &path)
+                    && let Some(recorded) = record.get("lockfile").and_then(serde_json::Value::as_str)
+                    && lockfile_identity_key(Path::new(recorded)) == own_key
+                {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&refs);
+    }
 }
 
 /// Re-check the lockfile under lock ordering (`checkout_lock` -> `lockfile_guard`) before removing
@@ -277,8 +340,9 @@ pub(crate) fn unregister_checkout_reference_if_unused(checkout: &Path, lockfile:
 
 /// Remove all checkout reference records when a checkout is deleted.
 pub(crate) fn remove_all_checkout_references(checkout_dir: &Path) {
-    let refs = checkout_reference_dir(checkout_dir);
-    let _ = std::fs::remove_dir_all(refs);
+    for refs in checkout_reference_dirs(checkout_dir) {
+        let _ = std::fs::remove_dir_all(refs);
+    }
 }
 
 /// A checkout referenced by another scope's lock cannot be removed by this scope.
@@ -290,59 +354,60 @@ pub(crate) fn other_scope_reference(
     desired_commit: Option<&str>,
     prune_stale: bool,
 ) -> Result<Option<PathBuf>> {
-    let refs = checkout_reference_dir(checkout);
     let own_key = lockfile_identity_key(own_lockfile);
-    let entries = match std::fs::read_dir(&refs) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("reading {}", refs.display())),
-    };
-    for entry in entries {
-        let path = entry?.path();
-        let data = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let record: serde_json::Value = parse_versioned_json_object(&data, &path)?;
-        if record["version"].as_u64() != Some(u64::from(CHECKOUT_REFERENCE_VERSION)) {
-            bail!("{} has an unsupported checkout reference version", path.display());
-        }
-        let lockfile = record
-            .get("lockfile")
-            .and_then(serde_json::Value::as_str)
-            .map(PathBuf::from)
-            .with_context(|| format!("{} has no lockfile", path.display()))?;
-        if lockfile_identity_key(&lockfile) == own_key {
-            continue;
-        }
-        match std::fs::metadata(&lockfile) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => {
+    for refs in checkout_reference_dirs(checkout) {
+        let entries = match std::fs::read_dir(&refs) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err).with_context(|| format!("reading {}", refs.display())),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            let data = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let record: serde_json::Value = parse_versioned_json_object(&data, &path)?;
+            if record["version"].as_u64() != Some(u64::from(CHECKOUT_REFERENCE_VERSION)) {
+                bail!("{} has an unsupported checkout reference version", path.display());
+            }
+            let lockfile = record
+                .get("lockfile")
+                .and_then(serde_json::Value::as_str)
+                .map(PathBuf::from)
+                .with_context(|| format!("{} has no lockfile", path.display()))?;
+            if lockfile_identity_key(&lockfile) == own_key {
+                continue;
+            }
+            match std::fs::metadata(&lockfile) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => {
+                    if prune_stale {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    continue;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if prune_stale {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err).with_context(|| format!("checking {}", lockfile.display())),
+            }
+            let lock = read_lock_at(&lockfile)?;
+            let matching: Vec<_> =
+                lock.packages.values().filter(|entry| same_checkout_dir(&checkout_dir(&entry.url), checkout)).collect();
+            if matching.is_empty() {
                 if prune_stale {
                     let _ = std::fs::remove_file(&path);
                 }
                 continue;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if prune_stale {
-                    let _ = std::fs::remove_file(&path);
-                }
-                continue;
+            if matching.iter().any(|entry| desired_commit.is_none_or(|commit| entry.commit != commit)) {
+                return Ok(Some(lockfile));
             }
-            Err(err) => return Err(err).with_context(|| format!("checking {}", lockfile.display())),
         }
-        let lock = read_lock_at(&lockfile)?;
-        let matching: Vec<_> =
-            lock.packages.values().filter(|entry| same_checkout_dir(&checkout_dir(&entry.url), checkout)).collect();
-        if matching.is_empty() {
-            if prune_stale {
-                let _ = std::fs::remove_file(&path);
-            }
-            continue;
+        if prune_stale {
+            let _ = std::fs::remove_dir(&refs);
         }
-        if matching.iter().any(|entry| desired_commit.is_none_or(|commit| entry.commit != commit)) {
-            return Ok(Some(lockfile));
-        }
-    }
-    if prune_stale {
-        let _ = std::fs::remove_dir(&refs);
     }
     Ok(None)
 }

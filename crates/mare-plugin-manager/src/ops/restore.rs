@@ -17,6 +17,15 @@ pub fn restore(cfg: &serde_json::Value, log: Log) -> Result<()> {
 }
 
 /// Rebuild a missing or corrupt lock from clean, already installed checkouts.
+pub(crate) fn sorted_repair_checkout_dirs(specs: &[PackageSpec]) -> Vec<PathBuf> {
+    let mut by_key: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    for spec in specs.iter().filter(|spec| spec.dir.is_none()) {
+        let dir = checkout_dir(&spec.url);
+        by_key.entry(crate::lock::checkout_identity_key(&dir)).or_insert(dir);
+    }
+    by_key.into_values().collect()
+}
+
 pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
     let mut specs = specs(cfg);
     specs.extend(disabled_specs(cfg));
@@ -29,13 +38,7 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
     if user_path.exists() {
         paths.insert(user_path);
     }
-    let mut seen_dirs = BTreeSet::new();
-    let dirs: Vec<PathBuf> = specs
-        .iter()
-        .filter(|spec| spec.dir.is_none())
-        .map(|spec| checkout_dir(&spec.url))
-        .filter(|dir| seen_dirs.insert(crate::lock::checkout_identity_key(dir)))
-        .collect();
+    let dirs = sorted_repair_checkout_dirs(&specs);
     let mut guards = Vec::new();
     for dir in &dirs {
         guards.push(checkout_lock(dir)?);

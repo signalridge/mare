@@ -128,3 +128,51 @@ fn seek_sequence_fuzzy_pass_does_not_allocate_per_line() {
     eprintln!("seek_sequence 10k lines: peak_delta={peak_delta} B, total_alloc={total} B");
     assert_eq!(total, 0, "fuzzy seek_sequence pass should not allocate per comparison");
 }
+
+#[test]
+fn fuzzy_replace_long_single_line_multi_match_is_linear_time_and_bounded_alloc() {
+    use std::time::Instant;
+
+    // Build ~2 MiB single lines with >100k matches: both pure-ASCII (trailing-space fuzzy trigger)
+    // and interleaved UTF-8 curly quotes (cursor mapping path). Previously O(M * L) scanned the
+    // prefix per match, taking many seconds; with O(1) identity / dual forward cursors it is O(L).
+    let repeats = 100_000usize;
+    let mut ascii_line = "tok;tok;".repeat(repeats / 2);
+    ascii_line.push_str("   \n");
+
+    let mut unicode_line = "\u{201C}tok\u{201D};".repeat(repeats);
+    unicode_line.push_str("   \n");
+
+    for (label, doc, needle) in
+        [("ascii-identity", ascii_line.as_str(), "tok;"), ("unicode-cursor", unicode_line.as_str(), "\"tok\";")]
+    {
+        let t0 = Instant::now();
+        let before_cur = CURRENT.load(Ordering::SeqCst);
+        reset_stats();
+        let out = mare_edit::replace::replace(doc, needle, "X;", true).unwrap();
+        let elapsed = t0.elapsed();
+        let peak_delta = PEAK.load(Ordering::SeqCst).saturating_sub(before_cur);
+        assert!(out.starts_with("X;X;X;"));
+        eprintln!(
+            "long single-line {label} ({} matches, len={} B): elapsed={:.2}ms, peak_delta={} B",
+            repeats,
+            doc.len(),
+            elapsed.as_secs_f64() * 1000.0,
+            peak_delta
+        );
+        assert!(elapsed.as_secs_f64() < 2.0, "expected linear-time execution for {label}, took {elapsed:?}");
+        assert!(
+            peak_delta <= doc.len() * 2 + repeats * 32 + 256 * 1024,
+            "excessive allocation for {label}: peak_delta={peak_delta}, len={}",
+            doc.len()
+        );
+    }
+
+    // Also test `!replace_all` ambiguity scan on overlapping patterns in a 50k-char Unicode line.
+    let overlap_line = format!("{}   \n", "\u{201C}".repeat(50_000));
+    let t0 = Instant::now();
+    let err = mare_edit::replace::replace(&overlap_line, "\"\"", "X", false).unwrap_err();
+    let elapsed = t0.elapsed();
+    assert!(matches!(err, mare_edit::replace::ReplaceError::Ambiguous { count: 49_999, .. }), "{err:?}");
+    assert!(elapsed.as_secs_f64() < 1.0, "overlapping ambiguity scan must be linear, took {elapsed:?}");
+}

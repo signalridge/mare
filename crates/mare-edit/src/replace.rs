@@ -84,9 +84,63 @@ fn orig_end_in_kept(kept: &str, norm_end: usize) -> usize {
     kept.len()
 }
 
+/// Monotone forward cursor mapping normalized byte offsets inside one line (`kept`) to
+/// original byte offsets in O(kept.len()) total work across arbitrary match counts.
+struct LinePosCursor<'a> {
+    chars: std::str::CharIndices<'a>,
+    next: Option<(usize, char)>,
+    norm_acc: usize,
+    kept_len: usize,
+    last_norm_end: Option<(usize, usize)>,
+}
+
+impl<'a> LinePosCursor<'a> {
+    fn new(kept: &'a str) -> Self {
+        let mut chars = kept.char_indices();
+        let next = chars.next();
+        Self { chars, next, norm_acc: 0, kept_len: kept.len(), last_norm_end: None }
+    }
+
+    fn start_at(&mut self, norm_off: usize) -> usize {
+        while let Some((off, c)) = self.next {
+            if self.norm_acc >= norm_off {
+                return off;
+            }
+            self.norm_acc += norm_char(c).len_utf8();
+            self.next = self.chars.next();
+        }
+        self.kept_len
+    }
+
+    fn end_at(&mut self, norm_end: usize) -> usize {
+        if norm_end == 0 {
+            return 0;
+        }
+        if let Some((prev_norm, prev_orig)) = self.last_norm_end
+            && prev_norm == norm_end
+        {
+            return prev_orig;
+        }
+        while let Some((off, c)) = self.next {
+            self.norm_acc += norm_char(c).len_utf8();
+            let end = off + c.len_utf8();
+            self.next = self.chars.next();
+            if self.norm_acc >= norm_end {
+                self.last_norm_end = Some((norm_end, end));
+                return end;
+            }
+        }
+        self.last_norm_end = Some((norm_end, self.kept_len));
+        self.kept_len
+    }
+}
+
 /// Stream fuzzy matches of normalized `no` across `content` using only O(line) scratch memory.
 fn find_fuzzy_ranges(content: &str, no: &str, replace_all: bool) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
+    if no.is_empty() {
+        return ranges;
+    }
     let mut norm_line = String::new();
 
     if !no.contains('\n') {
@@ -94,19 +148,27 @@ fn find_fuzzy_ranges(content: &str, no: &str, replace_all: bool) -> Vec<(usize, 
         for line in content.split_inclusive('\n') {
             norm_line.clear();
             let (kept, _, _) = normalize_line_into(line, &mut norm_line);
+            // `norm_char` never expands UTF-8 byte length, so `kept.len() == norm_line.len()` iff
+            // every normalized offset equals the original byte offset in `kept`.
+            let identity = kept.len() == norm_line.len();
+            let mut cursors = (!identity).then(|| (LinePosCursor::new(kept), LinePosCursor::new(kept)));
+            let mut push_match = |ns: usize| {
+                let ne = ns + no.len();
+                let (s, e) = match &mut cursors {
+                    None => (pos + ns, pos + ne),
+                    Some((start_cur, end_cur)) => (pos + start_cur.start_at(ns), pos + end_cur.end_at(ne)),
+                };
+                ranges.push((s, e));
+            };
             if replace_all {
                 for (ns, _) in norm_line.match_indices(no) {
-                    let s = pos + orig_start_in_kept(kept, ns);
-                    let e = pos + orig_end_in_kept(kept, ns + no.len());
-                    ranges.push((s, e));
+                    push_match(ns);
                 }
             } else {
                 let mut from = 0usize;
                 while let Some(rel) = norm_line[from..].find(no) {
                     let ns = from + rel;
-                    let s = pos + orig_start_in_kept(kept, ns);
-                    let e = pos + orig_end_in_kept(kept, ns + no.len());
-                    ranges.push((s, e));
+                    push_match(ns);
                     let step = norm_line[ns..].chars().next().map_or(1, char::len_utf8);
                     from = ns + step;
                     if from > norm_line.len() {
@@ -556,5 +618,22 @@ mod tests {
         // Multi-line trailing-newline needle on unterminated vs terminated EOF.
         assert_eq!(replace("a \nb\n", "a\nb\n", "X\n", false).unwrap(), "X\n");
         assert_eq!(replace("a \nb", "a\nb\n", "X\n", false), Err(ReplaceError::WhitespaceOnly(1)));
+    }
+
+    #[test]
+    fn single_line_cursors_match_overlapping_unicode_and_ascii_identity_correctly() {
+        // Overlapping multi-byte Unicode punctuation inside one line exercises both `start_cur` and
+        // `end_cur` stepping across curly quotes when `!replace_all`.
+        let doc = "prefix \u{201C}\u{201D}\u{201C} suffix";
+        assert_eq!(replace(doc, "\"\"", "X", false), Err(ReplaceError::Ambiguous { count: 2, lines: "1, 1".into() }));
+
+        // Multi-match `replace_all` with interleaved multi-byte curly quotes and em-dashes.
+        let line = "\u{201C}k\u{201D}\u{2014}v; \u{201C}k\u{201D}\u{2014}v; tail\u{00A0}end";
+        assert_eq!(replace(line, "\"k\"-v;", "OK;", true).unwrap(), "OK; OK; tail\u{00A0}end");
+
+        // Identity fast path (`kept.len() == norm_line.len()`) still triggers fuzzy when line has
+        // trailing spaces only (`trimmed` differs from raw exact slice).
+        let padded = "aa;aa;aa;aa;   \n";
+        assert_eq!(replace(padded, "aa;", "B;", true).unwrap(), "B;B;B;B;   \n");
     }
 }

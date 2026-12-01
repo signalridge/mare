@@ -98,7 +98,7 @@ pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::
 /// for any in-flight credential save on that path to finish. True when any existed.
 pub(crate) async fn logout_at(path: &Path) -> std::io::Result<bool> {
     let store = FileCredentialStore(path.to_path_buf());
-    let _refresh_guard = store
+    let refresh_guard = store
         .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -106,7 +106,11 @@ pub(crate) async fn logout_at(path: &Path) -> std::io::Result<bool> {
     let guard = save_lock.lock_owned().await;
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
+        // Drop `_keep_guard` (save lock) before `_keep_refresh` (OS + refresh lock).
+        let _keep_refresh = refresh_guard;
         let _keep_guard = guard;
+        #[cfg(test)]
+        maybe_pause_for_test(&path, "logout");
         remove_oauth_file(&path)
     })
     .await
@@ -128,18 +132,38 @@ const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CALLBACK_MAX_HEAD_BYTES: usize = 64 * 1024;
 
-async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+struct RefreshLockEntry {
+    mutex: Arc<Mutex<()>>,
+    active_guard: StdMutex<Weak<RefreshLockGuard>>,
+}
+
+fn refresh_lock_map() -> &'static StdMutex<HashMap<PathBuf, Weak<RefreshLockEntry>>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Weak<RefreshLockEntry>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+async fn in_process_refresh_lock(cred_path: &Path) -> Arc<RefreshLockEntry> {
     let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
-    let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let map = refresh_lock_map();
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, v| v.strong_count() > 0);
     if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
         return existing;
     }
-    let lock = Arc::new(Mutex::new(()));
-    guard.insert(key, Arc::downgrade(&lock));
-    lock
+    let entry =
+        Arc::new(RefreshLockEntry { mutex: Arc::new(Mutex::new(())), active_guard: StdMutex::new(Weak::new()) });
+    guard.insert(key, Arc::downgrade(&entry));
+    entry
+}
+
+async fn active_refresh_guard(cred_path: &Path) -> Option<Arc<RefreshLockGuard>> {
+    let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
+    let entry = {
+        let map = refresh_lock_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key).and_then(Weak::upgrade)
+    }?;
+    let weak = entry.active_guard.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    weak.upgrade()
 }
 
 async fn in_process_save_lock(cred_path: &Path) -> Arc<Mutex<()>> {
@@ -157,9 +181,10 @@ async fn in_process_save_lock(cred_path: &Path) -> Arc<Mutex<()>> {
 }
 
 struct RefreshLockGuard {
-    // Drop OS file lock before releasing the in-process mutex.
+    // Drop OS file lock before releasing the in-process mutex and registry entry.
     _file: mare_shared::private::LockGuard,
     _in_process: OwnedMutexGuard<()>,
+    _entry: Arc<RefreshLockEntry>,
 }
 
 pub struct FileCredentialStore(pub PathBuf);
@@ -191,8 +216,8 @@ impl FileCredentialStore {
     ) -> Result<CredentialRefreshGuard, AuthError> {
         let lock_path = mare_shared::paths::sibling_lock_path(&self.0);
         let deadline = tokio::time::Instant::now() + timeout;
-        let mem_lock = in_process_refresh_lock(&self.0).await;
-        let in_process = tokio::time::timeout_at(deadline, mem_lock.lock_owned()).await.map_err(|_| {
+        let entry = in_process_refresh_lock(&self.0).await;
+        let in_process = tokio::time::timeout_at(deadline, entry.mutex.clone().lock_owned()).await.map_err(|_| {
             AuthError::CredentialStoreError(format!(
                 "timed out waiting for in-process OAuth refresh lock {}",
                 lock_path.display()
@@ -217,7 +242,9 @@ impl FileCredentialStore {
                         lock_path.display()
                     )),
                 })?;
-        Ok(CredentialRefreshGuard::new(RefreshLockGuard { _file: file_guard, _in_process: in_process }))
+        let guard = Arc::new(RefreshLockGuard { _file: file_guard, _in_process: in_process, _entry: entry.clone() });
+        *entry.active_guard.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&guard);
+        Ok(CredentialRefreshGuard::new(guard))
     }
 }
 
@@ -383,12 +410,15 @@ impl FileCredentialStore {
         c: &StoredCredentials,
         expected: Option<&StoredCredentials>,
     ) -> Result<(), AuthError> {
+        let active_refresh = active_refresh_guard(&self.0).await;
         let save_lock = in_process_save_lock(&self.0).await;
         let guard = save_lock.lock_owned().await;
         let data = serde_json::to_vec_pretty(c).map_err(|e| AuthError::InternalError(e.to_string()))?;
         let path = self.0.clone();
         let expected = expected.cloned();
         tokio::task::spawn_blocking(move || -> Result<(), AuthError> {
+            // Keep any active refresh lock alive until disk I/O completes; drop save lock first.
+            let _keep_refresh = active_refresh;
             let _keep_guard = guard;
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
@@ -404,6 +434,8 @@ impl FileCredentialStore {
             {
                 return Err(AuthError::AuthorizationRequired);
             }
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "save_matching");
             write_private(&path, &data).map_err(|e| AuthError::InternalError(e.to_string()))
         })
         .await
@@ -411,6 +443,7 @@ impl FileCredentialStore {
     }
 
     async fn save_with_gate(&self, c: StoredCredentials, gate: Option<&LoginSaveGate>) -> Result<(), AuthError> {
+        let active_refresh = active_refresh_guard(&self.0).await;
         let save_lock = match gate {
             Some(gate) => gate.in_flight_save.clone(),
             None => in_process_save_lock(&self.0).await,
@@ -427,6 +460,7 @@ impl FileCredentialStore {
         let data = serde_json::to_vec_pretty(&c).map_err(|e| AuthError::InternalError(e.to_string()))?;
         let path = self.0.clone();
         tokio::task::spawn_blocking(move || {
+            let _keep_refresh = active_refresh;
             let _keep_guard = guard;
             #[cfg(test)]
             maybe_pause_for_test(&path, "save");
@@ -469,10 +503,12 @@ impl CredentialStore for FileCredentialStore {
         self.save_with_gate(c, None).await
     }
     async fn clear(&self) -> Result<(), AuthError> {
+        let active_refresh = active_refresh_guard(&self.0).await;
         let save_lock = in_process_save_lock(&self.0).await;
         let guard = save_lock.lock_owned().await;
         let path = self.0.clone();
         tokio::task::spawn_blocking(move || {
+            let _keep_refresh = active_refresh;
             let _keep_guard = guard;
             #[cfg(test)]
             maybe_pause_for_test(&path, "clear");

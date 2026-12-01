@@ -4,7 +4,7 @@ use super::find_spec;
 use crate::effective::health::blocked;
 use crate::effective::specs::validate_checkout_constraints;
 use crate::lock::checkout_lock;
-use crate::repo::checkout::{head, new_commits, resolve, short, worktree_status};
+use crate::repo::checkout::{cached_head, head, new_commits, resolve, short, worktree_status};
 use crate::repo::hash::{HashCheck, verify_hash};
 use crate::*;
 
@@ -71,7 +71,7 @@ fn status_inner(cfg: &serde_json::Value) -> Result<Vec<Status>> {
             local: s.dir.is_some(),
             installed,
             disabled,
-            commit: if git_checkout { head(&o, &checkout) } else { None },
+            commit: if git_checkout { cached_head(&o, &checkout) } else { None },
             locked: entry.map(|e| e.commit.clone()),
             branch: entry.and_then(|e| e.branch.clone()),
             dirty: git_checkout && !worktree_status(&o, &checkout).is_clean(),
@@ -532,7 +532,7 @@ pub fn package_provenance(
     let git_checkout = mare_shared::git::git_dir(&checkout).is_some();
     let lock = if spec.project_lock { read_lock(cfg).ok() } else { read_lock(&serde_json::json!({})).ok() };
     let entry = lock.as_ref().and_then(|l| l.packages.get(&spec.name));
-    let commit = if git_checkout { head(&o, &checkout) } else { None };
+    let commit = if git_checkout { cached_head(&o, &checkout) } else { None };
     let locked_commit = entry.map(|e| e.commit.clone());
     let branch = entry.and_then(|e| e.branch.clone());
     let dirty = if git_checkout {

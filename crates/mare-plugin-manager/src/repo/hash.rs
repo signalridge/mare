@@ -1,6 +1,6 @@
 //! The content hash of a checkout (Yazi `hash.rs`): taking it, locking it, verifying it.
 
-use super::checkout::{head, short, worktree_status};
+use super::checkout::{short, worktree_status};
 use crate::*;
 
 /// Every file under `dir` (symlinks not followed, `.git` skipped) as (`/`-separated relative
@@ -181,7 +181,7 @@ fn compute_verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry, want: &str) ->
     if have == want {
         return HashCheck::Ok;
     }
-    if head(o, dir).as_deref() != Some(e.commit.as_str()) {
+    if super::checkout::cached_head(o, dir).as_deref() != Some(e.commit.as_str()) {
         return HashCheck::Skipped("not at the locked commit".into());
     }
     if !pristine(o, dir) {

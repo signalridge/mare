@@ -128,6 +128,7 @@ pub(crate) struct PreCheckout {
 
 impl PreCheckout {
     pub(crate) fn capture(o: &PkgOptions, dir: PathBuf) -> Self {
+        crate::repo::hash::invalidate_checkout(&dir);
         let dir_existed = dir.exists();
         let has_git = mare_shared::git::git_dir(&dir).is_some();
         let head = has_git.then(|| head(o, &dir)).flatten();
@@ -260,6 +261,7 @@ pub(crate) fn ensure_clone_at(o: &PkgOptions, s: &PackageSpec, dir: &Path, log: 
         o.git(Some(dir), &["fetch", "--quiet", "--tags", "--force", "--", "origin"])
             .map_err(|e| remote_error(e, &s.url))?;
         let _ = o.git(Some(dir), &["remote", "set-head", "origin", "--auto"]);
+        crate::repo::hash::invalidate_checkout(dir);
         return Ok((dir.to_path_buf(), true));
     }
     Ok((dir.to_path_buf(), false))
@@ -355,16 +357,21 @@ pub(crate) fn checkout(o: &PkgOptions, dir: &Path, rev: &str, submodules: bool) 
 }
 
 pub(crate) fn head(o: &PkgOptions, dir: &Path) -> Option<String> {
+    o.git(Some(dir), &["rev-parse", "HEAD"]).ok()
+}
+
+/// Read-only `HEAD` query reusing the scoped `IntegrityCache` when active.
+pub(crate) fn cached_head(o: &PkgOptions, dir: &Path) -> Option<String> {
     if let Some(cache) = crate::repo::hash::current_integrity_cache() {
         let key = crate::lock::checkout_identity_key(dir);
         if let Some(cached) = cache.get_head(&key) {
             return cached;
         }
-        let res = o.git(Some(dir), &["rev-parse", "HEAD"]).ok();
+        let res = head(o, dir);
         cache.set_head(key, res.clone());
         return res;
     }
-    o.git(Some(dir), &["rev-parse", "HEAD"]).ok()
+    head(o, dir)
 }
 
 /// Best-effort fetch (offline is fine: the checkout may already have the revision); a

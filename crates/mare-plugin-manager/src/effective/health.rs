@@ -67,7 +67,7 @@ pub(crate) fn checkout_matches_lock(o: &PkgOptions, spec: &PackageSpec, lock: &L
     let Some(entry) = lock.packages.get(&spec.name).filter(|entry| entry.url == lock_url) else { return false };
     crate::lock::is_valid_commit_sha(&entry.commit)
         && entry.rev == spec.target.descriptor()
-        && crate::repo::checkout::head(o, &dir).as_deref() == Some(entry.commit.as_str())
+        && crate::repo::checkout::cached_head(o, &dir).as_deref() == Some(entry.commit.as_str())
         && !matches!(verify_hash(o, &dir, entry), HashCheck::Mismatch(_))
 }
 
