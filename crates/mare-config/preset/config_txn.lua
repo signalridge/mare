@@ -211,6 +211,7 @@ function state.config_run(job)
 			candidate[o.p][o.k] = copy(value)
 		end
 		o.new_eff = snap(effective(o.p, o.k, o.new_c))
+		o.committed_changes = diff(o.old_eff.value, o.new_eff.value, o.path, o.one, {})
 		-- what the owner saw before: its live value when it reports one
 		local base = o.live_pre
 		if base == nil then
@@ -331,7 +332,8 @@ function state.config_run(job)
 			seen_touched[o.p] = true
 			touched[#touched + 1] = o.p
 		end
-		for _, leaf in ipairs(o.changes) do
+		local notice_leaves = live(o.p, o.k) and o.changes or o.committed_changes
+		for _, leaf in ipairs(notice_leaves) do
 			-- announced redacted (the one redactor); the kernel copy and running cfg keep real values
 			local safe, redacted = mare.config_redact(leaf.path, copy(leaf.new.value))
 			notices[#notices + 1] = { name = leaf.path, value = safe, redacted = redacted or nil }

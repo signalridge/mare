@@ -256,6 +256,39 @@ async fn precheck_llm_options(
     }
 }
 
+/// Query a model's explicit (`session` or `state.json`) `effort` choice before mutation,
+/// returning `(canonical_ref, explicit_effort)` so rollback can restore or clear per-model effort
+/// without cross-contaminating models.
+async fn snapshot_model_explicit_effort(kernel: &Kernel, model_ref: &str) -> Result<(String, Option<J>)> {
+    let lua = kernel.lua();
+    let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
+        return Ok((model_ref.to_string(), None));
+    };
+    let probe_fn: Function = lua
+        .load(
+            r#"
+            local llm, ref = ...
+            local m = type(llm.resolve) == "function" and llm:resolve(ref) or nil
+            local canonical = (type(m) == "table" and type(m.ref) == "string" and m.ref) or ref
+            local res = type(llm.resolve_params) == "function" and llm:resolve_params(m or canonical, { only = { effort = true } }) or nil
+            local src = res and res.sources and res.sources.effort
+            local where = type(src) == "table" and src.where or nil
+            if where == "session" or where == "state.json" then
+                return canonical, res.params and res.params.effort or nil
+            end
+            return canonical, nil
+            "#,
+        )
+        .set_name("@core/options_probe_model_effort")
+        .into_function()?;
+    let (canonical, effort_val): (String, Value) = probe_fn.call_async((Value::Table(llm_tbl), model_ref)).await?;
+    let explicit = match effort_val {
+        Value::Nil => None,
+        other => Some(mare_shared::lua::lua_to_json(lua, other)?),
+    };
+    Ok((canonical, explicit))
+}
+
 /// Reset transient and remembered effort back to unset on rollback when `effort` had no prior value.
 async fn reset_unset_effort(kernel: &Kernel, model_ref: Option<&str>) -> Result<()> {
     let lua = kernel.lua();
@@ -429,7 +462,10 @@ where
                 if op == "get" then return deepcopy_fn(mare.config[k]) end
                 if op == "get_manager" then
                     local p = mare.config.plugins
-                    return deepcopy_fn(type(p) == "table" and p[k] or nil)
+                    if type(p) == "table" and p[k] ~= nil then
+                        return deepcopy_fn(p[k])
+                    end
+                    return nil
                 end
                 if op == "restore" then
                     mare.config[k] = v
@@ -465,31 +501,56 @@ where
     enum Undo {
         Service(&'static str, &'static str, &'static str, J),
         ResetEffort(Option<String>),
+        RestoreModel { model: J, prior_effort: Option<J> },
+        RestoreTargetEffort { target_model: Option<String>, prior_effort: Option<J> },
         Option(String, Value),
         ManagerOption(String, String, Value),
     }
 
     let mut done: Vec<Undo> = vec![];
     let mut uncompensated_keys: BTreeSet<String> = BTreeSet::new();
+    let old_model = previous.get("model").filter(|old| !old.is_null()).cloned();
+    let old_model_explicit_effort = match old_model.as_ref().and_then(J::as_str) {
+        Some(old_ref) if values.contains_key("model") => {
+            snapshot_model_explicit_effort(kernel, old_ref).await.map_err(internal)?.1
+        }
+        _ => None,
+    };
+    let target_model_snapshot = match values.get("model").and_then(J::as_str) {
+        Some(target_ref)
+            if values.contains_key("effort") && Some(target_ref) != old_model.as_ref().and_then(J::as_str) =>
+        {
+            Some(snapshot_model_explicit_effort(kernel, target_ref).await.map_err(internal)?)
+        }
+        _ => None,
+    };
+
     let result: std::result::Result<(), SetError<E>> = async {
         // Model admission can compact or fail: it goes first, so nothing else is applied yet.
-        for (key, service, method) in
-            [("model", LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD), ("effort", LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD)]
-        {
-            if let Some(v) = values.get(key) {
-                service_set(service, method, v.clone()).await.map_err(SetError::Service)?;
-                if let Some(old) = previous.get(key).filter(|old| !old.is_null()) {
-                    done.push(Undo::Service(key, service, method, old.clone()));
-                } else if key == "effort" {
-                    let target_model = values
-                        .get("model")
-                        .and_then(J::as_str)
-                        .or_else(|| previous.get("model").and_then(J::as_str))
-                        .map(str::to_owned);
-                    done.push(Undo::ResetEffort(target_model));
-                } else {
-                    uncompensated_keys.insert(key.to_string());
-                }
+        if let Some(v) = values.get("model") {
+            service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await.map_err(SetError::Service)?;
+            if let Some(ref old) = old_model {
+                done.push(Undo::RestoreModel { model: old.clone(), prior_effort: old_model_explicit_effort.clone() });
+            } else {
+                uncompensated_keys.insert("model".to_string());
+            }
+        }
+        if let Some(v) = values.get("effort") {
+            service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await.map_err(SetError::Service)?;
+            if let Some((canonical_target, prior_effort)) = &target_model_snapshot {
+                done.push(Undo::RestoreTargetEffort {
+                    target_model: Some(canonical_target.clone()),
+                    prior_effort: prior_effort.clone(),
+                });
+            } else if let Some(old) = previous.get("effort").filter(|old| !old.is_null()) {
+                done.push(Undo::Service("effort", LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, old.clone()));
+            } else {
+                let target_model = values
+                    .get("model")
+                    .and_then(J::as_str)
+                    .or_else(|| previous.get("model").and_then(J::as_str))
+                    .map(str::to_owned);
+                done.push(Undo::ResetEffort(target_model));
             }
         }
         for (k, v) in &generic {
@@ -540,8 +601,12 @@ where
                     settle_unconfirmed.sort();
                     settle_unconfirmed.dedup();
                     let unconfirmed = (!settle_unconfirmed.is_empty()).then_some(settle_unconfirmed);
-                    let message =
-                        mare_shared::redact::redact_str(&err.unwrap_or_else(|| "plugin reload failed".into()));
+                    let message = super::txn::sanitize_config_error(
+                        lua,
+                        kernel,
+                        None,
+                        &err.unwrap_or_else(|| "plugin reload failed".into()),
+                    );
                     return Err(SetError::ReloadFailed {
                         message,
                         data: Box::new(ReloadFailedData {
@@ -553,7 +618,13 @@ where
                         }),
                     });
                 }
-                return Err(invalid(err.unwrap_or_else(|| "config write failed".into())));
+                let safe = super::txn::sanitize_config_error(
+                    lua,
+                    kernel,
+                    None,
+                    &err.unwrap_or_else(|| "config write failed".into()),
+                );
+                return Err(invalid(safe));
             }
         }
         Ok(())
@@ -577,6 +648,31 @@ where
                 Undo::ResetEffort(model_ref) => {
                     rolled_back_llm = true;
                     ("effort".to_string(), reset_unset_effort(kernel, model_ref.as_deref()).await)
+                }
+                Undo::RestoreTargetEffort { target_model, prior_effort } => {
+                    rolled_back_llm = true;
+                    let r = match prior_effort {
+                        Some(prev) => service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, prev)
+                            .await
+                            .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err))),
+                        None => reset_unset_effort(kernel, target_model.as_deref()).await,
+                    };
+                    ("effort".to_string(), r)
+                }
+                Undo::RestoreModel { model, prior_effort } => {
+                    rolled_back_llm = true;
+                    let model_res = service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, model)
+                        .await
+                        .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err)));
+                    if model_res.is_ok()
+                        && let Some(prev_effort) = prior_effort
+                        && let Err(err) = service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, prev_effort).await
+                    {
+                        tracing::warn!("options.set rollback effort restore failed: {}", format_service_error(&err));
+                        rolled_back.remove("effort");
+                        unconfirmed.insert("effort".to_string());
+                    }
+                    ("model".to_string(), model_res)
                 }
                 Undo::Option(k, old) => {
                     let r = raw.call_async::<()>(("restore", k.as_str(), old)).await.map_err(Into::into);

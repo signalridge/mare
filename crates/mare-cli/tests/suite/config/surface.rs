@@ -800,9 +800,19 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                 live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
                 secret_token = { type = "string", sensitive = true, desc = "secret" },
               },
-              apply = function(_, cfg)
+              apply = function(ctx, cfg)
+                ctx:on("option/current", function(ev)
+                  if ev.name == "plugins.coldplug.mode" then
+                    return mare._coldplug_mode
+                  end
+                end)
+                mare._coldplug_applies = (mare._coldplug_applies or 0) + 1
                 if cfg.mode == "boom" then
-                  error("coldplug rejected boom (token=sk-proj-0123456789abcdefABCDEF0123456789)")
+                  error(
+                    "coldplug rejected boom (secret="
+                      .. tostring(cfg.secret_token)
+                      .. ", token=sk-proj-0123456789abcdefABCDEF0123456789)"
+                  )
                 end
                 mare._coldplug_mode = cfg.mode
               end,
@@ -811,8 +821,11 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         .unwrap();
         std::fs::write(env.config_dir().join("plugins/own.lua"), OWN_PLUGIN).unwrap();
         std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo2', border = 'rounded' }\n")
-            .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo2', border = 'rounded', plugins = { allow_insecure = false } }\n",
+        )
+        .unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         expose(&h);
 
@@ -866,7 +879,7 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
 
         // 2. Pure plugin batch post-commit reload failure returns structured `options.reload_failed`.
         exec(&h, "mare._opt_changed = {}").await;
-        let secret = "sk-secret-value-1234567890abcdef";
+        let secret = "arbitrary-non-pattern-sentinel-42";
         let pure_err = opt_set(json!({
             "values": {
                 "plugins.coldplug.mode": "boom",
@@ -931,7 +944,8 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                 "model": "faux/echo",
                 "effort": "high",
                 "border": "thick",
-                "plugins.concurrency": 8,
+                "plugins.allow_insecure": true,
+                "plugins.concurrency": 4,
                 "plugins.coldplug.mode": "boom",
             }
         }))
@@ -944,26 +958,334 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                 "kind": "reload_failed",
                 "committed": ["plugins.coldplug.mode"],
                 "plugins": ["coldplug"],
-                "rolled_back": ["border", "effort", "model", "plugins.concurrency"],
+                "rolled_back": ["border", "effort", "model", "plugins.allow_insecure", "plugins.concurrency"],
                 "unconfirmed": []
             }),
             "{mixed_err}"
         );
+        let mixed_str = mixed_err.to_string();
+        assert!(!mixed_str.contains(secret), "secret must not leak in mixed batch retry: {mixed_str}");
         let after_mixed = opt_get(json!({
-            "keys": ["model", "effort", "border", "plugins.concurrency", "plugins.coldplug.mode"]
+            "keys": ["model", "effort", "border", "plugins.allow_insecure", "plugins.concurrency", "plugins.coldplug.mode"]
         }))
         .await;
         assert_eq!(after_mixed["model"], "faux/echo2", "{after_mixed}");
         assert!(after_mixed.get("effort").is_none(), "unset effort must roll back: {after_mixed}");
         assert_eq!(after_mixed["border"], "rounded", "{after_mixed}");
+        assert_eq!(after_mixed["plugins.allow_insecure"], false, "{after_mixed}");
+        assert_eq!(after_mixed["plugins.concurrency"], 8, "{after_mixed}");
         assert_eq!(after_mixed["plugins.coldplug.mode"], "boom", "{after_mixed}");
+        assert!(
+            eval::<bool>(
+                &h,
+                "return mare.config.plugins.allow_insecure == false and mare.o.plugins.allow_insecure == false and mare.o.plugins.concurrency == 8"
+            )
+            .await,
+            "explicit false manager option must not collapse to nil on rollback"
+        );
+        assert_eq!(h.kernel.config().pointer("/plugins/allow_insecure"), Some(&json!(false)));
+        assert_eq!(h.kernel.config().pointer("/plugins/concurrency"), None);
 
-        // 6. Fixing the option reloads cleanly and clears pending reload; subsequent same-value write succeeds.
+        // 6. Short (< 4 byte) sensitive values omit arbitrary plugin reload messages deterministically.
+        let short_secret = "x9";
+        let short_err = opt_set(json!({
+            "values": {
+                "plugins.coldplug.mode": "boom",
+                "plugins.coldplug.secret_token": short_secret,
+            }
+        }))
+        .await;
+        assert_eq!(short_err["ok"], false, "{short_err}");
+        assert_eq!(short_err["code"], "options.reload_failed", "{short_err}");
+        assert!(!short_err["message"].as_str().unwrap_or_default().contains(short_secret), "{short_err}");
+
+        // 7. Fixing the option reloads cleanly and clears pending reload; subsequent same-value write succeeds.
         let fixed = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
         assert_eq!(fixed["ok"], true, "{fixed}");
         assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
         let steady = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
         assert_eq!(steady["ok"], true, "{steady}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn options_service_mixed_model_effort_rollback_preserves_target_model_effort() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/altprov.lua"),
+            r#"return {
+              name = "altprov",
+              inject = { "llm" },
+              apply = function(ctx)
+                ctx.llm:register_provider({
+                  provider = "alt",
+                  models_dev = false,
+                  default_model = "one",
+                  is_configured = function() return true end,
+                  models = {
+                    { model_id = "one", name = "Alt One", context_window = 100000, max_output = 4096, reasoning = true, efforts = { "low", "medium", "high" } },
+                  },
+                  stream = function(_, sink) sink({ type = "done" }) end,
+                })
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return {
+              name = "coldplug",
+              config_schema = {
+                mode = { type = "string", default = "ok", desc = "reloads plugin" },
+              },
+              apply = function(_, cfg)
+                if cfg.mode == "boom" then error("coldplug rejected boom") end
+                mare._coldplug_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'alt/one' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+        let opt_get = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/get', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        // Start on `alt/one` with explicit `effort = "low"`, while `faux/echo` keeps its own default `"medium"`.
+        assert_eq!(opt_set(json!({ "values": { "effort": "low" } })).await["ok"], true);
+        let initial = opt_get(json!({ "keys": ["model", "effort"] })).await;
+        assert_eq!((initial["model"].clone(), initial["effort"].clone()), (json!("alt/one"), json!("low")));
+
+        let mixed = opt_set(json!({
+            "values": {
+                "model": "faux/echo",
+                "effort": "high",
+                "plugins.coldplug.mode": "boom",
+            }
+        }))
+        .await;
+        assert_eq!(mixed["ok"], false, "{mixed}");
+        assert_eq!(mixed["code"], "options.reload_failed", "{mixed}");
+        assert_eq!(
+            mixed["data"],
+            json!({
+                "kind": "reload_failed",
+                "committed": ["plugins.coldplug.mode"],
+                "plugins": ["coldplug"],
+                "rolled_back": ["effort", "model"],
+                "unconfirmed": []
+            }),
+            "{mixed}"
+        );
+        let after = opt_get(json!({ "keys": ["model", "effort"] })).await;
+        assert_eq!(after["model"], "alt/one", "{after}");
+        assert_eq!(after["effort"], "low", "{after}");
+
+        // Switching to `faux/echo` afterwards must still observe its own default `"medium"`, NOT `alt/one`'s `"low"` or `"high"`.
+        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
+        let echo_state = opt_get(json!({ "keys": ["model", "effort"] })).await;
+        assert_eq!(
+            (echo_state["model"].clone(), echo_state["effort"].clone()),
+            (json!("faux/echo"), json!("medium")),
+            "rolled-back effort must not cross-contaminate target model: {echo_state}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn post_commit_reload_skips_stale_delayed_notice_tasks() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return {
+              name = "coldplug",
+              config_schema = {
+                mode = { type = "string", default = "init", desc = "reloads plugin" },
+              },
+              apply = function(_, cfg)
+                mare._coldplug_applies = (mare._coldplug_applies or 0) + 1
+                mare._coldplug_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        exec(
+            &h,
+            r#"
+            mare._delayed_entered = false
+            mare._release_delayed = false
+            C.cordis:on("option/changed", function(ev)
+              if ev.name == "plugins.coldplug.mode" and ev.value == "v1" then
+                mare._delayed_entered = true
+                for _ = 1, 2000 do
+                  if mare._release_delayed then break end
+                  mare.task.sleep(5)
+                end
+              end
+            end)
+            "#,
+        )
+        .await;
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        let applies_before: i64 = eval(&h, "return mare._coldplug_applies").await;
+        let first = tokio::task::spawn_local(opt_set(json!({ "values": { "plugins.coldplug.mode": "v1" } })));
+        wait_until(WAIT_SECS, "delayed v1 option/changed gate entered", || async {
+            eval::<bool>(&h, "return mare._delayed_entered == true").await
+        })
+        .await;
+
+        let second = opt_set(json!({ "values": { "plugins.coldplug.mode": "v2" } })).await;
+        assert_eq!(second["ok"], true, "{second}");
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "v2");
+        let applies_after_v2: i64 = eval(&h, "return mare._coldplug_applies").await;
+        assert_eq!(applies_after_v2, applies_before + 1);
+
+        exec(&h, "mare._release_delayed = true").await;
+        let first_res = first.await.unwrap();
+        assert_eq!(first_res["ok"], true, "{first_res}");
+        let applies_final: i64 = eval(&h, "return mare._coldplug_applies").await;
+        assert_eq!(
+            applies_final, applies_after_v2,
+            "stale delayed v1 notice task must not invoke reload_report after v2 superseded it"
+        );
+        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "v2");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn pending_option_reloads_survive_config_reload_and_sync_with_host_reloads() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/coldplug.lua"),
+            r#"return {
+              name = "coldplug",
+              config_schema = {
+                mode = { type = "string", default = "ok", desc = "reloads plugin" },
+              },
+              apply = function(_, cfg)
+                if cfg.mode == "boom" then error("coldplug rejected boom") end
+                mare._coldplug_mode = cfg.mode
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        // 1. Failing runtime write creates pending option reload for `coldplug`.
+        let err1 = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
+        assert_eq!(err1["code"], "options.reload_failed", "{err1}");
+
+        // 2. `/reload config` with `boom` still configured keeps the failure and `install_config_runtime()`
+        //    must NOT wipe `PendingReloads`, so same-value retry still surfaces `options.reload_failed`.
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo' }\nmare.plugin('coldplug', { mode = 'boom' })\n",
+        )
+        .unwrap();
+        let cfg_reload_fail = h.reload_config().await.unwrap();
+        assert!(
+            !cfg_reload_fail["failures"].as_array().unwrap().is_empty(),
+            "expected config reload failure while mode = 'boom': {cfg_reload_fail}"
+        );
+        let retry_after_cfg_reload = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
+        assert_eq!(
+            retry_after_cfg_reload["code"], "options.reload_failed",
+            "reload_config failure must preserve pending option reload: {retry_after_cfg_reload}"
+        );
+
+        // 3. `/reload config` back to clean `ok` clears `PendingReloads`; same-value `ok` write succeeds cleanly.
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let cfg_reload_ok = h.reload_config().await.unwrap();
+        assert_eq!(cfg_reload_ok["failures"], json!([]), "{cfg_reload_ok}");
+        assert_eq!(opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await["ok"], true);
+
+        // 4. Repeat failure then full `/reload` to clean state also clears `PendingReloads`.
+        let err2 = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
+        assert_eq!(err2["code"], "options.reload_failed", "{err2}");
+        let full_reload = h.reload_all().await.unwrap();
+        assert_eq!(full_reload["notices"], json!([]), "{full_reload}");
+        assert_eq!(opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await["ok"], true);
 
         h.shutdown().await;
     })

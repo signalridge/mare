@@ -75,6 +75,8 @@ impl Host {
         }
         let retry = self.reload_retry.take();
         self.reload_pending.borrow_mut().extend(retry);
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
+        self.reload_pending.borrow_mut().extend(opt_pending.keys().cloned());
         names.extend(self.reload_pending.borrow().iter().cloned());
         let definitions = self.kernel.def_names();
         self.reload_pending.borrow_mut().retain(|name| definitions.contains(name));
@@ -88,6 +90,14 @@ impl Host {
         }
         // just started on the new config: nothing to reload
         self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
+        {
+            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+            for (name, &rev) in &opt_pending {
+                if !definitions.contains(name) || started.contains(name) {
+                    pending_reloads.mark_succeeded(name, rev);
+                }
+            }
+        }
         // The whole tree follows the rows once (loader apply_rows): a changed row
         // updates its fiber with the new config, a row turned off is disposed, the rest are left
         // alone. Reloading each name would replace its definition and keep the old config.
@@ -95,15 +105,34 @@ impl Host {
         if !pending.is_empty() {
             // the changed plugins' definitions are read again first (a broken one keeps its
             // plugin running as it is and is retried by the next config reload)
+            let mut failed_prep = std::collections::BTreeSet::new();
             for (n, message) in self.kernel.prepare_changed_defs(&pending).await {
+                failed_prep.insert(n.clone());
                 self.reload_retry.borrow_mut().insert(n);
                 failures.push(message);
             }
             match self.kernel.apply_rows_report().await {
                 Ok(report) => {
                     self.reload_pending.borrow_mut().clear();
-                    if !report.failures.is_empty() {
+                    if report.failures.is_empty() && report.restored.is_empty() && failed_prep.is_empty() {
+                        let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+                        for (name, &rev) in &opt_pending {
+                            pending_reloads.mark_succeeded(name, rev);
+                        }
+                    } else {
                         self.reload_retry.borrow_mut().extend(pending.iter().cloned());
+                        let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+                        for (name, &rev) in &opt_pending {
+                            let clean = report.applied.iter().any(|a| a == name)
+                                && !report.restored.iter().any(|r| r == name)
+                                && !failed_prep.contains(name)
+                                && !report.failures.iter().any(|msg| msg.contains(name.as_str()));
+                            if clean {
+                                pending_reloads.mark_succeeded(name, rev);
+                            } else {
+                                self.reload_retry.borrow_mut().insert(name.clone());
+                            }
+                        }
                     }
                     reloaded.extend(pending);
                     failures.extend(report.failures);
@@ -248,6 +277,7 @@ impl Host {
         } else {
             vec![]
         };
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
         let report = self.kernel.reload_report_in_host_transaction(None).await?;
         failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "init", &init_problems));
         let reloaded = report.applied;
@@ -256,9 +286,28 @@ impl Host {
         self.reload_pending.borrow_mut().clear();
         if report.failures.is_empty() && report.restored.is_empty() {
             self.reload_retry.borrow_mut().clear();
+            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+            let defs = self.kernel.def_names();
+            for (name, &rev) in &opt_pending {
+                let def_failed = failures.iter().any(|f| f.plugin == *name);
+                if !def_failed && (!defs.contains(name) || reloaded.iter().any(|a| a == name)) {
+                    pending_reloads.mark_succeeded(name, rev);
+                }
+            }
         } else {
             self.reload_retry.borrow_mut().extend(self.kernel.def_names());
             self.reload_retry.borrow_mut().extend(report.restored.iter().cloned());
+            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+            let defs = self.kernel.def_names();
+            for (name, &rev) in &opt_pending {
+                let clean = !failures.iter().any(|f| f.plugin == *name)
+                    && !report.restored.iter().any(|r| r == name)
+                    && !report.failures.iter().any(|msg| msg.contains(name.as_str()))
+                    && (!defs.contains(name) || reloaded.iter().any(|a| a == name));
+                if clean {
+                    pending_reloads.mark_succeeded(name, rev);
+                }
+            }
         }
         notices.extend(plugin_failures::reload_notices(&self.kernel, &report.failures));
         // waiting for a service nobody provides: shown, not a failure

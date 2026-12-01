@@ -359,22 +359,32 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
           name = "coldplug",
           config_schema = {
             mode = { type = "string", default = "ok", desc = "reloads plugin" },
+            secret_token = { type = "string", sensitive = true, desc = "secret" },
           },
           apply = function(_, cfg)
-            if cfg.mode == "boom" then error("coldplug rejected boom") end
+            if cfg.mode == "boom" then
+              error("coldplug rejected boom (secret=" .. tostring(cfg.secret_token) .. ")")
+            end
             mare._coldplug_mode = cfg.mode
           end,
         }"#,
     )
     .unwrap();
-    let mut rpc = spawn(home.path(), "mare.setup { model = 'faux/echo', border = 'rounded' }\n", true);
+    let mut rpc = spawn(
+        home.path(),
+        "mare.setup { model = 'faux/echo', border = 'rounded', plugins = { allow_insecure = false } }\n",
+        true,
+    );
     let sid = rpc.session_id();
     let sub =
         rpc.call_raw("events.subscribe", json!({ "scope": "all", "include": ["option/changed"] }), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
 
-    // 1. Pure plugin batch reload failure returns structured `options.reload_failed`.
-    let pure_err = set(&mut rpc, json!({ "plugins.coldplug.mode": "boom" }));
+    // 1. Pure plugin batch reload failure returns structured `options.reload_failed` without leaking sensitive values.
+    let rpc_secret = "rpc-arbitrary-sentinel-value-77";
+    let pure_err =
+        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.secret_token": rpc_secret }));
+    assert!(!pure_err.to_string().contains(rpc_secret), "secret leaked in RPC error: {pure_err}");
     assert_eq!(pure_err["error"]["data"]["code"], "options.reload_failed", "{pure_err}");
     assert_eq!(
         pure_err["error"]["data"]["data"],
@@ -386,12 +396,12 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
         "{pure_err}"
     );
 
-    // Wait for the initial commit's `option/changed` notification before testing retry.
-    loop {
+    // Wait for the initial commit's `option/changed` notifications before testing retry.
+    let mut initial_changed = 0usize;
+    while initial_changed < 2 {
         let m = rpc.read();
         if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
-            assert_eq!(m["params"]["data"]["name"], "plugins.coldplug.mode", "{m}");
-            break;
+            initial_changed += 1;
         }
     }
 
@@ -441,7 +451,8 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
         json!({
             "model": "faux/echo2",
             "border": "thick",
-            "plugins.concurrency": 8,
+            "plugins.allow_insecure": true,
+            "plugins.concurrency": 4,
             "plugins.coldplug.mode": "boom"
         }),
     );
@@ -452,13 +463,15 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
             "kind": "reload_failed",
             "committed": ["plugins.coldplug.mode"],
             "plugins": ["coldplug"],
-            "rolled_back": ["border", "model", "plugins.concurrency"],
+            "rolled_back": ["border", "model", "plugins.allow_insecure", "plugins.concurrency"],
             "unconfirmed": []
         }),
         "{mixed_err}"
     );
     assert_eq!(get(&mut rpc, "model"), "faux/echo");
     assert_eq!(get(&mut rpc, "border"), "rounded");
+    assert_eq!(get(&mut rpc, "plugins.allow_insecure"), false);
+    assert_eq!(get(&mut rpc, "plugins.concurrency"), 8);
     assert_eq!(get(&mut rpc, "plugins.coldplug.mode"), "boom");
 
     // 4. Fixing the option succeeds cleanly.

@@ -27,7 +27,7 @@ struct Job {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ReloadItem {
+pub(crate) struct ReloadItem {
     name: String,
     committed_rev: u64,
     attempt: u64,
@@ -41,13 +41,24 @@ struct PendingPluginReload {
 }
 
 #[derive(Default)]
-struct PendingReloads {
+pub(crate) struct PendingReloads {
     next_rev: u64,
     next_attempt: u64,
     plugins: BTreeMap<String, PendingPluginReload>,
+    locks: BTreeMap<String, Rc<tokio::sync::Mutex<()>>>,
 }
 
 impl PendingReloads {
+    /// Per-plugin async mutex serializing reload execution across notifier tasks.
+    fn plugin_lock(&mut self, plugin: &str) -> Rc<tokio::sync::Mutex<()>> {
+        self.locks.entry(plugin.to_string()).or_insert_with(|| Rc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    /// Snapshot current `{ plugin -> committed_rev }` entries for external reload coordination.
+    pub(crate) fn snapshot_revs(&self) -> BTreeMap<String, u64> {
+        self.plugins.iter().map(|(k, v)| (k.clone(), v.committed_rev)).collect()
+    }
+
     /// Record committed non-live plugin changes and schedule retries for any touched plugin
     /// with an unresolved pending reload from an earlier transaction.
     fn record_commit(&mut self, reload: &[String], touched: &[String]) -> Vec<ReloadItem> {
@@ -80,8 +91,24 @@ impl PendingReloads {
         items
     }
 
+    /// True when `(committed_rev, attempt)` is still the current un-superseded reload work item.
+    fn should_run_reload(&self, plugin: &str, committed_rev: u64, attempt: u64) -> bool {
+        self.plugins
+            .get(plugin)
+            .is_some_and(|entry| entry.committed_rev == committed_rev && attempt >= entry.latest_attempt)
+    }
+
+    /// When an attempt is skipped as stale at the execution boundary, surface the newer failure if
+    /// the same committed revision already ran a newer attempt and failed.
+    fn failure_for_stale(&self, plugin: &str, committed_rev: u64) -> Option<String> {
+        self.plugins
+            .get(plugin)
+            .filter(|entry| entry.committed_rev == committed_rev)
+            .and_then(|entry| entry.last_error.clone())
+    }
+
     /// Clear a pending reload only if no newer committed revision has superseded `committed_rev`.
-    fn mark_succeeded(&mut self, plugin: &str, committed_rev: u64) {
+    pub(crate) fn mark_succeeded(&mut self, plugin: &str, committed_rev: u64) {
         if self.plugins.get(plugin).is_some_and(|entry| entry.committed_rev == committed_rev) {
             self.plugins.remove(plugin);
         }
@@ -96,6 +123,90 @@ impl PendingReloads {
             entry.last_error = Some(err.to_owned());
         }
     }
+}
+
+/// Scrub pattern-matched credentials and any populated `sensitive = true` config values
+/// (falling back to a deterministic safe summary when short sensitive literals are set).
+pub(crate) fn sanitize_config_error(
+    lua: &mlua::Lua,
+    k: &mare_kernel::Kernel,
+    plugin: Option<&str>,
+    msg: &str,
+) -> String {
+    let mut out = mare_shared::redact::redact_str(msg);
+    out = mare_shared::wire_projection::project_str(lua, &out);
+    let collect_fn: mlua::Result<mlua::Function> = lua
+        .load(
+            r#"
+            local kcfg, plugin_name = ...
+            local is_sens = mare and mare.config_is_sensitive
+            if type(is_sens) ~= "function" then
+                return {}, false
+            end
+            local secrets, has_short, seen = {}, false, {}
+            local plugin_prefix = plugin_name and ("plugins." .. plugin_name .. ".") or nil
+            local function record(path, val)
+                if type(val) == "string" and val ~= "" then
+                    secrets[#secrets + 1] = val
+                    if #val < 4 then
+                        if not plugin_prefix
+                            or path:sub(1, #plugin_prefix) == plugin_prefix
+                            or path:sub(1, 8) ~= "plugins."
+                        then
+                            has_short = true
+                        end
+                    end
+                end
+            end
+            local function walk_leaf(path, val)
+                if type(val) == "table" then
+                    if seen[val] then return end
+                    seen[val] = true
+                    for lk, lv in pairs(val) do
+                        walk_leaf(path .. "." .. tostring(lk), lv)
+                    end
+                    return
+                end
+                record(path, val)
+            end
+            local function walk(prefix, tbl)
+                if type(tbl) ~= "table" or seen[tbl] then return end
+                seen[tbl] = true
+                for key, val in pairs(tbl) do
+                    local path = prefix ~= "" and (prefix .. "." .. tostring(key)) or tostring(key)
+                    if is_sens(path) then
+                        walk_leaf(path, val)
+                    elseif type(val) == "table" then
+                        walk(path, val)
+                    end
+                end
+            end
+            if type(kcfg) == "table" then walk("", kcfg) end
+            if type(mare.config) == "table" then walk("", mare.config) end
+            return secrets, has_short
+            "#,
+        )
+        .set_name("@core/txn_collect_sensitive")
+        .into_function();
+    if let Ok(func) = collect_fn
+        && let Ok(kcfg_lua) = mare_shared::lua::json_to_lua(lua, &k.config())
+        && let Ok((mut secrets, has_short)) = func.call::<(Vec<String>, bool)>((kcfg_lua, plugin))
+    {
+        if has_short {
+            return match plugin {
+                Some(name) => format!("plugin {name} reload failed (details omitted: sensitive configuration is set)"),
+                None => "configuration error (details omitted: sensitive configuration is set)".to_string(),
+            };
+        }
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
+        for secret in secrets {
+            if secret.len() >= 4 && out.contains(&secret) {
+                out = out.replace(&secret, "[REDACTED]");
+            }
+        }
+    }
+    out
 }
 
 /// Announcements of one finished write (or of a direct core option write), then its answer.
@@ -146,12 +257,21 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
     for t in n.notices {
         k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
     }
-    let definitions = k.def_names();
-    let cfg = k.config();
     let mut failed_plugins: Vec<String> = Vec::new();
     let mut failed_messages: Vec<String> = Vec::new();
     for item in &n.reload {
         let name = &item.name;
+        let lock = pending.borrow_mut().plugin_lock(name);
+        let _guard = lock.lock().await;
+        if !pending.borrow().should_run_reload(name, item.committed_rev, item.attempt) {
+            if let Some(prev_err) = pending.borrow().failure_for_stale(name, item.committed_rev) {
+                failed_plugins.push(name.clone());
+                failed_messages.push(format!("plugin {name} reload failed: {prev_err}"));
+            }
+            continue;
+        }
+        let definitions = k.def_names();
+        let cfg = k.config();
         let enabled = cfg
             .get(mare_shared::PLUGINS_KEY)
             .and_then(|p| p.get(name))
@@ -165,7 +285,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                 Err(e) => Some(e.to_string()),
             };
             if let Some(err) = err {
-                let redacted = mare_shared::redact::redact_str(&err);
+                let redacted = sanitize_config_error(&lua, &k, Some(name), &err);
                 pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
                 failed_plugins.push(name.clone());
                 failed_messages.push(format!("plugin {name} reload failed: {redacted}"));
@@ -201,7 +321,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                 Some(prev) => format!("{prev}; {}", failed_messages.join("; ")),
                 None => failed_messages.join("; "),
             };
-            let combined = mare_shared::redact::redact_str(&combined_raw);
+            let combined = sanitize_config_error(&lua, &k, None, &combined_raw);
             let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins, &unconfirmed));
         } else {
             let _ = reply.send(values);
@@ -210,7 +330,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
 }
 
 pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifier> {
-    let pending = Rc::new(RefCell::new(PendingReloads::default()));
+    let pending = host.pending_option_reloads.clone();
     let notifier = start_notifier(Arc::downgrade(host), pending.clone());
     let (jobs_tx, jobs_rx) = mpsc::unbounded_channel::<Job>();
     // the number of the transaction the worker is running (0: idle)
@@ -274,6 +394,7 @@ fn start_worker(
             }
             let Some(h) = host.upgrade() else { break };
             let lua = h.lua().clone();
+            let k = h.kernel.clone();
             drop(h);
             next += 1;
             running.set(next);
@@ -284,13 +405,30 @@ fn start_worker(
                 Err(e) => Err(e),
             };
             running.set(0);
-            let outcome = match result {
+            let mut outcome = match result {
                 Ok(r) => match answer(&lua, &r) {
                     Ok(x) => x,
-                    Err(e) => AnswerOutcome::err(failure(&lua, &e.to_string())),
+                    Err(e) => {
+                        let safe = sanitize_config_error(&lua, &k, None, &e.to_string());
+                        AnswerOutcome::err(failure(&lua, &safe))
+                    }
                 },
-                Err(e) => AnswerOutcome::err(failure(&lua, &e.to_string())),
+                Err(e) => {
+                    let safe = sanitize_config_error(&lua, &k, None, &e.to_string());
+                    AnswerOutcome::err(failure(&lua, &safe))
+                }
             };
+            if let Some(Value::String(s)) = outcome.values.get(1)
+                && outcome.values.first().is_some_and(Value::is_nil)
+                && let Ok(text) = s.to_str()
+            {
+                let safe = sanitize_config_error(&lua, &k, None, &text);
+                if safe != text.as_ref()
+                    && let Ok(safe_str) = lua.create_string(&safe)
+                {
+                    outcome.values[1] = Value::String(safe_str);
+                }
+            }
             let reload_items = if outcome.committed {
                 pending.borrow_mut().record_commit(&outcome.reload, &outcome.touched)
             } else {
@@ -513,6 +651,7 @@ mod tests {
         // 1. Initial non-live change schedules rev 1 / attempt 1.
         let r1 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
         assert_eq!(r1, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 1 }]);
+        assert!(pending.should_run_reload("coldplug", 1, 1));
         pending.mark_failed("coldplug", 1, 1, "rejected");
         assert_eq!(
             pending.plugins.get("coldplug"),
@@ -522,23 +661,30 @@ mod tests {
         // 2. Same-value retry has empty `reload` from diff, but `touched` keeps `committed_rev = 1` and bumps attempt.
         let r2 = pending.record_commit(&[], &["coldplug".into()]);
         assert_eq!(r2, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 2 }]);
+        assert!(!pending.should_run_reload("coldplug", 1, 1), "superseded attempt 1 must not execute reload");
+        assert!(pending.should_run_reload("coldplug", 1, 2));
 
         // Stale attempt 1 failure cannot overwrite attempt 2 once attempt 2 fails or succeeds.
         pending.mark_failed("coldplug", 1, 2, "still rejected");
         pending.mark_failed("coldplug", 1, 1, "stale err");
         assert_eq!(pending.plugins["coldplug"].last_error.as_deref(), Some("still rejected"));
+        assert_eq!(pending.failure_for_stale("coldplug", 1).as_deref(), Some("still rejected"));
 
-        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 completion cannot clear it.
+        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 completion cannot clear it or run reload.
         let r3 = pending.record_commit(&["coldplug".into()], &["coldplug".into()]);
         assert_eq!(r3, vec![ReloadItem { name: "coldplug".into(), committed_rev: 2, attempt: 3 }]);
+        assert!(!pending.should_run_reload("coldplug", 1, 2), "superseded rev 1 must not execute reload");
+        assert_eq!(pending.failure_for_stale("coldplug", 1), None);
+        assert!(pending.should_run_reload("coldplug", 2, 3));
         pending.mark_succeeded("coldplug", 1);
         assert!(pending.plugins.contains_key("coldplug"), "older rev 1 must not clear rev 2");
         pending.mark_failed("coldplug", 1, 2, "stale fail");
         assert_eq!(pending.plugins["coldplug"].last_error, None);
 
-        // 4. Matching rev 2 success clears pending state; late rev 1 failure cannot resurrect it.
+        // 4. Matching rev 2 success clears pending state; late rev 1 failure cannot resurrect or run reload.
         pending.mark_succeeded("coldplug", 2);
         assert!(!pending.plugins.contains_key("coldplug"));
+        assert!(!pending.should_run_reload("coldplug", 2, 3));
         pending.mark_failed("coldplug", 1, 1, "late");
         assert!(!pending.plugins.contains_key("coldplug"));
     }

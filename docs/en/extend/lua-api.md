@@ -390,7 +390,7 @@ Defined in `types/mare/services/options.gen.lua`.
 | | |
 |---|---|
 | `ctx.options:get(keys, opts)` | Read effective options (or descriptors when opts.describe is true) with live service overrides and shared sensitive-path redaction. |
-| `ctx.options:set(values, opts)` | Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps the committed plugin changes and raises options.reload_failed (rolling back earlier non-plugin writes in mixed batches). |
+| `ctx.options:set(values, opts)` | Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true \| string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (omitting optional rolled_back/unconfirmed when empty and recording any rollback or owner settle failures in unconfirmed). |
 
 ## ctx.permissions
 

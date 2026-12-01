@@ -7,7 +7,7 @@ return {
 		doc = "Host-provided configuration read and transactional update service.",
 		errors = {
 			reload_failed = {
-				doc = "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards (committed plugin changes are kept; any earlier core/model/effort/manager writes in a mixed batch are rolled back, and any unconfirmed or rollback-failed keys are reported in `unconfirmed`)",
+				doc = "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind = 'reload_failed', committed = true | string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } where committed is true for pure-plugin batches or the committed key list in mixed batches, plugins lists plugins whose reload failed, rolled_back (omitted on pure-plugin batches) lists compensated non-plugin keys, and unconfirmed (omitted when empty) lists keys whose rollback or owner settle confirmation failed (sensitive option values are never included)",
 				data = object({
 					kind = { type = "string", enum = { "reload_failed" } },
 					committed = {
@@ -35,7 +35,7 @@ return {
 				result = { type = "object", additionalProperties = true },
 			},
 			set = {
-				doc = "Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps the committed plugin changes and raises options.reload_failed (rolling back earlier non-plugin writes in mixed batches).",
+				doc = "Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal rolls back all changes, while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true | string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (omitting optional rolled_back/unconfirmed when empty and recording any rollback or owner settle failures in unconfirmed).",
 				expose = "lua",
 				poisoned = "deny",
 				params = object({

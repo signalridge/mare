@@ -121,6 +121,9 @@ pub struct Host {
     /// Plugins whose last reload finished with a failure: the next config reload retries them
     /// even with unchanged options. Doesn't block requests by itself.
     reload_retry: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// Per-plugin unresolved option-write reload revisions shared between runtime config writes
+    /// and `/reload` / `/reload config`.
+    pub(crate) pending_option_reloads: std::rc::Rc<std::cell::RefCell<config::txn::PendingReloads>>,
     reload_epoch: std::cell::Cell<u64>,
     /// A full reload can also fail before/after plugin activation (packages and hooks).
     reload_full_incomplete: std::cell::Cell<bool>,

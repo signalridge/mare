@@ -583,6 +583,9 @@ impl Host {
             reload_failures: std::cell::RefCell::new(None),
             reload_pending: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             reload_retry: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+            pending_option_reloads: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::config::txn::PendingReloads::default(),
+            )),
             reload_epoch: std::cell::Cell::new(0),
             reload_full_incomplete: std::cell::Cell::new(false),
             slot_sync_pending: std::cell::Cell::new(false),
