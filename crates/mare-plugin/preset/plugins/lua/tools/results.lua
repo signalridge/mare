@@ -99,6 +99,9 @@ return function(D)
 		for _, key in ipairs({ "display", "no_truncate", "max_line_chars", "output_notice" }) do
 			display[key] = raw[key]
 		end
+		if raw.wait_progress == true then
+			display.wait_progress = true
+		end
 		if program.value ~= nil then
 			local ok, content = pcall(function()
 				local value = definition.render_value

@@ -210,6 +210,7 @@
 ---@field output_notice? string Recovery notice reserved intact within the final output budget (text results).
 ---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
 ---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
+---@field wait_progress? boolean Set by wait/poll tools when the call waited cleanly on a running task or consumed/dropped new output.
 ---@field refused? boolean
 ---@field terminate? boolean when every result of a tool batch sets it, the run stops instead of asking the model again (`agent/turn-stopping` still decides)
 

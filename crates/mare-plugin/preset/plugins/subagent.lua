@@ -1229,12 +1229,15 @@ return {
 				if res.cancelled then
 					return {
 						content = ("Subagent %s is still %s (wait cancelled)."):format(res.subagent_id, res.status),
+						cancelled = true,
 						details = res,
 					}
 				end
 				if res.timed_out then
+					local active = res.status == "running" and (a.timeout_ms == nil or a.timeout_ms > 0)
 					return {
 						content = ("Subagent %s is still %s (timed out)."):format(res.subagent_id, res.status),
+						wait_progress = active or nil,
 						details = res,
 					}
 				end

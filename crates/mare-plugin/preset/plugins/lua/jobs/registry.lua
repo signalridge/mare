@@ -423,6 +423,7 @@ return function(D)
 		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))
 		return {
 			text = table.concat(parts, "\n"),
+			bytes = #(r.text or ""),
 			dropped = r.dropped,
 			done = r.done,
 		}

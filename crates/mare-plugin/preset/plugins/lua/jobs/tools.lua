@@ -90,6 +90,11 @@ return function(D)
 			end
 			return with_reader(j, function()
 				local matched = false
+				local waited_ok = false
+				local wait_err = false
+				local wait_err_msg = nil
+				local wait_tok = nil
+				local was_running = (j.status == "running")
 				local function match_unread()
 					local un = j.handle:status().unread or 0
 					return un > 0 and re:is_match(j.handle:tail(math.min(un, cfg.buffer_bytes)) or "")
@@ -98,6 +103,7 @@ return function(D)
 					local ms = math.max(0, math.min(a.timeout_ms or cfg.wait_timeout_ms, cfg.max_wait_ms))
 					-- the user interjecting ends the wait early (the job keeps running)
 					local tok = t.cancel and t.cancel:child() or mare.task.token()
+					wait_tok = tok
 					local off = ctx:on("queue/changed", function(ev)
 						if ev and ev.action == "enqueued" then
 							tok:cancel()
@@ -117,23 +123,58 @@ return function(D)
 							end
 							local ok, st =
 								pcall(j.handle.wait, j.handle, { timeout_ms = math.min(200, left), cancel = tok })
-							if ok and st and st.state == "exited" then
+							if not ok then
+								wait_err = true
+								wait_err_msg = st
+								break
+							end
+							if ms > 0 then
+								waited_ok = true
+							end
+							if st and st.state == "exited" then
 								break
 							end
 						end
 					else
-						pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+						local ok, st = pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+						if not ok then
+							wait_err = true
+							wait_err_msg = st
+						elseif ms > 0 then
+							waited_ok = true
+						end
 					end
 					off()
 				end
 				if re and not matched then
 					matched = match_unread()
 				end
-				local text = D.registry.read_unread(j.job_id, { max_bytes = max }).text
+				local read = D.registry.read_unread(j.job_id, { max_bytes = max })
+				local text = read.text
 				if re then
 					text = (matched and "[until: matched]\n" or "[until: no match yet]\n") .. text
 				end
-				return { content = text }
+				local cancelled = (t.cancel and t.cancel:is_cancelled())
+					or (wait_tok and wait_tok:is_cancelled())
+					or false
+				if cancelled then
+					return { content = "[cancelled]\n" .. text, cancelled = true }
+				end
+				local has_bytes = (read.bytes or 0) > 0 or (read.dropped or 0) > 0
+				if wait_err and not has_bytes then
+					return {
+						content = ("Failed waiting on job %s: %s"):format(
+							j.job_id,
+							tostring(wait_err_msg or "wait failed")
+						),
+						is_error = true,
+					}
+				end
+				local progressed = (waited_ok and not wait_err and was_running) or has_bytes
+				return {
+					content = text,
+					wait_progress = progressed or nil,
+				}
 			end)
 		end,
 	})

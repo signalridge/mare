@@ -824,6 +824,491 @@ async fn repeat_guard_resets_on_user_message_or_other_call_hits_default_5_and_8_
     .await
 }
 
+#[tokio::test]
+async fn repeat_guard_skips_successful_wait_polls_but_flags_repeated_failures() {
+    local(async {
+        // 1. Real finite active waits on a running background job & subagent do not trigger
+        // repeat-guard, while 12 no-progress polls on an already-ended job trigger 3/5/8 nudges.
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy", "jobs", "subagent"])
+            .faux(json!([]))
+            .config(json!({ "plugins": { "jobs": { "max_wakeups": 0 } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+
+        let (running_jid, ended_jid): (String, String) = eval(
+            &h,
+            r#"
+            local r1 = T:execute({ id = "bg-run", name = "bash", arguments = { command = "printf READY; while [ ! -f stop.flag ]; do sleep 0.02; done", run_in_background = true } }, {})
+            local r2 = T:execute({ id = "bg-end", name = "bash", arguments = { command = "echo done", run_in_background = true } }, {})
+            local j1 = r1.details and r1.details.job_id or r1.content:match("(bash%-%x+)")
+            local j2 = r2.details and r2.details.job_id or r2.content:match("(bash%-%x+)")
+            -- Synchronize deterministically until bg-run emits READY (draining it so Turn 1 polls
+            -- see 0 buffered bytes) and bg-end exits cleanly with 0 remaining unread bytes.
+            local got_ready = false
+            for _ = 1, 50 do
+                local out = T:execute({ id = "bg-ready-" .. _, name = "job_output", arguments = { job_id = j1, wait = true, timeout_ms = 100 } }, {})
+                if out and type(out.content) == "string" and out.content:find("READY", 1, true) then
+                    got_ready = true
+                    break
+                end
+            end
+            assert(got_ready, "background job failed to reach READY")
+            T:execute({ id = "bg-drain", name = "job_output", arguments = { job_id = j2, wait = true, timeout_ms = 5000 } }, {})
+            return j1, j2
+            "#,
+        )
+        .await;
+
+        let poll_running = json!({
+            "tool_calls": [{ "name": "job_output", "arguments": { "job_id": running_jid, "wait": true, "timeout_ms": 15 } }]
+        });
+        let sa_wait = json!({
+            "tool_calls": [{ "name": "subagent_wait", "arguments": { "id": "slow-worker", "timeout_ms": 20 } }]
+        });
+        let poll_ended = json!({
+            "tool_calls": [{ "name": "job_output", "arguments": { "job_id": ended_jid } }]
+        });
+        let turn1_script = vec![
+            poll_running.clone(),
+            poll_running.clone(),
+            poll_running.clone(),
+            poll_running.clone(),
+            sa_wait.clone(),
+            sa_wait.clone(),
+            sa_wait.clone(),
+            sa_wait.clone(),
+            json!({ "text": "active-waits-ok" }),
+        ];
+        let turn1_json = serde_json::to_string(&turn1_script).unwrap();
+        let mut turn2_script = vec![];
+        for _ in 0..12 {
+            turn2_script.push(poll_ended.clone());
+        }
+        turn2_script.push(json!({ "text": "ended-polls-done" }));
+        let turn2_json = serde_json::to_string(&turn2_script).unwrap();
+
+        global(&h, "J1_ID", running_jid);
+        global(&h, "T1_JSON", turn1_json);
+        global(&h, "T2_JSON", turn2_json);
+        exec(
+            &h,
+            r#"
+            REPEATS = {}
+            C.cordis:on("repeat-guard/reminder", function(ev)
+                REPEATS[#REPEATS + 1] = ev.tool .. ":" .. tostring(ev.count)
+            end)
+            mare.plugin("provider-faux", { script_json = T1_JSON })
+            SLOW = mare.subagent.start({
+                prompt = "slow child",
+                name = "slow-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow done","delay_ms":10000}]' } } }
+            })
+            local slow_ready = false
+            for _ = 1, 100 do
+                local st = mare.subagent.get("slow-worker")
+                if st and st.status == "running" then slow_ready = true; break end
+                mare.task.sleep(10)
+            end
+            assert(slow_ready, "slow-worker did not reach running status")
+            "#,
+        )
+        .await;
+
+        let res1 = h.prompt("poll active waits", json!({})).await.unwrap();
+        assert_eq!(res1["text"], "active-waits-ok", "{res1}");
+        let active_repeats: Vec<String> = eval(&h, "return REPEATS").await;
+        assert!(
+            active_repeats.is_empty(),
+            "active finite job_output / subagent_wait polls must not trigger repeat-guard: {active_repeats:?}"
+        );
+
+        // Turn 2: 12 no-progress polls on an already-ended background job MUST hit 3/5/8 thresholds.
+        exec(
+            &h,
+            r#"
+            REPEATS = {}
+            mare.plugin("provider-faux", { script_json = T2_JSON })
+            "#,
+        )
+        .await;
+        let res2 = h.prompt("poll ended job 12 times", json!({})).await.unwrap();
+        assert_eq!(res2["text"], "ended-polls-done", "{res2}");
+        let ended_repeats: Vec<String> = eval(&h, "return REPEATS").await;
+        assert_eq!(
+            ended_repeats,
+            vec!["job_output:3", "job_output:5", "job_output:8"],
+            "12 no-progress polls on an already-ended job must trigger 3/5/8 nudges: {ended_repeats:?}"
+        );
+        let msgs2 = serde_json::to_string(&res2["messages"]).unwrap();
+        assert!(msgs2.contains("You are repeating the exact same tool call"), "{msgs2}");
+        assert!(msgs2.contains("consecutive_calls: 5"), "{msgs2}");
+        assert!(msgs2.contains("consecutive_calls: 8"), "{msgs2}");
+
+        // Real wait/poll edge checks on `jobs` & `subagent`: failed wait, queue/changed cancel,
+        // timeout_ms=0 no-progress, non-wait byte progress, dropped-byte progress, ended subagent_wait x3.
+        let (real_edge_ok, ended_subagent_repeats): (bool, Vec<String>) = eval(
+            &h,
+            r#"
+            pcall(function() mare.subagent.cancel("slow-worker") end)
+            pcall(function() SLOW:wait() end)
+
+            -- a) Running job with timeout_ms=0 and 0 buffered bytes must NOT mark wait_progress.
+            local z_job = T:execute({ id = "z-job", name = "job_output", arguments = { job_id = J1_ID, wait = true, timeout_ms = 0 } }, {})
+            assert(z_job.wait_progress ~= true, "timeout_ms=0 job_output must not mark wait_progress")
+
+            -- b) Running subagent with timeout_ms=0 must NOT mark wait_progress.
+            local ch_z = mare.subagent.start({
+                prompt = "zero-timeout child",
+                name = "zero-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"done","delay_ms":1500}]' } } }
+            })
+            local z_sa = T:execute({ id = "z-sa", name = "subagent_wait", arguments = { id = "zero-worker", timeout_ms = 0 } }, {})
+            assert(z_sa.wait_progress ~= true, "timeout_ms=0 subagent_wait must not mark wait_progress")
+            pcall(function() mare.subagent.cancel("zero-worker") end)
+            pcall(function() ch_z:wait() end)
+
+            -- c) Failed handle:wait (`pcall` error) with 0 unread bytes must NOT mark wait_progress.
+            local jt_exec = nil
+            local fake_job = {
+                job_id = "fake-fail",
+                status = "running",
+                handle = {
+                    status = function() return { unread = 0 } end,
+                    wait = function() error("injected wait failure") end,
+                },
+            }
+            require("jobs.tools")({
+                ctx = {
+                    tools = { register = function(_, n, d) if n == "job_output" then jt_exec = d.execute end end },
+                    on = function() return function() end end,
+                },
+                cfg = { wait_timeout_ms = 30000, max_wait_ms = 600000, read_max_bytes = 51200, buffer_bytes = 4096 },
+                format = require("jobs.format"),
+                registry = {
+                    service = { get = function() return fake_job end },
+                    get = function() return fake_job end,
+                    with_reader = function(_, fn) return fn() end,
+                    resolve_read_max = function() return 51200 end,
+                    read_unread = function() return { text = "", bytes = 0, dropped = 0 } end,
+                },
+            })
+            assert(jt_exec, "failed to load jobs.tools job_output handler")
+            local fail_wait = jt_exec({ job_id = "fake-fail", wait = true, timeout_ms = 500 }, { cancel = mare.task.token() })
+            assert(fail_wait.is_error == true and fail_wait.wait_progress ~= true, "failed handle.wait with 0 bytes must error and not mark wait_progress")
+
+            -- c2) Non-wait job_output advancing over dropped bytes (bytes == 0, dropped > 0) marks wait_progress=true.
+            local jt_drop_exec = nil
+            local fake_drop_job = {
+                job_id = "fake-drop",
+                status = "exited",
+                handle = { status = function() return { unread = 0 } end },
+            }
+            require("jobs.tools")({
+                ctx = {
+                    tools = { register = function(_, n, d) if n == "job_output" then jt_drop_exec = d.execute end end },
+                    on = function() return function() end end,
+                },
+                cfg = { wait_timeout_ms = 30000, max_wait_ms = 600000, read_max_bytes = 51200, buffer_bytes = 64 },
+                format = require("jobs.format"),
+                registry = {
+                    service = { get = function() return fake_drop_job end },
+                    get = function() return fake_drop_job end,
+                    with_reader = function(_, fn) return fn() end,
+                    resolve_read_max = function() return 51200 end,
+                    read_unread = function() return { text = "[128 bytes dropped]\n", bytes = 0, dropped = 128 } end,
+                },
+            })
+            local drop_only = jt_drop_exec({ job_id = "fake-drop" }, { cancel = mare.task.token() })
+            assert(drop_only.wait_progress == true, "job_output advancing over dropped bytes must mark wait_progress=true")
+
+            -- d) queue/changed (`action == "enqueued"`) steering cancels active job_output wait cleanly.
+            mare.task.spawn(function()
+                mare.task.sleep(25)
+                C.cordis:emit("queue/changed", { action = "enqueued" })
+            end)
+            local q_cancel = T:execute({ id = "q-cancel", name = "job_output", arguments = { job_id = J1_ID, wait = true, timeout_ms = 2000 } }, {})
+            assert(q_cancel.cancelled == true and q_cancel.wait_progress ~= true, "queue/changed steer cancel must propagate cancelled without wait_progress")
+
+            -- Finish bg-run deterministically now that active job wait checks completed.
+            assert(mare.fs.write("stop.flag", "done"))
+            T:execute({ id = "bg-stop-drain", name = "job_output", arguments = { job_id = J1_ID, wait = true, timeout_ms = 5000 } }, {})
+
+            -- e) Non-wait `job_output` reading new unread bytes marks wait_progress=true,
+            --    while reading again with 0 new bytes does not. Keep the job alive until after
+            --    reading so background completion notifications cannot pre-drain its output.
+            local r_bytes = T:execute({ id = "bg-bytes", name = "bash", arguments = { command = "printf NEWDATA && while [ ! -f data.stop ]; do sleep 0.02; done", run_in_background = true } }, {})
+            local jb = r_bytes.details and r_bytes.details.job_id or r_bytes.content:match("(bash%-%x+)")
+            local has_bytes = false
+            for _ = 1, 100 do
+                local res_b = T:execute({ id = "nonwait-b-" .. _, name = "job_output", arguments = { job_id = jb } }, {})
+                if type(res_b.content) == "string" and res_b.content:find("NEWDATA", 1, true) then
+                    assert(res_b.wait_progress == true, "non-wait job_output consuming new bytes must mark wait_progress")
+                    has_bytes = true
+                    break
+                end
+                mare.task.sleep(20)
+            end
+            assert(has_bytes, "non-wait job_output did not observe NEWDATA")
+            assert(mare.fs.write("data.stop", "1"))
+            T:execute({ id = "bg-bytes-drain", name = "job_output", arguments = { job_id = jb, wait = true, timeout_ms = 5000 } }, {})
+            local empty_b = T:execute({ id = "nonwait-empty", name = "job_output", arguments = { job_id = jb } }, {})
+            assert(empty_b.wait_progress ~= true, "non-wait job_output with 0 new bytes must not mark wait_progress")
+
+            -- f) Already-ended subagent_wait x3 triggers repeat-guard (real tool execution).
+            local ch_done = mare.subagent.start({
+                prompt = "done child",
+                name = "done-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"finished"}]' } } }
+            })
+            ch_done:wait()
+            REPEATS = {}
+            mare.plugin("provider-faux", { script_json = '[{"tool_calls":[{"name":"subagent_wait","arguments":{"id":"done-worker"}}]},{"tool_calls":[{"name":"subagent_wait","arguments":{"id":"done-worker"}}]},{"tool_calls":[{"name":"subagent_wait","arguments":{"id":"done-worker"}}]},{"text":"done"}]' })
+            return true, {}
+            "#,
+        )
+        .await;
+        assert!(real_edge_ok);
+        let _ = ended_subagent_repeats;
+        let res_done_sa = h.prompt("poll ended subagent 3 times", json!({})).await.unwrap();
+        assert_eq!(res_done_sa["text"], "done", "{res_done_sa}");
+        let ended_sa_reps: Vec<String> = eval(&h, "return REPEATS").await;
+        assert_eq!(
+            ended_sa_reps,
+            vec!["subagent_wait:3"],
+            "polling an already-ended subagent 3 times must trigger repeat-guard: {ended_sa_reps:?}"
+        );
+        exec(
+            &h,
+            r#"
+            -- Real subagent_wait cancellation during an active turn must expose cancelled metadata,
+            -- omit wait_progress, and emit item/completed without treating it as a progressing wait.
+            CANCEL_CH = mare.subagent.start({
+                prompt = "slow cancel child",
+                name = "cancel-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"done","delay_ms":2000}]' } } }
+            })
+            CANCEL_SEEN = nil
+            CANCEL_OFF1 = C.cordis:on("item/started", function(ev)
+                if ev and ev.item and ev.item.name == "subagent_wait" then
+                    mare.task.spawn(function()
+                        mare.task.sleep(25)
+                        A:cancel()
+                    end)
+                end
+            end)
+            CANCEL_OFF2 = C.cordis:on("item/completed", function(ev)
+                if ev and ev.item and ev.item.name == "subagent_wait" then
+                    CANCEL_SEEN = ev.item
+                end
+            end)
+            mare.plugin("provider-faux", { script_json = '[{"tool_calls":[{"name":"subagent_wait","arguments":{"id":"cancel-worker","timeout_ms":2000}}]}]' })
+            "#,
+        )
+        .await;
+        let _ = h.prompt("cancel active wait", json!({})).await;
+        let sa_cancel_meta: (bool, bool, bool) = eval(
+            &h,
+            r#"
+            if CANCEL_OFF1 then CANCEL_OFF1() end
+            if CANCEL_OFF2 then CANCEL_OFF2() end
+            pcall(function() mare.subagent.cancel("cancel-worker") end)
+            if CANCEL_CH then pcall(function() CANCEL_CH:wait() end) end
+            local meta = CANCEL_SEEN and CANCEL_SEEN.result or {}
+            local msg_details = CANCEL_SEEN and CANCEL_SEEN.message and CANCEL_SEEN.message.details or nil
+            return meta.cancelled == true, msg_details and msg_details.cancelled == true, meta.wait_progress ~= true
+            "#,
+        )
+        .await;
+        assert_eq!(
+            sa_cancel_meta,
+            (true, true, true),
+            "cancelled subagent_wait must expose top-level cancelled and must not mark wait_progress"
+        );
+
+        let (fail_repeats, streak_repeats, reset_repeats): (Vec<String>, i64, i64) = eval(
+            &h,
+            r#"
+            local function emit_tool(id, name, args, ok, status, result_status, wait_progress)
+                C.cordis:get("bus"):emit("item/completed", {
+                    turn_id = "t-edge",
+                    item_id = id,
+                    status = status or (ok and "completed" or "failed"),
+                    item = {
+                        type = "tool_call",
+                        tool_call_id = id,
+                        name = name,
+                        arguments = args,
+                        status = status or (ok and "completed" or "failed"),
+                        result_status = result_status or (ok and "success" or "error"),
+                        execution_status = "unknown",
+                        result = { is_error = not ok, wait_progress = wait_progress },
+                        message = { role = "tool_result", tool_call_id = id, content = { { type = "text", text = ok and "ok" or "err" } } },
+                    },
+                })
+            end
+            -- Repeated cancelled/denied/failed/tail wait calls trigger reminders.
+            REPEATS = {}
+            for i = 1, 3 do
+                emit_tool("c-" .. i, "subagent_wait", { id = "w1" }, false, "cancelled", "cancelled", nil)
+            end
+            for i = 1, 3 do
+                emit_tool("d-" .. i, "job_output", { job_id = "missing" }, false, "denied", "denied", nil)
+            end
+            for i = 1, 3 do
+                emit_tool("t-" .. i, "job_output", { job_id = "done-job", tail = 5 }, true, "completed", "success", nil)
+            end
+            local fail_rep = REPEATS
+
+            -- Genuine active wait interrupts a failure streak with IDENTICAL arguments
+            -- (2 fails + 1 active wait + 2 fails with `{ job_id = "x", wait = true }` -> 0).
+            REPEATS = {}
+            emit_tool("f1", "job_output", { job_id = "x", wait = true }, false, "failed", "error", nil)
+            emit_tool("f2", "job_output", { job_id = "x", wait = true }, false, "failed", "error", nil)
+            emit_tool("w-ok", "job_output", { job_id = "x", wait = true }, true, "completed", "success", true)
+            emit_tool("f3", "job_output", { job_id = "x", wait = true }, false, "failed", "error", nil)
+            emit_tool("f4", "job_output", { job_id = "x", wait = true }, false, "failed", "error", nil)
+            local streak_rep = #REPEATS
+
+            -- Arg-change resets streak (2 fails arg A + 2 fails arg B -> 0).
+            REPEATS = {}
+            emit_tool("a1", "job_output", { job_id = "a" }, false, "failed", "error", nil)
+            emit_tool("a2", "job_output", { job_id = "a" }, false, "failed", "error", nil)
+            emit_tool("b1", "job_output", { job_id = "b" }, false, "failed", "error", nil)
+            emit_tool("b2", "job_output", { job_id = "b" }, false, "failed", "error", nil)
+            local arg_rep = #REPEATS
+            return fail_rep, streak_rep, arg_rep
+            "#,
+        )
+        .await;
+        assert_eq!(fail_repeats, vec!["subagent_wait:3", "job_output:3", "job_output:3"], "{fail_repeats:?}");
+        assert_eq!(streak_repeats, 0, "active wait must reset prior failure streak");
+        assert_eq!(reset_repeats, 0, "argument change must reset repeat counter");
+        h.shutdown().await;
+        drop(env);
+
+        // 3. include/exclude transparency: real progressing (`wait_progress = true`) wait calls
+        // outside `include` or inside `exclude` neither count nor reset tracked tools.
+        let env2 = TestEnv::new().await;
+        let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] });
+        let sw_ok = json!({ "tool_calls": [{ "name": "subagent_wait", "arguments": { "id": "inc-worker", "timeout_ms": 20 } }] });
+        let script2 = json!([ls, ls, sw_ok, ls, { "text": "done" }]);
+        let cfg2 = json!({ "plugins": { "repeat-guard": { "include": ["ls*"] } } });
+        let h2 = env2
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy", "subagent"])
+            .faux(script2)
+            .config(cfg2)
+            .no_session()
+            .build()
+            .await;
+        expose(&h2);
+        exec(
+            &h2,
+            r#"
+            INC_WP = false
+            C.cordis:on("item/completed", function(ev)
+                if ev and ev.item and ev.item.name == "subagent_wait" and ev.item.result and ev.item.result.wait_progress == true then
+                    INC_WP = true
+                end
+            end)
+            INC_CH = mare.subagent.start({
+                prompt = "slow inc child",
+                name = "inc-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"done","delay_ms":10000}]' } } }
+            })
+            local inc_ready = false
+            for _ = 1, 100 do
+                local st = mare.subagent.get("inc-worker")
+                if st and st.status == "running" then inc_ready = true; break end
+                mare.task.sleep(10)
+            end
+            assert(inc_ready, "inc-worker did not reach running status")
+            "#,
+        )
+        .await;
+        let r_inc = h2.prompt("include filter", json!({})).await.unwrap();
+        let inc_wp: bool = eval(&h2, "pcall(function() mare.subagent.cancel('inc-worker') end); pcall(function() INC_CH:wait() end); return INC_WP").await;
+        assert!(inc_wp, "test precondition: untracked subagent_wait must have wait_progress=true");
+        let m_inc = serde_json::to_string(&r_inc["messages"]).unwrap();
+        assert!(
+            m_inc.contains("You are repeating the exact same tool call"),
+            "non-included progressing subagent_wait must stay transparent and not reset ls chain: {m_inc}"
+        );
+        h2.shutdown().await;
+        drop(env2);
+
+        let env3 = TestEnv::new().await;
+        let cfg3 = json!({ "plugins": { "repeat-guard": { "exclude": ["job_output"] }, "jobs": { "buffer_bytes": 64, "max_wakeups": 0 } } });
+        let h3 = env3
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy", "jobs"])
+            .faux(json!([]))
+            .config(cfg3)
+            .no_session()
+            .build()
+            .await;
+        expose(&h3);
+        let j_drop: String = eval(
+            &h3,
+            r#"
+            -- Produce >64 bytes while keeping the job running until after Turn 3 so background
+            -- completion notification cannot pre-drain the unread ring buffer.
+            local rb = T:execute({ id = "bg-drop", name = "bash", arguments = { command = "head -c 256 /dev/zero | tr '\\0' A; printf DONE > drop.ready; while [ ! -f drop.stop ]; do sleep 0.02; done", run_in_background = true } }, {})
+            local jd = rb.details and rb.details.job_id or rb.content:match("(bash%-%x+)")
+            local ready = false
+            for _ = 1, 100 do
+                local ok_r, content_r = pcall(mare.fs.read, "drop.ready")
+                if ok_r and type(content_r) == "string" and content_r:find("DONE", 1, true) then
+                    ready = true
+                    break
+                end
+                mare.task.sleep(20)
+            end
+            assert(ready, "bg-drop job did not write drop.ready")
+            return jd
+            "#,
+        )
+        .await;
+        let jo_drop = json!({ "tool_calls": [{ "name": "job_output", "arguments": { "job_id": j_drop } }] });
+        let script3 = json!([ls, ls, jo_drop, ls, { "text": "done" }]);
+        let script3_json = serde_json::to_string(&script3).unwrap();
+        global(&h3, "S3_JSON", script3_json);
+        exec(
+            &h3,
+            r#"
+            EXC_WP = false
+            C.cordis:on("item/completed", function(ev)
+                if ev and ev.item and ev.item.name == "job_output" and ev.item.result and ev.item.result.wait_progress == true then
+                    EXC_WP = true
+                end
+            end)
+            mare.plugin("provider-faux", { script_json = S3_JSON })
+            "#,
+        )
+        .await;
+        let r_exc = h3.prompt("exclude filter", json!({})).await.unwrap();
+        let exc_wp: bool = eval(&h3, "mare.fs.write('drop.stop', '1'); return EXC_WP").await;
+        assert!(exc_wp, "test precondition: excluded job_output reading dropped bytes must have wait_progress=true");
+        let m_exc = serde_json::to_string(&r_exc["messages"]).unwrap();
+        assert!(
+            m_exc.contains("You are repeating the exact same tool call"),
+            "excluded progressing job_output must stay transparent and not reset ls chain: {m_exc}"
+        );
+        h3.shutdown().await;
+    })
+    .await
+}
+
 /// a real `mare` killed while a model request is in flight; the resumed
 /// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
 /// from the history tail changed once `aborted` was appended, and never accumulated).
