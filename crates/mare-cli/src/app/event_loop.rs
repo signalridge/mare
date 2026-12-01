@@ -18,12 +18,20 @@ type AskpassGuard = ();
 
 /// Cache sizes from the merged config:
 /// `perf = { highlight_cache, markdown_cache, wrap_cache, preview_cache }`.
+const UI_CMD_BATCH_MAX: usize = 64;
+const UI_CMD_BATCH_BUDGET: Duration = Duration::from_millis(4);
+
 fn apply_perf(config: &serde_json::Value) {
     let perf = config.get("perf");
     if let Some(n) = perf.and_then(|p| p.get("highlight_cache")).and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
     }
-    for c in [&mare_tui::render::cache::MARKDOWN, &mare_tui::render::cache::WRAP, &mare_tui::render::cache::PREVIEW] {
+    for c in [
+        &mare_tui::render::cache::MARKDOWN,
+        &mare_tui::render::cache::WRAP,
+        &mare_tui::render::cache::PREVIEW,
+        &mare_tui::render::cache::CODE_DIFF,
+    ] {
         if let Some(n) = perf.and_then(|p| p.get(format!("{}_cache", c.name()))).and_then(|v| v.as_u64()) {
             c.set_capacity(n as usize);
         }
@@ -780,9 +788,13 @@ pub(crate) async fn step_loop(
             state.sched.activity(now);
             state.gc_done = false;
             let had_modal = app.modal.is_some();
+            let batch_started = std::time::Instant::now();
+            let mut handled = 1usize;
             app.handle_cmd(cmd);
-            while let Ok(c) = ui_rx.try_recv() {
+            while handled < UI_CMD_BATCH_MAX && batch_started.elapsed() < UI_CMD_BATCH_BUDGET {
+                let Ok(c) = ui_rx.try_recv() else { break };
                 app.handle_cmd(c);
+                handled += 1;
             }
             if !had_modal && app.modal.is_some() {
                 state.urgent = true;
@@ -1063,6 +1075,140 @@ mod tests {
                     ran.load(std::sync::atomic::Ordering::SeqCst),
                     "finish_boot_exit must emit app/shutdown via host.shutdown()"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn step_loop_bounds_ui_cmd_drain_preserving_fifo_and_key_responsiveness() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _lock = mare_tui::out::test_lock();
+                let _ = mare_tui::out::capture(true);
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx.clone());
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+                let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, 80, 24));
+                app.renderer.anchor(0);
+                app.burst_enabled = false;
+
+                let (event_tx, event_rx) = mpsc::channel(16);
+                let mut state = LoopState::for_test(event_rx);
+                let terminate = std::future::pending::<()>();
+                tokio::pin!(terminate);
+                let mut interrupts = crate::signals::Interrupts::listen(false);
+                while let Ok(c) = ui_rx.try_recv() {
+                    app.handle_cmd(c);
+                }
+
+                const TEST_BLOCK_ID: u64 = 99_999;
+                ui_tx
+                    .send(UiCmd::BlockPush {
+                        id: TEST_BLOCK_ID,
+                        kind: "assistant".into(),
+                        patch: mare_shared::ui::BlockPatch {
+                            markdown: Some(String::new()),
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap();
+                for idx in 0..200 {
+                    ui_tx
+                        .send(UiCmd::BlockUpdate {
+                            id: TEST_BLOCK_ID,
+                            patch: mare_shared::ui::BlockPatch {
+                                append: Some(format!("{idx:03},")),
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap();
+                }
+
+                // Step 1: drain the first bounded slice from `ui_rx` (must yield well before 201 commands).
+                let done = step_loop(
+                    &mut app,
+                    None,
+                    &mut ui_rx,
+                    &mut app_rx,
+                    terminate.as_mut(),
+                    &mut interrupts,
+                    &mut state,
+                )
+                .await;
+                assert!(!done);
+                let first_slice_len = app
+                    .blocks
+                    .iter()
+                    .filter_map(|b| b.source())
+                    .find(|s| s.starts_with("000,"))
+                    .map_or(0, str::len);
+                assert!(
+                    first_slice_len > 0 && first_slice_len < 200 * 4,
+                    "step_loop must bound per-iteration ui_rx drain instead of draining all 201 commands (len={first_slice_len})"
+                );
+
+                // Inject a key event while remaining UiCmds are still queued; `biased;` must service input next.
+                event_tx
+                    .send(tty::TimedEvent {
+                        event: Event::Key(mare_tui::tty::KeyEvent::new(
+                            mare_tui::tty::KeyCode::Char('z'),
+                            mare_tui::tty::Modifiers::NONE,
+                        )),
+                        at: Instant::now(),
+                    })
+                    .await
+                    .unwrap();
+                let done = step_loop(
+                    &mut app,
+                    None,
+                    &mut ui_rx,
+                    &mut app_rx,
+                    terminate.as_mut(),
+                    &mut interrupts,
+                    &mut state,
+                )
+                .await;
+                assert!(!done);
+                assert_eq!(
+                    app.editor.cached_raw_text().as_str(),
+                    "z",
+                    "key event must be handled promptly ahead of queued UiCmd backlog"
+                );
+
+                // Drain remaining UI commands and verify exact FIFO ordering across slices.
+                while !ui_rx.is_empty() {
+                    let _ = step_loop(
+                        &mut app,
+                        None,
+                        &mut ui_rx,
+                        &mut app_rx,
+                        terminate.as_mut(),
+                        &mut interrupts,
+                        &mut state,
+                    )
+                    .await;
+                }
+                let expected: String = (0..200).map(|idx| format!("{idx:03},")).collect();
+                assert_eq!(
+                    app.blocks.iter().filter_map(|b| b.source()).find(|s| s.starts_with("000,")).unwrap(),
+                    expected,
+                    "all 200 updates must preserve exact FIFO order"
+                );
+                let _ = host.shutdown().await;
             })
             .await;
     }

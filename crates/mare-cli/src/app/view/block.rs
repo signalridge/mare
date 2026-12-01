@@ -2,6 +2,14 @@
 
 use crate::app::*;
 
+pub(super) struct ReasoningPrefixCache {
+    width: usize,
+    theme_gen: u64,
+    style: mare_shared::style::Style,
+    prefix_epoch: u64,
+    lines: Vec<Line>,
+}
+
 pub(in crate::app) struct Block {
     pub(super) id: u64,
     pub(in crate::app) kind: String,
@@ -19,12 +27,15 @@ pub(in crate::app) struct Block {
     pub(in crate::app) partial: usize,
     /// streaming commit pacing + the committed source position
     pub(super) sc: mare_tui::stream::StreamCommit,
+    /// styled + prefixed stable lines for expanded streaming `reasoning` blocks
+    pub(super) reasoning_cache: Option<ReasoningPrefixCache>,
 }
 
 impl Block {
     pub(super) fn apply(&mut self, p: BlockPatch) {
         if let Some(k) = p.kind {
             self.kind = k;
+            self.reasoning_cache = None;
         }
         if let Some(n) = p.node {
             self.has_anim = n.has_animation();
@@ -41,6 +52,7 @@ impl Block {
             let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
             sm.set_text(&m);
             self.md = Some(sm);
+            self.reasoning_cache = None;
         }
         if let Some(a) = p.append {
             self.md
@@ -126,12 +138,68 @@ impl Block {
                     }
                     return vec![Line::new(spans)];
                 }
-                let inner = md.render(width.saturating_sub(2), theme);
-                let mut lines: Vec<Line> = inner.into_iter().map(|l| l.base_style(style)).collect();
-                if !show && lines.len() > 6 {
-                    lines = lines.split_off(lines.len() - 6);
+                let inner_w = width.saturating_sub(2);
+                if !show {
+                    let tail = md.render_last(inner_w, theme, 6);
+                    let lines: Vec<Line> = tail.into_iter().map(|l| l.base_style(style)).collect();
+                    return prefix_lines(lines, Span::styled("◇ ", style), Span::raw("  "));
                 }
-                prefix_lines(lines, Span::styled("◇ ", style), Span::raw("  "))
+                let has_images = mare_shared::markdown::has_images(md.text());
+                if has_images {
+                    self.reasoning_cache = None;
+                }
+                let tgen = mare_shared::style::theme_gen();
+                let first_pfx = Span::styled("◇ ", style);
+                let rest_pfx = Span::raw("  ");
+                if mare_tui::image::layout_pass_active() || has_images {
+                    let inner = md.render(inner_w, theme);
+                    return prefix_lines(inner.into_iter().map(|l| l.base_style(style)).collect(), first_pfx, rest_pfx);
+                }
+                let mut cache_hit = false;
+                let mut tail_out = Vec::new();
+                if let Some(rc) = &mut self.reasoning_cache
+                    && rc.width == inner_w
+                    && rc.theme_gen == tgen
+                    && rc.style == style
+                    && rc.prefix_epoch == md.prefix_epoch()
+                {
+                    let cached_n = rc.lines.len();
+                    let delta = md.render_from(inner_w, theme, cached_n);
+                    if rc.prefix_epoch == md.prefix_epoch() {
+                        let styled_delta: Vec<Line> = delta
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, l)| {
+                                let fill = l.fill_bg;
+                                let pfx = if cached_n == 0 && i == 0 { first_pfx.clone() } else { rest_pfx.clone() };
+                                let mut nl = l.base_style(style).prefixed(vec![pfx]);
+                                nl.fill_bg = fill;
+                                nl
+                            })
+                            .collect();
+                        let new_frozen = md.frozen_prefix_lines().min(cached_n + styled_delta.len());
+                        let split_idx = new_frozen.saturating_sub(cached_n);
+                        rc.lines.extend(styled_delta[..split_idx].iter().cloned());
+                        let mut full = rc.lines.clone();
+                        full.extend_from_slice(&styled_delta[split_idx..]);
+                        tail_out = full;
+                        cache_hit = true;
+                    }
+                }
+                if cache_hit {
+                    return tail_out;
+                }
+                let inner = md.render(inner_w, theme);
+                let lines = prefix_lines(inner.into_iter().map(|l| l.base_style(style)).collect(), first_pfx, rest_pfx);
+                let frozen = md.frozen_prefix_lines().min(lines.len());
+                self.reasoning_cache = Some(ReasoningPrefixCache {
+                    width: inner_w,
+                    theme_gen: tgen,
+                    style,
+                    prefix_epoch: md.prefix_epoch(),
+                    lines: lines[..frozen].to_vec(),
+                });
+                lines
             }
             _ => {
                 let inner = md.render(width.saturating_sub(2), theme);
@@ -179,6 +247,32 @@ impl Block {
                 .map(|(i, l)| {
                     let fill = l.fill_bg;
                     let mut nl = l.prefixed(vec![if i == 0 && skip == 0 { first.clone() } else { rest.clone() }]);
+                    nl.fill_bg = fill;
+                    nl
+                })
+                .collect();
+        }
+        if self.kind == "reasoning"
+            && self.effective_expanded(false, show_reasoning)
+            && self.node.is_none()
+            && self.expanded.is_none()
+            && !self.finished
+            && let Some(md) = self.md.as_mut()
+        {
+            let style = theme.fg("MareReasoning");
+            let inner = md.render_from(width.saturating_sub(2), theme, skip);
+            let first = Span::styled("◇ ", style);
+            let rest = Span::raw("  ");
+            return inner
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let fill = l.fill_bg;
+                    let mut nl = l.base_style(style).prefixed(vec![if i == 0 && skip == 0 {
+                        first.clone()
+                    } else {
+                        rest.clone()
+                    }]);
                     nl.fill_bg = fill;
                     nl
                 })
@@ -236,6 +330,7 @@ mod tests {
             ended: Some(Instant::now()),
             partial: 0,
             sc: Default::default(),
+            reasoning_cache: None,
         };
         assert!(!blk.has_images(false, false));
         assert!(blk.has_images(false, true), "show_reasoning must align has_images(false) with expanded render");
@@ -260,6 +355,7 @@ mod tests {
             ended: None,
             partial: 0,
             sc: Default::default(),
+            reasoning_cache: None,
         };
         let osc8_id = |lines: &[Line]| -> String {
             for line in lines {
@@ -344,6 +440,7 @@ mod tests {
             ended: None,
             partial: 0,
             sc: Default::default(),
+            reasoning_cache: None,
         };
 
         // 1. Apply initial markdown without reference definition and render so prefix cache populates.
@@ -379,6 +476,147 @@ mod tests {
         assert!(
             ansi.contains(";https://example.com/doc\x1b\\") || ansi.contains(";https://example.com/doc\x07"),
             "full markdown replacement must resolve reference link instead of serving stale prefix cache: {ansi:?}"
+        );
+    }
+
+    #[test]
+    fn reasoning_block_streaming_preview_and_expanded_match_full_render() {
+        let theme = Theme::default();
+        let mut blk = Block {
+            id: 2,
+            kind: "reasoning".into(),
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+            reasoning_cache: None,
+        };
+        let t0 = std::time::Instant::now();
+        for i in 0..160 {
+            blk.apply(BlockPatch {
+                node: None,
+                title: None,
+                markdown: None,
+                append: Some(format!("- reasoning step {i:03} evaluating options and invariants\n")),
+                expanded: None,
+                kind: None,
+            });
+            let collapsed = blk.render(80, &theme, 0, false, false, None);
+            assert!(collapsed.len() <= 6, "collapsed reasoning preview capped at 6 lines");
+            let _expanded = blk.render(80, &theme, 0, true, false, None);
+        }
+        let dt = t0.elapsed();
+        let mut fresh = Block {
+            id: 3,
+            kind: "reasoning".into(),
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+            reasoning_cache: None,
+        };
+        fresh.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: Some(blk.source().unwrap().to_string()),
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        assert_eq!(blk.render(80, &theme, 0, false, false, None), fresh.render(80, &theme, 0, false, false, None));
+        assert_eq!(blk.render(80, &theme, 0, true, false, None), fresh.render(80, &theme, 0, true, false, None));
+        eprintln!("[#720 reasoning perf] 160 chunks collapsed+expanded={dt:?}");
+    }
+
+    #[test]
+    fn reasoning_prefix_cache_bypasses_and_clears_under_images_and_layout_passes() {
+        let theme = Theme::default();
+        let mut blk = Block {
+            id: 4,
+            kind: "reasoning".into(),
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+            reasoning_cache: None,
+        };
+        for i in 0..40 {
+            blk.apply(BlockPatch {
+                node: None,
+                title: None,
+                markdown: None,
+                append: Some(format!("- pre-image reasoning line {i:02} evaluating details\n")),
+                expanded: None,
+                kind: None,
+            });
+            let _ = blk.render(80, &theme, 0, true, false, None);
+        }
+        assert!(blk.reasoning_cache.is_some(), "plain expanded reasoning populates prefix cache");
+
+        // `layout_pass_active()` bypasses `reasoning_cache` and matches direct `render_markdown`.
+        let layout_rendered = {
+            let _measure = mare_tui::image::measure_only();
+            assert!(mare_tui::image::layout_pass_active());
+            blk.render(80, &theme, 0, true, false, None)
+        };
+        let style = theme.fg("MareReasoning");
+        let expected_plain = prefix_lines(
+            mare_tui::markdown::render_markdown(blk.source().unwrap(), 78, &theme)
+                .into_iter()
+                .map(|l| l.base_style(style))
+                .collect(),
+            Span::styled("◇ ", style),
+            Span::raw("  "),
+        );
+        assert_eq!(layout_rendered, expected_plain);
+
+        // Appending an image clears `reasoning_cache` and `render_tail` matches direct `render_markdown`.
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: None,
+            append: Some("\n![diagram](https://example.invalid/diagram.png)\n".into()),
+            expanded: None,
+            kind: None,
+        });
+        let rendered_tail = blk.render_tail(80, &theme, 0, true, false, 24, None);
+        assert!(blk.reasoning_cache.is_none(), "has_images must clear reasoning_cache");
+        let expected_with_img = {
+            let _measure = mare_tui::image::measure_only();
+            prefix_lines(
+                mare_tui::markdown::render_markdown(blk.source().unwrap(), 78, &theme)
+                    .into_iter()
+                    .map(|l| l.base_style(style))
+                    .collect(),
+                Span::styled("◇ ", style),
+                Span::raw("  "),
+            )
+        };
+        assert_eq!(rendered_tail.len(), expected_with_img.len());
+        assert_eq!(
+            rendered_tail.iter().map(Line::plain).collect::<Vec<_>>(),
+            expected_with_img.iter().map(Line::plain).collect::<Vec<_>>()
         );
     }
 }

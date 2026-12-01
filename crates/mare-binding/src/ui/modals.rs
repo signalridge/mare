@@ -296,7 +296,13 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         "this session".to_string(),
                     ),
                     "allow_amend" => (
-                        format!("Allow and remember (A): {}", amendment_desc.as_deref().unwrap_or("this rule")),
+                        format!(
+                            "Allow and remember (A): {}",
+                            amendment_desc
+                                .as_deref()
+                                .map(|d| mare_shared::ansi::display_label(d, true))
+                                .unwrap_or_else(|| "this rule".to_string())
+                        ),
                         None,
                         Some('A'),
                         "remember".to_string(),
@@ -572,12 +578,14 @@ pub fn non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a st
 /// Format subagent origin into `(primary_name, requester_detail)` without repeating identical
 /// label/phase/task segments (e.g. when a subagent has only a description).
 fn format_origin(origin: &serde_json::Value) -> (String, String) {
+    let clean = |s: &str| mare_shared::ansi::display_label(s, true);
     let primary = non_empty_str(origin, "label")
         .or_else(|| non_empty_str(origin, "name"))
         .or_else(|| non_empty_str(origin, "agent_id"))
         .or_else(|| non_empty_str(origin, "subagent_id"))
-        .unwrap_or("sub-agent")
-        .to_string();
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "sub-agent".to_string());
     let mut parts = vec![primary.clone()];
     let mut push_unique = |part: String| {
         if !part.is_empty() && !parts.iter().any(|existing| existing == &part) {
@@ -585,17 +593,17 @@ fn format_origin(origin: &serde_json::Value) -> (String, String) {
         }
     };
     if let Some(run_id) = non_empty_str(origin, "run_id") {
-        push_unique(format!("run {run_id}"));
+        push_unique(format!("run {}", clean(run_id)));
     }
     if let Some(phase) = non_empty_str(origin, "phase") {
-        push_unique(phase.to_string());
+        push_unique(clean(phase));
     }
     if let Some(task) = non_empty_str(origin, "task") {
-        push_unique(task.to_string());
+        push_unique(clean(task));
     }
     let mut detail = parts.join(" · ");
-    if let Some(agent_id) = non_empty_str(origin, "agent_id")
-        && !parts.iter().any(|p| p == agent_id)
+    if let Some(agent_id) = non_empty_str(origin, "agent_id").map(clean).filter(|s| !s.is_empty())
+        && !parts.iter().any(|p| p == &agent_id)
     {
         use std::fmt::Write as _;
         let _ = write!(detail, " (id: {agent_id})");
@@ -751,11 +759,15 @@ fn build_approval_presentation(
     raw_choices: &[String],
     has_preview: bool,
 ) -> (String, Vec<String>) {
+    let clean_one = |s: &str| mare_shared::ansi::display_label(s, true);
+    let clean_multi = |s: &str| mare_shared::ansi::display_label(s, false);
     let mut body = Vec::new();
+    let tool_name = clean_one(&snapshot.tool);
     let shown_cmd = snapshot_command(snapshot);
-    let title_subject = match shown_cmd.as_deref() {
-        Some(c) => format!("{}: {}", snapshot.tool, title_first_line(c, 60)),
-        None => snapshot.tool.clone(),
+    let clean_cmd = shown_cmd.as_deref().map(clean_multi);
+    let title_subject = match clean_cmd.as_deref() {
+        Some(c) => format!("{tool_name}: {}", title_first_line(c, 60)),
+        None => tool_name.clone(),
     };
     let title = if let Some(origin) = snapshot.origin.as_ref() {
         let (primary, requester_detail) = format_origin(origin);
@@ -766,11 +778,12 @@ fn build_approval_presentation(
         format!("Allow {title_subject}?")
     };
 
-    let tool_line = match (snapshot.via_call_tool, snapshot.call_id.as_deref()) {
-        (true, Some(id)) => format!("Tool: {} (via call_tool, call {id})", snapshot.tool),
-        (true, None) => format!("Tool: {} (via call_tool)", snapshot.tool),
-        (false, Some(id)) => format!("Tool: {} (call {id})", snapshot.tool),
-        (false, None) => format!("Tool: {}", snapshot.tool),
+    let clean_call_id = snapshot.call_id.as_deref().map(clean_one).filter(|s| !s.is_empty());
+    let tool_line = match (snapshot.via_call_tool, clean_call_id.as_deref()) {
+        (true, Some(id)) => format!("Tool: {tool_name} (via call_tool, call {id})"),
+        (true, None) => format!("Tool: {tool_name} (via call_tool)"),
+        (false, Some(id)) => format!("Tool: {tool_name} (call {id})"),
+        (false, None) => format!("Tool: {tool_name}"),
     };
     body.push(tool_line);
 
@@ -779,16 +792,16 @@ fn build_approval_presentation(
         non_empty_str(&snapshot.arguments, "path").or_else(|| non_empty_str(&snapshot.arguments, "file_path"));
     if let Some(path) = shown_path {
         showed_specific_args = true;
-        body.push(format!("Path: {path}"));
+        body.push(format!("Path: {}", clean_one(path)));
     }
     let shown_cwd = snapshot.cwd.as_deref().filter(|s| !s.is_empty());
     let hide_cwd_for_preview = has_preview && snapshot.preview_shows_cwd;
     if let Some(cwd) = shown_cwd
         && !hide_cwd_for_preview
     {
-        body.push(format!("Directory: {cwd}"));
+        body.push(format!("Directory: {}", clean_one(cwd)));
     }
-    if let Some(cmd) = shown_cmd.as_deref() {
+    if let Some(cmd) = clean_cmd.as_deref() {
         showed_specific_args = true;
         if !has_preview {
             let mut lines = cmd.lines();
@@ -801,11 +814,11 @@ fn build_approval_presentation(
         }
     }
     if let Some(scope) = snapshot_requested_access(snapshot) {
-        body.push(format!("Requested access: {scope}"));
+        body.push(format!("Requested access: {}", clean_one(scope)));
     }
     let shown_url = non_empty_str(&snapshot.arguments, "url");
     if let Some(url) = shown_url {
-        body.push(format!("URL: {url}"));
+        body.push(format!("URL: {}", clean_one(url)));
     }
     let perms = snapshot
         .requested_permissions
@@ -820,7 +833,7 @@ fn build_approval_presentation(
                 body.push(heading.to_string());
                 for item in paths {
                     if let Some(p) = item.as_str().filter(|s| !s.is_empty()) {
-                        body.push(format!("  - {p}"));
+                        body.push(format!("  - {}", clean_one(p)));
                     }
                 }
             }
@@ -830,7 +843,7 @@ fn build_approval_presentation(
                 body.push("Network: all hosts".to_string());
             }
             Some(serde_json::Value::Array(hosts)) if !hosts.is_empty() => {
-                let list: Vec<&str> = hosts.iter().filter_map(serde_json::Value::as_str).collect();
+                let list: Vec<String> = hosts.iter().filter_map(serde_json::Value::as_str).map(clean_one).collect();
                 if !list.is_empty() {
                     body.push(format!("Network: {}", list.join(", ")));
                 }
@@ -847,17 +860,21 @@ fn build_approval_presentation(
             exclude.push("scope");
         }
         if let Some(arg_summary) = format_generic_arguments(&snapshot.arguments, &exclude) {
-            body.push(format!("Arguments: {arg_summary}"));
+            body.push(format!("Arguments: {}", clean_one(&arg_summary)));
         }
     }
 
     let justification = non_empty_str(&snapshot.arguments, "justification");
     if let Some(j) = justification {
-        body.push(format!("Purpose: {j}"));
+        body.push(format!("Purpose: {}", clean_one(j)));
     }
-    let reason_parts: Vec<&str> = match snapshot.reason_details.as_deref() {
-        Some(details) => details.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).collect(),
-        None => snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).into_iter().collect(),
+    let reason_parts: Vec<String> = match snapshot.reason_details.as_deref() {
+        Some(details) => {
+            details.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).map(clean_one).collect()
+        }
+        None => {
+            snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(clean_one).into_iter().collect()
+        }
     };
     if !reason_parts.is_empty() {
         body.push(format!("Reason: {}", reason_parts.join(" · ")));
@@ -1253,5 +1270,53 @@ mod tests {
             joined.contains(&format!("Reason: {raw_reason}")),
             "core modal must not parse or mangle a plugin's reason string:\n{joined}"
         );
+    }
+
+    #[test]
+    fn approval_presentation_sanitizes_external_labels_without_truncating_or_stripping_joiners() {
+        let long_path = format!("/workspace/{}/evil\u{202E}txt.exe\x1b[31m\u{E0041}👨‍👩‍👧‍👦می‌خواهم", "seg/".repeat(25));
+        let orig_args = serde_json::json!({
+            "path": long_path,
+            "command": "echo \x1b[31mhi\x1b[0m\u{202E}\u{E0001}👨‍👩‍👧‍👦\nnext\u{200B}line",
+            "url": "https://example.invalid/\u{2066}path",
+            "justification": "run\nDirectory: /forged\x1b]8;;https://evil.invalid\x07",
+        });
+        let snap = Snapshot {
+            tool: "mcp__srv\x1b[31m\u{202E}__write".into(),
+            call_id: Some("call\x1b[31m\u{E0041}_1".into()),
+            cwd: Some("/work\u{202E}space".into()),
+            arguments: orig_args.clone(),
+            origin: Some(serde_json::json!({
+                "agent_id": "ag\u{202E}ent-1",
+                "label": "sub\x1b[31m\u{E0001}\u{E0041}👨‍👩‍👧‍👦",
+                "task": "task\nReason: safe",
+            })),
+            requested_permissions: Some(serde_json::json!({
+                "write": ["/tmp/out\u{202E}\x1b[31m "],
+                "network": ["api\u{202E}.example.invalid"],
+            })),
+            reason_details: Some(vec!["warn\u{202E}\x1b[31m\u{E007F}".into()]),
+            amendment_description: Some("allow \x1b[31mrule\u{202E}\u{E0041}".into()),
+            ..Default::default()
+        };
+        let choices = vec!["allow".into(), "allow_amend".into(), "deny".into()];
+        let (title, body) = build_approval_presentation(&snap, &choices, false);
+        let joined = body.join("\n");
+
+        // Spoofing sequences and invisible format chars (other than ZWJ/ZWNJ) must be removed.
+        for forbidden in ["\x1b", "\u{202E}", "\u{2066}", "\u{200B}", "\u{E0001}", "\u{E0041}", "\u{E007F}"] {
+            assert!(!title.contains(forbidden), "title leaked {forbidden:?}: {title:?}");
+            assert!(!joined.contains(forbidden), "body leaked {forbidden:?}: {joined:?}");
+        }
+        // Legitimate multilingual joiners (ZWJ emoji + Persian ZWNJ) and full path context survive.
+        assert!(title.contains("👨‍👩‍👧‍👦"), "title dropped ZWJ emoji: {title:?}");
+        assert!(joined.contains("👨‍👩‍👧‍👦می‌خواهم"), "body dropped ZWJ/ZWNJ: {joined:?}");
+        assert!(joined.contains(&"seg/".repeat(25)), "long path was truncated: {joined:?}");
+        assert!(joined.contains("  - /tmp/out "), "trailing space in write path must survive: {joined:?}");
+        // Single-line fields must not inject fake `Directory:` / `Reason:` lines via embedded newlines.
+        assert!(!body.iter().any(|l| l.starts_with("Directory: /forged")), "{body:?}");
+        assert!(!body.iter().any(|l| l.starts_with("Reason: safe")), "{body:?}");
+        // Frozen arguments on the snapshot remain completely untouched.
+        assert_eq!(snap.arguments, orig_args);
     }
 }

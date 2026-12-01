@@ -45,9 +45,11 @@ pub(crate) struct LiveDecoder {
     parser: termina::Parser,
     pending_csi: Vec<u8>,
     pending_csi_at: Option<std::time::Instant>,
-    /// Timestamp of an `ESC` immediately preceding `pending_csi` (`\x1b\x1b[`), so legacy
+    /// Arrival timestamp of an `ESC` immediately preceding `pending_csi` (`\x1b\x1b[`), so legacy
     /// `ESC ESC [ A..D` decodes as `Alt+<arrow>` while `ESC ESC [200~` emits `Escape` + Paste.
     pending_csi_esc: Option<std::time::Instant>,
+    /// Arrival timestamp of an incomplete single-ESC SS3 prefix (`\x1bO`) waiting for its final byte.
+    pending_ss3: Option<std::time::Instant>,
     /// Arrival timestamp of an `ESC` immediately preceding `ESC O` (`\x1b\x1bO`), waiting for `A..D`.
     pending_ss3_alt: Option<std::time::Instant>,
     /// Pending bare `ESC` (count 1 = `\x1b`, count 2 = `\x1b\x1b`) waiting within `ESC_TIMEOUT`.
@@ -79,13 +81,14 @@ impl LiveDecoder {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn esc_deadline(&self) -> Option<std::time::Instant> {
         let esc = self.pending_esc.map(|(at, _)| at + crate::term_input::EscJoin::ESC_TIMEOUT);
+        let ss3_single = self.pending_ss3.map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
         let ss3 = self.pending_ss3_alt.map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
         let ctrl = self
             .pending_control
             .as_ref()
             .and_then(|c| c.trailing_esc)
             .map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
-        [esc, ss3, ctrl].into_iter().flatten().min()
+        [esc, ss3_single, ss3, ctrl].into_iter().flatten().min()
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -140,6 +143,12 @@ impl LiveDecoder {
     pub(crate) fn flush_esc(&mut self, out: &mut Vec<Event>) -> Option<std::time::Instant> {
         if let Some((at, count)) = self.pending_esc.take() {
             self.emit_raw_esc(count, out);
+            return Some(at);
+        }
+        if let Some(at) = self.pending_ss3.take() {
+            self.emit_raw_esc(1, out);
+            self.parser.parse(b"O", false);
+            self.drain_parser(None, out);
             return Some(at);
         }
         if let Some(at) = self.pending_ss3_alt.take() {
@@ -214,6 +223,7 @@ impl LiveDecoder {
         out: &mut Vec<Event>,
     ) -> Option<std::time::Instant> {
         if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
             || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
         {
             return self.flush_esc(out);
@@ -261,6 +271,7 @@ impl LiveDecoder {
 
     pub(crate) fn feed_at(&mut self, bytes: &[u8], more: bool, now: std::time::Instant, out: &mut Vec<Event>) {
         if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
             || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
         {
             self.flush_esc(out);
@@ -284,6 +295,19 @@ impl LiveDecoder {
 
         let mut i = 0;
         while i < bytes.len() {
+            if let Some(_esc_at) = self.pending_ss3.take() {
+                if matches!(bytes[i], b'A'..=b'D' | b'H' | b'F' | b'P'..=b'S') {
+                    self.parser.parse(&[b'\x1b', b'O', bytes[i]], false);
+                    self.drain_parser(None, out);
+                    i += 1;
+                } else {
+                    self.emit_raw_esc(1, out);
+                    self.parser.parse(b"O", false);
+                    self.drain_parser(None, out);
+                }
+                continue;
+            }
+
             if let Some(esc_at) = self.pending_ss3_alt.take() {
                 let _ = esc_at;
                 if let Some(code) = crate::term_input::legacy_arrow_code(bytes[i]) {
@@ -316,6 +340,10 @@ impl LiveDecoder {
                             started_at: esc_at,
                             trailing_esc: None,
                         });
+                        i += 1;
+                    }
+                    (1, b'O') => {
+                        self.pending_ss3 = Some(now);
                         i += 1;
                     }
                     (1, b'\x1b') => {
@@ -535,11 +563,21 @@ impl LiveDecoder {
                         });
                         i += 2;
                     }
-                    b'O' if rem.len() >= 3 && !matches!(rem[2], b'A'..=b'D' | b'H' | b'F' | b'P'..=b'S') => {
-                        self.emit_raw_esc(1, out);
-                        self.parser.parse(b"O", false);
-                        self.drain_parser(None, out);
-                        i += 2;
+                    b'O' => {
+                        if rem.len() == 2 {
+                            self.pending_ss3 = Some(now);
+                            break;
+                        }
+                        if matches!(rem[2], b'A'..=b'D' | b'H' | b'F' | b'P'..=b'S') {
+                            self.parser.parse(&rem[..3], false);
+                            self.drain_parser(None, out);
+                            i += 3;
+                        } else {
+                            self.emit_raw_esc(1, out);
+                            self.parser.parse(b"O", false);
+                            self.drain_parser(None, out);
+                            i += 2;
+                        }
                     }
                     b'\x1b' => {
                         if rem.len() == 2 {
@@ -1201,5 +1239,71 @@ mod tests {
         assert!(out_split.is_empty());
         dec_split.feed_at(b"\x1b[D", false, t0 + std::time::Duration::from_millis(2), &mut out_split);
         assert_eq!(out_split, out_same);
+    }
+
+    #[test]
+    fn incomplete_ss3_prefixes_recover_under_esc_timeout() {
+        let t0 = std::time::Instant::now();
+        let expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+
+        // 1) Direct `\x1bO` without trailing byte sets `esc_deadline` and flushes on timeout.
+        let mut dec1 = LiveDecoder::default();
+        let mut out1 = Vec::new();
+        dec1.feed_at(b"\x1bO", false, t0, &mut out1);
+        assert!(out1.is_empty(), "bare ESC O must wait within ESC_TIMEOUT: {out1:?}");
+        assert!(dec1.esc_deadline().is_some(), "bare ESC O must arm esc_deadline");
+        assert_eq!(dec1.flush_expired_esc(expired, &mut out1), Some(t0));
+        assert_eq!(
+            out1,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('O'), Modifiers::SHIFT)),
+            ]
+        );
+        assert!(dec1.next_deadline().is_none());
+        // Subsequent normal input must not be swallowed or corrupted.
+        out1.clear();
+        dec1.feed_at(b"x", false, expired, &mut out1);
+        assert_eq!(out1, vec![Event::Key(KeyEvent::new(KeyCode::Char('x'), Modifiers::NONE))]);
+
+        // 2) Split `\x1b` followed by `O` also tracks `esc_deadline` and recovers on timeout.
+        let mut dec2 = LiveDecoder::default();
+        let mut out2 = Vec::new();
+        dec2.feed_at(b"\x1b", false, t0, &mut out2);
+        dec2.feed_at(b"O", false, t0 + std::time::Duration::from_millis(2), &mut out2);
+        assert!(out2.is_empty(), "split ESC + O must wait within ESC_TIMEOUT: {out2:?}");
+        assert!(dec2.esc_deadline().is_some(), "split ESC + O must arm esc_deadline");
+        assert!(dec2.flush_expired_esc(expired + std::time::Duration::from_millis(2), &mut out2).is_some());
+        assert_eq!(
+            out2,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('O'), Modifiers::SHIFT)),
+            ]
+        );
+        out2.clear();
+        dec2.feed_at(b"y", false, expired + std::time::Duration::from_millis(2), &mut out2);
+        assert_eq!(out2, vec![Event::Key(KeyEvent::new(KeyCode::Char('y'), Modifiers::NONE))]);
+
+        // 3) Split `\x1bO` followed by `P` (F1) within timeout still decodes as F1.
+        let mut dec3 = LiveDecoder::default();
+        let mut out3 = Vec::new();
+        dec3.feed_at(b"\x1bO", false, t0, &mut out3);
+        dec3.feed_at(b"P", false, t0 + std::time::Duration::from_millis(2), &mut out3);
+        assert_eq!(out3, vec![Event::Key(KeyEvent::new(KeyCode::Function(1), Modifiers::NONE))]);
+
+        // 4) Split `\x1bO` followed by non-SS3 `\x1b[D` within timeout flushes Esc+O and decodes Left.
+        let mut dec4 = LiveDecoder::default();
+        let mut out4 = Vec::new();
+        dec4.feed_at(b"\x1bO", false, t0, &mut out4);
+        dec4.feed_at(b"\x1b[D", false, t0 + std::time::Duration::from_millis(2), &mut out4);
+        assert_eq!(
+            out4,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('O'), Modifiers::SHIFT)),
+                Event::Key(KeyEvent::new(KeyCode::Left, Modifiers::NONE)),
+            ]
+        );
     }
 }

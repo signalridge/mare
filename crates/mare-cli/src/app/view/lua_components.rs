@@ -618,17 +618,19 @@ impl App {
         item: &SelectItem,
         index: usize,
         selected: bool,
+        approval: bool,
         filter: &str,
         inner: usize,
     ) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
             self.component_caches.select_row_gen.get(),
             mare_shared::style::theme_gen(),
             inner,
             index,
             item.header,
             selected,
+            approval,
             item.label,
             item.detail,
             filter
@@ -642,21 +644,34 @@ impl App {
         item: &SelectItem,
         index: usize,
         selected: bool,
+        approval: bool,
         filter: &str,
         inner: usize,
         theme: &Theme,
         frame: usize,
     ) -> Option<Vec<Line>> {
-        let key = self.select_row_key(item, index, selected, filter, inner);
+        let key = self.select_row_key(item, index, selected, approval, filter, inner);
         if let Some(cached) = self.component_caches.select_row.borrow().get(&key) {
             return Some(cached.clone());
         }
         if self.component_caches.select_row_failed.borrow().contains(&key) {
             return None;
         }
+        let label = if approval {
+            std::borrow::Cow::Owned(mare_shared::ansi::display_label(&item.label, true))
+        } else {
+            std::borrow::Cow::Borrowed(item.label.as_str())
+        };
+        let detail = item.detail.as_deref().map(|d| {
+            if approval {
+                std::borrow::Cow::Owned(mare_shared::ansi::display_label(d, true))
+            } else {
+                std::borrow::Cow::Borrowed(d)
+            }
+        });
         let props = serde_json::json!({
-            "label": item.label,
-            "detail": item.detail,
+            "label": label.as_ref(),
+            "detail": detail.as_deref(),
             "header": item.header,
             "selected": selected,
             "filter": filter,

@@ -6,6 +6,10 @@ use super::highlight::{exceeds_aggregate_highlight_limits, highlight_line_for_pa
 use super::style::*;
 
 const CONTEXT: usize = 3;
+/// Empirically tuned per-line byte cap for word-level diff emphasis (`similar::TextDiff::from_words`):
+/// profiling shows <=3 KiB (~512 words) finishes in ~344 µs whereas >=12 KiB (2048+ words) climbs into
+/// multi-millisecond stalls per line pair; matches `highlight::MAX_HIGHLIGHT_LINE_BYTES` (4 KiB).
+const MAX_WORD_DIFF_LINE_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -29,6 +33,9 @@ fn clean(text: &str) -> String {
 
 /// Byte ranges of the words that differ between a removed and an added line.
 fn word_changes(old: &str, new: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    if old.len() > MAX_WORD_DIFF_LINE_BYTES || new.len() > MAX_WORD_DIFF_LINE_BYTES {
+        return (vec![], vec![]);
+    }
     let d = TextDiff::from_words(old, new);
     // pointless when almost everything changed: the line background already says it
     if d.ratio() < 0.4 {
@@ -512,5 +519,47 @@ mod tests {
         assert!(!del_ansi.contains("\x1b[47m") && !add_ansi.contains("\x1b[47m"));
         assert!(del_ansi.contains("\x1b[31m") && add_ansi.contains("\x1b[32m"));
         assert_ne!(del_ansi, add_ansi);
+    }
+
+    #[test]
+    fn word_changes_profile_and_per_line_bound() {
+        // Profile `word_changes` across line sizes and verify oversized lines skip quadratic word diffing.
+        let make_pair = |tokens: usize| -> (String, String) {
+            let mut a = String::with_capacity(tokens * 6);
+            let mut b = String::with_capacity(tokens * 6);
+            for i in 0..tokens {
+                use std::fmt::Write;
+                let _ = write!(a, "w{i:04} ");
+                if i % 7 == 0 {
+                    let _ = write!(b, "x{i:04} ");
+                } else {
+                    let _ = write!(b, "w{i:04} ");
+                }
+            }
+            (a, b)
+        };
+        for tokens in [64usize, 256, 512, 1024, 2048, 4096] {
+            let (a, b) = make_pair(tokens);
+            let t0 = std::time::Instant::now();
+            let (wo, wn) = word_changes(&a, &b);
+            let dt = t0.elapsed();
+            eprintln!(
+                "[#731 profile] tokens={tokens} bytes={} ranges=({},{}) elapsed={:?}",
+                a.len(),
+                wo.len(),
+                wn.len(),
+                dt
+            );
+        }
+        // Normal changed line keeps word-level emphasis.
+        let (norm_o, norm_n) = word_changes("let x = old_value + 1;", "let x = new_value + 1;");
+        assert!(!norm_o.is_empty() && !norm_n.is_empty());
+
+        // Oversized single changed line (> per-line cap) skips word-level diffing while diff still renders.
+        let (big_o, big_n) = make_pair(2048); // ~12 KiB per line
+        let (bo, bn) = word_changes(&big_o, &big_n);
+        assert!(bo.is_empty() && bn.is_empty(), "oversized line must skip word-level diff emphasis");
+        let lines = render_diff(&format!("{big_o}\n"), &format!("{big_n}\n"), Some("bundle.js"), 80, &Theme::default());
+        assert!(lines.len() >= 3);
     }
 }

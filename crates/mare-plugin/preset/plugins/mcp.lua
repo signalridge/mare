@@ -722,6 +722,15 @@ return {
 			catalog = function(_, _, tier)
 				return D.catalog.catalog(tier)
 			end,
+			connecting_count = function()
+				local n = 0
+				for _, entry in pairs(servers) do
+					if entry.connecting then
+						n = n + 1
+					end
+				end
+				return n
+			end,
 			--- list_servers() -> { data = { … }, errors = { … } } (see the top of this file)
 			list_servers = function()
 				-- no server configured: the answer the actions module would give, without loading

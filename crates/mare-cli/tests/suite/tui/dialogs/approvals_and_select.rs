@@ -1021,12 +1021,17 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
             !screen.contains("Directory:"),
             "shell preview already shows cwd; body must not duplicate Directory:\n{screen}"
         );
-        let compact: String = screen
-            .lines()
-            .filter(|l| l.contains('│'))
-            .map(|l| l.trim_matches(|c: char| c == ' ' || c == '│').trim())
-            .collect::<Vec<_>>()
-            .join("");
+        let (mut left_pane, mut right_pane) = (String::new(), String::new());
+        for l in screen.lines().filter(|l| l.contains('│')) {
+            let trimmed = l.trim();
+            if let Some((left, right)) = trimmed.split_once("│ │") {
+                left_pane.push_str(left.trim_start_matches('│').trim());
+                right_pane.push_str(right.trim_end_matches('│').trim());
+            } else {
+                left_pane.push_str(trimmed.trim_matches(|c: char| c == ' ' || c == '│').trim());
+            }
+        }
+        let compact = format!("{left_pane}{right_pane}");
         assert!(
             compact.contains("\\x1b[30;40m"),
             "control/SGR escapes in shell preview must be rendered visibly instead of styled:\n{screen}"

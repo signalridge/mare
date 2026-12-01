@@ -15,6 +15,10 @@ function M:catalog(tier) end
 ---@return mare.McpServerStatus
 function M:connect(server) end
 
+--- Count of configured MCP servers currently connecting (in-memory state only; zero disk I/O).
+---@return integer
+function M:connecting_count() end
+
 --- Expand a prompt on a configured MCP server.
 ---@param server string
 ---@param name string

@@ -278,6 +278,21 @@ pub fn strip_invisible(s: &str) -> String {
     s.chars().filter(|&c| !is_stripped_invisible(c)).collect()
 }
 
+/// Sanitize an externally sourced display label without truncating or stripping legitimate
+/// multilingual joiners (`U+200C` ZWNJ, `U+200D` ZWJ). Removes all escape sequences, C0/C1
+/// controls, and invisible spoofing characters (`is_stripped_invisible`). When `single_line` is
+/// true, newlines and tabs are neutralized to `' '` without collapsing spaces or trimming.
+pub fn display_label(s: &str, single_line: bool) -> String {
+    let clean = strip_invisible(&sanitize(s, false));
+    if !single_line {
+        return if clean.contains('\t') { clean.replace('\t', " ") } else { clean };
+    }
+    if !clean.chars().any(|c| matches!(c, '\n' | '\r' | '\t')) {
+        return clean;
+    }
+    clean.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect()
+}
+
 /// A hyperlink target the UI may emit as OSC 8: http/https only, no control or whitespace
 /// characters. Anything else is shown as plain text.
 pub fn valid_link(url: &str) -> bool {

@@ -252,10 +252,8 @@ async fn the_statusline_shows_mcp_servers_that_are_connecting() {
         exec(
             &t.vt.host,
             r#"CONNECTING = 2
-               MCP.list_servers = function()
-                 local servers = {}
-                 for i = 1, 3 do servers[i] = { name = "s" .. i, state = i <= CONNECTING and "connecting" or "connected" } end
-                 return { data = servers, errors = {} }
+               MCP.connecting_count = function()
+                 return CONNECTING
                end
                C.cordis:get("bus"):emit("mcp/changed", { server = "s1" })"#,
         )
@@ -3275,6 +3273,64 @@ async fn repro_212_external_statusline_refreshes_on_terminal_resize() {
             runs_after_burst.len()
         );
         assert_eq!(runs_after_burst.last().map(String::as_str), Some("64"), "burst must settle on 64: {runs_after_burst:?}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn statusline_mcp_probe_performs_zero_disk_reads_for_configured_servers() {
+    local(async {
+        let cfg = json!({
+            "plugins": {
+                "mcp": {
+                    "servers": {
+                        "proj": { "command": "echo", "args": ["ok"], "enabled": false }
+                    }
+                }
+            }
+        });
+        let mut t = Term::build(json!([]), cfg, json!({}), 120, 20, |env| {
+            let state = env.home.path().join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(state.join("mcp-approvals.json"), "{}").unwrap();
+            std::fs::write(state.join("mcp-disabled.json"), "{}").unwrap();
+        })
+        .await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            MCP_DISK_READS = 0
+            local function is_mcp_file(path)
+                return type(path) == "string"
+                    and (path:find("mcp%-approvals%.json") or path:find("mcp%-disabled%.json") or path:find("mcp%.json")) ~= nil
+            end
+            local orig_read = mare.fs.read
+            mare.fs.read = function(path, ...)
+                if is_mcp_file(path) then
+                    MCP_DISK_READS = MCP_DISK_READS + 1
+                end
+                return orig_read(path, ...)
+            end
+            local orig_exists = mare.fs.exists
+            mare.fs.exists = function(path, ...)
+                if is_mcp_file(path) then
+                    MCP_DISK_READS = MCP_DISK_READS + 1
+                end
+                return orig_exists(path, ...)
+            end
+            C.cordis:get("bus"):emit("mcp/changed", { server = "proj" })
+            "#,
+        )
+        .await;
+        t.resize(100, 20).await;
+        t.resize(120, 20).await;
+        t.step().await;
+        let reads: usize = eval(&t.vt.host, "return MCP_DISK_READS").await;
+        assert_eq!(
+            reads, 0,
+            "statusline MCP probe must not read MCP state/config JSON from disk on redraw (saw {reads} disk checks)"
+        );
     })
     .await
 }

@@ -22,7 +22,14 @@ end
 
 local function mcp_connecting(ctx)
 	local mcp = ctx:get("mcp")
-	if not (mcp and mcp.list_servers) then
+	if not mcp then
+		return 0
+	end
+	if mcp.connecting_count then
+		local ok, n = pcall(mcp.connecting_count, mcp)
+		return ok and type(n) == "number" and n or 0
+	end
+	if not mcp.list_servers then
 		return 0
 	end
 	local ok, st = pcall(mcp.list_servers, mcp)

@@ -694,3 +694,167 @@ fn repro_253_remote_image_empty_alt_shows_destination() {
     assert_eq!(safe_osc8[0].plain(), "[image: https://example.com/diagram.png]");
     assert!(safe_osc8[0].spans.iter().any(|s| s.text == "https://example.com/diagram.png" && s.style.link != 0));
 }
+
+#[test]
+fn streaming_long_unfinished_paragraph_and_continuation_blocks_match_full_render() {
+    let theme = Theme::default();
+
+    // 1. Single long unfinished paragraph (no `\n\n` breaks): ~16 KiB streamed in 64-byte tokens.
+    let mut para = String::with_capacity(18_000);
+    for i in 0..450 {
+        use std::fmt::Write;
+        let _ = write!(para, "word{i:03} beta gamma **bold{i}** `code{i}` ");
+    }
+    let mut sm_para = super::StreamingMarkdown::new();
+    let t0 = std::time::Instant::now();
+    let mut last_rendered = Vec::new();
+    for chunk in para.as_bytes().chunks(64) {
+        sm_para.push(std::str::from_utf8(chunk).unwrap());
+        last_rendered = sm_para.render(80, &theme);
+    }
+    let dt_para = t0.elapsed();
+    assert_eq!(
+        last_rendered,
+        render_markdown(&para, 80, &theme),
+        "unfinished long paragraph must match render_markdown"
+    );
+
+    // 2. Long continuation block (200-item tight/loose list without blank-line splits before item 1):
+    let mut list_src = String::new();
+    for i in 0..200 {
+        use std::fmt::Write;
+        let _ = writeln!(list_src, "- list item {i:03} with some extra prose and `inline_{i}` token");
+    }
+    let mut sm_list = super::StreamingMarkdown::new();
+    let t1 = std::time::Instant::now();
+    for line in list_src.split_inclusive('\n') {
+        sm_list.push(line);
+        last_rendered = sm_list.render(80, &theme);
+    }
+    let dt_list = t1.elapsed();
+    assert_eq!(
+        last_rendered,
+        render_markdown(&list_src, 80, &theme),
+        "long continuation list must match render_markdown"
+    );
+    eprintln!("[#720 perf] unfinished_para_16kb={dt_para:?}, continuation_list_200={dt_list:?}");
+
+    // 3. Adversarial transitions must invalidate OpenParagraph / OpenList cleanly:
+    // (a) Setext underline arriving after >2KB of plain prose converts entire paragraph to Heading.
+    let mut setext = "prose token ".repeat(180);
+    let mut sm_setext = super::StreamingMarkdown::new();
+    for chunk in setext.as_bytes().chunks(64) {
+        sm_setext.push(std::str::from_utf8(chunk).unwrap());
+        let _ = sm_setext.render(80, &theme);
+    }
+    setext.push_str("\n===\n");
+    sm_setext.push("\n===\n");
+    assert_eq!(
+        sm_setext.render(80, &theme),
+        render_markdown(&setext, 80, &theme),
+        "late setext underline must match full render"
+    );
+
+    // (b) Blank line arriving after tight bullet items converts tight list to loose list.
+    let mut loose = (0..30).map(|i| format!("- tight item {i}\n")).collect::<String>();
+    let mut sm_loose = super::StreamingMarkdown::new();
+    for line in loose.split_inclusive('\n') {
+        sm_loose.push(line);
+        let _ = sm_loose.render(80, &theme);
+    }
+    loose.push_str("\n- loose item after blank line\n");
+    sm_loose.push("\n- loose item after blank line\n");
+    assert_eq!(
+        sm_loose.render(80, &theme),
+        render_markdown(&loose, 80, &theme),
+        "tight->loose list transition must match full render"
+    );
+}
+
+#[test]
+fn streaming_markdown_handles_set_text_prefix_list_switches_and_safe_cut_context() {
+    let theme = Theme::default();
+
+    // 1. `set_text` preserving a cached prefix (`split > 0`) + replacing the tail with a
+    // single-line >=256-byte bullet item (no `\n` after `split`) and single-line >=256-byte para.
+    let mut sm_set = super::StreamingMarkdown::new();
+    let initial = "intro\n\nsecond\n- old tail\n";
+    sm_set.set_text(initial);
+    let _ = sm_set.render(80, &theme);
+
+    let long_bullet = format!("intro\n\nsecond\n- {}", "bulletword ".repeat(30));
+    sm_set.set_text(&long_bullet);
+    assert_eq!(
+        sm_set.render(80, &theme),
+        render_markdown(&long_bullet, 80, &theme),
+        "set_text with single-line >=256B bullet after cached prefix must not panic and must match"
+    );
+    let extended_bullet = format!("{long_bullet}\n- second item after long single line\n");
+    sm_set.push("\n- second item after long single line\n");
+    assert_eq!(
+        sm_set.render(80, &theme),
+        render_markdown(&extended_bullet, 80, &theme),
+        "appending after single-line >=256B bullet must match full render"
+    );
+
+    let long_para = format!("intro\n\nsecond\n{}", "paraword ".repeat(35));
+    sm_set.set_text(&long_para);
+    assert_eq!(
+        sm_set.render(80, &theme),
+        render_markdown(&long_para, 80, &theme),
+        "set_text with single-line >=256B paragraph after cached prefix must match"
+    );
+
+    // 2. OpenList transitions across bullet markers (`-` -> `*`), ordered (`1.`), and `_` thematic break.
+    for (label, mid) in [
+        ("dash-star-dash", "* switched marker item\n"),
+        ("dash-ordered-dash", "1. ordered item\n"),
+        ("dash-underscore-rule-dash", "___\n"),
+    ] {
+        let mut src = (0..25).map(|i| format!("- base item {i:02} padding text here\n")).collect::<String>();
+        let mut sm = super::StreamingMarkdown::new();
+        for line in src.split_inclusive('\n') {
+            sm.push(line);
+            let _ = sm.render(80, &theme);
+        }
+        for tail_line in [mid, "- resumed dash item\n"] {
+            src.push_str(tail_line);
+            sm.push(tail_line);
+            assert_eq!(
+                sm.render(80, &theme),
+                render_markdown(&src, 80, &theme),
+                "OpenList transition {label} must preserve blank lines and match full render"
+            );
+        }
+    }
+
+    // 3. OpenParagraph safe-cut invariants:
+    // (a) Non-ASCII emphasis (`_hello a_世 ... _end`) must not falsely freeze before `_end`.
+    let non_ascii_para = format!("_hello a_世 {} _end", "token ".repeat(220));
+    let mut sm_na = super::StreamingMarkdown::new();
+    for chunk in non_ascii_para.as_bytes().chunks(64) {
+        sm_na.push(std::str::from_utf8(chunk).unwrap());
+        let _ = sm_na.render(80, &theme);
+    }
+    assert_eq!(
+        sm_na.render(80, &theme),
+        render_markdown(&non_ascii_para, 80, &theme),
+        "non-ASCII flanking around `_` must match full render"
+    );
+
+    // (b) Block-like tokens (`# `, `- `, `1. `, `| `, `` ` code` ``) around the 1KB cut window
+    // must never be pushed to column 0 of a committed paragraph tail.
+    let mut hazard_para = "prose ".repeat(145);
+    hazard_para.push_str("# not-heading - not-list * not-bullet 1. not-ordered | not-table ` code` ");
+    hazard_para.push_str(&"more ".repeat(120));
+    let mut sm_haz = super::StreamingMarkdown::new();
+    for chunk in hazard_para.as_bytes().chunks(64) {
+        sm_haz.push(std::str::from_utf8(chunk).unwrap());
+        let _ = sm_haz.render(80, &theme);
+    }
+    assert_eq!(
+        sm_haz.render(80, &theme),
+        render_markdown(&hazard_para, 80, &theme),
+        "block-like tokens mid-paragraph must match full render across incremental cuts"
+    );
+}

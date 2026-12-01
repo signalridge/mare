@@ -1428,3 +1428,68 @@ async fn ctrl_t_during_approval_over_plugin_transcript_switches_to_conversation_
     })
     .await
 }
+
+#[tokio::test]
+async fn approval_dialog_sanitizes_external_labels_in_rendered_tui() {
+    local(async {
+        let mut t = Term::new(json!([]), 110, 28).await;
+        t.vt.wait_startup_settled().await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            APPROVAL_RES = "pending"
+            local b = { owner = "sub", turn = "t1", request = "san-r1", snapshot = "san-s1" }
+            local raw_args = { command = "echo \x1b[31mraw-arg\x1b[0m", path = "/tmp/a\u{200d}b" }
+            mare.approvals.register_snapshot(b, {
+                call = {
+                    name = "exec\x1b[31m\u{202e}",
+                    arguments = raw_args,
+                    protected_arguments = false,
+                    origin = { kind = "subagent", label = "worker\x1b[2J\u{202a}A\u{200c}B" },
+                },
+                info = {
+                    approval_detail = {
+                        server = "srv\x1b[33m\u{200d}1",
+                        command = "echo \x1b[31mraw-arg\x1b[0m",
+                    },
+                },
+                verdict = {
+                    reason = "ignored when reason_details present",
+                    reason_details = {
+                        "warn\u{202e}\x1b[31m\u{e007f}",
+                        "Run \x1b]8;;https://evil.example\x07safe\x1b]8;;\x07\u{200b}cmd\u{e0041}",
+                    },
+                },
+            })
+            mare.task.spawn(function()
+                APPROVAL_RES = mare.ui.approve({
+                    approval_binding = b,
+                    approval_arguments = raw_args,
+                    tool = "exec\x1b[31m\u{202e}",
+                    choices = { "allow", "deny" },
+                }) or "nil"
+            end)
+            "#,
+        )
+        .await;
+
+        t.until("sanitized approval modal visible", |s| s.contains("Allow exec") && s.contains("workerA\u{200c}B"))
+            .await;
+        let screen = t.screen();
+        assert!(screen.contains("workerA\u{200c}B"), "ZWNJ joiner should be preserved cleanly: {screen}");
+        assert!(screen.contains("warn"), "sanitized reason detail should remain visible: {screen}");
+        assert!(screen.contains("safecmd"), "control/invisible spoofing must be stripped: {screen}");
+        for bad in ['\x1b', '\u{202e}', '\u{202a}', '\u{200b}', '\u{e0041}', '\u{e007f}'] {
+            assert!(!screen.contains(bad), "modal screen must not contain {bad:?}: {screen}");
+        }
+        // Raw ANSI inside frozen approval arguments must remain unaltered in the snapshot/preview.
+        assert!(screen.contains("raw-arg"), "frozen command argument context must remain visible: {screen}");
+
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until_vt("approval answered", |t| !t.vt.has_modal()).await;
+        assert_eq!(eval::<String>(&t.vt.host, "return APPROVAL_RES").await, "allow");
+    })
+    .await
+}

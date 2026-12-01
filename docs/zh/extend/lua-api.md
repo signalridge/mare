@@ -364,6 +364,7 @@
 |---|---|
 | `ctx.mcp:catalog(tier)` | Prepare/discover one exposure tier using lazy connection and tool registration (default `codemode`). |
 | `ctx.mcp:connect(server)` | Connect one configured MCP server and return its status. |
+| `ctx.mcp:connecting_count()` | Count of configured MCP servers currently connecting (in-memory state only; zero disk I/O). |
 | `ctx.mcp:get_prompt(server, name, arguments)` | Expand a prompt on a configured MCP server. |
 | `ctx.mcp:list_prompts(opts)` | Prompts exposed by connected MCP servers (or one named server). |
 | `ctx.mcp:list_resources(opts)` | Resources and resource templates exposed by connected MCP servers (or one named server). |

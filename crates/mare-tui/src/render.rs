@@ -246,11 +246,18 @@ fn render_inner(
             let eff_doc_id = ctx.doc_id(*doc_id);
             markdown::render_presented_with_doc_id(text, width, theme, blocks, frame, eff_doc_id)
         }
-        Node::Code { code, lang } => {
-            highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
-        }
-        Node::Diff { old, new, path } => diff::render_diff(old, new, path.as_deref(), width, theme),
-        Node::Unified { diff, path, lines } => diff::render_unified(diff, path.as_deref(), *lines, width, theme),
+        Node::Code { code, lang } => cache::CODE_DIFF
+            .get_or_insert(cache::code_diff_key(0, &(code, lang), width, theme), || {
+                highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
+            }),
+        Node::Diff { old, new, path } => cache::CODE_DIFF
+            .get_or_insert(cache::code_diff_key(1, &(old, new, path.as_deref()), width, theme), || {
+                diff::render_diff(old, new, path.as_deref(), width, theme)
+            }),
+        Node::Unified { diff, path, lines } => cache::CODE_DIFF
+            .get_or_insert(cache::code_diff_key(2, &(diff, path.as_deref(), lines), width, theme), || {
+                diff::render_unified(diff, path.as_deref(), *lines, width, theme)
+            }),
         Node::Indent { first, rest, child } => {
             let first: Vec<Span> = first.iter().map(|s| s.resolve(theme)).collect();
             let rest: Vec<Span> = rest.iter().map(|s| s.resolve(theme)).collect();
@@ -469,6 +476,8 @@ pub mod cache {
     /// Tool-output previews (the clipped compact view of a tool's output): 256 previews, 4,096
     /// lines. `perf.preview_cache`.
     pub static PREVIEW: Lru = Lru::new("preview", 256, 4_096);
+    /// Syntax-highlighted code blocks and rendered diffs (`Node::Code`, `Node::Diff`, `Node::Unified`).
+    pub static CODE_DIFF: Lru = Lru::new("code_diff", 128, 20_000);
 
     impl Lru {
         const fn new(name: &'static str, cap: usize, max_lines: usize) -> Self {
@@ -546,6 +555,35 @@ pub mod cache {
         content.hash(&mut h);
         width.hash(&mut h);
         theme_gen().hash(&mut h);
+        h.finish()
+    }
+
+    pub(super) fn code_diff_key<T: Hash>(tag: u8, content: &T, width: usize, theme: &Theme) -> u64 {
+        let mut h = hasher();
+        tag.hash(&mut h);
+        content.hash(&mut h);
+        width.hash(&mut h);
+        theme_gen().hash(&mut h);
+        (theme.color_mode as u8).hash(&mut h);
+        (theme.icons == "ascii").hash(&mut h);
+        theme.syntax.hash(&mut h);
+        theme.styles.len().hash(&mut h);
+        for name in [
+            "MareCodeBlock",
+            "md.code_block",
+            "MareText",
+            "MareDim",
+            "MareMuted",
+            "MareAccent",
+            "MareDiffAddText",
+            "MareDiffDeleteText",
+            "MareDiffAdd",
+            "MareDiffDelete",
+            "MareDiffAddWord",
+            "MareDiffDeleteWord",
+        ] {
+            theme.style(name).hash(&mut h);
+        }
         h.finish()
     }
 
@@ -911,5 +949,98 @@ mod tests {
         assert!(cache::node_key(&frozen, 40).is_some(), "frozen Elapsed is cacheable");
 
         set_clock(std::time::Instant::now);
+    }
+
+    #[test]
+    fn code_diff_and_unified_nodes_cache_across_repeated_renders_and_invalidate_on_theme_change() {
+        let theme = Theme::default();
+        let lang = "rs".to_string();
+        let code_body = (0..120)
+            .map(|i| format!("// uniq_731_render_test\nfn item_{i}() -> usize {{ {i} }}\n"))
+            .collect::<String>();
+        let code = Node::Code { code: code_body.clone(), lang: lang.clone() };
+        let diff_old = (0..80).map(|i| format!("// uniq_731\nlet v{i} = {i};\n")).collect::<String>();
+        let diff_new = (0..80).map(|i| format!("// uniq_731\nlet v{i} = {};\n", i + 1)).collect::<String>();
+        let diff = Node::Diff { old: diff_old.clone(), new: diff_new.clone(), path: Some("lib_731.rs".into()) };
+        let unified_src = (0..80)
+            .map(|i| format!("@@ -{},1 +{},1 @@\n-old_731_{i}\n+new_731_{i}\n", i + 1, i + 1))
+            .collect::<String>();
+        let unified = Node::Unified { diff: unified_src.clone(), path: Some("u_731.rs".into()), lines: Some(120) };
+
+        let t0 = std::time::Instant::now();
+        let c1 = render_node(&code, 80, &theme, 0);
+        let d1 = render_node(&diff, 80, &theme, 0);
+        let u1 = render_node(&unified, 80, &theme, 0);
+        let cold = t0.elapsed();
+
+        assert_eq!(
+            cache::CODE_DIFF.get_or_insert(cache::code_diff_key(0, &(&code_body, &lang), 80, &theme), || {
+                panic!("Code render must hit CODE_DIFF cache")
+            }),
+            c1
+        );
+        assert_eq!(
+            cache::CODE_DIFF.get_or_insert(
+                cache::code_diff_key(1, &(&diff_old, &diff_new, Some("lib_731.rs")), 80, &theme),
+                || panic!("Diff render must hit CODE_DIFF cache"),
+            ),
+            d1
+        );
+        assert_eq!(
+            cache::CODE_DIFF.get_or_insert(
+                cache::code_diff_key(2, &(&unified_src, Some("u_731.rs"), &Some(120usize)), 80, &theme),
+                || panic!("Unified render must hit CODE_DIFF cache"),
+            ),
+            u1
+        );
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(render_node(&code, 80, &theme, 0), c1);
+            assert_eq!(render_node(&diff, 80, &theme, 0), d1);
+            assert_eq!(render_node(&unified, 80, &theme, 0), u1);
+        }
+        let warm_per_round = t1.elapsed() / 20;
+        eprintln!("[#731 cache] cold_3={cold:?} warm_3_avg={warm_per_round:?}");
+
+        // Changing width, icons, or color_mode must miss cleanly and produce width/theme-accurate output.
+        let base_diff_key = cache::code_diff_key(1, &(&diff_old, &diff_new, Some("lib_731.rs")), 80, &theme);
+        let base_code_key = cache::code_diff_key(0, &(&code_body, &lang), 80, &theme);
+        let ascii_theme = Theme { icons: "ascii".into(), ..Default::default() };
+        assert_ne!(
+            cache::code_diff_key(1, &(&diff_old, &diff_new, Some("lib_731.rs")), 80, &ascii_theme),
+            base_diff_key
+        );
+        let c_narrow = render_node(&code, 16, &theme, 0);
+        assert_ne!(c_narrow, c1);
+
+        // Mutating any style consulted by code/diff renderers via `set_style` (without bumping
+        // `theme_gen()`) must invalidate `code_diff_key`.
+        for slot in [
+            "md.code_block",
+            "MareCodeBlock",
+            "MareText",
+            "MareDim",
+            "MareMuted",
+            "MareAccent",
+            "MareDiffAddText",
+            "MareDiffDeleteText",
+        ] {
+            let mut t = Theme::default();
+            t.set_style(slot, Style::new().fg(Color::Rgb(0x12, 0x34, 0x56)).bg(Color::Rgb(0x65, 0x43, 0x21)));
+            assert_ne!(
+                cache::code_diff_key(0, &(&code_body, &lang), 80, &t),
+                base_code_key,
+                "mutating `{slot}` via set_style must change code_diff_key"
+            );
+            assert_ne!(
+                cache::code_diff_key(1, &(&diff_old, &diff_new, Some("lib_731.rs")), 80, &t),
+                base_diff_key,
+                "mutating `{slot}` via set_style must change diff cache key"
+            );
+        }
+        let mut add_text_theme = Theme::default();
+        add_text_theme.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(0xab, 0xcd, 0xef)));
+        assert_ne!(render_node(&diff, 80, &add_text_theme, 0), d1);
     }
 }

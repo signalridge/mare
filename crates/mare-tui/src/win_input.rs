@@ -8,11 +8,15 @@
 
 use crate::tty::WindowSize;
 
+/// Windows virtual key code for Alt (`VK_MENU`); Alt+numpad composition emits its composed UTF-16
+/// character on the `VK_MENU` key-release record.
+const VK_MENU: u16 = 0x12;
+
 /// One console input event, reduced to what the byte decoder needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConsoleRecord {
     /// A key event; `unit` is the UTF-16 code unit the console produced.
-    Key { down: bool, unit: u16, repeat: u16 },
+    Key { down: bool, vk: u16, unit: u16, repeat: u16 },
     /// The console window or buffer size changed; the record's buffer size is the fallback when
     /// the viewport cannot be queried.
     Resize { cols: u16, rows: u16 },
@@ -62,10 +66,11 @@ pub(crate) fn decode_records(
     let mut units = Vec::new();
     for record in records {
         match *record {
-            ConsoleRecord::Key { down, unit, repeat } => {
+            ConsoleRecord::Key { down, vk, unit, repeat } => {
                 // Releases and textless keys (NUL included, as the console sends it for a key
-                // that inserts nothing) carry no byte for the terminal stream.
-                if !down || unit == 0 {
+                // that inserts nothing) carry no byte for the terminal stream, except Windows
+                // console Alt+numpad composition emits its composed UTF-16 unit on `VK_MENU` release.
+                if unit == 0 || (!down && vk != VK_MENU) {
                     continue;
                 }
                 units.extend(std::iter::repeat_n(unit, usize::from(repeat.max(1))));
@@ -214,7 +219,12 @@ mod imp {
                 let key = unsafe { record.Event.KeyEvent };
                 // SAFETY: `uChar` is the union's character member for a key event.
                 let unit = unsafe { key.uChar.UnicodeChar };
-                Some(ConsoleRecord::Key { down: key.bKeyDown != 0, unit, repeat: key.wRepeatCount })
+                Some(ConsoleRecord::Key {
+                    down: key.bKeyDown != 0,
+                    vk: key.wVirtualKeyCode,
+                    unit,
+                    repeat: key.wRepeatCount,
+                })
             }
             WINDOW_BUFFER_SIZE_EVENT => {
                 // SAFETY: the event type says which union member is set.
@@ -334,7 +344,7 @@ mod tests {
     use crate::tty::{Event, KeyCode, Modifiers};
 
     fn records_for(text: &str) -> Vec<ConsoleRecord> {
-        text.encode_utf16().map(|unit| ConsoleRecord::Key { down: true, unit, repeat: 1 }).collect()
+        text.encode_utf16().map(|unit| ConsoleRecord::Key { down: true, vk: 0, unit, repeat: 1 }).collect()
     }
 
     fn decode_events(records: &[ConsoleRecord]) -> Vec<Event> {
@@ -371,9 +381,10 @@ mod tests {
     #[test]
     fn console_records_skip_releases_and_textless_keys() {
         let records = [
-            ConsoleRecord::Key { down: false, unit: 'a' as u16, repeat: 1 },
-            ConsoleRecord::Key { down: true, unit: 0, repeat: 1 },
-            ConsoleRecord::Key { down: true, unit: 'x' as u16, repeat: 3 },
+            ConsoleRecord::Key { down: false, vk: 0x41, unit: 'a' as u16, repeat: 1 },
+            ConsoleRecord::Key { down: false, vk: VK_MENU, unit: 0, repeat: 1 },
+            ConsoleRecord::Key { down: true, vk: 0x10, unit: 0, repeat: 1 },
+            ConsoleRecord::Key { down: true, vk: 0x58, unit: 'x' as u16, repeat: 3 },
         ];
         let mut decoder = ConsoleDecoder::default();
         let mut bytes = Vec::new();
@@ -381,6 +392,20 @@ mod tests {
         decode_records(&mut decoder, &records, &mut bytes, &mut resizes);
         assert!(resizes.is_empty());
         assert_eq!(bytes, b"xxx");
+    }
+
+    #[test]
+    fn console_records_preserve_alt_release_char() {
+        let mut decoder = ConsoleDecoder::default();
+        let mut bytes = Vec::new();
+        let mut resizes = Vec::new();
+        let records = [
+            ConsoleRecord::Key { down: true, vk: VK_MENU, unit: 0, repeat: 1 },
+            ConsoleRecord::Key { down: false, vk: 0x61, unit: 0, repeat: 1 },
+            ConsoleRecord::Key { down: false, vk: VK_MENU, unit: 'é' as u16, repeat: 1 },
+        ];
+        decode_records(&mut decoder, &records, &mut bytes, &mut resizes);
+        assert_eq!(bytes, "é".as_bytes());
     }
 
     #[test]
@@ -392,21 +417,21 @@ mod tests {
         let mut resizes = Vec::new();
         decode_records(
             &mut decoder,
-            &[ConsoleRecord::Key { down: true, unit: 'a' as u16, repeat: 1 }],
+            &[ConsoleRecord::Key { down: true, vk: 0x41, unit: 'a' as u16, repeat: 1 }],
             &mut bytes,
             &mut resizes,
         );
         assert_eq!(bytes, b"a");
         decode_records(
             &mut decoder,
-            &[ConsoleRecord::Key { down: true, unit: high, repeat: 1 }],
+            &[ConsoleRecord::Key { down: true, vk: 0, unit: high, repeat: 1 }],
             &mut bytes,
             &mut resizes,
         );
         assert_eq!(bytes, b"a");
         decode_records(
             &mut decoder,
-            &[ConsoleRecord::Key { down: true, unit: low, repeat: 1 }],
+            &[ConsoleRecord::Key { down: true, vk: 0, unit: low, repeat: 1 }],
             &mut bytes,
             &mut resizes,
         );
@@ -416,9 +441,9 @@ mod tests {
     #[test]
     fn console_records_keep_resize_between_inputs_in_order() {
         let records = [
-            ConsoleRecord::Key { down: true, unit: 'a' as u16, repeat: 1 },
+            ConsoleRecord::Key { down: true, vk: 0x41, unit: 'a' as u16, repeat: 1 },
             ConsoleRecord::Resize { cols: 120, rows: 40 },
-            ConsoleRecord::Key { down: true, unit: 'b' as u16, repeat: 1 },
+            ConsoleRecord::Key { down: true, vk: 0x42, unit: 'b' as u16, repeat: 1 },
         ];
         let mut decoder = ConsoleDecoder::default();
         let mut bytes = Vec::new();

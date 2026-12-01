@@ -114,6 +114,283 @@ fn try_open_fence(tail: &str) -> Option<(char, usize, String, usize)> {
 
 /// Incremental renderer for a growing markdown message. The rendered lines of the stable prefix
 /// (completed blocks) are cached per width; only the tail block is re-rendered on every update.
+struct OpenParagraph {
+    start: usize,
+    committed: usize,
+    scan_from: usize,
+    next_cut_at: usize,
+    strip_lead_space: bool,
+    prefix: Vec<Line>,
+    tail: Option<Vec<Line>>,
+}
+
+struct OpenList {
+    start: usize,
+    marker: u8,
+    committed: usize,
+    scan_from: usize,
+    prefix: Vec<Line>,
+    tail: Option<Vec<Line>>,
+}
+
+#[derive(Clone, Copy)]
+enum RenderSlice {
+    Skip(usize),
+    Last(usize),
+}
+
+fn tail_scan_from(text: &str, start: usize, back_lines: usize) -> usize {
+    let mut end = text.len();
+    for _ in 0..back_lines {
+        let Some(rel) = text[start..end].rfind('\n') else {
+            return start;
+        };
+        end = start + rel;
+    }
+    end
+}
+
+fn starts_plain_paragraph(tail: &str) -> bool {
+    let first_line = tail.split('\n').next().unwrap_or("");
+    let trimmed = first_line.trim_start_matches(' ');
+    let indent = first_line.len() - trimmed.len();
+    if indent >= 4 || trimmed.is_empty() || trimmed.starts_with('\t') {
+        return false;
+    }
+    let trimmed_end = trimmed.trim_end_matches([' ', '\t']);
+    if trimmed_end.bytes().filter(|&c| c != b' ').all(|c| c == b'_')
+        && trimmed_end.bytes().filter(|&c| c == b'_').count() >= 3
+    {
+        return false;
+    }
+    let b = trimmed.as_bytes()[0];
+    if matches!(b, b'#' | b'>' | b'-' | b'*' | b'+' | b'`' | b'~' | b'|' | b'<' | b'[') {
+        return false;
+    }
+    if b.is_ascii_digit() {
+        let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.starts_with('.') || rest.starts_with(')') {
+            return false;
+        }
+    }
+    true
+}
+
+fn safe_para_cut_tail(tail: &str) -> bool {
+    if starts_plain_paragraph(tail) {
+        return true;
+    }
+    tail.starts_with('`') && !tail.starts_with("```") && !tail.starts_with("` ")
+}
+
+fn contains_para_hazard(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'\r' | b'\0' | b'[' | b']' | b'<' | b'>' | b'!' | b'~' | b'$' | b'\\' | b'&') {
+            return true;
+        }
+        if b == b'\n' {
+            let after = &s[idx + 1..];
+            if after.starts_with('\n') {
+                return true;
+            }
+            let trimmed = after.trim_start_matches(' ');
+            let indent = after.len() - trimmed.len();
+            if indent >= 4 || trimmed.is_empty() {
+                // If line ends right after `\n`, wait conservatively only when a new line starts;
+                // an empty trailing slice after `\n` will be re-checked when `scan_from` stays at `\n`.
+                if after.starts_with([' ', '\t', '\n']) {
+                    return true;
+                }
+            } else if let Some(&nb) = trimmed.as_bytes().first() {
+                if matches!(nb, b'=' | b'-' | b'#' | b'>' | b'*' | b'+' | b'`' | b'~' | b'|' | b'<' | b'[') {
+                    return true;
+                }
+                if nb.is_ascii_digit() {
+                    let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+                    if rest.starts_with('.') || rest.starts_with(')') {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Collect safe byte cut candidates `(cut, next_word_end)` in the prefix `rem[..<=1024]`
+/// where `rem[cut - 1] == b' '`, `rem[cut]` starts a non-empty word, and both `rem[..cut]` and
+/// `rem[..next_word_end]` have balanced inline backtick / `*` / `_` state.
+fn collect_safe_para_cuts(tail: &str) -> Vec<(usize, usize)> {
+    let bytes = tail.as_bytes();
+    let window = bytes.len().min(2048);
+    if window < 512 {
+        return Vec::new();
+    }
+    let limit = window.saturating_sub(64);
+    let min_cut = 256usize;
+    let mut i = 0usize;
+    let mut bt: Option<usize> = None;
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    let mut neutral_cuts: Vec<usize> = Vec::new();
+    let is_ws = |b: u8| b.is_ascii_whitespace();
+    let is_punct = |b: u8| b.is_ascii_punctuation();
+
+    while i < window {
+        let b = bytes[i];
+        if let Some(open_len) = bt {
+            if b == b'`' {
+                let mut run = 1usize;
+                while i + run < bytes.len() && bytes[i + run] == b'`' {
+                    run += 1;
+                }
+                if run == open_len {
+                    bt = None;
+                }
+                i += run;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\r' | b'\0' | b'[' | b']' | b'<' | b'>' | b'!' | b'~' | b'$' | b'\\' | b'&') {
+            break;
+        }
+        if b == b'`' {
+            let mut run = 1usize;
+            while i + run < bytes.len() && bytes[i + run] == b'`' {
+                run += 1;
+            }
+            bt = Some(run);
+            i += run;
+            continue;
+        }
+        if b == b'*' || b == b'_' {
+            let mut run = 1usize;
+            while i + run < bytes.len() && bytes[i + run] == b {
+                run += 1;
+            }
+            if run > 2 {
+                break;
+            }
+            let prev = if i > 0 { bytes[i - 1] } else { b' ' };
+            let next = if i + run < bytes.len() { bytes[i + run] } else { b' ' };
+            if !prev.is_ascii() || !next.is_ascii() {
+                break;
+            }
+            if !(b == b'_' && prev.is_ascii_alphanumeric() && next.is_ascii_alphanumeric()) {
+                let left = !is_ws(next) && (!is_punct(next) || is_ws(prev) || is_punct(prev));
+                let right = !is_ws(prev) && (!is_punct(prev) || is_ws(next) || is_punct(next));
+                if right && stack.last() == Some(&(b, run)) {
+                    stack.pop();
+                } else if left {
+                    stack.push((b, run));
+                } else if right {
+                    break;
+                }
+            }
+            i += run;
+            continue;
+        }
+        if b == b' ' && i > 0 && !is_ws(bytes[i - 1]) && stack.is_empty() {
+            neutral_cuts.push(i);
+        }
+        i += 1;
+    }
+
+    let mut candidates = Vec::new();
+    for w in neutral_cuts.windows(2) {
+        let sp = w[0];
+        let next_sp = w[1];
+        if sp >= min_cut && sp < limit && next_sp > sp + 1 && !is_ws(bytes[sp + 1]) {
+            candidates.push((sp + 1, next_sp));
+        }
+    }
+    candidates
+}
+
+fn try_open_list_marker(tail: &str) -> Option<u8> {
+    let b = tail.as_bytes();
+    let m = *b.first()?;
+    if !matches!(m, b'-' | b'*' | b'+') || b.get(1) != Some(&b' ') {
+        return None;
+    }
+    if b.get(2).is_none_or(|&c| matches!(c, b' ' | b'-' | b'*' | b'+' | b'\n' | b'\r')) {
+        return None;
+    }
+    if contains_list_hazard(tail, m) {
+        return None;
+    }
+    Some(m)
+}
+
+fn contains_list_hazard(s: &str, marker: u8) -> bool {
+    if s.contains("```") || s.contains("~~~") {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'\r' | b'\0' | b'[' | b']' | b'<' | b'>' | b'!' | b'~' | b'\\' | b'&') {
+            return true;
+        }
+        if b == b'\n' {
+            let after = &s[idx + 1..];
+            if after.starts_with('\n') {
+                return true;
+            }
+            if after.starts_with("    ") || after.starts_with('\t') {
+                return true;
+            }
+            let trimmed = after.trim_start_matches(' ');
+            if after.len() > trimmed.len() && trimmed.starts_with(['\n', '\r']) {
+                return true;
+            }
+            if let Some(&nb) = trimmed.as_bytes().first() {
+                if matches!(nb, b'=' | b'#' | b'>' | b'|' | b'<' | b'[' | b'_') {
+                    return true;
+                }
+                if nb.is_ascii_digit() {
+                    let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+                    if rest.starts_with(['.', ')']) {
+                        return true;
+                    }
+                }
+                if matches!(nb, b'-' | b'*' | b'+') {
+                    let rest = &trimmed.as_bytes()[1..];
+                    if nb != marker
+                        || rest.first().is_some_and(|&c| c == nb)
+                        || (rest.first() == Some(&b' ')
+                            && rest.get(1).is_some_and(|&c| matches!(c, b'-' | b'*' | b' ')))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn collect_render_slice(
+    cache: &[Line],
+    lead_blank: bool,
+    prefix: &[Line],
+    tail: &[Line],
+    slice: RenderSlice,
+) -> Vec<Line> {
+    let total = cache.len() + usize::from(lead_blank) + prefix.len() + tail.len();
+    let skip = match slice {
+        RenderSlice::Skip(s) => s,
+        RenderSlice::Last(n) => total.saturating_sub(n),
+    };
+    let blank_slice = if lead_blank {
+        std::slice::from_ref(const { &Line { spans: Vec::new(), fill_bg: None, raw: None, priority: 0 } })
+    } else {
+        &[]
+    };
+    cache.iter().chain(blank_slice.iter()).chain(prefix.iter()).chain(tail.iter()).skip(skip).cloned().collect()
+}
+
 pub struct StreamingMarkdown {
     text: String,
     link_doc_id: u32,
@@ -126,9 +403,13 @@ pub struct StreamingMarkdown {
     cache_images: u64,
     cache_theme: Option<Theme>,
     cache_theme_gen: u64,
+    /// Monotonic counter bumped when any cached prefix (`cache`, `open_para`, `open_list`) clears.
+    prefix_epoch: u64,
     /// The tail and notes for an unchanged frame; unstable images must never enter this cache.
     frame: Option<Vec<Line>>,
     open_fence: Option<OpenFence>,
+    open_para: Option<OpenParagraph>,
+    open_list: Option<OpenList>,
     highlight: super::super::highlight::StreamingHighlight,
 }
 
@@ -157,8 +438,11 @@ impl StreamingMarkdown {
             cache_images: 0,
             cache_theme: None,
             cache_theme_gen: 0,
+            prefix_epoch: 0,
             frame: None,
             open_fence: None,
+            open_para: None,
+            open_list: None,
             highlight: Default::default(),
         }
     }
@@ -168,14 +452,24 @@ impl StreamingMarkdown {
             return;
         }
         self.frame = None;
+        if let Some(p) = &mut self.open_para {
+            p.tail = None;
+        }
+        if let Some(l) = &mut self.open_list {
+            l.tail = None;
+        }
         if !src.starts_with(&self.text) {
             self.highlight = Default::default();
             self.open_fence = None;
+            if self.open_para.take().is_some() || self.open_list.take().is_some() {
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
         }
         if !src.starts_with(&self.text[..self.cache_src_len.min(self.text.len())]) {
             self.cache_src_len = 0;
             self.cache.clear();
             self.cache_notes.clear();
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         }
         self.text = src.to_string();
     }
@@ -183,6 +477,12 @@ impl StreamingMarkdown {
     pub fn push(&mut self, delta: &str) {
         if !delta.is_empty() {
             self.frame = None;
+            if let Some(p) = &mut self.open_para {
+                p.tail = None;
+            }
+            if let Some(l) = &mut self.open_list {
+                l.tail = None;
+            }
         }
         self.text.push_str(delta);
     }
@@ -200,12 +500,32 @@ impl StreamingMarkdown {
         self.cache_theme = None;
         self.frame = None;
         self.open_fence = None;
+        self.open_para = None;
+        self.open_list = None;
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         self.highlight = Default::default();
     }
 
     /// Lines (from the last `render`) that belong to the stable prefix and won't change.
     pub fn stable_lines(&self) -> usize {
         self.cache.len()
+    }
+
+    /// Epoch bumped whenever any incremental prefix buffer (`cache`, `open_para`, `open_list`) clears.
+    pub fn prefix_epoch(&self) -> u64 {
+        self.prefix_epoch
+    }
+
+    /// Number of rendered prefix lines currently frozen across `cache`, optional lead blank, and
+    /// active incremental open-block prefix (`open_para` / `open_list`).
+    pub fn frozen_prefix_lines(&self) -> usize {
+        let extra = self
+            .open_para
+            .as_ref()
+            .map(|p| p.prefix.len())
+            .or_else(|| self.open_list.as_ref().map(|l| l.prefix.len()))
+            .unwrap_or(0);
+        if extra == 0 { self.cache.len() } else { self.cache.len() + usize::from(!self.cache.is_empty()) + extra }
     }
 
     /// Rows the first `src` bytes render to at `width` (resize: committed rows from the
@@ -221,7 +541,12 @@ impl StreamingMarkdown {
     }
 
     pub fn render(&mut self, width: usize, theme: &Theme) -> Vec<Line> {
-        self.render_from(width, theme, 0)
+        self.render_slice(width, theme, RenderSlice::Skip(0))
+    }
+
+    /// Render at most the last `max_lines` wrapped lines without cloning earlier prefix lines.
+    pub fn render_last(&mut self, width: usize, theme: &Theme, max_lines: usize) -> Vec<Line> {
+        self.render_slice(width, theme, RenderSlice::Last(max_lines))
     }
 
     fn render_open_fence(
@@ -327,11 +652,17 @@ impl StreamingMarkdown {
     /// first `skip` rows are in the scrollback. Only the source after the stable prefix is
     /// scanned and parsed, and only the rows asked for are copied.
     pub fn render_from(&mut self, width: usize, theme: &Theme, skip: usize) -> Vec<Line> {
+        self.render_slice(width, theme, RenderSlice::Skip(skip))
+    }
+
+    fn render_slice(&mut self, width: usize, theme: &Theme, slice: RenderSlice) -> Vec<Line> {
         if super::image::layout_pass_active() && mare_shared::markdown::has_images(&self.text) {
-            return render_markdown_with_doc_id(&self.text, width, theme, self.link_doc_id)
-                .into_iter()
-                .skip(skip)
-                .collect();
+            let all = render_markdown_with_doc_id(&self.text, width, theme, self.link_doc_id);
+            let skip = match slice {
+                RenderSlice::Skip(s) => s,
+                RenderSlice::Last(n) => all.len().saturating_sub(n),
+            };
+            return all.into_iter().skip(skip).collect();
         }
         // a stable split is right after a blank line outside any fence, where the scanner's
         // state is fresh: scanning on from the cached split finds the same later splits
@@ -342,7 +673,7 @@ impl StreamingMarkdown {
             && theme_gen == self.cache_theme_gen
             && self.cache_theme.as_ref() == Some(theme);
         if fresh && let Some(rest) = &self.frame {
-            return self.cache.iter().chain(rest).skip(skip).cloned().collect();
+            return collect_render_slice(&self.cache, false, &[], rest, slice);
         }
         if fresh
             && let Some(open) = self.open_fence.as_mut()
@@ -353,13 +684,188 @@ impl StreamingMarkdown {
                 && !delta.contains('\0')
                 && !contains_closing_fence(delta, open.fence_char, open.fence_len)
             {
-                return Self::render_open_fence(open, &self.text, (&self.cache, &self.cache_notes), width, theme, skip);
+                return match slice {
+                    RenderSlice::Skip(s) => {
+                        Self::render_open_fence(open, &self.text, (&self.cache, &self.cache_notes), width, theme, s)
+                    }
+                    RenderSlice::Last(n) => {
+                        let all = Self::render_open_fence(
+                            open,
+                            &self.text,
+                            (&self.cache, &self.cache_notes),
+                            width,
+                            theme,
+                            0,
+                        );
+                        let skip = all.len().saturating_sub(n);
+                        all.into_iter().skip(skip).collect()
+                    }
+                };
             }
             self.open_fence = None;
             self.highlight = Default::default();
         } else if !fresh {
             self.open_fence = None;
             self.highlight = Default::default();
+            if self.open_para.take().is_some() || self.open_list.take().is_some() {
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
+        }
+        if fresh
+            && self.cache_notes.is_empty()
+            && let Some(p) = self.open_para.as_mut()
+            && self.text.len() >= p.scan_from
+        {
+            if !contains_para_hazard(&self.text[p.scan_from..]) {
+                p.scan_from = tail_scan_from(&self.text, p.start, 1);
+                if p.tail.is_none() {
+                    let rem = &self.text[p.committed..];
+                    let (mut tail_lines, tail_notes) =
+                        render_parts_with_trim(rem, width, theme, self.link_doc_id, p.committed, p.strip_lead_space);
+                    if tail_notes.is_empty() {
+                        if rem.len() >= p.next_cut_at {
+                            let cuts = collect_safe_para_cuts(rem);
+                            let mut advanced = false;
+                            for (cut, next_end) in cuts.into_iter().rev() {
+                                if !safe_para_cut_tail(&rem[cut..]) {
+                                    continue;
+                                }
+                                let (pref, _) = render_parts_with_trim(
+                                    &rem[..cut - 1],
+                                    width,
+                                    theme,
+                                    self.link_doc_id,
+                                    p.committed,
+                                    p.strip_lead_space,
+                                );
+                                let (with_next, _) = render_parts_with_trim(
+                                    &rem[..next_end],
+                                    width,
+                                    theme,
+                                    self.link_doc_id,
+                                    p.committed,
+                                    p.strip_lead_space,
+                                );
+                                let k = pref.len();
+                                if k >= 1
+                                    && with_next.len() == k + 1
+                                    && with_next[..k - 1] == pref[..k - 1]
+                                    && with_next[k - 1].plain().trim_end_matches(' ') == pref[k - 1].plain()
+                                {
+                                    let next_strip = rem[cut..].starts_with('`')
+                                        && with_next[k].spans.first().is_some_and(|s| !s.text.starts_with(' '));
+                                    if next_strip
+                                        || with_next[k].spans.first().is_some_and(|s| !s.text.starts_with(' '))
+                                    {
+                                        p.prefix.extend_from_slice(&with_next[..k]);
+                                        p.committed += cut;
+                                        p.strip_lead_space = next_strip;
+                                        p.next_cut_at = 1024;
+                                        let (new_tail, _) = render_parts_with_trim(
+                                            &self.text[p.committed..],
+                                            width,
+                                            theme,
+                                            self.link_doc_id,
+                                            p.committed,
+                                            p.strip_lead_space,
+                                        );
+                                        tail_lines = new_tail;
+                                        advanced = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !advanced {
+                                p.next_cut_at = rem.len() + 256;
+                            }
+                        }
+                        p.tail = Some(tail_lines);
+                    } else {
+                        self.open_para = None;
+                        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+                    }
+                }
+                if let Some(p) = &self.open_para
+                    && let Some(tail_lines) = &p.tail
+                {
+                    let lead = !self.cache.is_empty() && (!p.prefix.is_empty() || !tail_lines.is_empty());
+                    return collect_render_slice(&self.cache, lead, &p.prefix, tail_lines, slice);
+                }
+            } else {
+                self.open_para = None;
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
+        }
+        if fresh
+            && self.cache_notes.is_empty()
+            && let Some(l) = self.open_list.as_mut()
+            && self.text.len() >= l.scan_from
+        {
+            if !contains_list_hazard(&self.text[l.scan_from..], l.marker) {
+                l.scan_from = tail_scan_from(&self.text, l.start, 2);
+                if l.tail.is_none() {
+                    let rem = &self.text[l.committed..];
+                    let bytes = rem.as_bytes();
+                    let mut cut = None;
+                    for idx in (0..bytes.len()).rev() {
+                        if bytes[idx] == b'\n'
+                            && bytes.get(idx + 1) == Some(&l.marker)
+                            && bytes.get(idx + 2) == Some(&b' ')
+                            && bytes.get(idx + 3).is_some_and(|&c| !matches!(c, b'-' | b'*' | b'+' | b' ' | b'\n'))
+                        {
+                            cut = Some(idx);
+                            break;
+                        }
+                    }
+                    let mut ok_list = true;
+                    if let Some(rel) = cut
+                        && rel > 0
+                    {
+                        let (items, notes) = render_parts_with_link_ctx(
+                            &self.text[l.committed..l.committed + rel + 1],
+                            width,
+                            theme,
+                            None,
+                            self.link_doc_id,
+                            l.committed,
+                        );
+                        if notes.is_empty() && !items.is_empty() {
+                            l.prefix.extend(items);
+                            l.committed += rel + 1;
+                        } else {
+                            ok_list = false;
+                        }
+                    }
+                    if ok_list {
+                        let (tail_lines, tail_notes) = render_parts_with_link_ctx(
+                            &self.text[l.committed..],
+                            width,
+                            theme,
+                            None,
+                            self.link_doc_id,
+                            l.committed,
+                        );
+                        if tail_notes.is_empty() {
+                            l.tail = Some(tail_lines);
+                        } else {
+                            self.open_list = None;
+                            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+                        }
+                    } else {
+                        self.open_list = None;
+                        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+                    }
+                }
+                if let Some(l) = &self.open_list
+                    && let Some(tail_lines) = &l.tail
+                {
+                    let lead = !self.cache.is_empty() && (!l.prefix.is_empty() || !tail_lines.is_empty());
+                    return collect_render_slice(&self.cache, lead, &l.prefix, tail_lines, slice);
+                }
+            } else {
+                self.open_list = None;
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
         }
         let from = if fresh { self.cache_src_len.min(self.text.len()) } else { 0 };
         let split = from + stable_split(&self.text[from..]);
@@ -375,6 +881,7 @@ impl StreamingMarkdown {
             self.cache_images = images;
             self.cache_theme = Some(theme.clone());
             self.cache_theme_gen = theme_gen;
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         } else if split > self.cache_src_len {
             // only the newly completed blocks are parsed; earlier blocks stay cached
             let (more, notes) = render_parts_with_link_ctx(
@@ -410,10 +917,53 @@ impl StreamingMarkdown {
                 completed_cards: Vec::new(),
                 highlight: Default::default(),
             };
-            let out =
-                Self::render_open_fence(&mut open, &self.text, (&self.cache, &self.cache_notes), width, theme, skip);
+            let out = match slice {
+                RenderSlice::Skip(s) => {
+                    Self::render_open_fence(&mut open, &self.text, (&self.cache, &self.cache_notes), width, theme, s)
+                }
+                RenderSlice::Last(n) => {
+                    let all = Self::render_open_fence(
+                        &mut open,
+                        &self.text,
+                        (&self.cache, &self.cache_notes),
+                        width,
+                        theme,
+                        0,
+                    );
+                    let skip = all.len().saturating_sub(n);
+                    all.into_iter().skip(skip).collect()
+                }
+            };
             self.open_fence = Some(open);
             return out;
+        }
+        if self.cache_width == width && self.cache_notes.is_empty() && self.text.len().saturating_sub(split) >= 256 {
+            let tail_src = &self.text[split..];
+            if starts_plain_paragraph(tail_src) && !contains_para_hazard(tail_src) {
+                let scan_from = tail_scan_from(&self.text, split, 1);
+                self.open_para = Some(OpenParagraph {
+                    start: split,
+                    committed: split,
+                    scan_from,
+                    next_cut_at: 1024,
+                    strip_lead_space: false,
+                    prefix: Vec::new(),
+                    tail: None,
+                });
+                return self.render_slice(width, theme, slice);
+            }
+            if let Some(marker) = try_open_list_marker(tail_src) {
+                let scan_from = tail_scan_from(&self.text, split, 2);
+                self.open_list = Some(OpenList {
+                    start: split,
+                    marker,
+                    committed: split,
+                    scan_from,
+                    prefix: Vec::new(),
+                    tail: None,
+                });
+                return self.render_slice(width, theme, slice);
+            }
         }
         // footnotes stay after the growing tail: at the end of the answer
         let (tail, tail_notes) = render_parts_with_link_ctx(
@@ -433,10 +983,10 @@ impl StreamingMarkdown {
         }
         if super::image::unsettled() == waited {
             let frame = self.frame.insert(rest);
-            self.cache.iter().chain(frame.iter()).skip(skip).cloned().collect()
+            collect_render_slice(&self.cache, false, &[], frame, slice)
         } else {
             self.frame = None;
-            self.cache.iter().chain(rest.iter()).skip(skip).cloned().collect()
+            collect_render_slice(&self.cache, false, &[], &rest, slice)
         }
     }
 }

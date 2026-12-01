@@ -171,6 +171,7 @@ impl App {
                     ended: None,
                     partial: 0,
                     sc: Default::default(),
+                    reasoning_cache: None,
                 };
                 b.apply(patch);
                 self.blocks.push(b);
@@ -236,6 +237,7 @@ impl App {
                     ended: None,
                     partial: 0,
                     sc: Default::default(),
+                    reasoning_cache: None,
                 });
             }
             UiCmd::Clear => {

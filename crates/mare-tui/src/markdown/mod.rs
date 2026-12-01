@@ -90,6 +90,32 @@ pub(super) fn render_parts_with_link_ctx(
     )
 }
 
+pub(super) fn render_parts_with_trim(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    link_doc_id: u32,
+    link_base_offset: usize,
+    strip_lead_space: bool,
+) -> (Vec<Line>, Vec<Line>) {
+    if !strip_lead_space {
+        return render_parts_with_link_ctx(src, width, theme, None, link_doc_id, link_base_offset);
+    }
+    let width = width.max(4);
+    let events: Vec<_> = Parser::new_ext(src, options()).into_offset_iter().collect();
+    let empty_blocks = std::collections::BTreeMap::new();
+    let mut r = Renderer::new(width, theme, src, None);
+    r.presentations = empty_blocks;
+    r.link_doc_id = link_doc_id;
+    r.link_base_offset = link_base_offset;
+    r.strip_lead_space = true;
+    for (ev, range) in events {
+        r.range = range;
+        r.event(ev);
+    }
+    (r.finish(), Vec::new())
+}
+
 /// Render cached, pure-node presentations in the original parser context (lists and quotes
 /// retain their frames). Source fallback and non-target blocks use exactly the ordinary path.
 pub fn render_presented(
@@ -331,6 +357,7 @@ struct Renderer<'t> {
     remote_images: Vec<Option<RemoteImage>>,
     link_doc_id: u32,
     link_base_offset: usize,
+    strip_lead_space: bool,
 }
 
 impl<'t> Renderer<'t> {
@@ -365,6 +392,7 @@ impl<'t> Renderer<'t> {
             remote_images: Vec::new(),
             link_doc_id: 0,
             link_base_offset: 0,
+            strip_lead_space: false,
         }
     }
 
@@ -522,9 +550,17 @@ impl<'t> Renderer<'t> {
         let lines = std::mem::take(&mut self.inline);
         let avail = self.avail();
         for mut logical in lines {
+            if std::mem::take(&mut self.strip_lead_space)
+                && let Some(first) = logical.spans.first_mut()
+                && first.text.starts_with(' ')
+            {
+                first.text.remove(0);
+            }
             expand_line_tabs(&mut logical);
-            for wrapped in wrap_line(&logical, avail) {
-                self.emit(wrapped, true);
+            let wrapped = super::render::cache::WRAP
+                .get_or_insert(super::render::cache::key(&logical, avail), || wrap_line(&logical, avail));
+            for line in wrapped {
+                self.emit(line, true);
             }
         }
     }

@@ -133,6 +133,13 @@ return {
 					}, { "name", "server", "parameters" }, true),
 				},
 			},
+			connecting_count = {
+				doc = "Count of configured MCP servers currently connecting (in-memory state only; zero disk I/O).",
+				expose = "lua",
+				params = object({}),
+				order = {},
+				result = integer,
+			},
 		},
 		events = {
 			["changed"] = {

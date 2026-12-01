@@ -366,13 +366,27 @@ impl App {
         let mut pop_cursor: Option<(usize, usize)> = None;
         let mut pop_w = w.saturating_sub(4).clamp(20, 96).min(w.max(1));
         let default_list_h = (self.height / 2).clamp(1, 15);
+        fn row_label_detail(
+            it: &SelectItem,
+            approval: bool,
+        ) -> (std::borrow::Cow<'_, str>, Option<std::borrow::Cow<'_, str>>) {
+            if approval {
+                (
+                    std::borrow::Cow::Owned(mare_shared::ansi::display_label(&it.label, true)),
+                    it.detail.as_deref().map(|d| std::borrow::Cow::Owned(mare_shared::ansi::display_label(d, true))),
+                )
+            } else {
+                (std::borrow::Cow::Borrowed(it.label.as_str()), it.detail.as_deref().map(std::borrow::Cow::Borrowed))
+            }
+        }
         let render_list = |items: &[SelectItem],
                            visible: &[usize],
                            filter: &str,
                            selected: usize,
                            inner: usize,
                            cap_h: usize,
-                           multi: bool|
+                           multi: bool,
+                           approval: bool|
          -> (Vec<Line>, frame::Scroll, usize) {
             let n = visible.len();
             let hl = theme.style("MareAccent").bold();
@@ -382,18 +396,30 @@ impl App {
                 let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 });
                 let mut from_lua = false;
                 let mut lines = if !it.lines.is_empty() {
-                    it.lines.iter().map(|l| frame::highlight_line(&l.resolve(theme), filter, hl)).collect()
+                    it.lines
+                        .iter()
+                        .map(|l| {
+                            let mut resolved = l.resolve(theme);
+                            if approval {
+                                for span in &mut resolved.spans {
+                                    span.text = mare_shared::ansi::display_label(&span.text, true);
+                                }
+                            }
+                            frame::highlight_line(&resolved, filter, hl)
+                        })
+                        .collect()
                 } else if use_lua
                     && let Some(lines) =
-                        self.select_row_lines(it, i, vis_idx == selected, filter, content_width, theme, frame)
+                        self.select_row_lines(it, i, vis_idx == selected, approval, filter, content_width, theme, frame)
                 {
                     from_lua = true;
                     lines
                 } else {
-                    let mut raw = it.label.clone();
-                    if let Some(d) = &it.detail {
+                    let (label, detail) = row_label_detail(it, approval);
+                    let mut raw = label.into_owned();
+                    if let Some(d) = detail {
                         raw.push_str("  ");
-                        raw.push_str(d);
+                        raw.push_str(&d);
                     }
                     mare_tui::fallback::render(
                         &mare_tui::fallback::Fallback::lines(vec![Line::raw(raw)]),
@@ -423,24 +449,25 @@ impl App {
                     } else if !has_lua_row {
                         let checkbox = multi && it.is_selectable();
                         let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 }).max(1);
-                        let raw_bytes = it.label.len() + it.detail.as_ref().map_or(0, |d| 2 + d.len());
+                        let (label, detail) = row_label_detail(it, approval);
+                        let raw_bytes = label.len() + detail.as_deref().map_or(0, |d| 2 + d.len());
                         if raw_bytes <= content_width
-                            && !it.label.contains('\n')
-                            && it.detail.as_deref().is_none_or(|d| !d.contains('\n'))
+                            && !label.contains('\n')
+                            && detail.as_deref().is_none_or(|d| !d.contains('\n'))
                         {
                             1
                         } else {
-                            let mut raw = it.label.clone();
-                            if let Some(d) = &it.detail {
+                            let mut raw = label.into_owned();
+                            if let Some(d) = detail {
                                 raw.push_str("  ");
-                                raw.push_str(d);
+                                raw.push_str(&d);
                             }
                             wrap_line(&Line::raw(raw), content_width).len().max(1)
                         }
                     } else {
                         let checkbox = multi && it.is_selectable();
                         let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 });
-                        let hkey = self.select_row_key(it, i, vis_idx == selected, filter, content_width);
+                        let hkey = self.select_row_key(it, i, vis_idx == selected, approval, filter, content_width);
                         if let Some(&cached_h) = self.component_caches.select_row_heights.borrow().get(&hkey) {
                             cached_h
                         } else {
@@ -651,7 +678,14 @@ impl App {
                 let body_w = list_w.saturating_sub(4).max(8);
                 if !body.is_empty() {
                     for b in body {
-                        head.extend(mare_shared::style::wrap_line_hard(&Line::raw(b.clone()), body_w));
+                        if *approval {
+                            let clean = mare_shared::ansi::display_label(b, false);
+                            for line in clean.split('\n') {
+                                head.extend(mare_shared::style::wrap_line_hard(&Line::raw(line.to_string()), body_w));
+                            }
+                        } else {
+                            head.extend(mare_shared::style::wrap_line_hard(&Line::raw(b.clone()), body_w));
+                        }
                     }
                     head.push(Line::empty());
                 }
@@ -695,11 +729,27 @@ impl App {
                 } else {
                     (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
                 };
-                let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter_str, *selected, list_w.saturating_sub(4).max(1), cap_h, *multi);
-                let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
+                let (mut rows, scroll, n) = render_list(
+                    items,
+                    &visible,
+                    filter_str,
+                    *selected,
+                    list_w.saturating_sub(4).max(1),
+                    cap_h,
+                    *multi,
+                    *approval,
+                );
+                let modal_title: std::borrow::Cow<'_, str> = if *approval {
+                    std::borrow::Cow::Owned(mare_shared::ansi::display_label(title, true))
+                } else {
+                    std::borrow::Cow::Borrowed(title.as_str())
+                };
+                let names: Vec<String> = tabs
+                    .iter()
+                    .map(|t| if *approval { mare_shared::ansi::display_label(&t.name, true) } else { t.name.clone() })
+                    .collect();
                 let fr = self.select_frame(
-                    title,
+                    &modal_title,
                     &names,
                     *tab,
                     *searching || !filter_str.is_empty(),
@@ -728,7 +778,16 @@ impl App {
                 }
                 let mut o = frame::BoxOpts::for_theme(theme, theme.style(&fr.border));
                 o.title = fr.title.clone();
-                o.title_right = title_right.iter().map(|s| s.resolve(theme)).collect();
+                o.title_right = title_right
+                    .iter()
+                    .map(|s| {
+                        let mut span = s.resolve(theme);
+                        if *approval {
+                            span.text = mare_shared::ansi::display_label(&span.text, true);
+                        }
+                        span
+                    })
+                    .collect();
                 o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
@@ -772,8 +831,16 @@ impl App {
                 let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
                 let filter_str = filter.current_line_str();
                 let visible = filter_items(items, filter_str);
-                let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter_str, *selected, pop_w.saturating_sub(4).max(1), cap_h, false);
+                let (mut rows, scroll, n) = render_list(
+                    items,
+                    &visible,
+                    filter_str,
+                    *selected,
+                    pop_w.saturating_sub(4).max(1),
+                    cap_h,
+                    false,
+                    false,
+                );
                 help_page_height = Some(scroll.visible.max(1));
                 let total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
                 let position =
@@ -935,5 +1002,92 @@ impl App {
             _ => {}
         }
         (boxed, pop_cursor, pop_w)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn approval_modal_view_sanitizes_title_tabs_body_and_item_labels() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 100, 30);
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                app.handle_cmd(UiCmd::Select {
+                    title: "Title\x1b[31m\u{202e}Check".into(),
+                    title_right: vec![],
+                    split: mare_shared::ui::SelectSplit::default(),
+                    items: vec![],
+                    selected: 0,
+                    multi: false,
+                    accept_label: None,
+                    allow_search: false,
+                    filter: String::new(),
+                    tabs: vec![
+                        mare_shared::ui::SelectTab {
+                            name: "Tab\u{202e}One".into(),
+                            items: vec![SelectItem {
+                                label: "Allow\x1b[31m\u{202e}\u{200b}Once\u{200d}1".into(),
+                                detail: Some("det\u{e0041}\u{200c}ok".into()),
+                                ..Default::default()
+                            }],
+                            selected: 0,
+                        },
+                        mare_shared::ui::SelectTab {
+                            name: "TabTwo".into(),
+                            items: vec![SelectItem { label: "two".into(), ..Default::default() }],
+                            selected: 0,
+                        },
+                    ],
+                    tab: 0,
+                    kind: String::new(),
+                    keys: vec![],
+                    body: vec!["Body\x1b[2J\u{202a}Line\u{200c}X".into()],
+                    vim: false,
+                    highlight: None,
+                    reply: tx,
+                    token: 0,
+                    modal_id: 0,
+                    approval: true,
+                    approval_subagent_id: None,
+                    background: false,
+                    preserve_selection: false,
+                });
+                let theme = Theme::default();
+                let (lines, _, _) = app.modal_box(100, 24, &theme, 0);
+                let rendered: String = lines
+                    .iter()
+                    .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(rendered.contains("TitleCheck"), "{rendered}");
+                assert!(rendered.contains("TabOne"), "{rendered}");
+                assert!(rendered.contains("BodyLine\u{200c}X"), "{rendered}");
+                assert!(rendered.contains("AllowOnce\u{200d}1"), "{rendered}");
+                assert!(rendered.contains("det\u{200c}ok"), "{rendered}");
+                for bad in ['\x1b', '\u{202e}', '\u{202a}', '\u{200b}', '\u{e0041}'] {
+                    assert!(!rendered.contains(bad), "modal output leaked {bad:?}:\n{rendered}");
+                }
+                let _ = host.shutdown().await;
+            })
+            .await;
     }
 }
