@@ -394,6 +394,7 @@ mod tests {
 
         let args = vec![secret.to_string_lossy().into_owned()];
         let owner = crate::trees::Owner::of(&lua);
+        crate::trees::clear_recorded_pids_for_test();
         let sandboxed =
             run_sandboxed_output_sync("cat", &args, &ws, &[], Some(&prepared), Some(owner.clone())).unwrap();
         assert!(
@@ -404,7 +405,12 @@ mod tests {
         let unsandboxed = run_sandboxed_output_sync("cat", &args, &ws, &[], None, Some(owner.clone())).unwrap();
         assert!(unsandboxed.status.success());
         assert_eq!(String::from_utf8_lossy(&unsandboxed.stdout), "top-secret\n");
-        assert!(crate::trees::live_snapshot().is_empty(), "LIVE must release completed short commands");
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected child PIDs to be recorded");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "LIVE must release completed short command pid {pid}");
+        }
         assert!(owner.is_empty(), "Owner must release completed short commands");
     }
 
@@ -415,21 +421,30 @@ mod tests {
         let ws = dir.path();
         let lua = mlua::Lua::new();
         let owner = crate::trees::Owner::of(&lua);
-        let before = crate::trees::live_snapshot();
-        assert!(before.is_empty(), "expected clean LIVE registry at test start, got {before:?}");
 
         for i in 0..4 {
             let script = if i % 2 == 0 { "echo ok" } else { "exit 7" };
             let args = vec!["-c".to_string(), script.to_string()];
+            crate::trees::clear_recorded_pids_for_test();
             let out = run_sandboxed_output_sync("sh", &args, ws, &[], None, Some(owner.clone())).unwrap();
             assert_eq!(out.status.success(), i % 2 == 0);
-            assert!(crate::trees::live_snapshot().is_empty(), "LIVE must release pid after short command #{i}");
+            let pids = crate::trees::take_recorded_pids_for_test();
+            assert!(!pids.is_empty(), "expected child PID to be recorded for short command #{i}");
+            let live = crate::trees::live_snapshot();
+            for pid in &pids {
+                assert!(!live.contains(pid), "LIVE must release pid {pid} after short command #{i}");
+            }
             assert!(owner.is_empty(), "Owner must release pid after short command #{i}");
         }
 
+        crate::trees::clear_recorded_pids_for_test();
         let err = run_sandboxed_output_sync("/nonexistent/mare-missing-bin", &[], ws, &[], None, Some(owner.clone()));
         assert!(err.is_err());
-        assert!(crate::trees::live_snapshot().is_empty());
+        let pids = crate::trees::take_recorded_pids_for_test();
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "LIVE must release failed command pid {pid}");
+        }
         assert!(owner.is_empty());
     }
 }

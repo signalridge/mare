@@ -442,11 +442,14 @@ mod failure_tests {
         let command =
             super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
         FAIL_WAIT_THREAD.with(|flag| flag.set(true));
+        crate::trees::clear_recorded_pids_for_test();
         assert!(Imp::spawn(command, None).is_err());
-        assert!(
-            crate::trees::live_snapshot().is_empty(),
-            "failed terminal wait_thread spawn must clean up LIVE registry"
-        );
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected child PID to be recorded before wait_thread failure");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "failed terminal wait_thread spawn must clean up LIVE registry for pid {pid}");
+        }
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert!(!dir.path().join("continued").exists());
     }
@@ -512,8 +515,8 @@ mod failure_tests {
         assert!(crate::trees::live_snapshot().contains(&pid), "spawned Terminal must be registered in LIVE");
         drop(term);
         assert!(
-            crate::trees::live_snapshot().is_empty(),
-            "dropping standalone Terminal without outer Tree must unregister LIVE and stop child"
+            !crate::trees::live_snapshot().contains(&pid),
+            "dropping standalone Terminal without outer Tree must unregister LIVE pid {pid} and stop child"
         );
     }
 }

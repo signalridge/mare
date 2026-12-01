@@ -604,6 +604,8 @@ fn admit_into<T>(
     let (child, pid) = spawn()?;
     if let Some(pid) = pid {
         registry.get_or_insert_with(HashMap::new).insert(pid, LiveEntry { id: TreeIdentity::capture(pid), owners: 0 });
+        #[cfg(test)]
+        record_registered_pid_for_test(pid);
     }
     Ok(child)
 }
@@ -638,6 +640,31 @@ pub(crate) fn spawn_std_registered(command: &mut std::process::Command) -> std::
         let pid = Some(child.id());
         Ok((child, pid))
     })
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static RECORDED_PIDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, unix))]
+fn record_registered_pid_for_test(pid: u32) {
+    RECORDED_PIDS.with(|cell| {
+        let mut pids = cell.borrow_mut();
+        if !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    });
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn clear_recorded_pids_for_test() {
+    RECORDED_PIDS.with(|cell| cell.borrow_mut().clear());
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn take_recorded_pids_for_test() -> Vec<u32> {
+    RECORDED_PIDS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
 }
 
 #[cfg(all(test, unix))]
@@ -726,6 +753,8 @@ fn track_identity(id: &TreeIdentity, live: bool) {
                 map.insert(id.pid(), LiveEntry { id: id.clone(), owners: 1 });
             }
         }
+        #[cfg(all(test, unix))]
+        record_registered_pid_for_test(id.pid());
         if STOPPING.load(Ordering::SeqCst) {
             id.signal_tree(Signal::Kill);
         }

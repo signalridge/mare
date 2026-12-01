@@ -933,11 +933,12 @@ mod snapshot_tests {
         }
         <platform::Process as ProcessBackend>::isolate(&mut cmd);
         let mut child = platform::spawn(&mut cmd).unwrap();
-        let tree_id = child.id().map(crate::trees::identity_for_registered_pid);
+        let pid = child.id().expect("spawned monitored child pid");
+        let tree_id = Some(crate::trees::identity_for_registered_pid(pid));
         assert!(crate::proc::attach_monitor(Some(monitor), &mut child, tree_id.as_ref()).is_err());
         assert!(
-            crate::trees::live_snapshot().is_empty(),
-            "failed attach_monitor without outer Tree must unregister LIVE entry"
+            !crate::trees::live_snapshot().contains(&pid),
+            "failed attach_monitor without outer Tree must unregister LIVE entry for pid {pid}"
         );
         assert!(child.try_wait().unwrap().is_some(), "failed child must be reaped");
         drop(prepared);

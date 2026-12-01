@@ -972,8 +972,14 @@ mod linux_failure_tests {
         let (tx, _, _) = output::channel();
         FAIL_PTY_WORKER.with(|flag| flag.set(true));
         let restrict = pre_exec_restrict(&wrapped).unwrap();
+        crate::trees::clear_recorded_pids_for_test();
         assert!(spawn_native(&s, &wrapped.prog, &wrapped.args, &wrapped.env, restrict, tx, Some(&prepared)).is_err());
-        assert!(crate::trees::live_snapshot().is_empty(), "failed PTY spawn must unregister process tree from LIVE");
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected PTY child PID to be recorded before worker failure");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "failed PTY spawn must unregister pid {pid} from LIVE");
+        }
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert!(!dir.path().join("continued").exists(), "child continued after an error return");
         for _ in 0..100 {
@@ -1008,11 +1014,14 @@ mod unix_failure_tests {
         };
         let (tx, _, _) = output::channel();
         FAIL_PTY_WORKER.with(|flag| flag.set(true));
+        crate::trees::clear_recorded_pids_for_test();
         assert!(spawn_native(&s, &s.cmd, &s.args, &s.env, None, tx, None).is_err());
-        assert!(
-            crate::trees::live_snapshot().is_empty(),
-            "failed PTY worker initialization must clean up LIVE registry"
-        );
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected PTY child PID to be recorded before worker failure");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "failed PTY worker initialization must clean up LIVE entry for pid {pid}");
+        }
     }
 }
 

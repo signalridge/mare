@@ -443,6 +443,7 @@ mod tests {
                 let ud = lua.create_userdata(sb).unwrap();
                 lua.globals().set("sb", ud).unwrap();
 
+                crate::trees::clear_recorded_pids_for_test();
                 let mut run_fut = Box::pin(lua.load("return sb:run('return 1')").eval_async::<mlua::MultiValue>());
                 tokio::select! {
                     _ = &mut run_fut => panic!("sleep worker should not complete request"),
@@ -454,10 +455,12 @@ mod tests {
                 let sb_ref = ud.borrow::<Sandbox>().unwrap();
                 assert!(sb_ref.poisoned.load(Ordering::SeqCst), "aborted run must poison sandbox");
                 assert!(sb_ref.session.try_lock().unwrap().is_none(), "aborted run must drop Session");
-                assert!(
-                    crate::trees::live_snapshot().is_empty(),
-                    "aborted sandbox run must clean up LIVE process-tree registry"
-                );
+                let pids = crate::trees::take_recorded_pids_for_test();
+                assert!(!pids.is_empty(), "expected sandbox worker PID to be recorded");
+                let live = crate::trees::live_snapshot();
+                for pid in &pids {
+                    assert!(!live.contains(pid), "aborted sandbox run must clean up LIVE entry for pid {pid}");
+                }
             })
             .await;
     }
@@ -472,6 +475,7 @@ mod tests {
                 let mut sb = Sandbox::new(&lua, Some(opts)).unwrap();
                 sb.base.limits.drain_grace = std::time::Duration::from_secs(10);
                 let (_r, _sr, session) = Session::prequeued_done_session_for_test();
+                let pid = session.tree_identity().expect("test session tree identity").pid();
                 *sb.session.try_lock().unwrap() = Some(session);
                 let ud = lua.create_userdata(sb).unwrap();
                 lua.globals().set("sb", ud).unwrap();
@@ -488,8 +492,8 @@ mod tests {
                 assert!(!sb_ref.running.load(Ordering::SeqCst), "aborted drain must clear running flag");
                 assert!(sb_ref.session.try_lock().unwrap().is_none(), "aborted drain must drop Session");
                 assert!(
-                    crate::trees::live_snapshot().is_empty(),
-                    "aborted drain must clean up LIVE process-tree registry"
+                    !crate::trees::live_snapshot().contains(&pid),
+                    "aborted drain must clean up LIVE entry for pid {pid}"
                 );
             })
             .await;

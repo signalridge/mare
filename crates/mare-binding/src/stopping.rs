@@ -120,13 +120,12 @@ mod tests {
         let id_new = TreeIdentity::capture(pid);
         let g_old = Guard::new(Some(id_old));
         let g_new = Guard::new(Some(id_new));
-        assert!(active());
+        assert!(state().live.contains_key(&pid));
         assert_eq!(state().live.get(&pid).map(Vec::len), Some(2));
         drop(g_new);
-        assert!(active());
+        assert!(state().live.contains_key(&pid));
         assert_eq!(state().live.get(&pid).map(Vec::len), Some(1));
         drop(g_old);
         assert!(!state().live.contains_key(&pid));
-        assert!(!active());
     }
 }
