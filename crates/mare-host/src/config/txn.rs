@@ -246,12 +246,25 @@ fn fail_closed_summary(plugin: Option<&str>) -> String {
     }
 }
 
-type SensitiveSnapshot = std::result::Result<(Vec<String>, Vec<String>), ()>;
+#[derive(Clone, Copy)]
+pub(crate) enum SensitiveCandidate<'a> {
+    Job(&'a Value),
+    Options(&'a Value),
+}
+
+#[derive(Clone, Debug)]
+struct UnsafeLeaf {
+    path: String,
+    literal: String,
+    is_string: bool,
+}
+
+type SensitiveSnapshot = std::result::Result<(Vec<String>, Vec<UnsafeLeaf>), ()>;
 
 fn collect_sensitive_snapshot(
     lua: &mlua::Lua,
     k: &mare_kernel::Kernel,
-    candidate: Option<&Value>,
+    candidate: Option<SensitiveCandidate<'_>>,
 ) -> SensitiveSnapshot {
     let Ok(kcfg_lua) = mare_shared::lua::json_to_lua(lua, &k.config()) else {
         return Err(());
@@ -260,18 +273,24 @@ fn collect_sensitive_snapshot(
         return Err(());
     };
     let plugin_schemas_val = plugin_schemas_opt.map(Value::Table).unwrap_or(Value::Nil);
-    let candidate_val = candidate.cloned().unwrap_or(Value::Nil);
+    let (candidate_val, is_job) = match candidate {
+        Some(SensitiveCandidate::Job(v)) => (v.clone(), true),
+        Some(SensitiveCandidate::Options(v)) => (v.clone(), false),
+        None => (Value::Nil, false),
+    };
 
     let collect_fn: mlua::Result<mlua::Function> = lua
         .load(
             r#"
-            local kcfg, plugin_schemas, candidate, json_null = ...
+            local kcfg, plugin_schemas, candidate, is_job, json_null = ...
             local is_sens = mare and mare.config_is_sensitive
             local config_redact = mare and mare.config_redact
             if type(is_sens) ~= "function" or type(config_redact) ~= "function" then
                 error("mare config redactor unavailable")
             end
-            local secrets, unsafe_paths, seen, unsafe_seen = {}, {}, {}, {}
+            local MAX_DEPTH = 64
+            local secrets, unsafe_leaves, unsafe_seen = {}, {}, {}
+            local visiting_walk, visiting_leaf, visiting_schema = {}, {}, {}
 
             local function leaf_is_sensitive(path, val, force_sens)
                 if force_sens then
@@ -289,65 +308,85 @@ fn collect_sensitive_snapshot(
                 return red == true
             end
 
-            local function add_unsafe(path)
+            local function add_unsafe(path, literal, is_str)
                 local p = tostring(path or "")
-                if not unsafe_seen[p] then
-                    unsafe_seen[p] = true
-                    unsafe_paths[#unsafe_paths + 1] = p
+                local lit = tostring(literal or "")
+                local key = p .. "\0" .. (is_str and "1" or "0") .. "\0" .. lit
+                if not unsafe_seen[key] then
+                    unsafe_seen[key] = true
+                    unsafe_leaves[#unsafe_leaves + 1] = { p, lit, is_str }
                 end
             end
 
             local function record(path, val)
                 if val == nil or val == json_null or (mare and val == mare.null) then return end
-                if type(val) == "string" then
+                local t = type(val)
+                if t == "string" then
                     if #val >= 4 then
                         secrets[#secrets + 1] = val
                     elseif val ~= "" then
-                        add_unsafe(path)
+                        add_unsafe(path, val, true)
                     end
+                elseif t == "number" or t == "boolean" then
+                    add_unsafe(path, tostring(val), false)
                 else
-                    add_unsafe(path)
+                    add_unsafe(path, "", false)
                 end
             end
 
-            local function walk_leaf(path, val)
+            local function walk_leaf(path, val, depth)
+                if depth > MAX_DEPTH then
+                    add_unsafe(path, "", false)
+                    return
+                end
                 if type(val) == "table" then
-                    if seen[val] then return end
-                    seen[val] = true
+                    if visiting_leaf[val] then return end
+                    visiting_leaf[val] = true
                     for lk, lv in pairs(val) do
-                        walk_leaf(path .. "." .. tostring(lk), lv)
+                        walk_leaf(path .. "." .. tostring(lk), lv, depth + 1)
                     end
+                    visiting_leaf[val] = nil
                     return
                 end
                 record(path, val)
             end
 
-            local function walk(prefix, tbl, force_sens)
-                if type(tbl) ~= "table" or seen[tbl] then return end
-                seen[tbl] = true
+            local function walk(prefix, tbl, force_sens, depth)
+                if depth > MAX_DEPTH then
+                    add_unsafe(prefix, "", false)
+                    return
+                end
+                if type(tbl) ~= "table" or visiting_walk[tbl] then return end
+                visiting_walk[tbl] = true
                 for key, val in pairs(tbl) do
                     local path = prefix ~= "" and (prefix .. "." .. tostring(key)) or tostring(key)
                     if type(val) == "table" then
                         if table_is_sensitive(path, force_sens) then
-                            walk_leaf(path, val)
+                            walk_leaf(path, val, depth + 1)
                         else
-                            walk(path, val, false)
+                            walk(path, val, false, depth + 1)
                         end
                     elseif leaf_is_sensitive(path, val, force_sens) then
                         record(path, val)
                     end
                 end
+                visiting_walk[tbl] = nil
             end
 
-            local function walk_schema(prefix, entry, parent_sens)
-                if type(entry) ~= "table" then return end
+            local function walk_schema(prefix, entry, parent_sens, depth)
+                if depth > MAX_DEPTH then
+                    add_unsafe(prefix, "", false)
+                    return
+                end
+                if type(entry) ~= "table" or visiting_schema[entry] then return end
+                visiting_schema[entry] = true
                 local sens = parent_sens or (entry.sensitive == true)
                 if entry.default ~= nil then
                     if type(entry.default) == "table" then
                         if table_is_sensitive(prefix, sens) then
-                            walk_leaf(prefix, entry.default)
+                            walk_leaf(prefix, entry.default, depth + 1)
                         else
-                            walk(prefix, entry.default, false)
+                            walk(prefix, entry.default, false, depth + 1)
                         end
                     elseif leaf_is_sensitive(prefix, entry.default, sens) then
                         record(prefix, entry.default)
@@ -355,70 +394,71 @@ fn collect_sensitive_snapshot(
                 end
                 if type(entry.fields) == "table" then
                     for fk, fv in pairs(entry.fields) do
-                        walk_schema(prefix .. "." .. tostring(fk), fv, sens)
+                        walk_schema(prefix .. "." .. tostring(fk), fv, sens, depth + 1)
                     end
                 end
                 if type(entry.variants) == "table" then
                     for _, vv in ipairs(entry.variants) do
-                        walk_schema(prefix, vv, sens)
+                        walk_schema(prefix, vv, sens, depth + 1)
                     end
+                end
+                visiting_schema[entry] = nil
+            end
+
+            local function walk_candidate_kv(path, val)
+                if val == nil then return end
+                if type(val) == "table" then
+                    if table_is_sensitive(path, false) then
+                        walk_leaf(path, val, 1)
+                    else
+                        walk(path, val, false, 1)
+                    end
+                elseif leaf_is_sensitive(path, val, false) then
+                    record(path, val)
                 end
             end
 
             if type(candidate) == "table" then
-                if type(candidate.ops) == "table" then
-                    for _, op in ipairs(candidate.ops) do
-                        if type(op) == "table" and type(op.path) == "string" then
-                            if op.patch ~= nil then
-                                if type(op.patch) == "table" then
-                                    if table_is_sensitive(op.path, false) then
-                                        walk_leaf(op.path, op.patch)
-                                    else
-                                        walk(op.path, op.patch, false)
-                                    end
-                                elseif leaf_is_sensitive(op.path, op.patch, false) then
-                                    record(op.path, op.patch)
-                                end
+                if is_job then
+                    if type(candidate.ops) == "table" then
+                        for _, op in ipairs(candidate.ops) do
+                            if type(op) == "table" and type(op.path) == "string" then
+                                walk_candidate_kv(op.path, op.patch)
                             end
+                        end
+                    end
+                    for k, v in pairs(candidate) do
+                        if type(k) == "string" and k ~= "ops" and k ~= "at" then
+                            walk_candidate_kv(k, v)
                         end
                     end
                 else
                     for path, val in pairs(candidate) do
                         if type(path) == "string" then
-                            if val ~= nil then
-                                if type(val) == "table" then
-                                    if table_is_sensitive(path, false) then
-                                        walk_leaf(path, val)
-                                    else
-                                        walk(path, val, false)
-                                    end
-                                elseif leaf_is_sensitive(path, val, false) then
-                                    record(path, val)
-                                end
-                            end
+                            walk_candidate_kv(path, val)
                         end
                     end
                 end
             end
 
-            if type(kcfg) == "table" then walk("", kcfg, false) end
-            if type(mare.config) == "table" then walk("", mare.config, false) end
+            if type(kcfg) == "table" then walk("", kcfg, false, 1) end
+            if type(mare.config) == "table" then walk("", mare.config, false, 1) end
             if type(plugin_schemas) == "table" then
                 for pname, schema in pairs(plugin_schemas) do
                     if type(schema) == "table" then
                         for key, entry in pairs(schema) do
-                            walk_schema("plugins." .. tostring(pname) .. "." .. tostring(key), entry, false)
+                            walk_schema("plugins." .. tostring(pname) .. "." .. tostring(key), entry, false, 1)
                         end
                     end
                 end
             end
             if type(mare.options) == "table" then
                 for opt_name, def in pairs(mare.options) do
-                    walk_schema(tostring(opt_name), def, false)
+                    walk_schema(tostring(opt_name), def, false, 1)
                 end
             end
 
-            return secrets, unsafe_paths
+            return secrets, unsafe_leaves
             "#,
         )
         .set_name("@core/txn_collect_sensitive")
@@ -427,13 +467,49 @@ fn collect_sensitive_snapshot(
     let Ok(func) = collect_fn else {
         return Err(());
     };
-    func.call::<(Vec<String>, Vec<String>)>((kcfg_lua, plugin_schemas_val, candidate_val, Value::NULL)).map_err(|_| ())
+    let Ok((secrets, raw_unsafe)) =
+        func.call::<(Vec<String>, Table)>((kcfg_lua, plugin_schemas_val, candidate_val, is_job, Value::NULL))
+    else {
+        return Err(());
+    };
+    let mut unsafe_leaves = Vec::new();
+    for entry in raw_unsafe.sequence_values::<Table>() {
+        let Ok(row) = entry else {
+            return Err(());
+        };
+        let (Ok(path), Ok(literal), Ok(is_string)) = (row.get::<String>(1), row.get::<String>(2), row.get::<bool>(3))
+        else {
+            return Err(());
+        };
+        unsafe_leaves.push(UnsafeLeaf { path, literal, is_string });
+    }
+    Ok((secrets, unsafe_leaves))
 }
 
 fn path_overlaps(a: &str, b: &str) -> bool {
     a == b
         || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'))
         || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Returns `Some(plugin_name)` iff `path` is a 3+-segment plugin option (`plugins.<plugin>.<rest>`)
+/// with non-empty `<plugin>` and `<rest>`. Two-segment `plugins.<mgr_key>` paths return `None`.
+fn plugin_option_owner(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("plugins.")?;
+    let (pname, sub) = rest.split_once('.')?;
+    (!pname.is_empty() && !sub.is_empty()).then_some(pname)
+}
+
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    haystack.match_indices(needle).any(|(idx, _)| {
+        let before_ok = haystack[..idx].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after_idx = idx + needle.len();
+        let after_ok = haystack[after_idx..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        before_ok && after_ok
+    })
 }
 
 fn walk_candidate_table(
@@ -477,17 +553,32 @@ fn walk_candidate_table(
     if (!has_entries || has_int) && !prefix.is_empty() {
         paths.push(prefix.to_string());
     }
+    seen.remove(&ptr);
     Ok(())
 }
 
-fn candidate_paths(candidate: &Value) -> Option<Vec<String>> {
-    let Value::Table(tbl) = candidate else {
-        return None;
-    };
+fn candidate_paths(candidate: SensitiveCandidate<'_>) -> Option<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
-    match tbl.get::<Option<Value>>("ops").ok().flatten() {
-        Some(Value::Table(ops_tbl)) => {
+    match candidate {
+        SensitiveCandidate::Job(val) => {
+            let Value::Table(tbl) = val else {
+                return None;
+            };
+            for pair in tbl.pairs::<Value, Value>() {
+                let Ok((Value::String(ks), _)) = pair else {
+                    return None;
+                };
+                let Ok(key) = ks.to_str() else {
+                    return None;
+                };
+                if key != "ops" && key != "at" {
+                    return None;
+                }
+            }
+            let Value::Table(ops_tbl) = tbl.get::<Option<Value>>("ops").ok().flatten()? else {
+                return None;
+            };
             seen.insert(tbl.to_pointer() as usize);
             seen.insert(ops_tbl.to_pointer() as usize);
             for item in ops_tbl.sequence_values::<Value>() {
@@ -503,14 +594,18 @@ fn candidate_paths(candidate: &Value) -> Option<Vec<String>> {
                 }
             }
         }
-        Some(_) => return None,
-        None => walk_candidate_table("", tbl, &mut seen, &mut paths).ok()?,
+        SensitiveCandidate::Options(val) => {
+            let Value::Table(tbl) = val else {
+                return None;
+            };
+            walk_candidate_table("", tbl, &mut seen, &mut paths).ok()?;
+        }
     }
     Some(paths)
 }
 
-fn unsafe_paths_affect_candidate(unsafe_paths: &[String], candidate: Option<&Value>) -> bool {
-    if unsafe_paths.is_empty() {
+fn unsafe_leaves_affect_candidate(unsafe_leaves: &[UnsafeLeaf], candidate: Option<SensitiveCandidate<'_>>) -> bool {
+    if unsafe_leaves.is_empty() {
         return false;
     }
     let Some(candidate_val) = candidate else {
@@ -522,23 +617,20 @@ fn unsafe_paths_affect_candidate(unsafe_paths: &[String], candidate: Option<&Val
     let mut touched_plugins = BTreeSet::new();
     let mut touches_non_plugin = false;
     for cp in &cpaths {
-        if let Some(rest) = cp.strip_prefix("plugins.") {
-            if let Some((pname, _)) = rest.split_once('.') {
-                touched_plugins.insert(pname);
-            }
+        if let Some(pname) = plugin_option_owner(cp) {
+            touched_plugins.insert(pname);
         } else {
             touches_non_plugin = true;
         }
     }
-    unsafe_paths.iter().any(|p| {
-        if p.is_empty() {
+    unsafe_leaves.iter().any(|leaf| {
+        if leaf.path.is_empty() {
             return true;
         }
-        if let Some(rest) = p.strip_prefix("plugins.") {
-            cpaths.iter().any(|cp| path_overlaps(p, cp))
-                || rest.split_once('.').is_some_and(|(pname, _)| touched_plugins.contains(pname))
+        if let Some(pname) = plugin_option_owner(&leaf.path) {
+            cpaths.iter().any(|cp| path_overlaps(&leaf.path, cp)) || touched_plugins.contains(pname)
         } else {
-            touches_non_plugin || cpaths.iter().any(|cp| path_overlaps(p, cp))
+            touches_non_plugin || cpaths.iter().any(|cp| path_overlaps(&leaf.path, cp))
         }
     })
 }
@@ -546,28 +638,20 @@ fn unsafe_paths_affect_candidate(unsafe_paths: &[String], candidate: Option<&Val
 fn sanitize_with_snapshots(
     lua: &mlua::Lua,
     plugin: Option<&str>,
-    candidate: Option<&Value>,
+    candidate: Option<SensitiveCandidate<'_>>,
     snapshots: &[&SensitiveSnapshot],
     msg: &str,
 ) -> String {
     let mut out = mare_shared::redact::redact_str(msg);
     out = mare_shared::wire_projection::project_str(lua, &out);
     let mut secrets = Vec::new();
-    let mut unsafe_paths = Vec::new();
+    let mut unsafe_leaves = Vec::new();
     for snap in snapshots {
         let Ok((items, snap_unsafe)) = snap else {
             return fail_closed_summary(plugin);
         };
         secrets.extend(items.iter().cloned());
-        unsafe_paths.extend(snap_unsafe.iter().cloned());
-    }
-    let trigger_safe_summary = if plugin.is_some() {
-        !unsafe_paths.is_empty()
-    } else {
-        unsafe_paths_affect_candidate(&unsafe_paths, candidate)
-    };
-    if trigger_safe_summary {
-        return safe_sensitive_summary(plugin);
+        unsafe_leaves.extend(snap_unsafe.iter().cloned());
     }
 
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -577,6 +661,23 @@ fn sanitize_with_snapshots(
             out = out.replace(&secret, "[REDACTED]");
         }
     }
+
+    let trigger_safe_summary = if plugin.is_some() {
+        !unsafe_leaves.is_empty()
+    } else {
+        unsafe_leaves_affect_candidate(&unsafe_leaves, candidate)
+            || unsafe_leaves.iter().any(|leaf| {
+                if leaf.is_string {
+                    !leaf.literal.is_empty() && out.contains(&leaf.literal)
+                } else {
+                    leaf.literal.is_empty() || contains_token(&out, &leaf.literal)
+                }
+            })
+    };
+    if trigger_safe_summary {
+        return safe_sensitive_summary(plugin);
+    }
+
     out
 }
 
@@ -586,7 +687,7 @@ pub(crate) fn sanitize_config_error(
     lua: &mlua::Lua,
     k: &mare_kernel::Kernel,
     plugin: Option<&str>,
-    candidate: Option<&Value>,
+    candidate: Option<SensitiveCandidate<'_>>,
     msg: &str,
 ) -> String {
     let snap = collect_sensitive_snapshot(lua, k, candidate);
@@ -871,12 +972,24 @@ fn start_worker(
                 Ok(r) => match answer(&lua, &r) {
                     Ok(x) => x,
                     Err(e) => {
-                        let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &e.to_string());
+                        let safe = sanitize_config_error(
+                            &lua,
+                            &k,
+                            None,
+                            Some(SensitiveCandidate::Job(&job_snapshot)),
+                            &e.to_string(),
+                        );
                         AnswerOutcome::err(failure(&lua, &safe))
                     }
                 },
                 Err(e) => {
-                    let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &e.to_string());
+                    let safe = sanitize_config_error(
+                        &lua,
+                        &k,
+                        None,
+                        Some(SensitiveCandidate::Job(&job_snapshot)),
+                        &e.to_string(),
+                    );
                     AnswerOutcome::err(failure(&lua, &safe))
                 }
             };
@@ -884,7 +997,7 @@ fn start_worker(
                 && outcome.values.first().is_some_and(Value::is_nil)
                 && let Ok(text) = s.to_str()
             {
-                let safe = sanitize_config_error(&lua, &k, None, Some(&job_snapshot), &text);
+                let safe = sanitize_config_error(&lua, &k, None, Some(SensitiveCandidate::Job(&job_snapshot)), &text);
                 if safe != text.as_ref()
                     && let Ok(safe_str) = lua.create_string(&safe)
                 {
@@ -901,8 +1014,8 @@ fn start_worker(
             if outcome.notices.is_empty() && reload_items.is_empty() {
                 let _ = reply.send(outcome.values);
             } else {
-                let pre_sensitive =
-                    (!reload_items.is_empty()).then(|| collect_sensitive_snapshot(&lua, &k, Some(&job_snapshot)));
+                let pre_sensitive = (!reload_items.is_empty())
+                    .then(|| collect_sensitive_snapshot(&lua, &k, Some(SensitiveCandidate::Job(&job_snapshot))));
                 let _ = notifier.0.send(Notice {
                     notices: outcome.notices,
                     reload: reload_items,
@@ -1293,7 +1406,8 @@ mod tests {
                         let _ = std::fs::remove_dir_all(&self.0);
                     }
                 }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-precommit-scope-{}", std::process::id())));
+                let dir =
+                    TempDir(std::env::temp_dir().join(format!("mare-txn-precommit-scope-{}", std::process::id())));
                 let _ = std::fs::remove_dir_all(&dir.0);
                 let cfg_dir = dir.0.join("config");
                 std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
@@ -1308,7 +1422,22 @@ mod tests {
                 .unwrap();
                 std::fs::write(
                     cfg_dir.join("init.lua"),
-                    "mare.setup { model = 'faux/echo', plugins = { plugins = { watch_ms = 0 } } }\nmare.config_sensitive('plugins.plugins.watch_ms')\n",
+                    r#"
+local shared_tbl = { pin = 73, flag = false }
+mare.setup {
+    model = 'faux/echo',
+    providers = { custom = { secret = 42, tag = 'sk' } },
+    plugins = {
+        plugins = { watch_ms = 0 },
+        other_non_sens = shared_tbl,
+        secret_alias = { cred = shared_tbl },
+    },
+}
+mare.config_sensitive('plugins.plugins.watch_ms')
+mare.config_sensitive('providers.custom.secret')
+mare.config_sensitive('providers.custom.tag')
+mare.config_sensitive('plugins.secret_alias.cred')
+"#,
                 )
                 .unwrap();
                 let prev_home = std::env::var_os("MARE_HOME");
@@ -1326,9 +1455,10 @@ mod tests {
                 .await
                 .unwrap();
                 let lua = host.lua().clone();
+                let safe_summary = "configuration error (details omitted: sensitive configuration is set)";
 
-                // 1. Pre-commit candidate touching an unrelated plugin (`veto`) + 2-segment manager option
-                //    must NOT be masked by `plugins.plugins.watch_ms = 0`.
+                // 1. Pre-commit candidate touching an unrelated plugin (`veto`) must NOT be masked by
+                //    unrelated non-string/short sensitive values when the message does not leak them.
                 let job_cand = mare_shared::lua::json_to_lua(
                     &lua,
                     &serde_json::json!({
@@ -1337,21 +1467,126 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    sanitize_config_error(&lua, &host.kernel, None, Some(&job_cand), "veto refuses"),
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Job(&job_cand)),
+                        "veto refuses"
+                    ),
                     "veto refuses"
                 );
-                let flat_cand = mare_shared::lua::json_to_lua(
+
+                // Nested object candidate (`SensitiveCandidate::Options`) + `Value::NULL` clearing op.
+                let nested_cand = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({ "plugins": { "veto": { "mode": "no" } } }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Options(&nested_cand)),
+                        "veto refuses",
+                    ),
+                    "veto refuses"
+                );
+                let null_job = mare_shared::lua::json_to_lua_with_null(
+                    &lua,
+                    &serde_json::json!({
+                        "ops": [{ "path": "plugins.veto.mode", "kind": "clear", "patch": null }]
+                    }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Job(&null_job)),
+                        "veto refuses",
+                    ),
+                    "veto refuses"
+                );
+
+                // 2. Cross-plugin / provider / aliased-table literal leaks MUST trigger safe summary even
+                //    when the candidate only touches `plugins.veto.mode`:
+                //    - non-string (`0`, `42`, `false`) via token boundary
+                //    - `<4`-byte string (`"sk"`) via substring match
+                //    - aliased table (`shared_tbl`) still walked under `plugins.secret_alias.cred` (`73`, `false`)
+                for leaking in [
+                    "watch_ms=0 rejected",
+                    "custom provider pin 42 failed",
+                    "token sk rejected",
+                    "alias secret pin=73",
+                    "alias flag is false",
+                ] {
+                    assert_eq!(
+                        sanitize_config_error(
+                            &lua,
+                            &host.kernel,
+                            None,
+                            Some(SensitiveCandidate::Job(&job_cand)),
+                            leaking
+                        ),
+                        safe_summary,
+                        "expected safe summary for out-of-scope leak `{leaking}`"
+                    );
+                }
+                // Boundary check: unrelated identifier/number substrings (`timeout=10`, `false_positive`)
+                // must NOT false-trigger numeric/boolean token matching.
+                assert_eq!(
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Job(&job_cand)),
+                        "timeout=10 and false_positive",
+                    ),
+                    "timeout=10 and false_positive"
+                );
+
+                // 3. Two-segment `plugins.<mgr>` (`plugins.timeout`) must set `touches_non_plugin = true`,
+                //    so core/provider unsafe paths (`providers.custom.secret`) trigger safe summary.
+                let mgr_cand = mare_shared::lua::json_to_lua(
                     &lua,
                     &serde_json::json!({ "plugins.timeout": 9, "plugins.veto.mode": "no" }),
                 )
                 .unwrap();
                 assert_eq!(
-                    sanitize_config_error(&lua, &host.kernel, None, Some(&flat_cand), "veto refuses"),
-                    "veto refuses"
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Options(&mgr_cand)),
+                        "veto refuses",
+                    ),
+                    safe_summary
                 );
 
-                // 2. Pre-commit candidate touching the `plugins` plugin itself (or `None` candidate)
-                //    MUST fail closed to safe summary because `plugins.plugins.watch_ms` is non-string sensitive.
+                // 4. `SensitiveCandidate::Options` must NOT sniff `candidate.ops` and drop sibling keys.
+                let ops_named_opt = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({
+                        "ops": [{ "path": "plugins.veto.mode" }],
+                        "plugins.plugins.watch_ms": 1,
+                    }),
+                )
+                .unwrap();
+                assert_eq!(
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Options(&ops_named_opt)),
+                        "touched sibling plugins plugin without leaking literal",
+                    ),
+                    safe_summary
+                );
+
+                // 5. Same-plugin job candidate or `None` candidate fails closed regardless of literal in msg.
                 let same_plugin_cand = mare_shared::lua::json_to_lua(
                     &lua,
                     &serde_json::json!({
@@ -1360,13 +1595,16 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    sanitize_config_error(&lua, &host.kernel, None, Some(&same_plugin_cand), "raw secret 0"),
-                    "configuration error (details omitted: sensitive configuration is set)"
+                    sanitize_config_error(
+                        &lua,
+                        &host.kernel,
+                        None,
+                        Some(SensitiveCandidate::Job(&same_plugin_cand)),
+                        "generic error",
+                    ),
+                    safe_summary
                 );
-                assert_eq!(
-                    sanitize_config_error(&lua, &host.kernel, None, None, "raw secret 0"),
-                    "configuration error (details omitted: sensitive configuration is set)"
-                );
+                assert_eq!(sanitize_config_error(&lua, &host.kernel, None, None, "generic error"), safe_summary);
 
                 host.shutdown().await;
                 match prev_home {

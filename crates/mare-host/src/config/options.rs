@@ -434,7 +434,13 @@ where
     let internal = |e: anyhow::Error| SetError::Internal(e);
     let candidate_lua = json_to_lua_with_null(lua, &J::Object(values.clone())).map_err(|e| internal(e.into()))?;
     let invalid = |m: String| {
-        SetError::InvalidArguments(super::txn::sanitize_config_error(lua, kernel, None, Some(&candidate_lua), &m))
+        SetError::InvalidArguments(super::txn::sanitize_config_error(
+            lua,
+            kernel,
+            None,
+            Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+            &m,
+        ))
     };
 
     if values.contains_key("approval_constraints") {
@@ -715,7 +721,7 @@ where
                         lua,
                         kernel,
                         summary_plugin,
-                        Some(&candidate_lua),
+                        Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
                         &err.unwrap_or_else(|| "plugin reload failed".into()),
                     );
                     return Err(SetError::ReloadFailed {
@@ -842,7 +848,7 @@ where
                     lua,
                     kernel,
                     None,
-                    Some(&candidate_lua),
+                    Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
                     &format_service_error(svc_err),
                 );
                 e = SetError::InvalidArguments(append_compensation_notes(
