@@ -27,18 +27,7 @@ const MAX_WINDOW_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_SNIFF_BYTES: usize = 8192;
 
 pub(super) fn open_regular_nonblocking(path: &Path, shown: &str) -> std::io::Result<std::fs::File> {
-    #[cfg(unix)]
-    let f = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?
-    };
-    #[cfg(not(unix))]
-    let f = std::fs::File::open(path)?;
-    let meta = f.metadata()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(std::io::Error::other(format!("cannot read {shown}: not a regular file")));
-    }
-    Ok(f)
+    mare_shared::paths::open_regular_nonblocking(path, shown)
 }
 
 /// Read an already-opened file, refusing one larger than `max` bytes — checked by the size first,

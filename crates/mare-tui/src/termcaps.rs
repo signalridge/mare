@@ -70,8 +70,9 @@ const TAHOE_TERMINAL: u32 = 460;
 /// The table entry for the terminal this process runs in (outer terminal first; a multiplexer
 /// adds its own limits on top), or `None` when the terminal isn't known.
 pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
+    let orig_var = var;
     // an empty variable (e.g. `TMUX=` left behind) means unset
-    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    let var = |k: &str| orig_var(k).filter(|v| !v.is_empty());
     let prog = var("TERM_PROGRAM").unwrap_or_default();
     let term = var("TERM").unwrap_or_default();
     let mut c = match prog.as_str() {
@@ -128,13 +129,13 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
         }
     };
     // multiplexers sit in between: their own width tables and escape filtering
-    if var("TMUX").is_some() {
+    if is_tmux(orig_var) {
         c.kitty_keyboard = false;
         c.graphemes = false;
         c.bce = false;
         c.ech = false;
         c.quirk = Some("tmux: own width table and escape filtering (truecolor needs terminal-features RGB)");
-    } else if var("STY").is_some() {
+    } else if is_screen(orig_var) {
         c.truecolor = false;
         c.emoji_wide = false;
         c.kitty_keyboard = false;
@@ -168,11 +169,11 @@ pub fn width_method(var: &dyn Fn(&str) -> Option<String>, mode_2027_set: Option<
 
 /// True when running inside a tmux session (`TMUX` or `TMUX_PANE` non-empty, or `TERM` starts with `tmux`).
 pub fn is_tmux(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    mare_shared::ansi::has_tmux_session(var) || mare_shared::ansi::is_tmux_term(var)
+    mare_shared::ansi::is_tmux_env(var)
 }
 
 fn is_screen(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    mare_shared::ansi::has_screen_session(var) || mare_shared::ansi::is_screen_term(var)
+    mare_shared::ansi::is_screen_env(var)
 }
 
 /// Cells kept free at the end of every row ( 字符宽度: "tmux 和 screen 有自己的宽度表，
@@ -260,6 +261,15 @@ mod tests {
     fn multiplexers_narrow_what_the_outer_terminal_offers() {
         let k = detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "/tmp/x")])).unwrap();
         assert!(!k.kitty_keyboard && k.quirk.unwrap().starts_with("tmux"));
+        let k_pane = detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX_PANE", "%0")])).unwrap();
+        assert!(!k_pane.kitty_keyboard && k_pane.quirk.unwrap().starts_with("tmux"));
+        let k_term = detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TERM", "tmux-256color")])).unwrap();
+        assert!(!k_term.kitty_keyboard && k_term.quirk.unwrap().starts_with("tmux"));
+        let s_term = detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TERM", "screen-256color")])).unwrap();
+        assert!(!s_term.truecolor && s_term.quirk.unwrap().starts_with("screen"));
+        let sty_over_term =
+            detect(&env(&[("TERM_PROGRAM", "ghostty"), ("STY", "123.pts-0"), ("TERM", "tmux-256color")])).unwrap();
+        assert!(!sty_over_term.truecolor && sty_over_term.quirk.unwrap().starts_with("screen"));
         assert_eq!(detect(&env(&[("TERM", "xterm")])), None);
     }
 

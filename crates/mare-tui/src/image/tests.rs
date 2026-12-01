@@ -706,3 +706,88 @@ fn iterm2_retina_uses_device_pixels_for_raster_budget_and_natural_cells() {
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }
+
+#[test]
+fn inherited_outer_markers_reconcile_with_active_term_program_probe_and_mux() {
+    // Active non-graphics or embedded TERM_PROGRAM beats inherited outer markers (#620).
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "vscode"), ("KITTY_WINDOW_ID", "1")]), None, &[]), Protocol::None);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "zed"), ("ITERM_SESSION_ID", "w0t0p0")]), None, &[]), Protocol::None);
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("KITTY_WINDOW_ID", "1")]), None, &[]),
+        Protocol::None
+    );
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "Alacritty"), ("KITTY_WINDOW_ID", "1")]), None, &[]), Protocol::None);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "iTerm.app"), ("KITTY_WINDOW_ID", "1")]), None, &[]), Protocol::Iterm2);
+    // Unknown active TERM_PROGRAM ignores stale outer markers and defers to probe.
+    assert_eq!(detect_env(&env(&[("TERM_PROGRAM", "custom-term"), ("KITTY_WINDOW_ID", "1")])), None);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "custom-term"), ("KITTY_WINDOW_ID", "1")]), None, &[]), Protocol::None);
+
+    // Live XTVERSION / DA1 probe overrides stale inherited outer markers (#620).
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1")]), Some("libvterm 0.3.3"), &[1, 2]), Protocol::None);
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1")]), Some("foot(1.16)"), &[62, 4, 22]), Protocol::Sixel);
+    assert_eq!(detect(&env(&[("ITERM_SESSION_ID", "w0t0p0")]), Some("kitty(0.35.0)"), &[62, 22]), Protocol::Kitty);
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "kitty"), ("KITTY_WINDOW_ID", "1")]), Some("XTerm(388)"), &[62, 22]),
+        Protocol::None
+    );
+
+    // Multiplexer and empty-env consistency (#622).
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "")]), None, &[]), Protocol::None);
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("TMUX", "")]), None, &[]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("ZELLIJ", "")]), None, &[]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("TMUX_PANE", "%0")]), None, &[]), Protocol::None);
+    assert_eq!(
+        detect(&env(&[("KITTY_WINDOW_ID", "1"), ("STY", "123.pts-0"), ("TERM", "xterm-256color")]), None, &[]),
+        Protocol::None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_regular_local_paths_do_not_block_or_probe() {
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe.png");
+    let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let sock = dir.path().join("sock.png");
+    let _listener = UnixListener::bind(&sock).unwrap();
+    let subdir = dir.path().join("dir.png");
+    std::fs::create_dir(&subdir).unwrap();
+
+    let fifo_s = fifo.to_string_lossy().into_owned();
+    let sock_s = sock.to_string_lossy().into_owned();
+    let dir_s = subdir.to_string_lossy().into_owned();
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        set_protocol(Protocol::Kitty);
+        let t = Theme::default();
+
+        // source_stamp must reject non-regular files.
+        assert!(source_stamp(&Source::Path(fifo_s.clone())).is_none(), "FIFO must have no stamp");
+        assert!(source_stamp(&Source::Path(sock_s.clone())).is_none(), "socket must have no stamp");
+        assert!(source_stamp(&Source::Path(dir_s.clone())).is_none(), "dir must have no stamp");
+        assert!(source_stamp(&Source::Path("/dev/null".into())).is_none(), "char device must have no stamp");
+
+        // image_header::dimensions, path_sample_hash, Source::load, and render must not block.
+        assert_eq!(super::super::image_header::dimensions(&Source::Path(fifo_s.clone())), None);
+        assert_eq!(super::super::image_header::dimensions(&Source::Path(sock_s.clone())), None);
+        assert_eq!(super::super::image_header::dimensions(&Source::Path("/dev/null".into())), None);
+        assert_eq!(path_sample_hash(&fifo_s), None);
+        assert!(Source::Path(fifo_s.clone()).load().is_err());
+        assert!(Source::Path("/dev/zero".into()).load().is_err());
+
+        let lines = render(&Source::Path(fifo_s), 10, 40, 40, &t);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].plain(), "[image: pipe.png]");
+        set_protocol(Protocol::None);
+        let _ = tx.send(());
+    });
+
+    rx.recv_timeout(Duration::from_secs(2)).expect("non-regular image path blocked or failed");
+}

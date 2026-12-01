@@ -6,37 +6,49 @@ use std::sync::Mutex;
 use super::image::{FileStamp, MAX_FILE, Source, source_stamp};
 
 type SizeKey = (Source, Option<FileStamp>);
-type SizeCache = lru::LruCache<SizeKey, (u32, u32)>;
+type SizeCache = lru::LruCache<SizeKey, Option<(u32, u32)>>;
 
 /// Sizes read so far (a live picture is drawn every frame until it's ready): 256 sources.
 static SIZES: Mutex<Option<SizeCache>> = Mutex::new(None);
 const SIZES_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(256).unwrap();
 
-/// Width and height in pixels, or `None` when the header can't be read (missing file, unknown
-/// or corrupt format, a file over the size cap). Only the first bytes are read.
+/// Width and height in pixels, or `None` when the header can't be read (missing file,
+/// non-regular file, unknown or corrupt format, a file over the size cap). Only the first bytes
+/// are read.
 pub fn dimensions(src: &Source) -> Option<(u32, u32)> {
     let stamp = match src {
         Source::Path(_) => Some(source_stamp(src)?),
         _ => None,
     };
     let key = (src.clone(), stamp);
-    if let Some(d) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(&key).copied()) {
-        return Some(d);
+    if let Some(&d) = SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(&key)) {
+        return d;
     }
     let d = match src {
-        Source::Resource(reference) => (reference.width, reference.height),
+        Source::Resource(reference) => Some((reference.width, reference.height)),
         Source::Path(p) => {
             if stamp.is_some_and(|s| s.len > MAX_FILE) {
-                return None;
+                None
+            } else {
+                (|| {
+                    let file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(p), p).ok()?;
+                    if file.metadata().ok()?.len() > MAX_FILE {
+                        return None;
+                    }
+                    image::ImageReader::new(std::io::BufReader::new(file))
+                        .with_guessed_format()
+                        .ok()?
+                        .into_dimensions()
+                        .ok()
+                })()
             }
-            image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?
         }
         Source::Bytes(b) => {
-            image::ImageReader::new(std::io::Cursor::new(&b[..])).with_guessed_format().ok()?.into_dimensions().ok()?
+            image::ImageReader::new(std::io::Cursor::new(&b[..])).with_guessed_format().ok()?.into_dimensions().ok()
         }
     };
     SIZES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| lru::LruCache::new(SIZES_MAX)).put(key, d);
-    Some(d)
+    d
 }
 
 #[cfg(test)]

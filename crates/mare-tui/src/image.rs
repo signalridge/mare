@@ -124,58 +124,103 @@ pub fn resolve_cell_px(
     if is_iterm2 { tty.or(probe) } else { probe.or(tty) }
 }
 
+fn env_non_empty(var: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    var(key).filter(|v| !v.is_empty())
+}
+
+fn env_lower(var: &dyn Fn(&str) -> Option<String>, key: &str) -> String {
+    env_non_empty(var, key).unwrap_or_default().to_ascii_lowercase()
+}
+
+fn protocol_for_term_program(prog: &str) -> Option<Protocol> {
+    match prog {
+        "herdr" | "rex" | "kitty" | "ghostty" | "wezterm" | "warpterminal" => Some(Protocol::Kitty),
+        "iterm.app" => Some(Protocol::Iterm2),
+        "apple_terminal" | "vscode" | "zed" | "alacritty" => Some(Protocol::None),
+        _ => None,
+    }
+}
+
+fn protocol_for_xtversion(xtversion: Option<&str>, da1: &[u32]) -> Option<Protocol> {
+    let v = xtversion.unwrap_or("").trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return None;
+    }
+    if ["kitty", "ghostty", "wezterm", "konsole", "warp"].iter().any(|t| v.contains(t)) {
+        return Some(Protocol::Kitty);
+    }
+    if v.contains("iterm2") {
+        return Some(Protocol::Iterm2);
+    }
+    Some(if da1.contains(&4) { Protocol::Sixel } else { Protocol::None })
+}
+
 /// What the environment says. `Some(None)`: known to
 /// have no usable protocol (multiplexers, terminals without one); `None`: unknown — the probe
 /// decides.
 pub fn detect_env(var: &dyn Fn(&str) -> Option<String>) -> Option<Protocol> {
-    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
-    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    // image protocols are unreliable under tmux; Zellij doesn't pass them
-    if var("TMUX").is_some() || term.starts_with("tmux") || var("ZELLIJ").is_some() || term.starts_with("screen") {
+    if mare_shared::ansi::detect_multiplexer_name(var).is_some() {
         return Some(Protocol::None);
     }
-    // herdr supports Kitty graphics; check it before the outer terminal's variables
-    if prog == "herdr" || prog == "rex" {
+    let (prog, term) = (env_lower(var, "TERM_PROGRAM"), env_lower(var, "TERM"));
+    if term == "linux" || term == "dumb" {
+        return Some(Protocol::None);
+    }
+    if !prog.is_empty() {
+        return protocol_for_term_program(&prog);
+    }
+    if term.contains("kitty") || term.contains("ghostty") {
         return Some(Protocol::Kitty);
     }
-    if var("KITTY_WINDOW_ID").is_some() || prog == "kitty" || term.contains("kitty") {
+    if term == "alacritty" || term.starts_with("alacritty-") {
+        return Some(Protocol::None);
+    }
+    if env_non_empty(var, "KITTY_WINDOW_ID").is_some()
+        || env_non_empty(var, "GHOSTTY_RESOURCES_DIR").is_some()
+        || env_non_empty(var, "WEZTERM_PANE").is_some()
+        || env_non_empty(var, "WARP_SESSION_ID").is_some()
+    {
         return Some(Protocol::Kitty);
     }
-    if prog == "ghostty" || term.contains("ghostty") || var("GHOSTTY_RESOURCES_DIR").is_some() {
-        return Some(Protocol::Kitty);
-    }
-    if var("WEZTERM_PANE").is_some() || prog == "wezterm" {
-        return Some(Protocol::Kitty);
-    }
-    if prog == "warpterminal" || var("WARP_SESSION_ID").is_some() {
-        return Some(Protocol::Kitty);
-    }
-    if var("ITERM_SESSION_ID").is_some() || prog == "iterm.app" {
+    if env_non_empty(var, "ITERM_SESSION_ID").is_some() {
         return Some(Protocol::Iterm2);
-    }
-    if prog == "apple_terminal" || prog == "vscode" || prog == "zed" || term == "linux" || term == "dumb" {
-        return Some(Protocol::None);
     }
     None
 }
 
-/// Environment first, then the probe: XTVERSION names the terminal, DA1
-/// attribute 4 means sixel.
+/// Environment reconciled with the startup probe: multiplexers and explicit non-graphics terminals
+/// stay off, `herdr`/`rex` keep Kitty graphics, live XTVERSION / DA1 replies override stale
+/// inherited outer markers, and DA1 attribute 4 selects sixel.
 pub fn detect(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>, da1: &[u32]) -> Protocol {
-    if let Some(p) = detect_env(var) {
-        return p;
+    if mare_shared::ansi::detect_multiplexer_name(var).is_some() {
+        return Protocol::None;
     }
-    let v = xtversion.unwrap_or("").to_ascii_lowercase();
-    if ["kitty", "ghostty", "wezterm", "konsole", "warp"].iter().any(|t| v.contains(t)) {
+    let (prog, term) = (env_lower(var, "TERM_PROGRAM"), env_lower(var, "TERM"));
+    if term == "linux" || term == "dumb" {
+        return Protocol::None;
+    }
+    if matches!(prog.as_str(), "apple_terminal" | "vscode" | "zed" | "alacritty")
+        || (prog.is_empty() && (term == "alacritty" || term.starts_with("alacritty-")))
+    {
+        return Protocol::None;
+    }
+    if matches!(prog.as_str(), "herdr" | "rex") {
         return Protocol::Kitty;
     }
-    if v.contains("iterm2") {
-        return Protocol::Iterm2;
+    if let Some(probed) = protocol_for_xtversion(xtversion, da1) {
+        return probed;
+    }
+    if !prog.is_empty() {
+        return protocol_for_term_program(&prog)
+            .unwrap_or_else(|| if da1.contains(&4) { Protocol::Sixel } else { Protocol::None });
+    }
+    if term.contains("kitty") || term.contains("ghostty") {
+        return Protocol::Kitty;
     }
     if da1.contains(&4) {
         return Protocol::Sixel;
     }
-    Protocol::None
+    detect_env(var).unwrap_or(Protocol::None)
 }
 
 // ---- layout -------------------------------------------------------------------------------------
@@ -319,8 +364,13 @@ impl Source {
         let bytes: Vec<u8> = match self {
             Self::Path(p) => {
                 use std::io::Read as _;
-                let file = std::fs::File::open(p).map_err(|e| e.to_string())?;
-                let mut buf = Vec::new();
+                let file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(p), p)
+                    .map_err(|e| e.to_string())?;
+                let len = file.metadata().map_err(|e| e.to_string())?.len();
+                if len > MAX_FILE {
+                    return Err("too large".into());
+                }
+                let mut buf = Vec::with_capacity(len as usize);
                 file.take(MAX_FILE + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
                 if buf.len() as u64 > MAX_FILE {
                     return Err("too large".into());
@@ -375,6 +425,9 @@ pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
         return None;
     };
     let meta = std::fs::metadata(p).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     #[cfg(unix)]
     let (ino, ctime, ctime_nsec) = {
         use std::os::unix::fs::MetadataExt as _;
@@ -395,8 +448,11 @@ pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
 pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
     use std::hash::{Hash as _, Hasher as _};
     use std::io::{Read as _, Seek as _, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path).ok()?;
     let len = file.metadata().ok()?.len();
+    if len > MAX_FILE {
+        return None;
+    }
     let mut h = rustc_hash::FxHasher::default();
     len.hash(&mut h);
     let mut head = [0u8; 64];
@@ -704,9 +760,20 @@ pub fn placeholder_with_label(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line> {
+    placeholder_inner(src, path_hint, note, width, theme, super::image_header::dimensions(src))
+}
+
+fn placeholder_inner(
+    src: &Source,
+    path_hint: Option<&str>,
+    note: Option<&str>,
+    width: usize,
+    theme: &Theme,
+    dims: Option<(u32, u32)>,
+) -> Vec<Line> {
     let label = path_hint.filter(|p| !p.is_empty()).map(path_label).unwrap_or_else(|| src.label());
     let mut t = format!("[image: {label}");
-    if let Some((w, h)) = super::image_header::dimensions(src) {
+    if let Some((w, h)) = dims {
         use std::fmt::Write as _;
         let _ = write!(t, " {w}×{h}");
     }
@@ -769,10 +836,10 @@ fn render_inner(
     }
     // the size from the header (no decode): unreadable means it can't be drawn
     let Some((w, h)) = super::image_header::dimensions(src) else {
-        return placeholder_with_label(src, path_hint, None, width, theme);
+        return placeholder_inner(src, path_hint, None, width, theme, None);
     };
     if w as u64 * h as u64 > MAX_PIXELS * 4 {
-        return placeholder_with_label(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme);
+        return placeholder_inner(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme, Some((w, h)));
     }
     let rows = fit_in(w, h, max_cols, max_rows, cell_px()).1;
     let outside = WINDOW.with(|window| {
@@ -786,10 +853,10 @@ fn render_inner(
     }
     let enc = match encode(src, max_cols, max_rows, proto) {
         Some(Ok(e)) => e,
-        Some(Err(e)) => return placeholder_with_label(src, path_hint, Some(&e), width, theme),
+        Some(Err(e)) => return placeholder_inner(src, path_hint, Some(&e), width, theme, Some((w, h))),
         None if DEGRADE.with(|d| d.get()) => {
             DEGRADED.with(|d| d.set(d.get() + 1));
-            return placeholder_with_label(src, path_hint, None, width, theme);
+            return placeholder_inner(src, path_hint, None, width, theme, Some((w, h)));
         }
         None => {
             // still being prepared: its final rows, blank, so nothing moves when it arrives

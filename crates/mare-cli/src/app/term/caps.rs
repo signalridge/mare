@@ -14,15 +14,7 @@ impl App {
     /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall.
     pub(in crate::app) fn publish_caps(&mut self, probe: &mare_tui::term_input::Probe) {
         let env = |k: &str| std::env::var(k).ok();
-        let mux = if env("ZELLIJ").is_some() {
-            "zellij"
-        } else if env("TMUX").is_some() {
-            "tmux"
-        } else if env("STY").is_some() {
-            "screen"
-        } else {
-            ""
-        };
+        let mux = mare_shared::ansi::detect_multiplexer_name(env).unwrap_or("");
         let cfg = self.host.kernel.config();
         let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
         let icons_opt = cfg.get("icons").and_then(|v| v.as_str()).map(str::to_string);
@@ -241,21 +233,25 @@ pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Pro
 /// OSC 8 hyperlinks by environment: only terminals known
 /// to render them; unknown ones get `text (url)` so the URL never disappears.
 pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
-    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    if var("TMUX").is_some() || term.starts_with("tmux") || term.starts_with("screen") {
+    if mare_shared::ansi::is_tmux_env(var) || mare_shared::ansi::is_screen_env(var) {
         return false;
     }
+    let non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
+    let lower = |k: &str| non_empty(k).unwrap_or_default().to_ascii_lowercase();
+    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
     if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
         return false;
     }
-    ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"].contains(&prog.as_str())
-        || var("KITTY_WINDOW_ID").is_some()
-        || var("WEZTERM_PANE").is_some()
-        || var("GHOSTTY_RESOURCES_DIR").is_some()
-        || var("ITERM_SESSION_ID").is_some()
-        || var("WT_SESSION").is_some()
-        || var("ALACRITTY_WINDOW_ID").is_some()
+    if !prog.is_empty() {
+        return ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
+            .contains(&prog.as_str());
+    }
+    non_empty("KITTY_WINDOW_ID").is_some()
+        || non_empty("WEZTERM_PANE").is_some()
+        || non_empty("GHOSTTY_RESOURCES_DIR").is_some()
+        || non_empty("ITERM_SESSION_ID").is_some()
+        || non_empty("WT_SESSION").is_some()
+        || non_empty("ALACRITTY_WINDOW_ID").is_some()
         || term.contains("kitty")
         || term.contains("ghostty")
         || term.starts_with("alacritty")
@@ -356,5 +352,20 @@ mod tests {
 
         let proto = image_protocol(&serde_json::json!({ "images_protocol": "kitty" }), &|_| None, None);
         assert_eq!(proto, mare_tui::image::Protocol::Kitty);
+    }
+
+    #[test]
+    fn multiplexer_and_hyperlink_detection_handles_empty_and_tmux_screen_markers() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|&&(pk, _)| pk == k).map(|&(_, v)| v.to_string())
+        };
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "")])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX_PANE", "%0")])));
+        assert!(!hyperlinks_by_env(&env(&[
+            ("TERM_PROGRAM", "ghostty"),
+            ("STY", "123.pts-0"),
+            ("TERM", "xterm-256color"),
+        ])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("KITTY_WINDOW_ID", "1")])));
     }
 }

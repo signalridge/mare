@@ -147,7 +147,7 @@ pub const COLOR_SCHEME_QUERY: &[u8] = b"\x1b[?996n";
 /// (`CSI ?997;Pn n`) while forwarding OSC 11 to the host terminal (currently Zellij),
 /// so its color-scheme report outranks the host background's luminance.
 pub fn multiplexer_owns_color_scheme(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    var("ZELLIJ").is_some_and(|v| !v.is_empty())
+    mare_shared::ansi::has_zellij_session(var)
 }
 
 /// The probe sequence. Everything is fenced by DA1 (`ESC [ c`), which every terminal answers.

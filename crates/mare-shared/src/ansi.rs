@@ -401,14 +401,52 @@ pub fn has_screen_session(var: impl Fn(&str) -> Option<String>) -> bool {
     non_empty_var(&var, "STY").is_some()
 }
 
+/// True when active Zellij session marker (`ZELLIJ`, non-empty) is present.
+pub fn has_zellij_session(var: impl Fn(&str) -> Option<String>) -> bool {
+    non_empty_var(&var, "ZELLIJ").is_some()
+}
+
 /// True when `TERM` starts with `tmux`.
 pub fn is_tmux_term(var: impl Fn(&str) -> Option<String>) -> bool {
-    non_empty_var(&var, "TERM").is_some_and(|t| t.starts_with("tmux"))
+    non_empty_var(&var, "TERM").is_some_and(|t| t.to_ascii_lowercase().starts_with("tmux"))
 }
 
 /// True when `TERM` starts with `screen`.
 pub fn is_screen_term(var: impl Fn(&str) -> Option<String>) -> bool {
-    non_empty_var(&var, "TERM").is_some_and(|t| t.starts_with("screen"))
+    non_empty_var(&var, "TERM").is_some_and(|t| t.to_ascii_lowercase().starts_with("screen"))
+}
+
+/// True when running inside tmux (`TMUX` or `TMUX_PANE` non-empty, or `TERM` starts with `tmux`
+/// when no active `STY` screen session marker overrides it).
+pub fn is_tmux_env(var: impl Fn(&str) -> Option<String>) -> bool {
+    has_tmux_session(&var) || (!has_screen_session(&var) && is_tmux_term(&var))
+}
+
+/// True when running inside GNU `screen` (`STY` non-empty, or `TERM` starts with `screen` when no
+/// active `TMUX`/`TMUX_PANE` session marker overrides it).
+pub fn is_screen_env(var: impl Fn(&str) -> Option<String>) -> bool {
+    has_screen_session(&var) || (!has_tmux_session(&var) && is_screen_term(&var))
+}
+
+/// Active or terminal-declared multiplexer name (`"zellij"`, `"tmux"`, or `"screen"`), if any.
+///
+/// Checks non-empty session markers (`ZELLIJ`, `TMUX`/`TMUX_PANE`, `STY`) before `TERM` prefixes
+/// (`tmux*`, `screen*`) so an active session marker takes precedence over an inherited
+/// multiplexer `TERM` and empty values are treated as unset.
+pub fn detect_multiplexer_name(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    if has_zellij_session(&var) {
+        Some("zellij")
+    } else if has_tmux_session(&var) {
+        Some("tmux")
+    } else if has_screen_session(&var) {
+        Some("screen")
+    } else if is_tmux_term(&var) {
+        Some("tmux")
+    } else if is_screen_term(&var) {
+        Some("screen")
+    } else {
+        None
+    }
 }
 
 /// Multiplexer passthrough wrapping target for OSC 52 clipboard escape sequences.
@@ -628,5 +666,31 @@ mod tests {
         assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Direct), osc);
         assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Tmux), "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\");
         assert_eq!(passthrough_for(osc, MultiplexerPassthrough::Screen), "\x1bP\x1b]52;c;aGk=\x07\x1b\\");
+    }
+
+    #[test]
+    fn shared_terminal_multiplexer_detection_is_consistent() {
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|&&(pk, _)| pk == k).map(|&(_, v)| v.to_string())
+        };
+        assert_eq!(detect_multiplexer_name(lookup(&[("TMUX", ""), ("ZELLIJ", ""), ("STY", "")])), None);
+        assert!(!is_tmux_env(lookup(&[("TMUX", ""), ("TERM", "xterm-256color")])));
+        assert!(!is_screen_env(lookup(&[("STY", ""), ("TERM", "xterm-256color")])));
+        assert!(!has_zellij_session(lookup(&[("ZELLIJ", "")])));
+
+        assert_eq!(detect_multiplexer_name(lookup(&[("TMUX_PANE", "%0")])), Some("tmux"));
+        assert!(is_tmux_env(lookup(&[("TMUX_PANE", "%0")])));
+        assert_eq!(detect_multiplexer_name(lookup(&[("TERM", "tmux-256color")])), Some("tmux"));
+        assert!(is_tmux_env(lookup(&[("TERM", "tmux-256color")])));
+        assert_eq!(
+            detect_multiplexer_name(lookup(&[("STY", "123.pts-0"), ("TERM", "xterm-256color")])),
+            Some("screen")
+        );
+        assert!(is_screen_env(lookup(&[("STY", "123.pts-0"), ("TERM", "xterm-256color")])));
+        assert!(is_screen_env(lookup(&[("STY", "123.pts-0"), ("TERM", "tmux-256color")])));
+        assert!(!is_tmux_env(lookup(&[("STY", "123.pts-0"), ("TERM", "tmux-256color")])));
+        assert!(is_tmux_env(lookup(&[("TMUX", "/tmp/tmux,1,0"), ("TERM", "screen-256color")])));
+        assert!(!is_screen_env(lookup(&[("TMUX", "/tmp/tmux,1,0"), ("TERM", "screen-256color")])));
+        assert_eq!(detect_multiplexer_name(lookup(&[("ZELLIJ", "0")])), Some("zellij"));
     }
 }

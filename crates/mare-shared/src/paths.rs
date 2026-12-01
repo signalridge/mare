@@ -66,6 +66,29 @@ pub fn lock_file() -> PathBuf {
     config_dir().join("mare-lock.json")
 }
 
+/// Open `path` read-only without blocking on non-regular files (FIFOs, devices, sockets),
+/// rejecting non-regular files via `fstat`.
+pub fn open_regular_nonblocking(path: &Path, shown: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?
+    };
+    #[cfg(not(unix))]
+    let f = {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::other(format!("cannot read {shown}: not a regular file")));
+        }
+        std::fs::File::open(path)?
+    };
+    let meta = f.metadata()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(std::io::Error::other(format!("cannot read {shown}: not a regular file")));
+    }
+    Ok(f)
+}
+
 /// Append the sibling lock-file suffix to a path without interpreting its extension.
 pub fn sibling_lock_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
@@ -787,5 +810,25 @@ mod tests {
         assert_eq!(err.to_string(), "stale");
         assert_eq!(std::fs::read(&p).unwrap(), b"old");
         assert!(temps(d.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_nonblocking_accepts_regular_files_and_rejects_non_regular() {
+        let d = tempfile::tempdir().unwrap();
+        let regular = d.path().join("ok.png");
+        std::fs::write(&regular, b"png").unwrap();
+        assert!(open_regular_nonblocking(&regular, "ok.png").is_ok());
+
+        let fifo = d.path().join("fifo.png");
+        let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let err = open_regular_nonblocking(&fifo, "fifo.png").unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+
+        let dir = d.path().join("sub");
+        std::fs::create_dir(&dir).unwrap();
+        let err = open_regular_nonblocking(&dir, "sub").unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 }

@@ -101,10 +101,10 @@ pub fn terminal_id(var: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
     if var("KITTY_WINDOW_ID").is_some() {
         out.push("kitty");
     }
-    if var("TMUX").is_some() {
+    if mare_shared::ansi::is_tmux_env(var) {
         out.push("tmux");
     }
-    if var("STY").is_some() {
+    if mare_shared::ansi::is_screen_env(var) {
         out.push("screen");
     }
     out
@@ -203,5 +203,16 @@ mod tests {
             _ => None,
         };
         assert_eq!(terminal_id(&env), ["ghostty", "tmux"]);
+        let empty_tmux = |k: &str| match k {
+            "TERM_PROGRAM" => Some("ghostty".to_string()),
+            "TMUX" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(terminal_id(&empty_tmux), ["ghostty"]);
+        let pane_only = |k: &str| match k {
+            "TMUX_PANE" => Some("%0".to_string()),
+            _ => None,
+        };
+        assert_eq!(terminal_id(&pane_only), ["tmux"]);
     }
 }
