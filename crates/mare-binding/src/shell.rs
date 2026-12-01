@@ -1386,7 +1386,7 @@ mod tests {
                 (r"-x_nonexistent; printf '%s' 'dash\ok'", r"dash\ok"),
                 (r"+x; printf '%s' 'plus\ok'", r"plus\ok"),
                 ("IFS=,;printf${IFS}%s${IFS}'a*b?c[d]'", "a*b?c[d]"),
-                ("IFS=,;printf${IFS}%s${IFS}x{1,2}", "x1x2"),
+                ("IFS=,;printf${IFS}%s${IFS}x{1,2}", "x1printf%sx2"),
                 ("(IFS=,;printf${IFS}%s${IFS}paren)", "paren"),
                 ("@echo;~user", ""),
             ] {
