@@ -543,10 +543,26 @@ mod tests {
         assert!(verify_build_manifest_and_index(root, &canon_dist, "web-build.json", "demo-web").is_err());
         std::fs::write(dist.join("panels/overview.html"), f3).unwrap();
 
-        // 4. Platform case-alias collision fails
-        std::fs::write(dist.join("INDEX.HTML"), f2).unwrap();
-        assert!(verify_build_manifest_and_index(root, &canon_dist, "web-build.json", "demo-web").is_err());
-        std::fs::remove_file(dist.join("INDEX.HTML")).unwrap();
+        // 4. Platform case-alias collision fails (manifest-level across all platforms, plus dual-file on case-sensitive FS)
+        let alias_digest = compute_dist_digest([
+            ("INDEX.HTML", f2.len() as u64, &Sha256::digest(f2).into()),
+            ("assets/app.js", f1.len() as u64, &Sha256::digest(f1).into()),
+            ("index.html", f2.len() as u64, &Sha256::digest(f2).into()),
+            ("panels/overview.html", f3.len() as u64, &Sha256::digest(f3).into()),
+        ]);
+        let mut alias_manifest = manifest_json.clone();
+        alias_manifest["dist_digest"] = serde_json::json!(alias_digest);
+        alias_manifest["files"].as_array_mut().unwrap().push(entry("INDEX.HTML", f2));
+        std::fs::write(root.join("web-build.json"), serde_json::to_vec_pretty(&alias_manifest).unwrap()).unwrap();
+        let alias_err = verify_build_manifest_and_index(root, &canon_dist, "web-build.json", "demo-web").unwrap_err();
+        assert!(alias_err.contains("duplicate or colliding path"), "{alias_err}");
+        std::fs::write(root.join("web-build.json"), serde_json::to_vec_pretty(&manifest_json).unwrap()).unwrap();
+
+        if !dist.join("INDEX.HTML").exists() {
+            std::fs::write(dist.join("INDEX.HTML"), f2).unwrap();
+            assert!(verify_build_manifest_and_index(root, &canon_dist, "web-build.json", "demo-web").is_err());
+            std::fs::remove_file(dist.join("INDEX.HTML")).unwrap();
+        }
 
         // 5. Symlink in dist fails
         #[cfg(unix)]
