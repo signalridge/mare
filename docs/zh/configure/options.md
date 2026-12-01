@@ -25,7 +25,7 @@
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
 | `logo` | boolean or string |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
-| `lua_memory_mb` | number | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
+| `lua_memory_mb` | integer | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
@@ -35,23 +35,23 @@
 | `peer` | boolean or table |  | peer socket + registry: false disables; { name = "...", allow = { "agent.prompt", "events.subscribe", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
 | `perf` | table |  | cache sizes (entries) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
-| `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
+| `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
-| `shutdown_grace_ms` | number | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
+| `shutdown_grace_ms` | integer | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
 | `slow_callback_ms` | number | `1000` | Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms) |
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
-| `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
+| `slow_callback_table_rows` | integer | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
-| `stall_ms` | number | `10000` | a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off |
+| `stall_ms` | integer | `10000` | a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off |
 | `terminal` | table | `{ ambiwidth = "single", clipboard = "auto", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask\|trust\|distrust |
 | `ui` | table | `{ layout = { regions = {  } }, stopping = { spinner = true }, tool_call = { spinner = "braille" }, working = { elapsed = "auto", glyph = "ember", interrupt_hint = true, label = "glint", preset = "combined", sep = "dot", text_throttle_ms = 250, tips = true, tokens = true, tools = "still" } }` | UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } } |
 | `update_check` | boolean or string | `"notify"` | check GitHub releases for a newer mare: "notify" \| "auto" (stage standalone updates) \| false (at most daily, interactive sessions; nothing else is sent) |
-| `watchdog_ms` | number | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
+| `watchdog_ms` | integer | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
 | `webserver` | table | `{ accept_partial = {  }, allowed_origins = {  }, auto_install = true, enabled = false, header_read_timeout_ms = 30000, host = "127.0.0.1", max_connections = 256, plain_http = false, port = 0, remote_admin = false, trusted_hosts = {  }, ws_max_message_bytes = 67108864, ws_ping_interval_ms = 15000, ws_pong_timeout_ms = 10000 }` | Host HTTP/WebSocket RPC listener: { enabled, auto_install?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial } |
 
 ## 插件选项

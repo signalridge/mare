@@ -345,10 +345,44 @@ pub fn resolve_path_checked(
 
 /// Whether `path` sits under a Windows drive mount inside WSL (`/mnt/<drive>[/... ]`).
 pub fn is_wsl_mount_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
-    let mut bytes = rest.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/mnt/") else { return false };
+        let mut bytes = rest.iter().copied();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+    }
+    #[cfg(not(unix))]
+    {
+        let raw = path.to_string_lossy();
+        let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
+        let mut bytes = rest.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+    }
+}
+
+fn fold_ascii_lowercase_lossless(path: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut bytes = path.into_os_string().into_vec();
+        bytes.make_ascii_lowercase();
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .map(|unit| if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) { unit + 32 } else { unit })
+            .collect();
+        PathBuf::from(std::ffi::OsString::from_wide(&wide))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        PathBuf::from(path.to_string_lossy().to_ascii_lowercase())
+    }
 }
 
 /// Normalize a workspace root path for identity and trust-key comparisons: resolves symlinks and
@@ -357,7 +391,7 @@ pub fn is_wsl_mount_path(path: &Path) -> bool {
 pub fn normalize_workspace_path(p: &Path) -> std::io::Result<PathBuf> {
     let resolved = resolve_path(p)?.physical;
     if cfg!(windows) || (cfg!(target_os = "linux") && is_wsl_mount_path(&resolved)) {
-        Ok(PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase()))
+        Ok(fold_ascii_lowercase_lossless(resolved))
     } else {
         Ok(resolved)
     }

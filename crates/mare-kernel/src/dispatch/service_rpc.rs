@@ -924,8 +924,11 @@ impl Kernel {
         } else {
             match mare_shared::lua::strict_lua_to_json(&lua, arguments) {
                 Ok(mut arguments) => {
-                    if let Some(spec) = self.service_method(name, method) {
-                        mare_shared::schema::shape_empty(&mut arguments, &spec.params);
+                    let exports = self.st().live_service(name).and_then(|entry| entry.exports.clone());
+                    if let Some(exports) = exports
+                        && let Some(definition) = exports.method(&lua, method)?
+                    {
+                        let _ = definition.arguments.shape_and_validate(&mut arguments);
                     }
                     arguments
                 }
@@ -1172,14 +1175,21 @@ impl Kernel {
             if let Some((id, token)) = &lifetime {
                 self.st().callback_lifetimes.insert(id.clone(), token.clone());
             }
+            definition.response.validate(&json!({"value": held})).map_err(ServiceCallError::Result)?;
             held
         } else {
             let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
                 .map_err(|error| ServiceCallError::Result(error.to_string()))?;
-            mare_shared::schema::shape_empty(&mut json, &definition.spec.result);
+            definition
+                .response
+                .shape_and_validate_wrapped_result(
+                    &mut json,
+                    &definition.spec.result,
+                    mare_shared::lua::STRICT_JSON_MAX_NODES,
+                )
+                .map_err(ServiceCallError::Result)?;
             json
         };
-        definition.response.validate(&json!({"value": result})).map_err(ServiceCallError::Result)?;
         Ok(result)
     }
 
@@ -2030,8 +2040,7 @@ impl Kernel {
                         Ok(params) => params,
                         Err(err) => return raise(ServiceCallError::Arguments(format!("{label}: {err}"))),
                     };
-                    mare_shared::schema::shape_empty(&mut params, &spec.params);
-                    if let Err(error) = arguments.validate(&params) {
+                    if let Err(error) = arguments.shape_and_validate(&mut params) {
                         return raise(ServiceCallError::Arguments(format!("{label}: {error}")));
                     }
                     let (update_tx, mut worker) = if let (Some(on_update), Some(schema)) = (on_update, update_schema)
@@ -4060,6 +4069,100 @@ mod tests {
                     "aborted pending slot must not remain stuck in pending_releases"
                 );
                 assert_eq!(k.retry_releases().await, 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn export_calls_shape_empty_containers_using_cached_method_schemas() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = mlua::Lua::new();
+                let k = Kernel::new(lua.clone(), json!({})).unwrap();
+                let provider = k.open_owner("shape-prov", "user").unwrap();
+                let options_tbl = lua.create_table().unwrap();
+                let contract: Table = lua
+                    .load(
+                        r#"return {
+                            methods = {
+                                echo = {
+                                    doc = "shapes empty argument and result containers",
+                                    expose = "both",
+                                    params = {
+                                        type = "object",
+                                        properties = {
+                                            tags = { type = "array", items = { type = "string" } },
+                                        },
+                                        required = { "tags" },
+                                        additionalProperties = false,
+                                    },
+                                    order = { "tags" },
+                                    result = {
+                                        type = "object",
+                                        properties = {
+                                            items = { type = "array", items = { type = "string" } },
+                                        },
+                                        required = { "items" },
+                                        additionalProperties = false,
+                                    },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                options_tbl.set("contract", contract).unwrap();
+
+                let impl_tbl = lua.create_table().unwrap();
+                impl_tbl
+                    .set(
+                        "echo",
+                        lua.create_function(|lua, (_self, tags): (Value, Table)| {
+                            assert_eq!(tags.len()?, 0);
+                            let out = lua.create_table()?;
+                            // Plain empty Lua table `{}` should be shaped to `[]` against `result` schema.
+                            out.set("items", lua.create_table()?)?;
+                            Ok(out)
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let val = Value::Table(impl_tbl);
+                let admitted = k.admit_service(provider, "shape_svc", &val, Some(options_tbl), false).unwrap();
+                let contract = std::sync::Arc::clone(&admitted.exports().as_ref().unwrap().contract);
+                k.register_admitted(provider, "shape_svc", val, admitted).unwrap();
+
+                let caller = k.open_owner("shape-caller", "user").unwrap();
+                let res_json = k
+                    .call_service_export(
+                        caller,
+                        None,
+                        "shape_svc",
+                        "echo",
+                        json!({ "tags": [] }),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .expect("export call failed");
+                assert_eq!(res_json, json!({ "items": [] }));
+
+                // Exercise the Lua guard (`enter` + `leave`) using the cached method schemas.
+                let exports = ServiceExports::derive(&lua, "shape_svc", &contract).unwrap().unwrap();
+                let guard = exports.guard(&lua, "echo").unwrap().unwrap();
+                let enter: Function = guard.get("enter").unwrap();
+                let leave: Function = guard.get("leave").unwrap();
+                let tags_tbl = lua.create_table().unwrap();
+                let enter_err: Value = enter.call(Value::Table(tags_tbl.clone())).unwrap();
+                assert!(enter_err.is_nil(), "guard enter failed: {enter_err:?}");
+                assert_eq!(mare_shared::lua::lua_to_json(&lua, Value::Table(tags_tbl)).unwrap(), json!([]));
+                let out_tbl = lua.create_table().unwrap();
+                out_tbl.set("items", lua.create_table().unwrap()).unwrap();
+                let packed = lua.create_table().unwrap();
+                packed.set(1, out_tbl.clone()).unwrap();
+                packed.set("n", 1).unwrap();
+                let (_rep, leave_err): (Value, Value) = leave.call(packed).unwrap();
+                assert!(leave_err.is_nil(), "guard leave failed: {leave_err:?}");
+                assert_eq!(mare_shared::lua::lua_to_json(&lua, Value::Table(out_tbl)).unwrap(), json!({ "items": [] }));
             })
             .await;
     }

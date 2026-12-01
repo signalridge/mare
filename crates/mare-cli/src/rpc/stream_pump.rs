@@ -96,14 +96,14 @@ pub(super) fn attach_connection_listeners_on(
     }
 }
 
-fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
+fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::WireCursorRecord) -> bool {
     match rec {
-        mare_kernel::CursorRecord::Lagged { .. } => {
+        mare_kernel::WireCursorRecord::Lagged { .. } => {
             // Subscription lag must be handled together with its new baseline below.
             ev_conn.fail_stream();
             false
         }
-        mare_kernel::CursorRecord::Dropped { count, session_id, session_epoch } => {
+        mare_kernel::WireCursorRecord::Dropped { count, session_id, session_epoch } => {
             ev_conn.notify(
                 methods::DROPPED,
                 serde_json::to_value(proto::headless::Dropped {
@@ -115,9 +115,9 @@ fn forward_record(ev_conn: &Rc<Conn>, rec: mare_kernel::CursorRecord) -> bool {
             );
             true
         }
-        mare_kernel::CursorRecord::Event { event: ev, selected } => {
+        mare_kernel::WireCursorRecord::Event { event: ev, selected } => {
             if (selected || ev.name == proto::event_registry::EVENT_STATUS_CHANGED)
-                && let Err(error) = proto::events::validate_protocol(&ev.name, &ev.payload)
+                && let Some(error) = ev.protocol_error.as_deref()
             {
                 tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
                 ev_conn.fail_stream();
@@ -242,8 +242,8 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
     }
     for (_, tracking_cursor) in tracking.values_mut() {
         loop {
-            match tracking_cursor.try_recv() {
-                Ok(Some(mare_kernel::CursorRecord::Lagged { .. })) => {}
+            match tracking_cursor.try_recv_wire() {
+                Ok(Some(mare_kernel::WireCursorRecord::Lagged { .. })) => {}
                 Ok(Some(rec)) => {
                     if !forward_record(ev_conn, rec) {
                         return false;
@@ -264,7 +264,7 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
         ctx_id: u64,
         cursor_id: u64,
         filter: Arc<std::sync::RwLock<EventFilter>>,
-        record: mare_kernel::CursorRecord,
+        record: mare_kernel::WireCursorRecord,
     }
     let drained = {
         let mut subs = ev_conn.subscriptions.borrow_mut();
@@ -277,9 +277,9 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
             }
             let cursor_id = slot.cursor.id();
             loop {
-                match slot.cursor.try_recv() {
+                match slot.cursor.try_recv_wire() {
                     Ok(Some(rec)) => {
-                        let is_lagged = matches!(rec, mare_kernel::CursorRecord::Lagged { .. });
+                        let is_lagged = matches!(rec, mare_kernel::WireCursorRecord::Lagged { .. });
                         batch.push(DrainedRecord {
                             host: slot.host.clone(),
                             ctx_id: slot.ctx_id,
@@ -311,7 +311,7 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
     let mut need_rewake = false;
     for item in drained.0 {
         match item.record {
-            mare_kernel::CursorRecord::Lagged { from_seq, to_seq } => {
+            mare_kernel::WireCursorRecord::Lagged { from_seq, to_seq } => {
                 let Some(slot_host) = item.host.upgrade() else { continue };
                 let retain_filter =
                     |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
@@ -347,7 +347,7 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
                 }
             }
             other => {
-                if let mare_kernel::CursorRecord::Event { ref event, selected: true } = other
+                if let mare_kernel::WireCursorRecord::Event { ref event, selected: true } = other
                     && !item
                         .host
                         .upgrade()

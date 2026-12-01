@@ -390,6 +390,85 @@ fn resolve_pointer<'a>(catalog: &'a Value, reference: &str) -> Result<&'a Value,
     catalog.pointer(ptr).ok_or_else(|| format!("unresolved schema ref {reference}"))
 }
 
+fn cmp_json_numbers(a: &serde_json::Number, b: &serde_json::Number) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+        return Some(au.cmp(&bu));
+    }
+    if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+        return Some(ai.cmp(&bi));
+    }
+    if a.as_i64().is_some_and(|i| i < 0) && b.as_u64().is_some() {
+        return Some(Ordering::Less);
+    }
+    if a.as_u64().is_some() && b.as_i64().is_some_and(|i| i < 0) {
+        return Some(Ordering::Greater);
+    }
+    fn cmp_f64_u64(f: f64, u: u64) -> Option<Ordering> {
+        if f.is_nan() {
+            return None;
+        }
+        if f < 0.0 {
+            return Some(Ordering::Less);
+        }
+        const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+        if f >= TWO_POW_64 {
+            return Some(Ordering::Greater);
+        }
+        let trunc = f.trunc() as u64;
+        Some(match trunc.cmp(&u) {
+            Ordering::Equal => {
+                if f.fract() > 0.0 {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            }
+            ord => ord,
+        })
+    }
+    fn cmp_f64_i64(f: f64, i: i64) -> Option<Ordering> {
+        if f.is_nan() {
+            return None;
+        }
+        const MIN_I64_F64: f64 = -9_223_372_036_854_775_808.0;
+        const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+        if f < MIN_I64_F64 {
+            return Some(Ordering::Less);
+        }
+        if f >= TWO_POW_63 {
+            return Some(Ordering::Greater);
+        }
+        let trunc = f.trunc() as i64;
+        Some(match trunc.cmp(&i) {
+            Ordering::Equal => {
+                let fract = f.fract();
+                if fract > 0.0 {
+                    Ordering::Greater
+                } else if fract < 0.0 {
+                    Ordering::Less
+                } else {
+                    Ordering::Equal
+                }
+            }
+            ord => ord,
+        })
+    }
+    if let (Some(af), Some(bu)) = (a.as_f64(), b.as_u64()) {
+        return cmp_f64_u64(af, bu);
+    }
+    if let (Some(au), Some(bf)) = (a.as_u64(), b.as_f64()) {
+        return cmp_f64_u64(bf, au).map(Ordering::reverse);
+    }
+    if let (Some(af), Some(bi)) = (a.as_f64(), b.as_i64()) {
+        return cmp_f64_i64(af, bi);
+    }
+    if let (Some(ai), Some(bf)) = (a.as_i64(), b.as_f64()) {
+        return cmp_f64_i64(bf, ai).map(Ordering::reverse);
+    }
+    a.as_f64().zip(b.as_f64()).and_then(|(af, bf)| af.partial_cmp(&bf))
+}
+
 fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), String> {
     if depth > 64 {
         return Err(format!("{path}: schema recursion limit exceeded"));
@@ -432,6 +511,42 @@ fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, dep
         && (s.chars().count() as u64) < min
     {
         return Err(format!("{path}: string length below minLength {min}"));
+    }
+    if let Some(n) = value.as_number() {
+        if let Some(min) = obj.get("minimum").and_then(Value::as_number) {
+            let exclusive = obj.get("exclusiveMinimum").and_then(Value::as_bool) == Some(true);
+            let ok = match cmp_json_numbers(n, min) {
+                Some(std::cmp::Ordering::Greater) => true,
+                Some(std::cmp::Ordering::Equal) => !exclusive,
+                _ => false,
+            };
+            if !ok {
+                let kind = if exclusive { "exclusiveMinimum" } else { "minimum" };
+                return Err(format!("{path}: number {n} below {kind} {min}"));
+            }
+        }
+        if let Some(ex_min) = obj.get("exclusiveMinimum").and_then(Value::as_number)
+            && cmp_json_numbers(n, ex_min) != Some(std::cmp::Ordering::Greater)
+        {
+            return Err(format!("{path}: number {n} not above exclusiveMinimum {ex_min}"));
+        }
+        if let Some(max) = obj.get("maximum").and_then(Value::as_number) {
+            let exclusive = obj.get("exclusiveMaximum").and_then(Value::as_bool) == Some(true);
+            let ok = match cmp_json_numbers(n, max) {
+                Some(std::cmp::Ordering::Less) => true,
+                Some(std::cmp::Ordering::Equal) => !exclusive,
+                _ => false,
+            };
+            if !ok {
+                let kind = if exclusive { "exclusiveMaximum" } else { "maximum" };
+                return Err(format!("{path}: number {n} above {kind} {max}"));
+            }
+        }
+        if let Some(ex_max) = obj.get("exclusiveMaximum").and_then(Value::as_number)
+            && cmp_json_numbers(n, ex_max) != Some(std::cmp::Ordering::Less)
+        {
+            return Err(format!("{path}: number {n} not below exclusiveMaximum {ex_max}"));
+        }
     }
     if let Some(expected) = obj.get("const")
         && value != expected
@@ -610,5 +725,67 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{event} at {target}: {error}"));
             }
         }
+    }
+
+    #[test]
+    fn numeric_bounds_are_enforced_in_protocol_schema_validator() {
+        let catalog = serde_json::json!({
+            "min_max": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "exclusive": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1.5 },
+            "draft4": { "type": "integer", "minimum": 5, "exclusiveMinimum": true, "maximum": 10, "exclusiveMaximum": true },
+            "large_u64": { "type": "integer", "minimum": 9_007_199_254_740_993_u64, "maximum": u64::MAX },
+            "negative": { "type": "number", "minimum": -2.5, "maximum": -1 }
+        });
+
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(1)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(10)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(0)).is_err());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(11)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(0.5)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(0)).is_err());
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(1.5)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(6)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(5)).is_err());
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(10)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(9_007_199_254_740_993_u64)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(9_007_199_254_740_992_u64)).is_err());
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(u64::MAX)).is_ok());
+
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-2.5)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-1)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-2.6)).is_err());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(0)).is_err());
+
+        // Real protocol catalog viewport dimensions (`ui.attach` -> viewport.{width,height} min=1, max=10000).
+        let proto = schema();
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 80, "height": 24 } })
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 0, "height": 24 } })
+            )
+            .is_err(),
+            "viewport.width=0 violates minimum=1"
+        );
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 80, "height": 10001 } })
+            )
+            .is_err(),
+            "viewport.height=10001 violates maximum=10000"
+        );
     }
 }

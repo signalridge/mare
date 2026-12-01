@@ -864,10 +864,7 @@ pub use crate::event_registry::ProtocolEvent;
 /// (validated against their owning service contract declarations). Validation never reconstructs or
 /// strips unknown fields.
 pub fn validate_protocol(name: &str, data: &Value) -> Result<(), serde_json::Error> {
-    if !crate::event_registry::is_protocol_event(name) {
-        return Ok(());
-    }
-    serde_json::from_value::<ProtocolEvent>(serde_json::json!({"type": name, "data": data})).map(|_| ())
+    crate::event_registry::validate_protocol_payload(name, data)
 }
 
 #[cfg(test)]

@@ -1008,3 +1008,85 @@ fn shape_metadata_copy_rejects_cyclic_tables_without_overflow() {
         .to_string();
     assert!(err.contains("cyclic"), "{err}");
 }
+
+#[tokio::test]
+async fn cancelled_task_waiter_preserves_result_and_error_for_subsequent_waiters() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = mlua::Lua::new();
+            let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+            let gate_ok = gate.clone();
+            let await_gate = lua
+                .create_async_function(move |_, ()| {
+                    let g = gate_ok.clone();
+                    async move {
+                        g.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            lua.globals().set("AWAIT_GATE", await_gate).unwrap();
+
+            // 1. Value-returning task: first waiter cancelled mid-await -> remaining waiters receive values.
+            let ok_fn =
+                lua.load("return function() AWAIT_GATE() return 42, 'ok' end").eval::<mlua::Function>().unwrap();
+            let ok_task = super::TaskHandle::spawn(&lua, ok_fn, mlua::MultiValue::new()).unwrap();
+            let wait_fn = lua.load("local t = ... return t:wait()").into_function().unwrap();
+
+            // Yield so `ok_task` runs up to `AWAIT_GATE()`, then drop the first waiter mid-await.
+            tokio::task::yield_now().await;
+            {
+                let mut first_wait = std::pin::pin!(wait_fn.call_async::<mlua::MultiValue>(ok_task.clone()));
+                let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(matches!(first_wait.as_mut().poll(cx), std::task::Poll::Pending));
+            }
+            gate.notify_one();
+            tokio::task::yield_now().await;
+
+            let second = wait_fn.call_async::<(i64, String)>(ok_task.clone()).await.unwrap();
+            assert_eq!(second, (42, "ok".to_string()));
+            let third = wait_fn.call_async::<(i64, String)>(ok_task).await.unwrap();
+            assert_eq!(third, (42, "ok".to_string()));
+
+            // 2. Failing task: first waiter cancelled mid-await -> remaining waiters receive error, not nil.
+            let err_gate = std::rc::Rc::new(tokio::sync::Notify::new());
+            let err_gate_cb = err_gate.clone();
+            let await_err_gate = lua
+                .create_async_function(move |_, ()| {
+                    let g = err_gate_cb.clone();
+                    async move {
+                        g.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            lua.globals().set("AWAIT_ERR_GATE", await_err_gate).unwrap();
+            let fail_fn = lua
+                .load("return function() AWAIT_ERR_GATE() error('boom-task-err') end")
+                .eval::<mlua::Function>()
+                .unwrap();
+            let fail_task = super::TaskHandle::spawn(&lua, fail_fn, mlua::MultiValue::new()).unwrap();
+
+            tokio::task::yield_now().await;
+            {
+                let mut first_wait = std::pin::pin!(wait_fn.call_async::<mlua::MultiValue>(fail_task.clone()));
+                let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(matches!(first_wait.as_mut().poll(cx), std::task::Poll::Pending));
+            }
+            err_gate.notify_one();
+            tokio::task::yield_now().await;
+
+            let err = wait_fn.call_async::<mlua::MultiValue>(fail_task.clone()).await.unwrap_err().to_string();
+            assert!(err.contains("boom-task-err"), "expected task error after waiter cancellation, got {err}");
+            let err2 = wait_fn.call_async::<mlua::MultiValue>(fail_task).await.unwrap_err().to_string();
+            assert!(err2.contains("boom-task-err"), "expected cached task error on repeat wait, got {err2}");
+
+            // 3. Aborting an unpolled spawned task before any waiter runs still delivers "cancelled".
+            let never_fn = lua.load("return function() return 1 end").eval::<mlua::Function>().unwrap();
+            let aborted_task = super::TaskHandle::spawn(&lua, never_fn, mlua::MultiValue::new()).unwrap();
+            aborted_task.borrow::<super::TaskHandle>().unwrap().abort.abort();
+            let cancel_err = wait_fn.call_async::<mlua::MultiValue>(aborted_task).await.unwrap_err().to_string();
+            assert!(cancel_err.contains("cancelled"), "expected cancelled error, got {cancel_err}");
+        })
+        .await;
+}

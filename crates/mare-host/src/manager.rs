@@ -1217,6 +1217,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_shutdown_waiter_preserves_shutdown_tracking_and_unconfirmed_report() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new("mare-mgr-test");
+                let mgr = HostManager::new();
+                let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
+                let s1_id = s1.session_id.clone();
+
+                // Pin a blocking_scope task on s1 so host.shutdown_report() reports `stop_unconfirmed()`
+                // and cannot return until blocking_scope drains (or times out).
+                let (e_tx, e_rx) = tokio::sync::oneshot::channel();
+                let (r_tx, r_rx) = tokio::sync::oneshot::channel();
+                mare_binding::blocking::spawn(s1.host.lua(), move || {
+                    let _ = e_tx.send(());
+                    let _ = r_rx.blocking_recv();
+                })
+                .unwrap();
+                e_rx.await.unwrap();
+                drop(s1);
+
+                // Start waiter B concurrently, and start waiter A wrapped in a short timeout that cancels it
+                // while shutdown is actively in progress.
+                let mgr_a = std::rc::Rc::clone(&mgr);
+                let mgr_b = std::rc::Rc::clone(&mgr);
+                let waiter_b = tokio::task::spawn_local(async move { mgr_b.shutdown_all_report().await });
+                let timed =
+                    tokio::time::timeout(std::time::Duration::from_millis(25), mgr_a.shutdown_all_report()).await;
+                assert!(timed.is_err(), "first waiter must time out while host shutdown is still running");
+
+                // Concurrent waiter B and subsequent waiter must both receive the real aggregated shutdown
+                // report (never an empty default report or silently dropped tracking).
+                let rep = waiter_b.await.unwrap();
+                assert_eq!(rep.sessions.len(), 1, "concurrent waiter must preserve tracked session: {rep:?}");
+                assert_eq!(rep.sessions[0].session_id, s1_id);
+                assert!(rep.stop_unconfirmed(), "unconfirmed stop must be preserved: {rep:?}");
+                assert!(rep.sessions[0].report.unconfirmed_tasks.contains(&"blocking_scope"));
+
+                let rep_again = mgr.shutdown_all_report().await;
+                assert_eq!(rep_again, rep);
+
+                let _ = r_tx.send(());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn persisted_session_with_sandbox_mode_downgrades_when_resumed_after_trust_revocation() {
         let _home = HomeGuard::enter();
         tokio::task::LocalSet::new()

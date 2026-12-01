@@ -1643,8 +1643,7 @@ impl SessionOrchestrator {
     }
 
     async fn shutdown_all_report_inner(&self, abort_first: bool) -> ManagerShutdownReport {
-        let in_flight = self.in_flight_shutdown.borrow().clone();
-        if let Some(mut rx) = in_flight {
+        async fn await_report(mut rx: watch::Receiver<Option<ManagerShutdownReport>>) -> ManagerShutdownReport {
             if let Some(report) = rx.borrow_and_update().clone() {
                 return report;
             }
@@ -1653,17 +1652,20 @@ impl SessionOrchestrator {
                     return report;
                 }
             }
-            return ManagerShutdownReport::default();
-        }
-        struct InFlightReset<'a>(&'a RefCell<Option<watch::Receiver<Option<ManagerShutdownReport>>>>);
-        impl Drop for InFlightReset<'_> {
-            fn drop(&mut self) {
-                *self.0.borrow_mut() = None;
+            ManagerShutdownReport {
+                sessions: vec![SessionShutdownEntry {
+                    session_id: String::new(),
+                    report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                }],
             }
         }
+
+        let in_flight = self.in_flight_shutdown.borrow().clone();
+        if let Some(rx) = in_flight {
+            return await_report(rx).await;
+        }
         let (tx, rx) = watch::channel(None);
-        *self.in_flight_shutdown.borrow_mut() = Some(rx);
-        let _reset_in_flight = InFlightReset(&self.in_flight_shutdown);
+        *self.in_flight_shutdown.borrow_mut() = Some(rx.clone());
 
         self.shutting_down.set(true);
         self.shutdown_cancel.cancel();
@@ -1711,22 +1713,50 @@ impl SessionOrchestrator {
             tasks.push((session_id, task));
         }
 
-        let mut sessions = Vec::with_capacity(tasks.len());
-        for (session_id, task) in tasks {
-            let report = match task.await {
-                Ok(report) => report,
-                Err(_) => unconfirmed_shutdown_report("shutdown_task_failed"),
-            };
-            sessions.push(SessionShutdownEntry { session_id, report });
+        struct AggregatorGuard {
+            tx: Option<watch::Sender<Option<ManagerShutdownReport>>>,
+            session_ids: Vec<String>,
+        }
+        impl Drop for AggregatorGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.tx.take() {
+                    let sessions = self
+                        .session_ids
+                        .drain(..)
+                        .map(|session_id| SessionShutdownEntry {
+                            session_id,
+                            report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                        })
+                        .collect();
+                    tx.send_replace(Some(ManagerShutdownReport { sessions }));
+                }
+            }
         }
 
-        while self.load_tracker.count.get() > 0 {
-            self.load_tracker.done.notified().await;
-        }
+        let session_ids = tasks.iter().map(|(id, _)| id.clone()).collect();
+        let mut guard = AggregatorGuard { tx: Some(tx), session_ids };
+        let load_tracker = Rc::clone(&self.load_tracker);
+        tokio::task::spawn_local(async move {
+            let mut sessions = Vec::with_capacity(tasks.len());
+            for (session_id, task) in tasks {
+                let report = match task.await {
+                    Ok(report) => report,
+                    Err(_) => unconfirmed_shutdown_report("shutdown_task_failed"),
+                };
+                sessions.push(SessionShutdownEntry { session_id, report });
+            }
 
-        let report = ManagerShutdownReport { sessions };
-        tx.send_replace(Some(report.clone()));
-        report
+            while load_tracker.count.get() > 0 {
+                load_tracker.done.notified().await;
+            }
+
+            let report = ManagerShutdownReport { sessions };
+            if let Some(tx) = guard.tx.take() {
+                tx.send_replace(Some(report));
+            }
+        });
+
+        await_report(rx).await
     }
 
     /// Cancel and shut down every active session runtime concurrently and await all in-flight closes.

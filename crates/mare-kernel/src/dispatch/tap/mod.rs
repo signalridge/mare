@@ -83,6 +83,14 @@ pub struct TapEvent {
     pub wire_json: Arc<str>,
 }
 
+/// Wire-only cursor event that avoids parsing `wire_json` back into `serde_json::Value`.
+#[derive(Clone, Debug)]
+pub struct TapWireEvent {
+    pub name: String,
+    pub wire_json: Arc<str>,
+    pub protocol_error: Option<Arc<str>>,
+}
+
 /// Runtime envelope passed as the 2nd argument (`ev`) to bus/policy listeners (`fn(data, ev)`).
 #[derive(Clone, Debug)]
 pub(crate) struct EventEnvelope {
@@ -183,6 +191,14 @@ impl From<CursorRecord> for HeadlessEvent {
 #[derive(Clone, Debug)]
 pub enum CursorRecord {
     Event { event: TapEvent, selected: bool },
+    Lagged { from_seq: u64, to_seq: u64 },
+    Dropped { count: u64, session_id: Option<String>, session_epoch: String },
+}
+
+/// Wire-ready record read from an ordinary event log cursor without decoding payload JSON.
+#[derive(Clone, Debug)]
+pub enum WireCursorRecord {
+    Event { event: TapWireEvent, selected: bool },
     Lagged { from_seq: u64, to_seq: u64 },
     Dropped { count: u64, session_id: Option<String>, session_epoch: String },
 }

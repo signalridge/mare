@@ -1,12 +1,37 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use mlua::{AnyUserData, Function, Lua, MultiValue, UserData, UserDataMethods};
-use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
+#[derive(Default)]
+struct TaskOutcome {
+    result: RefCell<Option<mlua::Result<MultiValue>>>,
+    done: tokio::sync::Notify,
+}
+
+struct FinishOnDrop {
+    outcome: Rc<TaskOutcome>,
+    completed: bool,
+    fallback_ok: bool,
+}
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut res = self.outcome.result.borrow_mut();
+            if res.is_none() {
+                *res =
+                    Some(if self.fallback_ok { Ok(MultiValue::new()) } else { Err(mlua::Error::runtime("cancelled")) });
+            }
+            self.outcome.done.notify_waiters();
+        }
+    }
+}
+
 pub struct TaskHandle {
-    handle: AsyncMutex<Option<JoinHandle<()>>>,
     pub(super) abort: tokio::task::AbortHandle,
-    result: std::sync::Mutex<Option<mlua::Result<MultiValue>>>,
-    result_rx: AsyncMutex<Option<tokio::sync::oneshot::Receiver<mlua::Result<MultiValue>>>>,
+    outcome: Rc<TaskOutcome>,
 }
 
 #[cfg(debug_assertions)]
@@ -20,16 +45,15 @@ pub fn fail_next_task_wrap(lua: &Lua) {
 impl TaskHandle {
     pub fn wrap(lua: &Lua, h: JoinHandle<()>) -> mlua::Result<AnyUserData> {
         let abort = h.abort_handle();
-        Self::finish(
-            lua,
-            Self {
-                handle: AsyncMutex::new(Some(h)),
-                abort: abort.clone(),
-                result: std::sync::Mutex::new(None),
-                result_rx: AsyncMutex::new(None),
-            },
-            &abort,
-        )
+        let outcome = Rc::new(TaskOutcome::default());
+        let mut guard = FinishOnDrop { outcome: Rc::clone(&outcome), completed: false, fallback_ok: true };
+        let _watcher = crate::txn_scope::spawn_local(async move {
+            let _ = h.await;
+            *guard.outcome.result.borrow_mut() = Some(Ok(MultiValue::new()));
+            guard.completed = true;
+            guard.outcome.done.notify_waiters();
+        });
+        Self::finish(lua, Self { abort: abort.clone(), outcome }, &abort)
     }
 
     // the one allocation boundary of both paths: dropping a JoinHandle detaches its task, so if
@@ -53,12 +77,13 @@ impl TaskHandle {
     }
 
     pub fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<AnyUserData> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
         // work spawned from a tool call stays inside its execution context
         let inherited = match crate::exec_ctx::current(lua) {
             Some(ctx) => Some(crate::exec_ctx::scoped_call(lua, Some(ctx), f.clone(), args.clone())?),
             None => None,
         };
+        let outcome = Rc::new(TaskOutcome::default());
+        let mut guard = FinishOnDrop { outcome: Rc::clone(&outcome), completed: false, fallback_ok: false };
         let h = crate::txn_scope::spawn_local(async move {
             let r = match inherited {
                 Some(call) => call.await,
@@ -67,20 +92,13 @@ impl TaskHandle {
             if let Err(e) = &r {
                 tracing::debug!("task error: {e}");
             }
-            let _ = tx.send(r);
+            *guard.outcome.result.borrow_mut() = Some(r);
+            guard.completed = true;
+            guard.outcome.done.notify_waiters();
         });
         let abort = h.abort_handle();
         // the cordis tree's `ctx:spawn` comes here through `mare.task.spawn`
-        Self::finish(
-            lua,
-            Self {
-                handle: AsyncMutex::new(Some(h)),
-                abort: abort.clone(),
-                result: std::sync::Mutex::new(None),
-                result_rx: AsyncMutex::new(Some(rx)),
-            },
-            &abort,
-        )
+        Self::finish(lua, Self { abort: abort.clone(), outcome }, &abort)
     }
 }
 
@@ -88,22 +106,20 @@ impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // task:wait() -> results... (raises the task's error)
         super::reg::async_method(m, "mare.Task", "wait", |_, this, ()| async move {
-            // every waiter gets the result: the first takes the receiver and stores it, the others
-            // (waiting on that lock meanwhile) read what it stored
-            if let Some(rx) = this.result_rx.lock().await.take() {
-                let r = rx.await.unwrap_or_else(|_| Err(mlua::Error::runtime("cancelled")));
-                *this.result.lock().unwrap() = Some(r);
-            } else {
-                let stored = this.result.lock().unwrap().is_some();
-                if !stored && let Some(h) = this.handle.lock().await.take() {
-                    let _ = h.await;
-                    return Ok(MultiValue::new());
+            // Every waiter observes the task-owned outcome without holding any borrow across await,
+            // so cancelling one waiter (even before Lua GC collects its thread) never stalls or
+            // discards the outcome for remaining or future waiters.
+            loop {
+                let notified = this.outcome.done.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(res) = this.outcome.result.borrow().as_ref() {
+                    return match res {
+                        Ok(v) => Ok(v.clone()),
+                        Err(e) => Err(e.clone()),
+                    };
                 }
-            }
-            match this.result.lock().unwrap().as_ref() {
-                Some(Ok(v)) => Ok(v.clone()),
-                Some(Err(e)) => Err(e.clone()),
-                None => Ok(MultiValue::new()),
+                notified.await;
             }
         });
         super::reg::sync_method(m, "mare.Task", "abort", |_, this, ()| {

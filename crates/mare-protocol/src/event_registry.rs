@@ -225,6 +225,16 @@ macro_rules! protocol_events {
             )*
         }
 
+        /// Validate a borrowed protocol event payload directly without constructing an owned envelope.
+        pub fn validate_protocol_payload(name: &str, data: &Value) -> Result<(), serde_json::Error> {
+            match name {
+                $(
+                    $name => <$payload as serde::Deserialize>::deserialize(data).map(|_| ()),
+                )*
+                _ => Ok(()),
+            }
+        }
+
         /// Complete table of protocol-level public event declarations.
         pub const PROTOCOL_EVENTS: &[EventDefinition] = &[
             $(

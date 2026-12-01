@@ -63,6 +63,62 @@ impl Host {
         mare_plugin::engines::config::load_config_txn(&lua, &mare)?;
         let k = self.kernel.clone();
         let weak_ws = Arc::downgrade(self);
+        let apply_kernel_option = |lua: &mlua::Lua,
+                                   k: &mare_kernel::Kernel,
+                                   weak_ws: &std::sync::Weak<Self>,
+                                   name: &str,
+                                   present: bool,
+                                   value: Value|
+         -> mlua::Result<()> {
+            let mut cfg = k.config();
+            if let Some(o) = cfg.as_object_mut() {
+                if present {
+                    let json_val = mare_shared::lua::lua_to_json(lua, value)?;
+                    o.insert(name.to_owned(), json_val.clone());
+                    if let Some(h) = weak_ws.upgrade() {
+                        if name == "terminal" {
+                            h.sync_clipboard_backend(&cfg);
+                        } else if name == "terminal.clipboard" {
+                            h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(
+                                json_val.as_str(),
+                            ));
+                        }
+                        super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
+                    } else {
+                        k.set_config(cfg);
+                    }
+                } else {
+                    o.remove(name);
+                    if let Some(h) = weak_ws.upgrade() {
+                        if name == "terminal" {
+                            h.sync_clipboard_backend(&cfg);
+                        } else if name == "terminal.clipboard" {
+                            h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(None));
+                        }
+                        super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
+                    } else {
+                        k.set_config(cfg);
+                    }
+                }
+            }
+            Ok(())
+        };
+        let sync_k = k.clone();
+        let sync_ws = weak_ws.clone();
+        mare_shared::lua::core::config::set_sync_kernel_option(
+            &lua,
+            mare_shared::lua::reg::internal_sync_fn(&lua, move |lua, (name, present, value): (String, bool, Value)| {
+                apply_kernel_option(lua, &sync_k, &sync_ws, &name, present, value)
+            })?,
+        )?;
+        let announce_notifier = notifier.clone();
+        mare_shared::lua::core::config::set_announce_option_changed(
+            &lua,
+            mare_shared::lua::reg::internal_sync_fn(&lua, move |_lua, payload: mlua::Table| {
+                announce_notifier.announce(payload);
+                Ok(())
+            })?,
+        )?;
         mare_shared::lua::core::config::set_option_changed(
             &lua,
             Value::Function(mare_shared::lua::reg::internal_sync_fn(
@@ -70,33 +126,19 @@ impl Host {
                 move |lua, (name, value): (String, Value)| {
                     // keep the kernel's config copy current so plugins (re)started later see the
                     // runtime value, not the one init.lua produced
-                    let mut cfg = k.config();
-                    if let Some(o) = cfg.as_object_mut() {
-                        let json_val = mare_shared::lua::lua_to_json(lua, value.clone())?;
-                        o.insert(name.clone(), json_val.clone());
-                        if let Some(h) = weak_ws.upgrade() {
-                            if name == "terminal" {
-                                h.sync_clipboard_backend(&cfg);
-                            } else if name == "terminal.clipboard" {
-                                h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(
-                                    json_val.as_str(),
-                                ));
-                            }
-                            super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
-                        } else {
-                            k.set_config(cfg);
-                        }
-                    }
+                    apply_kernel_option(lua, &k, &weak_ws, &name, true, value.clone())?;
                     // announced through the one redactor; the kernel copy above keeps the real value
                     let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
                     let (safe, redacted): (Value, bool) = redact.call((name.as_str(), value))?;
                     let payload = lua.create_table()?;
-                    payload.set("name", name)?;
+                    payload.set("name", name.as_str())?;
                     payload.set("value", safe)?;
                     if redacted {
                         payload.set("redacted", true)?;
                     }
-                    notifier.announce(payload);
+                    if !mare_shared::lua::core::config::defer_option_announcement(lua, &name, payload.clone())? {
+                        notifier.announce(payload);
+                    }
                     Ok(())
                 },
             )?),

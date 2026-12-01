@@ -269,24 +269,15 @@ fn item_omitted_fallback(payload: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// Encode an event once; if it exceeds `max_bytes`, project images and truncate oversized strings
-/// in place so outbound streams stay bounded without dropping recoverable payloads.
-///
-/// Returns `Ok(None)` only when the event remains irreducibly larger than `max_bytes`.
-pub(super) fn encode_bounded_wire_event(
+fn bound_oversized_payload(
     identity: &EventIdentity,
     event: &str,
     seq: u64,
     ignorable: bool,
     payload: &mut Value,
     max_bytes: usize,
+    mut wire: Arc<str>,
 ) -> Result<Option<Arc<str>>, String> {
-    let turn_id = payload_turn_id(payload);
-    let mut wire = encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload)?;
-    if wire.len() <= max_bytes {
-        return Ok(Some(wire));
-    }
-
     // Stage A: project inline image blocks into truncated reference blocks.
     let had_item = payload.get("item").is_some();
     if project_images(payload) {
@@ -322,6 +313,45 @@ pub(super) fn encode_bounded_wire_event(
 
     // Stage D: irreducibly oversized payload -> caller emits `Dropped`.
     Ok(None)
+}
+
+/// Encode an event once; if it exceeds `max_bytes`, clone-on-write and project/truncate in place.
+/// Returns `(Some(wire), mutated)` where `mutated` indicates the payload was modified by bounding.
+pub(super) fn encode_bounded_wire_event_cow(
+    identity: &EventIdentity,
+    event: &str,
+    seq: u64,
+    ignorable: bool,
+    payload: &mut std::borrow::Cow<'_, Value>,
+    max_bytes: usize,
+) -> Result<(Option<Arc<str>>, bool), String> {
+    let turn_id = payload_turn_id(payload.as_ref());
+    let wire = encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload.as_ref())?;
+    if wire.len() <= max_bytes {
+        return Ok((Some(wire), false));
+    }
+    Ok((bound_oversized_payload(identity, event, seq, ignorable, payload.to_mut(), max_bytes, wire)?, true))
+}
+
+/// Encode an event once; if it exceeds `max_bytes`, project images and truncate oversized strings
+/// in place so outbound streams stay bounded without dropping recoverable payloads.
+///
+/// Returns `Ok(None)` only when the event remains irreducibly larger than `max_bytes`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn encode_bounded_wire_event(
+    identity: &EventIdentity,
+    event: &str,
+    seq: u64,
+    ignorable: bool,
+    payload: &mut Value,
+    max_bytes: usize,
+) -> Result<Option<Arc<str>>, String> {
+    let turn_id = payload_turn_id(payload);
+    let wire = encode_wire_event(identity, event, seq, turn_id.as_deref(), ignorable, payload)?;
+    if wire.len() <= max_bytes {
+        return Ok(Some(wire));
+    }
+    bound_oversized_payload(identity, event, seq, ignorable, payload, max_bytes, wire)
 }
 
 #[cfg(test)]

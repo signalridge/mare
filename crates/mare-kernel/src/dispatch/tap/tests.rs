@@ -1177,20 +1177,18 @@ fn stale_clear_retained_does_not_delete_newer_retained_or_pending_entry() {
     let log = EventLog::new();
     let mut st = log.lock();
     let epoch = st.session_epoch.clone();
-    let mut projected = None;
     let payload = serde_json::json!({ "item_id": "k1", "tag": "newer" });
-    super::log::project_payload(&st, &payload, &mut projected);
-    let cached = projected.as_ref().expect("projection cache initialized");
+    let mut cached = super::log::ProjectedPayload::from_raw(Arc::new(payload));
+    super::log::refresh_projected_payload(st.wire_projector.get().as_ref(), &mut cached);
 
-    super::log::record_retained_locked(&mut st, "widget/activity-started", &Some("k1".into()), cached, 2);
+    super::log::record_retained_locked(&mut st, "widget/activity-started", &Some("k1".into()), &cached, 2);
     st.pending_retained.push(super::log::PendingRetained {
         name: "widget/activity-started".into(),
-        payload,
         session_epoch: epoch,
         key: Some("k1".into()),
         ignorable: false,
         encoded_bytes: 32,
-        projected,
+        projected: cached,
         admit_gen: 2,
     });
 
@@ -1356,4 +1354,141 @@ async fn deferred_event_reprojects_new_secret_across_truncation_boundary() {
         !retained_json.contains("SECRET_BOUNDARY"),
         "retained snapshot leaked truncated secret prefix: {retained_json}"
     );
+}
+
+#[tokio::test]
+async fn mixed_size_retained_event_backpressure_retires_superseded_pending_entry() {
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log = &kernel.0.event_log;
+    log.set_limits(EventLogLimits { capacity: 16, max_bytes: 700, max_event_bytes: 1024, ..EventLogLimits::default() });
+    log.set_session(Some("sess".into()));
+    let (handle, mut cursor) =
+        kernel.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+
+    // Pin ~350 bytes in the ring so ~350 bytes of room remain.
+    log.admit_json(
+        "turn/started",
+        serde_json::json!({ "turn_id": "t-1", "trigger": "prompt", "text": "x".repeat(220) }),
+    )
+    .await
+    .unwrap();
+
+    // 1. Larger older retained event (~450 bytes) cannot fit -> deferred in `pending_retained`.
+    log.admit_json(
+        "status/changed",
+        serde_json::json!({ "state": "stale", "message": "m".repeat(380), "session": {} }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Smaller newer event for the same retained slot fits directly in remaining room.
+    log.admit_json("status/changed", serde_json::json!({ "state": "fresh", "message": "ok", "session": {} }))
+        .await
+        .unwrap();
+
+    // Drain the pinning event and the newer status/changed event, then flush any pending retained entries.
+    let mut states = Vec::new();
+    while let Some(rec) = cursor.try_recv() {
+        if let HeadlessRecord::Event(ev) = rec.record
+            && ev.name == "status/changed"
+        {
+            states.push((ev.seq, ev.payload["state"].as_str().unwrap().to_owned()));
+        }
+    }
+    handle.flush_lagged().await.unwrap();
+    while let Some(rec) = cursor.try_recv() {
+        if let HeadlessRecord::Event(ev) = rec.record
+            && ev.name == "status/changed"
+        {
+            states.push((ev.seq, ev.payload["state"].as_str().unwrap().to_owned()));
+        }
+    }
+
+    assert_eq!(
+        states.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+        vec!["fresh"],
+        "stale superseded pending retained event must not commit after newer state: {states:?}"
+    );
+}
+
+#[tokio::test]
+async fn headless_cursor_recv_wakes_immediately_on_dropped_event_record() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+            let log = &kernel.0.event_log;
+            log.set_limits(EventLogLimits {
+                capacity: 16,
+                max_bytes: 32 * 1024,
+                max_event_bytes: 256,
+                ..EventLogLimits::default()
+            });
+            log.set_session(Some("sess".into()));
+            let (_handle, mut cursor) =
+                kernel.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+
+            let recv_task = tokio::task::spawn_local(async move {
+                tokio::time::timeout(Duration::from_millis(500), cursor.recv()).await
+            });
+            tokio::task::yield_now().await;
+
+            // Emit an irreducibly oversized event (> 256 bytes with no truncatable strings) while the
+            // headless cursor is suspended inside `recv()` at the tail.
+            let nums = vec![1u8; 300];
+            log.admit_json("host/oversized", serde_json::json!({ "nums": nums })).await.unwrap();
+
+            let rec = recv_task
+                .await
+                .unwrap()
+                .expect("fixed headless cursor recv() must wake immediately on Dropped record")
+                .expect("cursor must yield Dropped record");
+            assert!(
+                matches!(rec.record, HeadlessRecord::Dropped { count: 1, .. }),
+                "expected Dropped(1), got {:?}",
+                rec.record
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn wire_cursor_preserves_unknown_fields_validates_protocol_and_reuses_preencoded_wire() {
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log = &kernel.0.event_log;
+    log.set_session(Some("sess".into()));
+    let mut wire_cursor = log.open_cursor(Arc::new(|_| Some(true)));
+    let mut full_cursor = log.open_cursor(Arc::new(|_| Some(true)));
+
+    // 1. Valid protocol event with unknown extension field: pre-encoded wire preserves unknown field
+    //    and reports no protocol_error on `try_recv_wire`.
+    log.admit_json(
+        "turn/started",
+        serde_json::json!({ "turn_id": "t-1", "trigger": "prompt", "plugin_extra": { "k": 1 } }),
+    )
+    .await
+    .unwrap();
+
+    let Some(WireCursorRecord::Event { event: w1, selected: sel1 }) = wire_cursor.try_recv_wire().unwrap() else {
+        panic!("expected wire event");
+    };
+    assert!(sel1);
+    assert_eq!(w1.name, "turn/started");
+    assert!(w1.protocol_error.is_none(), "valid event must not have protocol_error");
+    let parsed: Value = serde_json::from_str(&w1.wire_json).unwrap();
+    assert_eq!(parsed["data"]["plugin_extra"]["k"], 1);
+    assert_eq!(parsed["seq"], 1);
+
+    let Some(CursorRecord::Event { event: f1, .. }) = full_cursor.try_recv().unwrap() else {
+        panic!("expected full event");
+    };
+    assert_eq!(f1.payload["plugin_extra"]["k"], 1);
+    assert!(Arc::ptr_eq(&w1.wire_json, &f1.wire_json), "cursors must share the same Arc<str> wire_json");
+
+    // 2. Invalid built-in protocol event surfaces `protocol_error` on `try_recv_wire` without decoding.
+    log.admit_json("turn/completed", serde_json::json!({ "turn_id": "t-1" })).await.unwrap();
+    let Some(WireCursorRecord::Event { event: w2, .. }) = wire_cursor.try_recv_wire().unwrap() else {
+        panic!("expected invalid wire event");
+    };
+    assert!(w2.protocol_error.is_some(), "missing required `status` must record protocol_error");
+    assert!(w2.wire_json.contains("\"seq\":2"));
 }
