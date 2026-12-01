@@ -19,6 +19,12 @@ pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
             (a, b) => a.or(b),
         }
     };
+    let is_csi_reply = |params: &[u8], fin_byte: u8| -> bool {
+        (params.first() == Some(&b'?')
+            && (matches!(fin_byte, b'c' | b'y' | b'u') || (fin_byte == b'n' && params.starts_with(b"?997;"))))
+            || (fin_byte == b't' && params.starts_with(b"6;"))
+            || (fin_byte == b'R' && params.contains(&b';') && params.iter().all(|b| b.is_ascii_digit() || *b == b';'))
+    };
     let mut out = Vec::with_capacity(buf.len());
     let mut i = 0;
     while i < buf.len() {
@@ -47,7 +53,11 @@ pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
             let fin = buf[i + 3..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 3 + p);
             match fin {
                 Some(f) => {
-                    out.extend_from_slice(&buf[i..=f]);
+                    if is_csi_reply(&buf[i + 3..f], buf[f]) {
+                        out.push(b'\x1b');
+                    } else {
+                        out.extend_from_slice(&buf[i..=f]);
+                    }
                     i = f + 1;
                 }
                 None => {
@@ -61,14 +71,7 @@ pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
             let fin = buf[i + 2..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 2 + p);
             match fin {
                 Some(f) => {
-                    let params = &buf[i + 2..f];
-                    let reply = (params.first() == Some(&b'?')
-                        && (matches!(buf[f], b'c' | b'y' | b'u') || (buf[f] == b'n' && params.starts_with(b"?997;"))))
-                        || (buf[f] == b't' && params.starts_with(b"6;"))
-                        || (buf[f] == b'R'
-                            && params.contains(&b';')
-                            && params.iter().all(|b| b.is_ascii_digit() || *b == b';'));
-                    if !reply {
+                    if !is_csi_reply(&buf[i + 2..f], buf[f]) {
                         out.extend_from_slice(&buf[i..=f]);
                     }
                     i = f + 1;
@@ -1095,6 +1098,10 @@ mod tests {
         assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b"), (Vec::new(), b"\x1b\x1b".to_vec()));
         assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1bO"), (Vec::new(), b"\x1b\x1bO".to_vec()));
         assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b["), (Vec::new(), b"\x1b\x1b[".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[?62;22c"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[?2026;2$y"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[1;5R"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[A"), (b"\x1b\x1b[A".to_vec(), Vec::new()));
         let mut overlong = b"\x1bP>|".to_vec();
         overlong.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'x');
         let (typed, tail) = strip_replies_with_tail(&overlong);

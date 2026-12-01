@@ -83,6 +83,7 @@ local function complete_paths(ev)
 	if tok == "" then
 		return nil
 	end
+	local dir, base
 	if tok == "~" then
 		dir, base = mare.os == "windows" and "~\\" or "~/", ""
 	else

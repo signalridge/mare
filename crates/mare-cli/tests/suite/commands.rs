@@ -2014,6 +2014,41 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 force = true,
             })
             mare.os = orig_os
+            -- Overlapping path completions must not clobber each other across async `mare.fs.list` yields
+            -- or leak `dir` / `base` into `_G`.
+            local enter_tx, enter_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local res_a, res_b
+            mare.fs.list = function(list_arg)
+                if list_arg == "a/" then
+                    enter_tx:send(true)
+                    release_rx:recv()
+                    return { { name = "alpha", kind = "file" } }
+                elseif list_arg == "b/" then
+                    return { { name = "beta", kind = "file" } }
+                end
+                return orig_list(list_arg)
+            end
+            local task_a = mare.task.spawn(function()
+                res_a = mare.ui.completion.collect({
+                    token = "a/al",
+                    start = 5,
+                    line_index = 0,
+                    text = "open a/al",
+                    force = true,
+                })
+            end)
+            enter_rx:recv()
+            res_b = mare.ui.completion.collect({
+                token = "b/be",
+                start = 5,
+                line_index = 0,
+                text = "open b/be",
+                force = true,
+            })
+            release_tx:send(true)
+            task_a:wait()
+
             os.getenv = orig_getenv
             mare.fs.list = orig_list
             return mare.json.encode({
@@ -2022,6 +2057,10 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 bare_items = bare_items,
                 win_items = win_items,
                 win_bare_items = win_bare_items,
+                res_a = res_a,
+                res_b = res_b,
+                leaked_dir = _G.dir ~= nil,
+                leaked_base = _G.base ~= nil,
             })
             "#,
         )
@@ -2038,6 +2077,10 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
         assert_eq!(v["win_items"][0]["label"], "~\\native-home-file.txt", "{v}");
         assert_eq!(v["win_items"][1]["label"], "~\\subdir\\", "{v}");
         assert_eq!(v["win_bare_items"][1]["label"], "~\\subdir\\", "{v}");
+        assert_eq!(v["res_a"][0]["label"], "a/alpha", "{v}");
+        assert_eq!(v["res_b"][0]["label"], "b/beta", "{v}");
+        assert_eq!(v["leaked_dir"], false, "complete_paths must not pollute _G.dir: {v}");
+        assert_eq!(v["leaked_base"], false, "complete_paths must not pollute _G.base: {v}");
         h.shutdown().await;
     })
     .await
