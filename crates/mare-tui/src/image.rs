@@ -696,8 +696,14 @@ fn cached(key: &CacheKey, blocking_mode: bool) -> CacheLookup {
         let is_err = entry.done.is_err();
         if blocking_mode {
             let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
-            if matches!(job.try_wait(), Some(RevalidateResult::Changed)) {
-                return CacheLookup::Miss;
+            match job.try_wait() {
+                Some(RevalidateResult::Changed) => return CacheLookup::Miss,
+                Some(RevalidateResult::Transient) | None if is_err => {
+                    mark_replay_pending();
+                    schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                    return CacheLookup::Revalidating;
+                }
+                _ => {}
             }
         } else if entry.verified_at.elapsed() >= CACHE_CHECK_COOLDOWN {
             let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
@@ -1030,6 +1036,9 @@ impl Drop for DelayedWakeResetGuard {
 }
 
 static REPLAY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn mark_replay_pending() {
+    REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
 pub fn take_replay_pending() -> bool {
     REPLAY_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
@@ -1165,7 +1174,10 @@ pub(crate) fn note_pending_local_image() {
 fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<Done> {
     let blocking_mode = BLOCKING.with(|b| b.get());
     let key = (src.clone(), max_cols, max_rows, proto, cell_px());
-    if !blocking_mode && let Some((_, retry_after)) = ENCODE_BACKOFF.pending_deadline(&key) {
+    if let Some((_, retry_after)) = ENCODE_BACKOFF.pending_deadline(&key) {
+        if blocking_mode {
+            mark_replay_pending();
+        }
         schedule_delayed_notify_at(retry_after);
         return None;
     }
@@ -1176,9 +1188,17 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
     }
     let job = QUEUE.submit(key);
     if blocking_mode && !matches!(src, Source::Resource(_)) {
-        return match job.try_wait()? {
-            Prepared { result: PreparedResult::Ready(done), .. } => Some(done),
-            Prepared { result: PreparedResult::Transient, .. } => None,
+        return match job.try_wait() {
+            Some(Prepared { result: PreparedResult::Ready(done), .. }) => Some(done),
+            Some(Prepared { result: PreparedResult::Transient, .. }) => {
+                mark_replay_pending();
+                None
+            }
+            None => {
+                mark_replay_pending();
+                schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                None
+            }
         };
     }
     // Resource loaders need the Lua event loop; never block that thread during replay.
@@ -1193,7 +1213,7 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
         }
         super::image_queue::Poll::Pending => {
             if blocking_mode && matches!(src, Source::Resource(_)) {
-                REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+                mark_replay_pending();
             }
             None
         }

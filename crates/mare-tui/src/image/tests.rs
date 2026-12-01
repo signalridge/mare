@@ -1478,7 +1478,22 @@ fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notificati
     }
     reset_delayed_wake_for_test();
 
-    // 2. Two independent images with distinct backoff deadlines (A: attempt 3 = 50ms, B: attempt 4 = 100ms).
+    // 2. Multi-deadline retention: firing an earlier deadline never drops a later deadline in DELAYED_WAKE.
+    {
+        let wake_rx = subscribe_delayed_wake();
+        let now = std::time::Instant::now();
+        schedule_delayed_notify_at(now + Duration::from_millis(10));
+        schedule_delayed_notify_at(now + Duration::from_secs(30));
+        wake_rx.recv_timeout(timeout);
+        assert!(
+            !DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).deadlines.is_empty(),
+            "earlier delayed wake must retain later unexpired deadlines"
+        );
+    }
+    reset_delayed_wake_for_test();
+
+    // 3. Two independent images with distinct backoff deadlines both recover via delayed-wake
+    //    notifications with zero extra UI triggers, regardless of OS scheduling order.
     let wake_rx = subscribe_delayed_wake();
     let path_a = dir.path().join("backoff-a.png");
     let path_b = dir.path().join("backoff-b.png");
@@ -1491,8 +1506,6 @@ fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notificati
     let rx_a = subscribe_path_events(&path_a_s);
     let rx_b = subscribe_path_events(&path_b_s);
 
-    // Arm B first (wait out attempt 3's 50ms backoff so attempt 4 arms a 100ms backoff),
-    // then arm A (3 transient errors -> 50ms earlier deadline!).
     for expected in 1..=4u8 {
         if expected == 4 {
             wake_rx.recv_timeout(timeout);
@@ -1515,29 +1528,153 @@ fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notificati
     assert_eq!(super::super::image_header::header_backoff_state(&path_a_s).map(|(n, _)| n), Some(3));
     assert_eq!(super::super::image_header::header_backoff_state(&path_b_s).map(|(n, _)| n), Some(4));
 
-    // Wake 1 fires for A (~50ms): A recovers, while B is STILL backed off (Pending) and remains armed!
-    wake_rx.recv_timeout(timeout);
-    assert_eq!(super::super::image_header::lookup_nonblocking(&src_a), super::super::image_header::Lookup::Pending);
-    rx_a.recv_until(|ev| matches!(ev, TestEvent::HeaderDone), timeout);
-    assert_eq!(
-        super::super::image_header::lookup_nonblocking(&src_a),
-        super::super::image_header::Lookup::Ready(Some((4, 4)))
-    );
-    assert!(
-        super::super::image_header::header_backoff_state(&path_b_s).is_some(),
-        "B must remain backed off after A's earlier deadline fires"
-    );
-    assert_eq!(super::super::image_header::lookup_nonblocking(&src_b), super::super::image_header::Lookup::Pending);
+    let deadline = std::time::Instant::now() + timeout;
+    let (mut done_a, mut done_b) = (false, false);
+    while !(done_a && done_b) {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!rem.is_zero(), "A/B did not both recover via delayed wakeups (done_a={done_a}, done_b={done_b})");
+        wake_rx.recv_timeout(rem);
+        for (done, path_s, src, rx) in
+            [(&mut done_a, &path_a_s, &src_a, &rx_a), (&mut done_b, &path_b_s, &src_b, &rx_b)]
+        {
+            if !*done && super::super::image_header::header_backoff_state(path_s).is_none() {
+                match super::super::image_header::lookup_nonblocking(src) {
+                    super::super::image_header::Lookup::Ready(Some((4, 4))) => *done = true,
+                    super::super::image_header::Lookup::Pending => {
+                        rx.recv_until(|ev| matches!(ev, TestEvent::HeaderDone), timeout);
+                        assert_eq!(
+                            super::super::image_header::lookup_nonblocking(src),
+                            super::super::image_header::Lookup::Ready(Some((4, 4)))
+                        );
+                        *done = true;
+                    }
+                    other => panic!("unexpected lookup state during backoff recovery for {path_s}: {other:?}"),
+                }
+            }
+        }
+    }
+}
 
-    // Wake 2 fires automatically for B (~100ms) with ZERO extra UI triggers; B recovers cleanly.
-    wake_rx.recv_timeout(timeout);
-    assert!(super::super::image_header::header_backoff_state(&path_b_s).is_none());
-    assert_eq!(super::super::image_header::lookup_nonblocking(&src_b), super::super::image_header::Lookup::Pending);
-    rx_b.recv_until(|ev| matches!(ev, TestEvent::HeaderDone), timeout);
-    assert_eq!(
-        super::super::image_header::lookup_nonblocking(&src_b),
-        super::super::image_header::Lookup::Ready(Some((4, 4)))
-    );
+#[test]
+fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped_failures() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _wake_reset = DelayedWakeResetGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let timeout = Duration::from_secs(5);
+    let theme = Theme::default();
+    set_protocol(Protocol::Kitty);
+    set_cell_px(2, 2);
+    let _ = take_replay_pending();
+
+    // 1. Header transient failure during blocking() replay marks REPLAY_PENDING and recovers.
+    let p1 = dir.path().join("replay-hdr-transient.png");
+    let p1_s = p1.to_string_lossy().into_owned();
+    std::fs::write(&p1, tiny()).unwrap();
+    let src1 = Source::Path(p1_s.clone());
+    let rx1 = subscribe_path_events(&p1_s);
+    fail_next_open_with(&p1_s, ErrorKind::PermissionDenied);
+    {
+        let _b = blocking();
+        let before = waited();
+        let lines = render(&src1, 10, 40, 40, &theme);
+        assert_eq!(waited(), before + 1);
+        assert!(lines.iter().all(|l| l.raw.is_none()));
+    }
+    assert!(take_replay_pending(), "blocking() header transient failure must set REPLAY_PENDING");
+    rx1.recv_until(|ev| matches!(ev, TestEvent::HeaderTransient(1)), timeout);
+    reset_delayed_wake_for_test();
+    let ok1 = {
+        let _b = blocking();
+        render(&src1, 10, 40, 40, &theme)
+    };
+    assert!(!take_replay_pending());
+    assert_eq!(ok1.len(), 2);
+    assert!(ok1[1].raw.is_some());
+
+    // 2. Header Poll::Dropped during blocking() replay marks REPLAY_PENDING and recovers.
+    let p2 = dir.path().join("replay-hdr-dropped.png");
+    let p2_s = p2.to_string_lossy().into_owned();
+    std::fs::write(&p2, tiny()).unwrap();
+    let src2 = Source::Path(p2_s.clone());
+    let rx2 = subscribe_path_events(&p2_s);
+    super::super::image_header::fail_next_header_spawn_for_test();
+    {
+        let _b = blocking();
+        let before = waited();
+        let lines = render(&src2, 10, 40, 40, &theme);
+        assert_eq!(waited(), before + 1);
+        assert!(lines.iter().all(|l| l.raw.is_none()));
+    }
+    assert!(take_replay_pending(), "blocking() header dropped job must set REPLAY_PENDING");
+    rx2.recv_until(|ev| matches!(ev, TestEvent::HeaderDropped), timeout);
+    reset_delayed_wake_for_test();
+    let ok2 = {
+        let _b = blocking();
+        render(&src2, 10, 40, 40, &theme)
+    };
+    assert!(!take_replay_pending());
+    assert_eq!(ok2.len(), 2);
+    assert!(ok2[1].raw.is_some());
+
+    // 3. Encode LoadOutcome::Transient during blocking() replay marks REPLAY_PENDING and recovers.
+    let p3 = dir.path().join("replay-enc-transient.png");
+    let p3_s = p3.to_string_lossy().into_owned();
+    std::fs::write(&p3, tiny()).unwrap();
+    let src3 = Source::Path(p3_s.clone());
+    assert_eq!(super::super::image_header::dimensions(&src3), Some((4, 4)));
+    let rx3 = subscribe_path_events(&p3_s);
+    fail_next_open_with(&p3_s, ErrorKind::PermissionDenied);
+    {
+        let _b = blocking();
+        let before = waited();
+        let lines = render(&src3, 10, 40, 40, &theme);
+        assert_eq!(waited(), before + 1);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.raw.is_none()));
+    }
+    assert!(take_replay_pending(), "blocking() encode transient failure must set REPLAY_PENDING");
+    rx3.recv_until(|ev| matches!(ev, TestEvent::EncodeTransient(1)), timeout);
+    reset_delayed_wake_for_test();
+    let ok3 = {
+        let _b = blocking();
+        render(&src3, 10, 40, 40, &theme)
+    };
+    assert!(!take_replay_pending());
+    assert_eq!(ok3.len(), 2);
+    assert!(ok3[1].raw.is_some());
+
+    // 4. Encode Poll::Dropped during blocking() replay marks REPLAY_PENDING and recovers.
+    let p4 = dir.path().join("replay-enc-dropped.png");
+    let p4_s = p4.to_string_lossy().into_owned();
+    std::fs::write(&p4, tiny()).unwrap();
+    let src4 = Source::Path(p4_s.clone());
+    assert_eq!(super::super::image_header::dimensions(&src4), Some((4, 4)));
+    let rx4 = subscribe_path_events(&p4_s);
+    QUEUE.fail_next_spawn();
+    {
+        let _b = blocking();
+        let before = waited();
+        let lines = render(&src4, 10, 40, 40, &theme);
+        assert_eq!(waited(), before + 1);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.raw.is_none() && !l.plain().contains("unavailable")));
+    }
+    assert!(take_replay_pending(), "blocking() encode dropped job must set REPLAY_PENDING");
+    rx4.recv_until(|ev| matches!(ev, TestEvent::EncodeDropped), timeout);
+    reset_delayed_wake_for_test();
+    let ok4 = {
+        let _b = blocking();
+        render(&src4, 10, 40, 40, &theme)
+    };
+    assert!(!take_replay_pending());
+    assert_eq!(ok4.len(), 2);
+    assert!(ok4[1].raw.is_some());
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
 }
 
 #[test]

@@ -683,6 +683,28 @@ pub(crate) fn header_backoff_state(path: &str) -> Option<(u8, Duration)> {
     (!rem.is_zero()).then_some((n, rem))
 }
 
+fn state_to_lookup(state: SizeState) -> Lookup {
+    match state {
+        SizeState::Found(dims) => Lookup::Ready(Some(dims)),
+        SizeState::Invalid => Lookup::Ready(None),
+        SizeState::BudgetExceeded => Lookup::BudgetExceeded,
+    }
+}
+
+fn probe_to_lookup(probe: HeaderProbe, blocking_mode: bool) -> Lookup {
+    match probe {
+        HeaderProbe::Found { dims, .. } => Lookup::Ready(Some(dims)),
+        HeaderProbe::BudgetExceeded { .. } => Lookup::BudgetExceeded,
+        HeaderProbe::Invalid { .. } => Lookup::Ready(None),
+        HeaderProbe::Transient => {
+            if blocking_mode {
+                crate::image::mark_replay_pending();
+            }
+            Lookup::Pending
+        }
+    }
+}
+
 /// Non-blocking header lookup for the TUI render path.
 ///
 /// For local `Source::Path`, reads only the in-memory `SIZES` cache without touching the
@@ -694,20 +716,12 @@ pub(crate) fn lookup_nonblocking(src: &Source) -> Lookup {
         Source::Resource(reference) => Lookup::Ready(Some((reference.width, reference.height))),
         Source::Bytes(b) => Lookup::Ready(bytes_dimensions(b)),
         Source::Path(p) => {
-            if crate::image::is_blocking() {
-                let job = HEADER_QUEUE.submit(p.clone());
-                return match job.try_wait() {
-                    Some(res) => match res.probe {
-                        HeaderProbe::Found { dims, .. } => Lookup::Ready(Some(dims)),
-                        HeaderProbe::BudgetExceeded { .. } => Lookup::BudgetExceeded,
-                        HeaderProbe::Invalid { .. } | HeaderProbe::Transient => Lookup::Ready(None),
-                    },
-                    None => Lookup::Ready(None),
-                };
-            }
-
+            let blocking_mode = crate::image::is_blocking();
             if let Some((_, retry_after)) = TRANSIENT_BACKOFF.pending_deadline(p) {
                 // Keep retryable FS errors unsettled during backoff and ensure a timer will fire.
+                if blocking_mode {
+                    crate::image::mark_replay_pending();
+                }
                 schedule_delayed_notify_at(retry_after);
                 return Lookup::Pending;
             }
@@ -719,51 +733,56 @@ pub(crate) fn lookup_nonblocking(src: &Source) -> Lookup {
                     let is_invalid = entry.state == SizeState::Invalid;
                     let check_job =
                         HEADER_CHECK_QUEUE.submit((p.clone(), entry.stamp, entry.err_sample, entry.seq, is_invalid));
-                    match check_job.poll() {
+                    let poll_res = if blocking_mode {
+                        match check_job.try_wait() {
+                            Some(outcome) => Poll::Ready(outcome),
+                            None => Poll::Dropped,
+                        }
+                    } else {
+                        check_job.poll()
+                    };
+                    match poll_res {
                         Poll::Ready(RevalidateResult::Changed) => {
                             // `done` already invalidated the stale entry; re-read/probe below.
                         }
                         Poll::Pending | Poll::Ready(RevalidateResult::Transient) if is_invalid => {
+                            if blocking_mode {
+                                crate::image::mark_replay_pending();
+                            }
                             return Lookup::Pending;
                         }
                         Poll::Dropped if is_invalid => {
+                            if blocking_mode {
+                                crate::image::mark_replay_pending();
+                            }
                             schedule_delayed_notify(CHECK_COOLDOWN);
                             return Lookup::Pending;
                         }
-                        _ => {
-                            return match entry.state {
-                                SizeState::Found(dims) => Lookup::Ready(Some(dims)),
-                                SizeState::Invalid => Lookup::Ready(None),
-                                SizeState::BudgetExceeded => Lookup::BudgetExceeded,
-                            };
-                        }
+                        _ => return state_to_lookup(entry.state),
                     }
                     if let Some(fresh) =
                         SIZES.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(&key).copied())
                     {
-                        return match fresh.state {
-                            SizeState::Found(dims) => Lookup::Ready(Some(dims)),
-                            SizeState::Invalid => Lookup::Ready(None),
-                            SizeState::BudgetExceeded => Lookup::BudgetExceeded,
-                        };
+                        return state_to_lookup(fresh.state);
                     }
                 } else {
-                    return match entry.state {
-                        SizeState::Found(dims) => Lookup::Ready(Some(dims)),
-                        SizeState::Invalid => Lookup::Ready(None),
-                        SizeState::BudgetExceeded => Lookup::BudgetExceeded,
-                    };
+                    return state_to_lookup(entry.state);
                 }
             }
 
             let job = HEADER_QUEUE.submit(p.clone());
+            if blocking_mode {
+                return match job.try_wait() {
+                    Some(res) => probe_to_lookup(res.probe, true),
+                    None => {
+                        crate::image::mark_replay_pending();
+                        schedule_delayed_notify(CHECK_COOLDOWN);
+                        Lookup::Pending
+                    }
+                };
+            }
             match job.poll() {
-                Poll::Ready(res) => match res.probe {
-                    HeaderProbe::Found { dims, .. } => Lookup::Ready(Some(dims)),
-                    HeaderProbe::BudgetExceeded { .. } => Lookup::BudgetExceeded,
-                    HeaderProbe::Invalid { .. } => Lookup::Ready(None),
-                    HeaderProbe::Transient => Lookup::Pending,
-                },
+                Poll::Ready(res) => probe_to_lookup(res.probe, false),
                 Poll::Dropped => {
                     schedule_delayed_notify(CHECK_COOLDOWN);
                     Lookup::Pending
