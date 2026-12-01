@@ -369,7 +369,7 @@ impl Source {
                     Ok(m) => m,
                     Err(e) => return (Err(e.to_string()), None, None),
                 };
-                let stamp = stamp_from_metadata(&meta);
+                let stamp = stamp_from_metadata_for_path(p, &meta);
                 if meta.len() > MAX_FILE {
                     return (Err("too large".into()), stamp, None);
                 }
@@ -433,6 +433,45 @@ pub(crate) struct FileStamp {
     ctime_nsec: i64,
 }
 
+pub(crate) fn classify_open_error_is_deterministic(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        err.kind(),
+        ErrorKind::InvalidInput
+            | ErrorKind::NotFound
+            | ErrorKind::IsADirectory
+            | ErrorKind::NotADirectory
+            | ErrorKind::InvalidFilename
+    )
+}
+
+#[cfg(test)]
+static INJECTED_OPEN_ERR: Mutex<Option<(String, std::io::ErrorKind)>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn fail_next_open_with(path: &str, kind: std::io::ErrorKind) {
+    *INJECTED_OPEN_ERR.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_string(), kind));
+}
+
+pub(crate) fn open_regular_or_injected(path: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    if let Some(kind) = {
+        let mut g = INJECTED_OPEN_ERR.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().is_some_and(|(p, _)| p == path) { g.take().map(|(_, k)| k) } else { None }
+    } {
+        return Err(std::io::Error::new(kind, "injected open error"));
+    }
+    mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path)
+}
+
+#[cfg(test)]
+static STAMP_OVERRIDE: Mutex<Option<(String, FileStamp)>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_stamp_override_for_test(path: &str, stamp: Option<FileStamp>) {
+    *STAMP_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = stamp.map(|s| (path.to_string(), s));
+}
+
 pub(crate) fn stamp_from_metadata(meta: &std::fs::Metadata) -> Option<FileStamp> {
     if !meta.is_file() {
         return None;
@@ -454,9 +493,16 @@ pub(crate) fn stamp_from_metadata(meta: &std::fs::Metadata) -> Option<FileStamp>
     })
 }
 
-pub(crate) fn source_stamp_path(path: &str) -> Option<FileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    stamp_from_metadata(&meta)
+pub(crate) fn stamp_from_metadata_for_path(path: &str, meta: &std::fs::Metadata) -> Option<FileStamp> {
+    #[cfg(test)]
+    if let Some((p, fixed)) = &*STAMP_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner())
+        && p == path
+    {
+        return Some(*fixed);
+    }
+    #[cfg(not(test))]
+    let _ = path;
+    stamp_from_metadata(meta)
 }
 
 #[cfg(test)]
@@ -464,7 +510,57 @@ pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
     let Source::Path(p) = src else {
         return None;
     };
-    source_stamp_path(p)
+    let meta = std::fs::metadata(p).ok()?;
+    stamp_from_metadata_for_path(p, &meta)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RevalidateResult {
+    Unchanged,
+    Changed,
+    Transient,
+}
+
+/// Revalidate `path` in a single open+fstat+read pass so `FileStamp` and content sample hash
+/// come from the exact same opened file handle.
+pub(crate) fn revalidate_path_single_handle(
+    path: &str,
+    expected_stamp: Option<FileStamp>,
+    expected_sample: Option<u64>,
+    check_sample: bool,
+) -> RevalidateResult {
+    #[cfg(test)]
+    tests::gate_recheck(path);
+    #[cfg(test)]
+    tests::gate_meta(path);
+    let mut file = match open_regular_or_injected(path) {
+        Ok(f) => f,
+        Err(e) => {
+            return if classify_open_error_is_deterministic(&e) {
+                if expected_stamp.is_some() { RevalidateResult::Changed } else { RevalidateResult::Unchanged }
+            } else {
+                RevalidateResult::Transient
+            };
+        }
+    };
+    let Ok(meta) = file.metadata() else {
+        return RevalidateResult::Transient;
+    };
+    let cur_stamp = stamp_from_metadata_for_path(path, &meta);
+    if cur_stamp != expected_stamp {
+        return RevalidateResult::Changed;
+    }
+    if check_sample && let Some(st) = cur_stamp {
+        #[cfg(test)]
+        tests::gate_sample(path);
+        let Some(s) = sample_hash_from_file(&mut file, st.len) else {
+            return RevalidateResult::Transient;
+        };
+        if Some(s) != expected_sample {
+            return RevalidateResult::Changed;
+        }
+    }
+    RevalidateResult::Unchanged
 }
 
 fn compute_sample_hash(len: u64, head: &[u8], tail: &[u8]) -> u64 {
@@ -501,6 +597,7 @@ pub(crate) fn sample_hash_from_file(file: &mut std::fs::File, len: u64) -> Optio
     Some(compute_sample_hash(len, &head[..n], tail_slice))
 }
 
+#[cfg(test)]
 pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
     let mut file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -511,6 +608,7 @@ pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
 #[derive(Clone)]
 struct Encoded {
     rows: usize,
+    dims: (u32, u32),
     seqs: Arc<[String]>,
 }
 
@@ -555,30 +653,46 @@ fn cached(key: &CacheKey, blocking_mode: bool) -> CacheLookup {
         let is_err = entry.done.is_err();
         if blocking_mode {
             let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
-            if matches!(job.try_wait(), Some(SampleOutcome::Changed)) {
+            if matches!(job.try_wait(), Some(RevalidateResult::Changed)) {
                 return CacheLookup::Miss;
             }
         } else if entry.verified_at.elapsed() >= CACHE_CHECK_COOLDOWN {
             let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
-            if is_err && job.get().is_none() {
-                // Error verification still running in background: stay unsettled until verified.
-                return CacheLookup::Revalidating;
+            match job.poll() {
+                super::image_queue::Poll::Ready(RevalidateResult::Changed) => return CacheLookup::Miss,
+                super::image_queue::Poll::Pending | super::image_queue::Poll::Ready(RevalidateResult::Transient)
+                    if is_err =>
+                {
+                    return CacheLookup::Revalidating;
+                }
+                super::image_queue::Poll::Dropped => {}
+                _ => {}
             }
         }
     }
     CacheLookup::Hit(entry.done)
 }
 
-pub(crate) fn invalidate_path_cache(path: &str) {
+pub(crate) fn invalidate_path_cache_if_stamp(path: &str, stale_stamp: Option<FileStamp>) {
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(cache) = guard.as_mut() else {
         return;
     };
-    let doomed: Vec<CacheKey> =
-        cache.iter().filter(|&(k, _)| matches!(&k.0, Source::Path(p) if p == path)).map(|(k, _)| k.clone()).collect();
+    let doomed: Vec<CacheKey> = cache
+        .iter()
+        .filter(|&(k, entry)| matches!(&k.0, Source::Path(p) if p == path) && entry.stamp == stale_stamp)
+        .map(|(k, _)| k.clone())
+        .collect();
     for k in doomed {
         cache.pop(&k);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn has_cached_path_stamp(path: &str, expected_stamp: Option<FileStamp>) -> bool {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| {
+        c.iter().any(|(k, entry)| matches!(&k.0, Source::Path(p) if p == path) && entry.stamp == expected_stamp)
+    })
 }
 
 // ---- preprocessing --
@@ -597,17 +711,19 @@ struct Prepared {
     done: Done,
     stamp: Option<FileStamp>,
     err_sample: Option<u64>,
+    decoded_dims: Option<(u32, u32)>,
     seq: u64,
 }
 
 static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock::new(|| {
-    super::image_queue::Queue::with_after(
+    super::image_queue::Queue::with_hooks(
         WORKERS,
+        super::image_queue::DEFAULT_MAX_WAITING,
         |key| {
             let seq = next_decode_seq();
-            let (done, stamp, err_sample) =
-                std::panic::catch_unwind(|| prepare(key)).unwrap_or_else(|_| (Err("decode failed".into()), None, None));
-            Prepared { done, stamp, err_sample, seq }
+            let (done, stamp, err_sample, decoded_dims) = std::panic::catch_unwind(|| prepare(key))
+                .unwrap_or_else(|_| (Err("decode failed".into()), None, None, None));
+            Prepared { done, stamp, err_sample, decoded_dims, seq }
         },
         |key, res| {
             let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -625,46 +741,31 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock
                     verified_at: std::time::Instant::now(),
                 },
             );
+            drop(guard);
+            if res.done.is_ok()
+                && let Source::Path(p) = &key.0
+                && let Some(dims) = res.decoded_dims
+            {
+                super::image_header::record_decoded_dimensions(p, dims, res.stamp);
+            }
         },
         |_, _| notify_ready(),
+        |_| notify_ready(),
     )
 });
 
 type SampleKey = (CacheKey, Option<FileStamp>, Option<u64>, u64, bool);
 
-#[derive(Clone, Copy)]
-enum SampleOutcome {
-    Changed,
-    Unchanged,
-    Transient,
-}
-
-static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, SampleOutcome>> = LazyLock::new(|| {
-    super::image_queue::Queue::with_after(
+static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, RevalidateResult>> = LazyLock::new(|| {
+    super::image_queue::Queue::with_hooks(
         1,
+        super::image_queue::DEFAULT_MAX_WAITING,
         |(key, expected_stamp, expected_sample, _seq, is_err): &SampleKey| match &key.0 {
-            Source::Path(p) => {
-                #[cfg(test)]
-                tests::gate_meta(p);
-                let cur_stamp = source_stamp_path(p);
-                if cur_stamp != *expected_stamp {
-                    return SampleOutcome::Changed;
-                }
-                if *is_err && cur_stamp.is_some() {
-                    #[cfg(test)]
-                    tests::gate_sample(p);
-                    match path_sample_hash(p) {
-                        Some(s) if Some(s) != *expected_sample => return SampleOutcome::Changed,
-                        None if expected_sample.is_some() => return SampleOutcome::Transient,
-                        _ => {}
-                    }
-                }
-                SampleOutcome::Unchanged
-            }
-            _ => SampleOutcome::Unchanged,
+            Source::Path(p) => revalidate_path_single_handle(p, *expected_stamp, *expected_sample, *is_err),
+            _ => RevalidateResult::Unchanged,
         },
-        |(key, _expected_stamp, _expected_sample, expected_seq, _is_err): &SampleKey, &outcome| match outcome {
-            SampleOutcome::Changed => {
+        |(key, expected_stamp, _expected_sample, expected_seq, _is_err): &SampleKey, &outcome| match outcome {
+            RevalidateResult::Changed => {
                 let mut popped = false;
                 let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(cache) = guard.as_mut()
@@ -676,12 +777,12 @@ static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, SampleOutcome
                 drop(guard);
                 if popped {
                     if let Source::Path(p) = &key.0 {
-                        super::image_header::invalidate_path(p);
+                        super::image_header::invalidate_path_if_stamp(p, *expected_stamp);
                     }
                     changed();
                 }
             }
-            SampleOutcome::Unchanged => {
+            RevalidateResult::Unchanged => {
                 let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(cache) = guard.as_mut()
                     && let Some(entry) = cache.peek_mut(key)
@@ -690,15 +791,48 @@ static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, SampleOutcome
                     entry.verified_at = std::time::Instant::now();
                 }
             }
-            SampleOutcome::Transient => {}
+            RevalidateResult::Transient => {}
         },
-        |(_, _, _, _, was_err), &outcome| {
-            if matches!(outcome, SampleOutcome::Changed) || (*was_err && matches!(outcome, SampleOutcome::Unchanged)) {
-                notify_ready();
-            }
+        |(_, _, _, _, was_err), &outcome| match outcome {
+            RevalidateResult::Changed => notify_ready(),
+            RevalidateResult::Unchanged if *was_err => notify_ready(),
+            RevalidateResult::Transient if *was_err => schedule_delayed_notify(CACHE_CHECK_COOLDOWN),
+            RevalidateResult::Unchanged | RevalidateResult::Transient => {}
         },
+        |_| notify_ready(),
     )
 });
+
+static DELAYED_WAKE_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub(crate) fn schedule_delayed_notify(delay: std::time::Duration) {
+    let target = std::time::Instant::now() + delay;
+    let mut g = DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let need_spawn = g.is_none();
+    *g = Some(g.map_or(target, |prev| prev.min(target)));
+    if need_spawn {
+        drop(g);
+        let _ = std::thread::Builder::new().name("mare-image-wake".into()).spawn(|| {
+            loop {
+                let next = *DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(at) = next else {
+                    return;
+                };
+                let now = std::time::Instant::now();
+                if at > now {
+                    std::thread::sleep(at - now);
+                }
+                let mut g = DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_some_and(|t| t <= std::time::Instant::now()) {
+                    *g = None;
+                    drop(g);
+                    notify_ready();
+                    return;
+                }
+            }
+        });
+    }
+}
 
 static REPLAY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn take_replay_pending() -> bool {
@@ -846,11 +980,26 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
         return job.try_wait().map(|p| p.done);
     }
     // Resource loaders need the Lua event loop; never block that thread during replay.
-    let result = job.get().map(|p| p.done);
-    if result.is_none() && blocking_mode && matches!(src, Source::Resource(_)) {
-        REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    match job.poll() {
+        super::image_queue::Poll::Ready(p) => Some(p.done),
+        super::image_queue::Poll::Dropped => Some(Err("image worker unavailable".into())),
+        super::image_queue::Poll::Pending => {
+            if blocking_mode && matches!(src, Source::Resource(_)) {
+                REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+            }
+            None
+        }
     }
-    result
+}
+
+/// Cache-only decoded dimensions lookup for `BudgetExceeded` fallback measurement consistency.
+fn cached_decoded_dims(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<(u32, u32)> {
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|c| c.peek(&(src.clone(), max_cols, max_rows, proto, cell_px())))
+        .and_then(|entry| entry.done.as_ref().ok().map(|enc| enc.dims))
 }
 
 /// Cache-only failure observation for a node's complete source fallback; never performs IO.
@@ -864,7 +1013,9 @@ pub fn failed(src: &Source, max_cols: usize, max_rows: usize, width: usize) -> b
         .is_some_and(|entry| entry.done.is_err())
 }
 
-fn prepare(key: &CacheKey) -> (Done, Option<FileStamp>, Option<u64>) {
+type PrepareOutcome = (Done, Option<FileStamp>, Option<u64>, Option<(u32, u32)>);
+
+fn prepare(key: &CacheKey) -> PrepareOutcome {
     let (src, max_cols, max_rows, proto, (cw, ch)) = key;
     let (max_cols, max_rows, proto, cw, ch) = (*max_cols, *max_rows, *proto, *cw, *ch);
     #[cfg(test)]
@@ -872,8 +1023,9 @@ fn prepare(key: &CacheKey) -> (Done, Option<FileStamp>, Option<u64>) {
     let (img_res, stamp, err_sample) = src.load_with_meta();
     let img = match img_res {
         Ok(i) => i,
-        Err(e) => return (Err(e), stamp, err_sample),
+        Err(e) => return (Err(e), stamp, err_sample, None),
     };
+    let decoded_dims = (img.width(), img.height());
     let done = (|| {
         // the same layout the reserved area had (from the header's size)
         let (cols, rows) = fit_in(img.width(), img.height(), max_cols, max_rows, (cw, ch));
@@ -909,9 +1061,9 @@ fn prepare(key: &CacheKey) -> (Done, Option<FileStamp>, Option<u64>) {
             th = (th / 2).max(1);
         }
         let seqs = out.ok_or("too large to send")?;
-        Ok(Encoded { rows: final_rows, seqs: seqs.into() })
+        Ok(Encoded { rows: final_rows, dims: decoded_dims, seqs: seqs.into() })
     })();
-    (done, stamp, err_sample)
+    (done, stamp, err_sample, Some(decoded_dims))
 }
 
 /// Narrowest room (cells) a picture is drawn in; narrower gets the text placeholder.
@@ -1019,7 +1171,7 @@ fn render_inner(
     // the size from the header (non-blocking cache lookup + background probe): unreadable means it can't be drawn
     let known_dims = match super::image_header::lookup_nonblocking(src) {
         super::image_header::Lookup::Ready(Some(dims)) => Some(dims),
-        super::image_header::Lookup::BudgetExceeded => None,
+        super::image_header::Lookup::BudgetExceeded => cached_decoded_dims(src, max_cols, max_rows, proto),
         super::image_header::Lookup::Ready(None) => {
             return placeholder_inner(src, path_hint, None, width, theme, None);
         }

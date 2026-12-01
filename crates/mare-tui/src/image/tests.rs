@@ -143,10 +143,15 @@ static GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 static HEADER_GATE: Mutex<bool> = Mutex::new(false);
 static HEADER_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 static HEADER_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HEADER_GATE_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 
 static META_GATE: Mutex<bool> = Mutex::new(false);
 static META_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 static META_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+static RECHECK_GATE: Mutex<bool> = Mutex::new(false);
+static RECHECK_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+static RECHECK_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 static SAMPLE_GATE: Mutex<bool> = Mutex::new(false);
 static SAMPLE_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
@@ -173,7 +178,15 @@ pub(super) fn gate(src: &Source) {
 /// Called by `image_header::probe_path_dimensions` (tests only).
 pub(crate) fn gate_header(path: &str) {
     if path.ends_with("-hdrgated.png") || path.contains("-allgated") {
+        *HEADER_GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
         wait_gate(&HEADER_GATE, &HEADER_GATE_CV, &HEADER_GATE_ENTERED);
+    }
+}
+
+/// Called by revalidation workers only (tests only).
+pub(crate) fn gate_recheck(path: &str) {
+    if path.contains("-recheckgated") {
+        wait_gate(&RECHECK_GATE, &RECHECK_GATE_CV, &RECHECK_GATE_ENTERED);
     }
 }
 
@@ -225,6 +238,18 @@ impl Drop for MetaClosed {
     fn drop(&mut self) {
         *META_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
         META_GATE_CV.notify_all();
+    }
+}
+
+struct RecheckClosed;
+fn close_recheck_gate() -> RecheckClosed {
+    *RECHECK_GATE.lock().unwrap() = true;
+    RecheckClosed
+}
+impl Drop for RecheckClosed {
+    fn drop(&mut self) {
+        *RECHECK_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        RECHECK_GATE_CV.notify_all();
     }
 }
 
@@ -582,12 +607,18 @@ fn sixel_recomputes_rows_and_restores_cursor_safely() {
     let enc = prepare(&(Source::Bytes(png.into()), 10, 8, Protocol::Sixel, (8, 16))).0.unwrap();
     assert!(enc.rows >= 1 && enc.rows <= 8);
     // Single-row render without trailing graphics newline ends with `\r`, not `\r\x1b[1A`.
-    let out =
-        finish_encoded(&Encoded { rows: 1, seqs: vec!["\x1bP9;1q#0\x1b\\".into()].into() }, Protocol::Sixel, None);
+    let out = finish_encoded(
+        &Encoded { rows: 1, dims: (200, 200), seqs: vec!["\x1bP9;1q#0\x1b\\".into()].into() },
+        Protocol::Sixel,
+        None,
+    );
     let raw = out.last().and_then(|l| l.raw.as_deref()).unwrap();
     assert!(raw.ends_with('\r') && !raw.ends_with("\r\x1b[1A"), "{raw:?}");
-    let out_nl =
-        finish_encoded(&Encoded { rows: 1, seqs: vec!["\x1bP9;1q#0-\x1b\\".into()].into() }, Protocol::Sixel, None);
+    let out_nl = finish_encoded(
+        &Encoded { rows: 1, dims: (200, 200), seqs: vec!["\x1bP9;1q#0-\x1b\\".into()].into() },
+        Protocol::Sixel,
+        None,
+    );
     let raw_nl = out_nl.last().and_then(|l| l.raw.as_deref()).unwrap();
     assert!(raw_nl.ends_with("\r\x1b[1A"), "{raw_nl:?}");
     set_protocol(Protocol::None);
@@ -612,18 +643,25 @@ fn path_image_cache_invalidates_on_overwrite_and_recovers_from_partial_write() {
         *b ^= 0xff;
     }
     std::fs::write(&pic, &corrupt_png).unwrap();
+    let pic_s = pic.to_string_lossy().into_owned();
+    let fixed_stamp = source_stamp(&src).expect("corrupt PNG stamp");
+    set_stamp_override_for_test(&pic_s, Some(fixed_stamp));
     assert_eq!(super::super::image_header::dimensions(&src), Some((4, 4)));
     {
         let _blocking = blocking();
         let lines = render(&src, 16, 40, 40, &theme);
         assert!(lines.iter().all(|l| l.raw.is_none()), "corrupt partial file must render placeholder, not graphics");
     }
+    let stamp_before = source_stamp(&src).expect("before overwrite stamp");
 
-    // 2. Overwriting the same path with a valid 4x4 PNG must recover (not stay stuck on cached Err).
+    // 2. Overwriting the same path with a valid 4x4 PNG under an identical FileStamp must recover
+    //    strictly via `err_sample` content-hash invalidation.
     let png_4x4 =
         png_bytes(&DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 200, 30, 255]))))
             .unwrap();
     std::fs::write(&pic, &png_4x4).unwrap();
+    let stamp_after = source_stamp(&src).expect("after overwrite stamp");
+    assert_eq!(stamp_before, stamp_after, "full FileStamp must stay identical to test sample invalidation");
     assert_eq!(super::super::image_header::dimensions(&src), Some((4, 4)));
     let raw_4x4 = {
         let _blocking = blocking();
@@ -631,6 +669,7 @@ fn path_image_cache_invalidates_on_overwrite_and_recovers_from_partial_write() {
         lines.iter().find_map(|l| l.raw.as_deref().map(str::to_string)).expect("valid 4x4 PNG must render Kitty image")
     };
     assert!(raw_4x4.contains("c=2,r=2,"), "expected 2x2 cells for 4x4 at 2x2 cell_px: {raw_4x4:?}");
+    set_stamp_override_for_test(&pic_s, None);
 
     // 3. Overwriting the same path with a 4x16 PNG must update both header dimensions and encoded payload.
     let png_4x16 =
@@ -953,11 +992,12 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
     assert_eq!(ph_ready[0].plain(), "[image: none-hdrgated.png 4×4]");
 
     // 3. Stalled metadata & error-sample rechecks during background revalidation must never block render().
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let recheck_path = dir.path().join("recheck-metagated-samplegated.png");
     std::fs::write(&recheck_path, b"corrupt-png-payload").unwrap();
     let recheck_src = Source::Path(recheck_path.to_string_lossy().into_owned());
     let _settled = render_when_ready(&recheck_src, 10, 40);
-    std::thread::sleep(Duration::from_millis(30)); // pass CHECK_COOLDOWN
+    std::thread::sleep(Duration::from_millis(25)); // pass initial CHECK_COOLDOWN so next render queues recheck
     {
         let prev_meta = META_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
         let _meta_closed = close_meta_gate();
@@ -965,7 +1005,10 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         wait_until_entered(&META_GATE_ENTERED, prev_meta);
         let (_lines, _) = render_on_thread(recheck_src.clone());
     }
-    std::thread::sleep(Duration::from_millis(30));
+    // Wait deterministically for the metadata-phase `Unchanged` wakeup before arming sample gate.
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await })
+        .expect("revalidation phase did not emit completion wakeup");
+    std::thread::sleep(Duration::from_millis(25)); // pass refreshed verified_at cooldown before sample phase
     {
         let prev_sample = SAMPLE_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
         let _sample_closed = close_sample_gate();
@@ -973,10 +1016,13 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         wait_until_entered(&SAMPLE_GATE_ENTERED, prev_sample);
         let (_lines, _) = render_on_thread(recheck_src);
     }
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await })
+        .expect("sample revalidation phase did not settle");
 
-    // 4. Valid >512 KiB APP1 JPEG (BudgetExceeded on header) falls back cleanly to background QUEUE decode.
+    // 4. Valid 4x16 >512 KiB APP1 JPEG (`BudgetExceeded` on header) decodes via QUEUE AND
+    //    synchronizes decoded dimensions so `measure_only()` and `window()` match final 8 rows (`R3-P2-1`).
     let mut jpg_bytes = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])))
+    DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 16, image::Rgba([255, 0, 0, 255])))
         .to_rgb8()
         .write_to(&mut jpg_bytes, image::ImageFormat::Jpeg)
         .unwrap();
@@ -989,30 +1035,110 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         big_exif_jpg.resize(big_exif_jpg.len() + payload, b'X');
     }
     big_exif_jpg.extend_from_slice(&jpg_bytes[2..]);
-    let big_jpg_path = dir.path().join("big-exif.jpg");
+    let big_jpg_path = dir.path().join("big-exif-4x16.jpg");
     std::fs::write(&big_jpg_path, &big_exif_jpg).unwrap();
+    let big_jpg_src = Source::Path(big_jpg_path.to_string_lossy().into_owned());
     set_protocol(Protocol::Kitty);
-    let rendered_jpg = render_when_ready(&Source::Path(big_jpg_path.to_string_lossy().into_owned()), 10, 40);
-    assert_eq!(rendered_jpg.len(), 2, "4x4 JPEG at 2x2 cell_px must render 2 rows");
-    assert!(rendered_jpg[1].raw.is_some(), "BudgetExceeded header must still render full image via QUEUE");
+    let rendered_jpg = render_when_ready(&big_jpg_src, 16, 40);
+    assert_eq!(rendered_jpg.len(), 8, "4x16 JPEG at 2x2 cell_px must render 8 rows");
+    assert!(rendered_jpg[7].raw.is_some(), "BudgetExceeded header must still render full image via QUEUE");
+    let measured = {
+        let _m = measure_only();
+        render(&big_jpg_src, 16, 40, 40, &Theme::default())
+    };
+    assert_eq!(measured.len(), rendered_jpg.len(), "measure_only rows must match decoded rows after BudgetExceeded");
+    let sup_before = suppressed();
+    let offscreen = {
+        let _w = window(10, 20);
+        let _o = row_offset(0);
+        render(&big_jpg_src, 16, 40, 40, &Theme::default())
+    };
+    assert_eq!(offscreen.len(), 8);
+    assert!(offscreen.iter().all(|l| l.raw.is_none()));
+    assert_eq!(suppressed(), sup_before + 1, "offscreen BudgetExceeded image must be suppressed after decode");
 
-    // 5. blocking() replay mode delegates header & decode I/O to background workers rather than
-    // running synchronously on the TUI thread (confirmed by worker thread hitting HEADER_GATE).
+    // 5. blocking() replay mode delegates header & decode I/O to a background worker thread rather
+    //    than running synchronously on the calling replay thread.
     let replay_path = dir.path().join("replay-hdrgated.png");
     std::fs::write(&replay_path, tiny()).unwrap();
     let replay_src = Source::Path(replay_path.to_string_lossy().into_owned());
     let prev_hdr = HEADER_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
     let hdr_closed = close_header_gate();
     let (r_tx, r_rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let replay_handle = std::thread::spawn(move || {
+        let caller_tid = std::thread::current().id();
         let _b = blocking();
-        let _ = r_tx.send(render(&replay_src, 10, 40, 40, &Theme::default()));
+        let lines = render(&replay_src, 10, 40, 40, &Theme::default());
+        let _ = r_tx.send((caller_tid, lines));
     });
     wait_until_entered(&HEADER_GATE_ENTERED, prev_hdr);
+    let worker_tid = HEADER_GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()).expect("worker entered HEADER_GATE");
+    assert_ne!(worker_tid, replay_handle.thread().id(), "blocking() replay must execute probe off the replay thread");
     drop(hdr_closed);
-    let replay_lines = r_rx.recv_timeout(Duration::from_secs(5)).expect("blocking replay timed out");
+    let (caller_tid, replay_lines) = r_rx.recv_timeout(Duration::from_secs(5)).expect("blocking replay timed out");
+    assert_ne!(worker_tid, caller_tid);
     assert_eq!(replay_lines.len(), 2);
     assert!(replay_lines[1].raw.is_some());
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}
+
+#[test]
+fn delayed_stale_recheck_never_evicts_newer_sibling_cache_entry() {
+    use std::time::Duration;
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale-recheckgated.png");
+    let path_s = path.to_string_lossy().into_owned();
+    let src = Source::Path(path_s.clone());
+    let theme = Theme::default();
+
+    // 1. Write v1 (4x4), settle both SIZES and CACHE (at max_cols=30) under v1 stamp.
+    std::fs::write(&path, tiny()).unwrap();
+    let stamp_v1 = source_stamp(&src).unwrap();
+    set_protocol(Protocol::Kitty);
+    set_cell_px(2, 2);
+    let ready_v1 = render_when_ready(&src, 16, 30);
+    assert_eq!(ready_v1.len(), 2);
+    assert!(super::super::image_header::has_cached_header_stamp(&path_s, Some(stamp_v1)));
+    assert!(has_cached_path_stamp(&path_s, Some(stamp_v1)));
+
+    // 2. Pass CHECK_COOLDOWN and pause HEADER_CHECK_QUEUE for v1 inside RECHECK_GATE.
+    std::thread::sleep(Duration::from_millis(25));
+    let prev_recheck = RECHECK_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let recheck_closed = close_recheck_gate();
+    assert_eq!(
+        super::super::image_header::lookup_nonblocking(&src),
+        super::super::image_header::Lookup::Ready(Some((4, 4)))
+    );
+    wait_until_entered(&RECHECK_GATE_ENTERED, prev_recheck);
+
+    // 3. Overwrite with v2 (4x8) and decode v2 at max_cols=40 into CACHE (misses v1's max_cols=30 key,
+    //    going straight to QUEUE while v1's HEADER_CHECK_QUEUE stays paused inside RECHECK_GATE).
+    let png_v2 =
+        png_bytes(&DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 8, image::Rgba([20, 40, 220, 255]))))
+            .unwrap();
+    std::fs::write(&path, png_v2).unwrap();
+    let stamp_v2 = source_stamp(&src).unwrap();
+    assert_ne!(stamp_v1, stamp_v2);
+    let ready_v2 = {
+        let _b = blocking();
+        render(&src, 16, 40, 40, &theme)
+    };
+    assert_eq!(ready_v2.len(), 4);
+    assert!(has_cached_path_stamp(&path_s, Some(stamp_v2)));
+
+    // 4. Release stale v1 HEADER_CHECK_QUEUE (sees Changed against v1, runs after-hook);
+    //    versioned invalidation must preserve the newer stamp_v2 entry in CACHE.
+    drop(recheck_closed);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await });
+    assert!(
+        has_cached_path_stamp(&path_s, Some(stamp_v2)),
+        "delayed stale v1 header recheck must never evict newer v2 entry in CACHE"
+    );
 
     set_protocol(Protocol::None);
     set_cell_px(9, 18);

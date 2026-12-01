@@ -230,9 +230,34 @@ pub(in crate::app) fn read_probe() -> ProbeReply {
 /// unfinished escape tail to hand off to the live input decoder.
 pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>, Vec<u8>);
 
-/// OSC 8 hyperlinks: reconcile active `TERM`/`XTVERSION` against `TERM_PROGRAM` and inherited
-/// markers so e.g. `TERM=xterm-kitty` or a live Kitty/Ghostty probe overrides stale
-/// `TERM_PROGRAM=Apple_Terminal`, while multiplexers and non-graphics `TERM` disable OSC 8.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Osc8Support {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+fn classify_xtversion_osc8(xtversion: &str) -> Osc8Support {
+    let xl = xtversion.trim().to_ascii_lowercase();
+    if xl.is_empty() {
+        return Osc8Support::Unknown;
+    }
+    if ["libvterm", "apple_terminal", "jediterm"].iter().any(|k| xl.contains(k)) {
+        return Osc8Support::Unsupported;
+    }
+    if ["kitty", "ghostty", "wezterm", "iterm2", "warp", "alacritty", "mintty", "foot", "contour", "vscode", "zed"]
+        .iter()
+        .any(|k| xl.contains(k))
+    {
+        return Osc8Support::Supported;
+    }
+    Osc8Support::Unknown
+}
+
+/// OSC 8 hyperlinks: reconcile active `XTVERSION` / `TERM` against `TERM_PROGRAM` and inherited
+/// markers so live identity probes (`Alacritty`, `kitty`, `libvterm`, etc.) and specific active
+/// `TERM` values override stale `TERM_PROGRAM` / `TERMINAL_EMULATOR` / outer markers, while
+/// multiplexers and non-graphics `TERM` disable OSC 8.
 pub(in crate::app) fn hyperlinks(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>) -> bool {
     if mare_shared::ansi::is_tmux_env(var) || mare_shared::ansi::is_screen_env(var) {
         return false;
@@ -240,23 +265,21 @@ pub(in crate::app) fn hyperlinks(var: &dyn Fn(&str) -> Option<String>, xtversion
     let non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
     let lower = |k: &str| non_empty(k).unwrap_or_default().to_ascii_lowercase();
     let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    if term == "linux" || term == "dumb" || lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+    if term == "linux" || term == "dumb" {
         return false;
     }
-    if let Some(xt) = xtversion.map(str::trim).filter(|s| !s.is_empty()) {
-        let xl = xt.to_ascii_lowercase();
-        if xl.contains("libvterm") {
-            return false;
-        }
-        if ["kitty", "ghostty", "wezterm", "iterm2", "warpterminal", "mintty", "foot", "contour"]
-            .iter()
-            .any(|k| xl.contains(k))
-        {
-            return true;
+    if let Some(xt) = xtversion {
+        match classify_xtversion_osc8(xt) {
+            Osc8Support::Supported => return true,
+            Osc8Support::Unsupported => return false,
+            Osc8Support::Unknown => {}
         }
     }
     if term.contains("kitty") || term.contains("ghostty") || term == "alacritty" || term.starts_with("alacritty-") {
         return true;
+    }
+    if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+        return false;
     }
     if !prog.is_empty() {
         return ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
@@ -391,6 +414,14 @@ mod tests {
         assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "kitty"), ("TERM", "linux")])));
         assert!(hyperlinks(
             &env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]),
+            Some("kitty(0.35.0)")
+        ));
+        assert!(hyperlinks(
+            &env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]),
+            Some("Alacritty 0.13.2")
+        ));
+        assert!(hyperlinks(
+            &env(&[("TERMINAL_EMULATOR", "jetbrains-jediterm"), ("TERM", "xterm-256color")]),
             Some("kitty(0.35.0)")
         ));
         assert!(!hyperlinks(&env(&[("KITTY_WINDOW_ID", "1")]), Some("libvterm 0.3.3")));

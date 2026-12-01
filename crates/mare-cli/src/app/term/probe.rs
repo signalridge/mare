@@ -158,7 +158,10 @@ pub(in crate::app) fn start_probe(
         }
     }
     app.publish_caps(&app.probe_state.clone());
-    if cfg!(unix) && app.probe_state.kitty.is_none() && mare_tui::termcaps::is_tmux(&|k| std::env::var(k).ok()) {
+    if cfg!(unix)
+        && app.probe_state.kitty.is_none()
+        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
+    {
         mare_tui::modes::enable_modify_other_keys();
     }
     arm_windows_appearance_poll(app, app_now());
@@ -247,7 +250,7 @@ pub(in crate::app) fn apply_probe_update(
     } else if cfg!(unix)
         && app.probe_complete
         && probe.kitty.is_none()
-        && mare_tui::termcaps::is_tmux(&|k| std::env::var(k).ok())
+        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
         && let Some(guard) = guard
     {
         guard.enable_modify_other_keys();
@@ -286,7 +289,10 @@ pub(in crate::app) fn apply_probe_reply(
     let (rgb, probe, typed, tail) = reply;
     let saw_da1 = !probe.da1.is_empty();
     apply_probe_update(app, host, Some(guard), rgb, probe, saw_da1);
-    if cfg!(unix) && app.probe_state.kitty.is_none() && mare_tui::termcaps::is_tmux(&|k| std::env::var(k).ok()) {
+    if cfg!(unix)
+        && app.probe_state.kitty.is_none()
+        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
+    {
         guard.enable_modify_other_keys();
     }
     arm_windows_appearance_poll(app, app_now());

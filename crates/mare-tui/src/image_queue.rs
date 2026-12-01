@@ -23,9 +23,17 @@ pub const DEFAULT_MAX_WAITING: usize = 128;
 type Work<K, V> = Arc<dyn Fn(&K) -> V + Send + Sync>;
 type DoneHook<K, V> = Arc<dyn Fn(&K, &V) + Send + Sync>;
 type AfterHook<K, V> = Arc<dyn Fn(&K, &V) + Send + Sync>;
+type DropHook<K> = Arc<dyn Fn(&K) + Send + Sync>;
 
 #[derive(Clone)]
 enum JobState<V> {
+    Pending,
+    Ready(V),
+    Dropped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Poll<V> {
     Pending,
     Ready(V),
     Dropped,
@@ -39,11 +47,20 @@ pub struct Job<V> {
 }
 
 impl<V: Clone> Job<V> {
+    /// Non-blocking job inspection distinguishing pending, ready, and dropped states.
+    pub fn poll(&self) -> Poll<V> {
+        match &*self.done.lock().unwrap_or_else(|e| e.into_inner()) {
+            JobState::Pending => Poll::Pending,
+            JobState::Ready(v) => Poll::Ready(v.clone()),
+            JobState::Dropped => Poll::Dropped,
+        }
+    }
+
     /// The result, if it's ready (never blocks).
     pub fn get(&self) -> Option<V> {
-        match &*self.done.lock().unwrap_or_else(|e| e.into_inner()) {
-            JobState::Ready(v) => Some(v.clone()),
-            JobState::Pending | JobState::Dropped => None,
+        match self.poll() {
+            Poll::Ready(v) => Some(v),
+            Poll::Pending | Poll::Dropped => None,
         }
     }
 
@@ -89,6 +106,9 @@ struct Shared<K, V> {
     work: Work<K, V>,
     done: DoneHook<K, V>,
     after: AfterHook<K, V>,
+    on_drop: DropHook<K>,
+    #[cfg(test)]
+    fail_next_spawn: std::sync::atomic::AtomicBool,
 }
 
 /// A bounded, deduplicating work queue. Cheap to clone (shared state).
@@ -102,9 +122,6 @@ impl<K, V> Clone for Queue<K, V> {
     }
 }
 
-#[cfg(test)]
-static FAIL_NEXT_SPAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 impl<K, V> Queue<K, V>
 where
     K: Hash + Eq + Clone + Send + 'static,
@@ -117,26 +134,27 @@ where
         work: impl Fn(&K) -> V + Send + Sync + 'static,
         done: impl Fn(&K, &V) + Send + Sync + 'static,
     ) -> Self {
-        Self::with_after_and_capacity(workers, DEFAULT_MAX_WAITING, work, done, |_, _| {})
+        Self::with_hooks(workers, DEFAULT_MAX_WAITING, work, done, |_, _| {}, |_| {})
     }
 
     /// Like [`Queue::new`], additionally running `after` once the job has been removed from
-    /// active `jobs` (so UI retries waking on `after` cannot attach to the finishing job).
+    /// active `jobs` and `on_drop` when an unstarted job is evicted or spawn fails.
     pub fn with_after(
         workers: usize,
         work: impl Fn(&K) -> V + Send + Sync + 'static,
         done: impl Fn(&K, &V) + Send + Sync + 'static,
         after: impl Fn(&K, &V) + Send + Sync + 'static,
     ) -> Self {
-        Self::with_after_and_capacity(workers, DEFAULT_MAX_WAITING, work, done, after)
+        Self::with_hooks(workers, DEFAULT_MAX_WAITING, work, done, after, |_| {})
     }
 
-    pub fn with_after_and_capacity(
+    pub fn with_hooks(
         workers: usize,
         max_waiting: usize,
         work: impl Fn(&K) -> V + Send + Sync + 'static,
         done: impl Fn(&K, &V) + Send + Sync + 'static,
         after: impl Fn(&K, &V) + Send + Sync + 'static,
+        on_drop: impl Fn(&K) + Send + Sync + 'static,
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -146,13 +164,22 @@ where
                 work: Arc::new(work),
                 done: Arc::new(done),
                 after: Arc::new(after),
+                on_drop: Arc::new(on_drop),
+                #[cfg(test)]
+                fail_next_spawn: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_spawn(&self) {
+        self.shared.fail_next_spawn.store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Queue `key` (or join the job already queued or running for it). Never blocks or runs work
     /// synchronously on the caller thread, even if spawning a worker fails.
     pub fn submit(&self, key: K) -> Arc<Job<V>> {
+        let mut evicted_keys = Vec::new();
         let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(j) = st.jobs.get(&key) {
             return j.clone();
@@ -162,17 +189,19 @@ where
                 && let Some(j) = st.jobs.remove(&evicted)
             {
                 j.mark_dropped();
+                evicted_keys.push(evicted);
             }
         }
         let job = Arc::new(Job { done: Mutex::new(JobState::Pending), cv: Condvar::new() });
         st.jobs.insert(key.clone(), job.clone());
         st.waiting.push_back(key);
+        let mut dropped_keys = Vec::new();
         if st.running < self.shared.workers {
             st.running += 1;
             drop(st);
             let shared = self.shared.clone();
             #[cfg(test)]
-            let force_fail = FAIL_NEXT_SPAWN.swap(false, std::sync::atomic::Ordering::AcqRel);
+            let force_fail = self.shared.fail_next_spawn.swap(false, std::sync::atomic::Ordering::AcqRel);
             #[cfg(not(test))]
             let force_fail = false;
             let spawned = if force_fail {
@@ -188,10 +217,16 @@ where
                     while let Some(k) = st.waiting.pop_front() {
                         if let Some(j) = st.jobs.remove(&k) {
                             j.mark_dropped();
+                            dropped_keys.push(k);
                         }
                     }
                 }
             }
+        } else {
+            drop(st);
+        }
+        for k in evicted_keys.into_iter().chain(dropped_keys) {
+            (self.shared.on_drop)(&k);
         }
         job
     }
@@ -370,19 +405,26 @@ mod tests {
     #[test]
     fn spawn_failure_does_not_run_synchronously_or_hang_waiters() {
         let ran = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(Mutex::new(Vec::new()));
         let ran_w = ran.clone();
-        let q = Queue::new(
+        let dropped_h = dropped.clone();
+        let q = Queue::with_hooks(
             1,
+            DEFAULT_MAX_WAITING,
             move |k: &u32| {
                 ran_w.fetch_add(1, SeqCst);
                 k + 1
             },
             |_, _| {},
+            |_, _| {},
+            move |k: &u32| dropped_h.lock().unwrap().push(*k),
         );
-        FAIL_NEXT_SPAWN.store(true, std::sync::atomic::Ordering::Release);
+        q.fail_next_spawn();
         let job = q.submit(42);
         assert_eq!(ran.load(SeqCst), 0, "caller thread must never execute work on spawn failure");
+        assert_eq!(job.poll(), Poll::Dropped, "async callers must observe Poll::Dropped cleanly");
         assert!(job.try_wait().is_none(), "dropped job must not deadlock try_wait()");
+        assert_eq!(*dropped.lock().unwrap(), vec![42]);
         assert_eq!(q.pending(), 0);
     }
 
@@ -390,13 +432,14 @@ mod tests {
     fn bounded_waiting_capacity_evicts_oldest_unstarted_jobs() {
         let g = Gated::new();
         let g_w = g.clone();
-        let q = Queue::with_after_and_capacity(1, 2, move |k: &u32| g_w.run(*k), |_, _| {}, |_, _| {});
+        let q = Queue::with_hooks(1, 2, move |k: &u32| g_w.run(*k), |_, _| {}, |_, _| {}, |_| {});
         let active = q.submit(1);
         g.until_active(1);
         let w1 = q.submit(2);
         let w2 = q.submit(3);
         let w3 = q.submit(4); // evicts unstarted key 2 (waiting cap = 2)
         assert_eq!(q.pending(), 3, "1 active + 2 waiting");
+        assert_eq!(w1.poll(), Poll::Dropped);
         assert!(w1.try_wait().is_none(), "oldest unstarted job must evict cleanly");
         g.open();
         assert_eq!(active.try_wait(), Some(10));
@@ -408,35 +451,37 @@ mod tests {
     fn after_hook_runs_after_job_leaves_active_map() {
         let q_slot: Arc<Mutex<Option<Queue<u32, u32>>>> = Default::default();
         let q_slot_a = q_slot.clone();
-        let seen_resubmitted = Arc::new(Mutex::new(None));
-        let seen_resubmitted_a = seen_resubmitted.clone();
+        let gate = Gated::new();
+        let gate_w = gate.clone();
+        let resubmitted_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let resubmitted_once_a = resubmitted_once.clone();
         let first_id: Arc<Mutex<Option<Arc<Job<u32>>>>> = Default::default();
         let first_id_a = first_id.clone();
+        let (tx, rx) = mpsc::channel();
 
         let q = Queue::with_after(
             1,
-            |k: &u32| k + 1,
+            move |k: &u32| {
+                if *k == 7 { gate_w.run(*k) } else { k + 1 }
+            },
             |_, _| {},
             move |k, _| {
                 if *k == 7
+                    && !resubmitted_once_a.swap(true, SeqCst)
                     && let Some(q) = q_slot_a.lock().unwrap().clone()
                 {
-                    let prev = first_id_a.lock().unwrap().take().unwrap();
-                    let next = q.submit(99);
-                    *seen_resubmitted_a.lock().unwrap() = Some(!Arc::ptr_eq(&prev, &next));
+                    let prev = first_id_a.lock().unwrap().as_ref().unwrap().clone();
+                    let next = q.submit(*k);
+                    let _ = tx.send(!Arc::ptr_eq(&prev, &next));
                 }
             },
         );
         *q_slot.lock().unwrap() = Some(q.clone());
         let j = q.submit(7);
         *first_id.lock().unwrap() = Some(j.clone());
-        assert_eq!(j.try_wait(), Some(8));
-        // Poll briefly for after hook right after job finishes.
-        let deadline = std::time::Instant::now() + WAIT;
-        while seen_resubmitted.lock().unwrap().is_none() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        assert_eq!(*seen_resubmitted.lock().unwrap(), Some(true));
+        gate.until_active(1);
+        gate.open();
+        assert_eq!(j.try_wait(), Some(70));
+        assert!(rx.recv_timeout(WAIT).unwrap(), "re-submitting the same key in after must create a fresh job");
     }
 }

@@ -2759,39 +2759,68 @@ fn issue620_pty_explicit_images_protocol_wins_over_probe() {
     assert!(p.wait_exit(15));
 }
 
-/// Real-binary PTY verification for #620: positive `XTVERSION` replies for Ghostty, WezTerm,
-/// iTerm2, and Warp override conflicting inherited `TERM_PROGRAM=Apple_Terminal`.
+#[cfg(unix)]
+fn assert_positive_probe_overrides_stale_term_program(expected_xt: &str, reply: &'static [u8], expected_proto: &str) {
+    let (answered, responder) = spawn_xtversion_responder(reply);
+    let cmd = MareCmd::new()
+        .arg("--no-session")
+        .faux(json!([]))
+        .env("TERM", "xterm-256color")
+        .env("TERM_PROGRAM", "Apple_Terminal")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .env_remove("ZELLIJ")
+        .respond(responder);
+    let (cmd, caps_report) = cmd.report("ui/caps");
+    let mut p = cmd.pty(100, 24);
+    let caps = p.wait_file(&caps_report);
+    assert!(answered.load(std::sync::atomic::Ordering::Relaxed), "{expected_xt}: probe must answer");
+    assert_eq!(caps["xtversion"], expected_xt, "mismatch for {expected_xt}: {caps}");
+    assert_eq!(caps["images"], expected_proto, "images mismatch for {expected_xt}: {caps}");
+    assert_eq!(caps["hyperlinks"], true, "hyperlinks must be enabled for {expected_xt}: {caps}");
+    p.send(b"\x04");
+    assert!(p.wait_exit(15));
+}
+
 #[cfg(unix)]
 #[test]
-fn issue620_pty_positive_graphics_probes_override_stale_term_program() {
-    let cases: &[(&'static str, &'static [u8], &'static str)] = &[
-        ("ghostty 1.0.0", b"\x1bP>|ghostty 1.0.0\x1b\\\x1b[3;1R\x1b[?62;22c", "kitty"),
-        ("WezTerm 20240203", b"\x1bP>|WezTerm 20240203\x1b\\\x1b[3;1R\x1b[?65;4;22c", "kitty"),
-        ("iTerm2 3.5.0", b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[3;1R\x1b[?1;2c", "iterm2"),
-        ("WarpTerminal 1.0", b"\x1bP>|WarpTerminal 1.0\x1b\\\x1b[3;1R\x1b[?62;22c", "kitty"),
-    ];
-    for &(expected_xt, reply, expected_proto) in cases {
-        let (answered, responder) = spawn_xtversion_responder(reply);
-        let cmd = MareCmd::new()
-            .arg("--no-session")
-            .faux(json!([]))
-            .env("TERM", "xterm-256color")
-            .env("TERM_PROGRAM", "Apple_Terminal")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env_remove("STY")
-            .env_remove("ZELLIJ")
-            .respond(responder);
-        let (cmd, caps_report) = cmd.report("ui/caps");
-        let mut p = cmd.pty(100, 24);
-        let caps = p.wait_file(&caps_report);
-        assert!(answered.load(std::sync::atomic::Ordering::Relaxed), "{expected_xt}: probe must answer");
-        assert_eq!(caps["xtversion"], expected_xt, "mismatch for {expected_xt}: {caps}");
-        assert_eq!(caps["images"], expected_proto, "images mismatch for {expected_xt}: {caps}");
-        assert_eq!(caps["hyperlinks"], true, "hyperlinks must be enabled for {expected_xt}: {caps}");
-        p.send(b"\x04");
-        assert!(p.wait_exit(15));
-    }
+fn issue620_pty_ghostty_probe_overrides_stale_term_program() {
+    assert_positive_probe_overrides_stale_term_program(
+        "ghostty 1.0.0",
+        b"\x1bP>|ghostty 1.0.0\x1b\\\x1b[3;1R\x1b[?62;22c",
+        "kitty",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn issue620_pty_wezterm_probe_overrides_stale_term_program() {
+    assert_positive_probe_overrides_stale_term_program(
+        "WezTerm 20240203",
+        b"\x1bP>|WezTerm 20240203\x1b\\\x1b[3;1R\x1b[?65;4;22c",
+        "kitty",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn issue620_pty_iterm2_probe_overrides_stale_term_program() {
+    assert_positive_probe_overrides_stale_term_program(
+        "iTerm2 3.5.0",
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[3;1R\x1b[?1;2c",
+        "iterm2",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn issue620_pty_warp_probe_overrides_stale_term_program() {
+    assert_positive_probe_overrides_stale_term_program(
+        "WarpTerminal 1.0",
+        b"\x1bP>|WarpTerminal 1.0\x1b\\\x1b[3;1R\x1b[?62;22c",
+        "kitty",
+    );
 }
 
 /// Real-binary PTY verification for #621: `mare.ui.image{ path = fifo }` renders placeholder
@@ -2889,13 +2918,15 @@ fn issue622_pty_empty_mux_vars_preserve_ghostty_caps_and_scroll_region() {
 }
 
 /// Real-binary PTY verification for #622: stacked `ZELLIJ` + `TMUX` combines restrictions
-/// (`scroll_region = false`, `images = "none"`, `hyperlinks = false`) and surfaces tmux setup guidance.
+/// (`scroll_region = false`, `images = "none"`, `hyperlinks = false`), surfaces tmux setup
+/// guidance, and stays conservative on active escape targets (never emits `modifyOtherKeys` or
+/// `DCS tmux;` passthrough while `ZELLIJ` is active).
 #[cfg(unix)]
 #[test]
 fn issue622_pty_stacked_zellij_and_tmux_caps_and_setup_are_consistent() {
+    let (answered, responder) = spawn_xtversion_responder(b"\x1bP>|foot(1.16)\x1b\\\x1b[3;1R\x1b[?62;22c");
     let cmd = MareCmd::new()
         .arg("--no-session")
-        .no_term_probe()
         .faux(json!([]))
         .env("TERM_PROGRAM", "ghostty")
         .env("TERM", "xterm-256color")
@@ -2903,15 +2934,24 @@ fn issue622_pty_stacked_zellij_and_tmux_caps_and_setup_are_consistent() {
         .env("ZELLIJ", "0")
         .env("TMUX", "/tmp/tmux-1000/default,123,0")
         .env("TMUX_PANE", "%0")
-        .env_remove("STY");
+        .env_remove("STY")
+        .respond(responder);
     let (cmd, caps_report) = cmd.report("ui/caps");
     let mut p = cmd.pty(100, 24);
     let caps = p.wait_file(&caps_report);
+    assert!(answered.load(std::sync::atomic::Ordering::Relaxed), "probe must have answered");
     assert_eq!(caps["multiplexer"], "zellij", "primary mux identity must be zellij: {caps}");
     assert_eq!(caps["scroll_region"], false, "zellij in stack must disable scroll_region: {caps}");
     assert_eq!(caps["images"], "none", "stacked mux must disable images: {caps}");
     assert_eq!(caps["hyperlinks"], false, "stacked mux must disable hyperlinks: {caps}");
     p.wait_screen("startup", |s| s.contains(INPUT_BOX));
+    p.prompt("/lua mare.ui.notify_os('stacked_mux_check', { protocol = 'osc9' })", "notify_os emitted", |s| {
+        s.contains(INPUT_BOX)
+    });
+    p.wait_text("direct OSC 9 notification without DCS tmux", |s| s.contains("\x1b]9;mare: stacked_mux_check\x07"));
+    let raw = p.text();
+    assert!(!raw.contains("\x1b[>4;2m"), "stacked ZELLIJ+TMUX must not emit tmux modifyOtherKeys:\n{raw:?}");
+    assert!(!raw.contains("\x1bPtmux;"), "stacked ZELLIJ+TMUX must not wrap notify in DCS tmux:\n{raw:?}");
     p.send(b"/terminal-setup");
     p.wait_screen("terminal-setup completion", |s| s.contains("/terminal-setup") && s.contains("1/1"));
     p.send(b"\r");

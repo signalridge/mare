@@ -402,6 +402,9 @@ pub fn has_screen_session(var: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// True when active Zellij session marker (`ZELLIJ`, non-empty) is present.
+///
+/// Note that Zellij sets `ZELLIJ=0` for its live first session, so `"0"` is treated as active
+/// (only `""` / unset is inactive).
 pub fn has_zellij_session(var: impl Fn(&str) -> Option<String>) -> bool {
     non_empty_var(&var, "ZELLIJ").is_some()
 }
@@ -465,22 +468,38 @@ impl MultiplexerPassthrough {
         Self::detect_with(|k| std::env::var(k).ok())
     }
 
-    /// Detect the active OSC 52 multiplexer passthrough target from an explicit env lookup.
+    /// Detect the active escape-sequence multiplexer passthrough target from an explicit env lookup.
     ///
-    /// Uses actual session markers only (`TMUX`/`TMUX_PANE` for tmux, then `STY` for GNU
-    /// `screen`), matching Codex's `Osc52Target::detect`. Never infers passthrough from
-    /// `TERM=tmux*` or `TERM=screen*` alone so an SSH session launched from local tmux (including
-    /// the common `default-terminal=screen-256color`) preserves raw OSC 52 for the outer tmux's
-    /// `set-clipboard`. Empty variable values are treated as unset.
+    /// Implements the third contract alongside [`detect_multiplexer_name`] (reported identity)
+    /// and [`is_tmux_env`] / [`is_screen_env`] (cumulative capability restrictions):
+    ///
+    /// Uses actual session markers only (`TMUX`/`TMUX_PANE` for tmux, `STY` for GNU `screen`),
+    /// never bare `TERM` prefixes alone so SSH sessions with `TERM=screen-256color` keep raw
+    /// OSC 52 / notifications. When `ZELLIJ` or multiple conflicting session markers are present,
+    /// runtime nesting order cannot be inferred reliably from inherited env alone, so this returns
+    /// [`Self::Direct`] conservatively rather than emitting `DCS tmux;` or `DCS` screen into an
+    /// incompatible inner multiplexer. Empty variable values are treated as unset.
     pub fn detect_with(var: impl Fn(&str) -> Option<String>) -> Self {
-        if has_tmux_session(&var) {
+        let zellij = has_zellij_session(&var);
+        let tmux = has_tmux_session(&var);
+        let screen = has_screen_session(&var);
+        if zellij || (tmux && screen) {
+            return Self::Direct;
+        }
+        if tmux {
             Self::Tmux
-        } else if has_screen_session(&var) {
+        } else if screen {
             Self::Screen
         } else {
             Self::Direct
         }
     }
+}
+
+/// True when the active terminal layer can safely receive tmux-specific `modifyOtherKeys`
+/// (`CSI >4;2m`) negotiation: tmux is active without competing `ZELLIJ` or `STY` session markers.
+pub fn supports_tmux_modify_other_keys(var: impl Fn(&str) -> Option<String>) -> bool {
+    is_tmux_env(&var) && !has_zellij_session(&var) && !has_screen_session(&var)
 }
 
 /// Wrap `seq` for GNU `screen` DCS passthrough, replacing inner ST (`ESC \`) with BEL and
@@ -702,13 +721,27 @@ mod tests {
         let tmux_and_sty = lookup(&[("TMUX", "/tmp/tmux,1,0"), ("STY", "123.pts-0")]);
         assert_eq!(detect_multiplexer_name(tmux_and_sty), Some("tmux"));
         assert!(is_tmux_env(tmux_and_sty) && is_screen_env(tmux_and_sty));
+        assert_eq!(MultiplexerPassthrough::detect_with(tmux_and_sty), MultiplexerPassthrough::Direct);
+        assert!(!supports_tmux_modify_other_keys(tmux_and_sty));
 
         let zellij_and_tmux = lookup(&[("ZELLIJ", "0"), ("TMUX_PANE", "%0")]);
         assert_eq!(detect_multiplexer_name(zellij_and_tmux), Some("zellij"));
         assert!(has_zellij_session(zellij_and_tmux) && is_tmux_env(zellij_and_tmux));
+        assert_eq!(MultiplexerPassthrough::detect_with(zellij_and_tmux), MultiplexerPassthrough::Direct);
+        assert!(!supports_tmux_modify_other_keys(zellij_and_tmux));
 
         let zellij_and_sty = lookup(&[("ZELLIJ", "0"), ("STY", "123.pts-0")]);
         assert_eq!(detect_multiplexer_name(zellij_and_sty), Some("zellij"));
         assert!(has_zellij_session(zellij_and_sty) && is_screen_env(zellij_and_sty));
+        assert_eq!(MultiplexerPassthrough::detect_with(zellij_and_sty), MultiplexerPassthrough::Direct);
+        assert!(!supports_tmux_modify_other_keys(zellij_and_sty));
+
+        let tmux_only = lookup(&[("TMUX_PANE", "%0"), ("ZELLIJ", ""), ("STY", "")]);
+        assert_eq!(MultiplexerPassthrough::detect_with(tmux_only), MultiplexerPassthrough::Tmux);
+        assert!(supports_tmux_modify_other_keys(tmux_only));
+
+        let screen_only = lookup(&[("STY", "123.pts-0"), ("TMUX", ""), ("ZELLIJ", "")]);
+        assert_eq!(MultiplexerPassthrough::detect_with(screen_only), MultiplexerPassthrough::Screen);
+        assert!(!supports_tmux_modify_other_keys(screen_only));
     }
 }
