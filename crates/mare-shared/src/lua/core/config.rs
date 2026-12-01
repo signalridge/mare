@@ -741,3 +741,11 @@ pub fn set_sync_kernel_option(lua: &Lua, f: Function) -> mlua::Result<()> {
 pub fn opt_sync_kernel_option(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("sync_kernel_option")
 }
+
+pub fn set_build_option_changed_payload(lua: &Lua, f: Function) -> mlua::Result<()> {
+    state(lua)?.raw_set("build_option_changed_payload", f)
+}
+
+pub fn opt_build_option_changed_payload(lua: &Lua) -> mlua::Result<Option<Function>> {
+    state(lua)?.raw_get::<Option<Function>>("build_option_changed_payload")
+}

@@ -119,6 +119,23 @@ impl Host {
                 Ok(())
             })?,
         )?;
+        let build_payload = |lua: &mlua::Lua, name: &str, value: Value| -> mlua::Result<mlua::Table> {
+            let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
+            let (safe, redacted): (Value, bool) = redact.call((name, value))?;
+            let payload = lua.create_table()?;
+            payload.set("name", name)?;
+            payload.set("value", safe)?;
+            if redacted {
+                payload.set("redacted", true)?;
+            }
+            Ok(payload)
+        };
+        mare_shared::lua::core::config::set_build_option_changed_payload(
+            &lua,
+            mare_shared::lua::reg::internal_sync_fn(&lua, move |lua, (name, value): (String, Value)| {
+                build_payload(lua, &name, value)
+            })?,
+        )?;
         mare_shared::lua::core::config::set_option_changed(
             &lua,
             Value::Function(mare_shared::lua::reg::internal_sync_fn(
@@ -128,14 +145,7 @@ impl Host {
                     // runtime value, not the one init.lua produced
                     apply_kernel_option(lua, &k, &weak_ws, &name, true, value.clone())?;
                     // announced through the one redactor; the kernel copy above keeps the real value
-                    let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
-                    let (safe, redacted): (Value, bool) = redact.call((name.as_str(), value))?;
-                    let payload = lua.create_table()?;
-                    payload.set("name", name.as_str())?;
-                    payload.set("value", safe)?;
-                    if redacted {
-                        payload.set("redacted", true)?;
-                    }
+                    let payload = build_payload(lua, &name, value)?;
                     if !mare_shared::lua::core::config::defer_option_announcement(lua, &name, payload.clone())? {
                         notifier.announce(payload);
                     }

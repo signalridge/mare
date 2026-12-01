@@ -58,9 +58,21 @@ fn key(cwd: &Path) -> Result<String> {
     encode_os_key(&norm)
 }
 
+const UNIX_BYTES_PREFIX: &str = "os-bytes-v1:";
+const WINDOWS_UTF16_PREFIX: &str = "os-utf16-v1:";
+
+#[cfg(any(windows, test))]
+fn encode_utf16_units_lossless(units: &[u16]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(WINDOWS_UTF16_PREFIX.len() + units.len() * 4);
+    out.push_str(WINDOWS_UTF16_PREFIX);
+    for unit in units {
+        let _ = write!(&mut out, "{unit:04x}");
+    }
+    out
+}
+
 fn encode_os_key(path: &Path) -> Result<String> {
-    const UNIX_BYTES_PREFIX: &str = "os-bytes-v1:";
-    const WINDOWS_UTF16_PREFIX: &str = "os-utf16-v1:";
     if let Some(s) = path.to_str()
         && !s.starts_with(UNIX_BYTES_PREFIX)
         && !s.starts_with(WINDOWS_UTF16_PREFIX)
@@ -81,15 +93,9 @@ fn encode_os_key(path: &Path) -> Result<String> {
     }
     #[cfg(windows)]
     {
-        use std::fmt::Write as _;
         use std::os::windows::ffi::OsStrExt as _;
         let units: Vec<u16> = path.as_os_str().encode_wide().collect();
-        let mut out = String::with_capacity(WINDOWS_UTF16_PREFIX.len() + units.len() * 4);
-        out.push_str(WINDOWS_UTF16_PREFIX);
-        for unit in units {
-            let _ = write!(&mut out, "{unit:04x}");
-        }
-        Ok(out)
+        Ok(encode_utf16_units_lossless(&units))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -790,5 +796,20 @@ mod tests {
         assert_eq!(lookup_at(&trust_path, &dir_a).unwrap(), Some(true));
         assert_eq!(lookup_at(&trust_path, &dir_b).unwrap(), Some(false));
         assert_eq!(lookup_at(&trust_path, &dir_rep).unwrap(), None);
+    }
+
+    #[test]
+    fn windows_utf16_surrogate_trust_keys_are_distinct() {
+        let mut units_a: Vec<u16> = r"C:\proj-".encode_utf16().collect();
+        units_a.push(0xD800);
+        let mut units_b: Vec<u16> = r"C:\proj-".encode_utf16().collect();
+        units_b.push(0xD801);
+        let rep = r"C:\proj-\u{FFFD}".to_string();
+
+        let key_a = encode_utf16_units_lossless(&units_a);
+        let key_b = encode_utf16_units_lossless(&units_b);
+        assert!(key_a.starts_with(WINDOWS_UTF16_PREFIX));
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, rep);
     }
 }

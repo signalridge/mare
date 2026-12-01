@@ -569,6 +569,8 @@ where
         .unwrap_or(Value::Nil);
     let announce_fn =
         mare_shared::lua::core::config::opt_announce_option_changed(lua).map_err(|e| internal(e.into()))?;
+    let build_payload_fn =
+        mare_shared::lua::core::config::opt_build_option_changed_payload(lua).map_err(|e| internal(e.into()))?;
     let config_write_val = config_write_fn.map(Value::Function).unwrap_or(Value::Nil);
     let raw: Function = lua
         .load(
@@ -677,6 +679,9 @@ where
                     end
                     return
                 end
+                if op == "current_plugins" then
+                    return C.plugins
+                end
                 if op == "plugin_writes" then
                     local ok, err = pcall(config_write_fn, k, v)
                     if not ok then
@@ -706,16 +711,27 @@ where
         ManagerOption(String, String, Value),
     }
 
-    struct DeferredAnnouncementGuard<'a>(&'a mlua::Lua);
-    impl Drop for DeferredAnnouncementGuard<'_> {
-        fn drop(&mut self) {
-            mare_shared::lua::core::config::clear_deferred_announcements(self.0);
+    fn run_sync_collecting_announcements(
+        lua: &mlua::Lua,
+        raw: &Function,
+        op: &str,
+        key: &str,
+        val: Value,
+    ) -> mlua::Result<Vec<(String, Table)>> {
+        struct Guard<'a>(&'a mlua::Lua);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                mare_shared::lua::core::config::clear_deferred_announcements(self.0);
+            }
         }
+        mare_shared::lua::core::config::begin_deferred_announcements(lua)?;
+        let _guard = Guard(lua);
+        raw.call::<()>((op, key, val))?;
+        mare_shared::lua::core::config::take_deferred_announcements(lua)
     }
-    mare_shared::lua::core::config::begin_deferred_announcements(lua).map_err(|e| internal(e.into()))?;
-    let _deferred_guard = DeferredAnnouncementGuard(lua);
 
     let mut done: Vec<Undo> = vec![];
+    let mut pending_announcements: Vec<(String, Table)> = Vec::new();
     let mut uncompensated_keys: BTreeSet<String> = BTreeSet::new();
     let old_model = previous.get("model").filter(|old| !old.is_null()).cloned();
     let old_model_effort_snapshot = match old_model.as_ref().and_then(J::as_str) {
@@ -765,21 +781,29 @@ where
         }
         for (k, v) in &generic {
             let old_kernel = kernel.config().get(k).cloned();
-            let old: Value = raw.call_async(("get", k.as_str())).await.map_err(|e| internal(e.into()))?;
-            raw.call_async::<()>(("set", k.as_str(), json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?))
-                .await
-                .map_err(|e| internal(e.into()))?;
+            let old: Value = raw.call(("get", k.as_str())).map_err(|e| internal(e.into()))?;
+            let notices = run_sync_collecting_announcements(
+                lua,
+                &raw,
+                "set",
+                k.as_str(),
+                json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?,
+            )
+            .map_err(|e| internal(e.into()))?;
+            pending_announcements.extend(notices);
             done.push(Undo::Option(k.clone(), old, old_kernel));
         }
         for (k, v) in &manager_writes {
-            let old: Value = raw.call_async(("get_manager", k.as_str())).await.map_err(|e| internal(e.into()))?;
-            raw.call_async::<()>((
+            let old: Value = raw.call(("get_manager", k.as_str())).map_err(|e| internal(e.into()))?;
+            let notices = run_sync_collecting_announcements(
+                lua,
+                &raw,
                 "manager",
                 k.as_str(),
                 json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?,
-            ))
-            .await
+            )
             .map_err(|e| internal(e.into()))?;
+            pending_announcements.extend(notices);
             done.push(Undo::ManagerOption(format!("plugins.{k}"), k.clone(), old));
         }
         if !plugin_writes.is_empty() {
@@ -930,16 +954,23 @@ where
                 }
             }
         }
-        let deferred =
-            mare_shared::lua::core::config::take_deferred_announcements(lua).map_err(|e| internal(e.into()))?;
         if let Some(announce) = announce_fn {
-            for (key, payload) in deferred {
-                let keep = if key == "plugins" {
-                    unconfirmed.iter().any(|u| u.starts_with("plugins."))
-                } else {
-                    unconfirmed.contains(&key)
-                };
-                if keep {
+            let mut emitted_plugins = false;
+            for (key, payload) in pending_announcements {
+                if key == "plugins" {
+                    if !emitted_plugins && unconfirmed.iter().any(|u| u.starts_with("plugins.")) {
+                        emitted_plugins = true;
+                        // Rebuild from post-rollback `C.plugins` so cleanly rolled-back sibling keys
+                        // never leak their temporary batch values into the announcement.
+                        let rebuilt = if let Some(ref build) = build_payload_fn {
+                            let cur_plugins: Value = raw.call(("current_plugins",)).map_err(|e| internal(e.into()))?;
+                            build.call::<Table>(("plugins", cur_plugins)).map_err(|e| internal(e.into()))?
+                        } else {
+                            payload
+                        };
+                        announce.call::<()>(rebuilt).map_err(|e| internal(e.into()))?;
+                    }
+                } else if unconfirmed.contains(&key) {
                     announce.call::<()>(payload).map_err(|e| internal(e.into()))?;
                 }
             }
@@ -979,9 +1010,12 @@ where
         return Err(e);
     }
 
-    let deferred = mare_shared::lua::core::config::take_deferred_announcements(lua).map_err(|e| internal(e.into()))?;
     if let Some(announce) = announce_fn {
-        for (_key, payload) in deferred {
+        let last_plugins_idx = pending_announcements.iter().rposition(|(key, _)| key == "plugins");
+        for (idx, (key, payload)) in pending_announcements.into_iter().enumerate() {
+            if key == "plugins" && Some(idx) != last_plugins_idx {
+                continue;
+            }
             announce.call::<()>(payload).map_err(|e| internal(e.into()))?;
         }
     }
@@ -1708,6 +1742,157 @@ mod tests {
                 assert_eq!(
                     lua.load("return mare.config_sources()['plugins.timeout'].layer").eval::<String>().unwrap(),
                     "runtime"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_options_set_and_reentrant_mare_o_preserve_announcements() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-conc-test-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                        },
+                        apply = function(ctx)
+                            ctx:on("option/apply", function(ev)
+                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
+                                    error("coldplug owner refused")
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(cfg_dir.join("init.lua"), "mare.setup { model = 'faux/echo', border = 'rounded' }\n")
+                    .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let (_h, mut ev_cursor) = host.kernel.open_headless_cursor(std::sync::Arc::new(|name| {
+                    (name == "option/changed")
+                        .then_some(mare_kernel::HeadlessSelection { required: true, selected: true })
+                }));
+
+                // Batch A commits `model` + `border` + `plugins.timeout`, suspending inside `service_set`.
+                let entered = std::rc::Rc::new(tokio::sync::Notify::new());
+                let release = std::rc::Rc::new(tokio::sync::Notify::new());
+                let entered_a = entered.clone();
+                let release_a = release.clone();
+                let k_a = host.kernel.clone();
+                let batch_a = tokio::task::spawn_local(async move {
+                    let values: Map<String, J> = serde_json::from_value(json!({
+                        "model": "faux/echo2",
+                        "border": "thick",
+                        "plugins.timeout": 60,
+                    }))
+                    .unwrap();
+                    set_with_service_caller(
+                        &k_a,
+                        &values,
+                        false,
+                        move |_svc, _m, _v| {
+                            let entered = entered_a.clone();
+                            let release = release_a.clone();
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                Ok::<(), anyhow::Error>(())
+                            }
+                        },
+                        |e| e.to_string(),
+                    )
+                    .await
+                });
+
+                entered.notified().await;
+
+                // While Batch A is awaiting `service_set`:
+                // 1) Re-entrant `mare.o` write must emit `option/changed` immediately (never stolen by Batch A).
+                host.lua().load("mare.o.stall_ms = 5000").exec().unwrap();
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                let mut reentrant_names = Vec::new();
+                while let Some(rec) = ev_cursor.try_recv() {
+                    if let mare_kernel::HeadlessRecord::Event(ev) = rec.record
+                        && let Some(name) = ev.payload.get("name").and_then(J::as_str)
+                    {
+                        reentrant_names.push(name.to_owned());
+                    }
+                }
+                assert_eq!(reentrant_names, vec!["stall_ms"], "re-entrant mare.o write must not be deferred");
+
+                // 2) Concurrent Batch B is refused and rolls back `policy_timeout_ms`, emitting ZERO events
+                //    and never dropping Batch A's notifications.
+                let values_b: Map<String, J> = serde_json::from_value(json!({
+                    "policy_timeout_ms": 2222,
+                    "plugins.coldplug.live_flag": false,
+                }))
+                .unwrap();
+                assert!(
+                    set_with_service_caller(
+                        &host.kernel,
+                        &values_b,
+                        false,
+                        |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
+                        |e| e.to_string(),
+                    )
+                    .await
+                    .is_err()
+                );
+
+                release.notify_one();
+                assert!(batch_a.await.unwrap().is_ok());
+
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                let mut batch_a_names = Vec::new();
+                while let Some(rec) = ev_cursor.try_recv() {
+                    if let mare_kernel::HeadlessRecord::Event(ev) = rec.record
+                        && let Some(name) = ev.payload.get("name").and_then(J::as_str)
+                    {
+                        batch_a_names.push(name.to_owned());
+                    }
+                }
+                assert!(batch_a_names.contains(&"border".to_owned()), "{batch_a_names:?}");
+                assert!(batch_a_names.contains(&"plugins".to_owned()), "{batch_a_names:?}");
+                assert!(
+                    !batch_a_names.contains(&"policy_timeout_ms".to_owned()),
+                    "rolled-back Batch B option must not emit: {batch_a_names:?}"
                 );
 
                 host.shutdown().await;

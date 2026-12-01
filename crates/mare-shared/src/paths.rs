@@ -192,6 +192,38 @@ pub fn validate_windows_component(name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Strip `\\?\`, `\\?\UNC\`, `//?/`, and `//?/UNC/` verbatim prefixes on UTF-16 code units without
+/// converting unpaired surrogates to U+FFFD.
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_wide(units: &[u16]) -> std::borrow::Cow<'_, [u16]> {
+    const BK_PREFIX: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const FW_PREFIX: [u16; 4] = [b'/' as u16, b'/' as u16, b'?' as u16, b'/' as u16];
+    const UNC_BK_UPPER: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16];
+    const UNC_BK_LOWER: [u16; 4] = [b'u' as u16, b'n' as u16, b'c' as u16, b'\\' as u16];
+    const UNC_FW_UPPER: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'/' as u16];
+    const UNC_FW_LOWER: [u16; 4] = [b'u' as u16, b'n' as u16, b'c' as u16, b'/' as u16];
+
+    if let Some(rest) = units.strip_prefix(&BK_PREFIX) {
+        if let Some(unc) = rest.strip_prefix(&UNC_BK_UPPER).or_else(|| rest.strip_prefix(&UNC_BK_LOWER)) {
+            let mut out = Vec::with_capacity(2 + unc.len());
+            out.extend_from_slice(&[b'\\' as u16, b'\\' as u16]);
+            out.extend_from_slice(unc);
+            return std::borrow::Cow::Owned(out);
+        }
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    if let Some(rest) = units.strip_prefix(&FW_PREFIX) {
+        if let Some(unc) = rest.strip_prefix(&UNC_FW_UPPER).or_else(|| rest.strip_prefix(&UNC_FW_LOWER)) {
+            let mut out = Vec::with_capacity(2 + unc.len());
+            out.extend_from_slice(&[b'/' as u16, b'/' as u16]);
+            out.extend_from_slice(unc);
+            return std::borrow::Cow::Owned(out);
+        }
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(units)
+}
+
 /// Strip `\\?\` and `\\?\UNC\` verbatim prefixes consistently for policy/containment checks.
 pub fn strip_windows_verbatim_str(s: &str) -> String {
     if let Some(rest) = s.strip_prefix(r"\\?\") {
@@ -210,10 +242,18 @@ pub fn strip_windows_verbatim_str(s: &str) -> String {
 }
 
 fn normalize_resolved_output(p: PathBuf) -> PathBuf {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
         let simplified = dunce::simplified(&p);
-        PathBuf::from(strip_windows_verbatim_str(&simplified.to_string_lossy()))
-    } else {
+        let units: Vec<u16> = simplified.as_os_str().encode_wide().collect();
+        match strip_windows_verbatim_wide(&units) {
+            std::borrow::Cow::Borrowed(slice) if slice.len() == units.len() => simplified.to_path_buf(),
+            stripped => PathBuf::from(std::ffi::OsString::from_wide(stripped.as_ref())),
+        }
+    }
+    #[cfg(not(windows))]
+    {
         p
     }
 }
@@ -897,5 +937,38 @@ mod tests {
             });
             rx.recv_timeout(Duration::from_secs(2)).expect("open_regular_nonblocking blocked on FIFO/device");
         }
+    }
+
+    #[test]
+    fn strip_windows_verbatim_wide_preserves_unpaired_surrogates() {
+        let encode = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let mut unc_a = encode(r"\\?\UNC\srv\share\");
+        unc_a.push(0xD800);
+        let mut unc_b = encode(r"\\?\unc\srv\share\");
+        unc_b.push(0xD801);
+        let mut unc_rep = encode(r"\\?\UNC\srv\share\");
+        unc_rep.push(0xFFFD);
+
+        let stripped_a = strip_windows_verbatim_wide(&unc_a);
+        let stripped_b = strip_windows_verbatim_wide(&unc_b);
+        let stripped_rep = strip_windows_verbatim_wide(&unc_rep);
+
+        let mut expected_a = encode(r"\\srv\share\");
+        expected_a.push(0xD800);
+        assert_eq!(stripped_a.as_ref(), expected_a.as_slice());
+        assert_ne!(stripped_a.as_ref(), stripped_b.as_ref());
+        assert_ne!(stripped_a.as_ref(), stripped_rep.as_ref());
+
+        let mut drive = encode(r"\\?\C:\Dir\");
+        drive.push(0xDC00);
+        let mut expected_drive = encode(r"C:\Dir\");
+        expected_drive.push(0xDC00);
+        assert_eq!(strip_windows_verbatim_wide(&drive).as_ref(), expected_drive.as_slice());
+
+        let mut fw_unc = encode("//?/UNC/srv/share/");
+        fw_unc.push(0xD802);
+        let mut expected_fw_unc = encode("//srv/share/");
+        expected_fw_unc.push(0xD802);
+        assert_eq!(strip_windows_verbatim_wide(&fw_unc).as_ref(), expected_fw_unc.as_slice());
     }
 }

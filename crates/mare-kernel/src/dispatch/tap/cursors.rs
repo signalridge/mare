@@ -548,6 +548,8 @@ impl EventCursor {
                 return None;
             }
             let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             match self.log.next_for_cursor(self.id) {
                 Ok(Some(rec)) => return Some(rec),
                 Ok(None) => {}

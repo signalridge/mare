@@ -1716,11 +1716,12 @@ impl SessionOrchestrator {
         struct AggregatorGuard {
             tx: Option<watch::Sender<Option<ManagerShutdownReport>>>,
             session_ids: Vec<String>,
+            load_tracker: Rc<LoadTracker>,
         }
         impl Drop for AggregatorGuard {
             fn drop(&mut self) {
                 if let Some(tx) = self.tx.take() {
-                    let sessions = self
+                    let mut sessions: Vec<SessionShutdownEntry> = self
                         .session_ids
                         .drain(..)
                         .map(|session_id| SessionShutdownEntry {
@@ -1728,14 +1729,20 @@ impl SessionOrchestrator {
                             report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
                         })
                         .collect();
+                    if sessions.is_empty() && self.load_tracker.count.get() > 0 {
+                        sessions.push(SessionShutdownEntry {
+                            session_id: String::new(),
+                            report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                        });
+                    }
                     tx.send_replace(Some(ManagerShutdownReport { sessions }));
                 }
             }
         }
 
         let session_ids = tasks.iter().map(|(id, _)| id.clone()).collect();
-        let mut guard = AggregatorGuard { tx: Some(tx), session_ids };
         let load_tracker = Rc::clone(&self.load_tracker);
+        let mut guard = AggregatorGuard { tx: Some(tx), session_ids, load_tracker: Rc::clone(&load_tracker) };
         tokio::task::spawn_local(async move {
             let mut sessions = Vec::with_capacity(tasks.len());
             for (session_id, task) in tasks {
