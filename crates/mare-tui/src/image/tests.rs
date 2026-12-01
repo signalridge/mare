@@ -1438,34 +1438,48 @@ fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notificati
     let _wake_reset = DelayedWakeResetGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(5);
-    let wake_rx = subscribe_delayed_wake();
 
     // 1. Delayed-wake spawn failure (including concurrent callers) leaves `active` unset so the
     //    subsequent or concurrent caller spawns and delivers all queued wakeups cleanly.
-    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
-    schedule_delayed_notify(Duration::from_millis(5));
-    assert!(!DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).active, "spawn failure must clear active flag");
-    schedule_delayed_notify(Duration::from_millis(5));
-    wake_rx.recv_timeout(timeout);
+    {
+        let wake_rx = subscribe_delayed_wake();
+        FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
+        schedule_delayed_notify(Duration::from_millis(5));
+        assert!(!DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).active, "spawn failure must clear active flag");
+        schedule_delayed_notify(Duration::from_millis(5));
+        wake_rx.recv_timeout(timeout);
+        if !DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).deadlines.is_empty() {
+            wake_rx.recv_timeout(timeout);
+        }
+        assert!(DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).deadlines.is_empty());
+    }
     reset_delayed_wake_for_test();
 
-    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let b1 = barrier.clone();
-    let h1 = std::thread::spawn(move || {
-        b1.wait();
-        schedule_delayed_notify(Duration::from_millis(5));
-    });
-    let h2 = std::thread::spawn(move || {
-        barrier.wait();
-        schedule_delayed_notify(Duration::from_millis(8));
-    });
-    h1.join().unwrap();
-    h2.join().unwrap();
-    wake_rx.recv_timeout(timeout);
+    {
+        let wake_rx = subscribe_delayed_wake();
+        FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let b1 = barrier.clone();
+        let h1 = std::thread::spawn(move || {
+            b1.wait();
+            schedule_delayed_notify(Duration::from_millis(5));
+        });
+        let h2 = std::thread::spawn(move || {
+            barrier.wait();
+            schedule_delayed_notify(Duration::from_millis(8));
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+        wake_rx.recv_timeout(timeout);
+        if !DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).deadlines.is_empty() {
+            wake_rx.recv_timeout(timeout);
+        }
+        assert!(DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).deadlines.is_empty());
+    }
     reset_delayed_wake_for_test();
 
     // 2. Two independent images with distinct backoff deadlines (A: attempt 3 = 50ms, B: attempt 4 = 100ms).
+    let wake_rx = subscribe_delayed_wake();
     let path_a = dir.path().join("backoff-a.png");
     let path_b = dir.path().join("backoff-b.png");
     let path_a_s = path_a.to_string_lossy().into_owned();
