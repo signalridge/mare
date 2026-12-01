@@ -16,6 +16,7 @@ const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_mil
 
 struct PendingControl {
     buf: Vec<u8>,
+    overflowed: bool,
     started_at: std::time::Instant,
     trailing_esc: Option<std::time::Instant>,
 }
@@ -43,6 +44,7 @@ pub(crate) fn extract_csi_u_base_layout_key(seq: &[u8]) -> Option<char> {
 pub(crate) struct LiveDecoder {
     parser: termina::Parser,
     pending_csi: Vec<u8>,
+    pending_csi_at: Option<std::time::Instant>,
     /// Timestamp of an `ESC` immediately preceding `pending_csi` (`\x1b\x1b[`), so legacy
     /// `ESC ESC [ A..D` decodes as `Alt+<arrow>` while `ESC ESC [200~` emits `Escape` + Paste.
     pending_csi_esc: Option<std::time::Instant>,
@@ -87,6 +89,11 @@ impl LiveDecoder {
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn csi_deadline(&self) -> Option<std::time::Instant> {
+        self.pending_csi_at.map(|at| at + crate::term_input::EscJoin::SEQ_TIMEOUT)
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn paste_deadline(&self) -> Option<std::time::Instant> {
         self.in_paste.then(|| self.paste_last_at.map(|at| at + Self::PASTE_IDLE_TIMEOUT)).flatten()
     }
@@ -98,7 +105,10 @@ impl LiveDecoder {
 
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn next_deadline(&self) -> Option<std::time::Instant> {
-        [self.esc_deadline(), self.paste_deadline(), self.control_deadline()].into_iter().flatten().min()
+        [self.esc_deadline(), self.csi_deadline(), self.paste_deadline(), self.control_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn emit_raw_esc(&mut self, count: u8, out: &mut Vec<Event>) {
@@ -108,31 +118,58 @@ impl LiveDecoder {
         }
     }
 
+    fn flush_incomplete_csi(&mut self, out: &mut Vec<Event>) -> Option<std::time::Instant> {
+        let at = self.pending_csi_at.take();
+        let esc_at = self.pending_csi_esc.take();
+        if esc_at.is_some() {
+            self.emit_raw_esc(1, out);
+        }
+        let seq = std::mem::take(&mut self.pending_csi);
+        if !seq.is_empty() {
+            // Flush truncated/malformed CSI bytes as Escape + literals without leaving
+            // `termina::Parser` trapped inside an unterminated CSI state.
+            self.emit_raw_esc(1, out);
+            for &b in &seq[1..] {
+                self.parser.parse(&[b], false);
+                self.drain_parser(None, out);
+            }
+        }
+        esc_at.or(at)
+    }
+
     pub(crate) fn flush_esc(&mut self, out: &mut Vec<Event>) -> Option<std::time::Instant> {
         if let Some((at, count)) = self.pending_esc.take() {
             self.emit_raw_esc(count, out);
             return Some(at);
         }
         if let Some(at) = self.pending_ss3_alt.take() {
-            self.emit_raw_esc(1, out);
-            self.parser.parse(b"\x1bO", false);
+            self.emit_raw_esc(2, out);
+            self.parser.parse(b"O", false);
             self.drain_parser(None, out);
             return Some(at);
         }
-        if let Some(at) = self.pending_control.as_mut().and_then(|c| c.trailing_esc.take()) {
+        if let Some(ctrl) = self.pending_control.as_mut()
+            && let Some(at) = ctrl.trailing_esc.take()
+        {
+            if !ctrl.overflowed && ctrl.buf.ends_with(b"\x1b") {
+                ctrl.buf.pop();
+            }
             return Some(at);
         }
         None
     }
 
-    fn expire_control(&mut self, out: &mut Vec<Event>) {
-        let Some(ctrl) = self.pending_control.take() else { return };
+    fn expire_control(&mut self, out: &mut Vec<Event>) -> Option<std::time::Instant> {
+        let ctrl = self.pending_control.take()?;
         // A bare `ESC ]` / `ESC P` / `ESC _` with no reply body was a legacy `Alt+<char>` press.
-        if ctrl.buf.len() == 2 {
+        if !ctrl.overflowed && ctrl.buf.len() == 2 {
+            let before = out.len();
             for k in crate::term_input::decode_keys(&ctrl.buf) {
                 out.push(Event::Key(k));
             }
+            return (out.len() > before).then_some(ctrl.started_at);
         }
+        None
     }
 
     fn finish_control(&mut self, buf: Vec<u8>, out: &mut Vec<Event>) {
@@ -181,20 +218,21 @@ impl LiveDecoder {
         {
             return self.flush_esc(out);
         }
-        if self
-            .pending_control
-            .as_ref()
-            .is_some_and(|c| c.trailing_esc.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT))
-        {
-            let at = self.pending_control.as_mut().and_then(|c| c.trailing_esc.take());
-            if self.pending_control.as_ref().is_some_and(|c| now >= c.started_at + CONTROL_REPLY_TIMEOUT) {
-                self.expire_control(out);
-            }
-            return at;
+        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::EscJoin::SEQ_TIMEOUT) {
+            return self.flush_incomplete_csi(out);
         }
         if self.pending_control.as_ref().is_some_and(|c| now >= c.started_at + CONTROL_REPLY_TIMEOUT) {
-            self.expire_control(out);
-            return None;
+            return self.expire_control(out);
+        }
+        if let Some(ctrl) = self.pending_control.as_mut()
+            && let Some(at) = ctrl.trailing_esc
+            && now >= at + crate::term_input::EscJoin::ESC_TIMEOUT
+        {
+            ctrl.trailing_esc = None;
+            if !ctrl.overflowed && ctrl.buf.ends_with(b"\x1b") {
+                ctrl.buf.pop();
+            }
+            return Some(at);
         }
         if self.in_paste && self.paste_last_at.is_some_and(|at| now >= at + Self::PASTE_IDLE_TIMEOUT) {
             return self.expire_paste(out);
@@ -227,8 +265,18 @@ impl LiveDecoder {
         {
             self.flush_esc(out);
         }
+        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::EscJoin::SEQ_TIMEOUT) {
+            self.flush_incomplete_csi(out);
+        }
         if self.pending_control.as_ref().is_some_and(|c| now >= c.started_at + CONTROL_REPLY_TIMEOUT) {
             self.expire_control(out);
+        } else if let Some(ctrl) = self.pending_control.as_mut()
+            && ctrl.trailing_esc.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+        {
+            ctrl.trailing_esc = None;
+            if !ctrl.overflowed && ctrl.buf.ends_with(b"\x1b") {
+                ctrl.buf.pop();
+            }
         }
         if self.in_paste && self.paste_last_at.is_some_and(|at| now >= at + Self::PASTE_IDLE_TIMEOUT) {
             self.expire_paste(out);
@@ -237,13 +285,19 @@ impl LiveDecoder {
         let mut i = 0;
         while i < bytes.len() {
             if let Some(esc_at) = self.pending_ss3_alt.take() {
+                let _ = esc_at;
                 if let Some(code) = crate::term_input::legacy_arrow_code(bytes[i]) {
                     out.push(Event::Key(crate::tty::KeyEvent::new(code, crate::tty::Modifiers::ALT)));
                     i += 1;
-                } else {
-                    let _ = esc_at;
+                } else if matches!(bytes[i], b'H' | b'F' | b'P'..=b'S') {
                     self.emit_raw_esc(1, out);
-                    self.parser.parse(b"\x1bO", true);
+                    self.parser.parse(&[b'\x1b', b'O', bytes[i]], false);
+                    self.drain_parser(None, out);
+                    i += 1;
+                } else {
+                    self.emit_raw_esc(2, out);
+                    self.parser.parse(b"O", false);
+                    self.drain_parser(None, out);
                 }
                 continue;
             }
@@ -251,12 +305,14 @@ impl LiveDecoder {
             if let Some((esc_at, count)) = self.pending_esc.take() {
                 match (count, bytes[i]) {
                     (1, b'[') => {
+                        self.pending_csi_at = Some(now);
                         self.pending_csi.extend_from_slice(b"\x1b[");
                         i += 1;
                     }
                     (1, b']' | b'P' | b'_') => {
                         self.pending_control = Some(PendingControl {
                             buf: vec![b'\x1b', bytes[i]],
+                            overflowed: false,
                             started_at: esc_at,
                             trailing_esc: None,
                         });
@@ -285,6 +341,7 @@ impl LiveDecoder {
                     }
                     (2, b'[') => {
                         self.pending_csi_esc = Some(esc_at);
+                        self.pending_csi_at = Some(now);
                         self.pending_csi.extend_from_slice(b"\x1b[");
                         i += 1;
                     }
@@ -299,8 +356,12 @@ impl LiveDecoder {
                     }
                     (2, b']' | b'P' | b'_') => {
                         self.emit_raw_esc(1, out);
-                        self.pending_control =
-                            Some(PendingControl { buf: vec![b'\x1b', bytes[i]], started_at: now, trailing_esc: None });
+                        self.pending_control = Some(PendingControl {
+                            buf: vec![b'\x1b', bytes[i]],
+                            overflowed: false,
+                            started_at: now,
+                            trailing_esc: None,
+                        });
                         i += 1;
                     }
                     (2, _) => {
@@ -330,61 +391,67 @@ impl LiveDecoder {
 
             if self.pending_control.is_some() {
                 let mut completed = None;
+                let mut terminated_cleanly = false;
                 let mut aborted_into_esc = false;
-                let mut overflowed = false;
                 {
                     let ctrl = self.pending_control.as_mut().unwrap();
                     let is_osc = ctrl.buf.starts_with(b"\x1b]");
                     while i < bytes.len() {
                         let b = bytes[i];
                         i += 1;
-                        if ctrl.buf.ends_with(b"\x1b") {
+                        if ctrl.trailing_esc.is_some() {
                             if b == b'\\' {
                                 ctrl.trailing_esc = None;
-                                if ctrl.buf.len() < MAX_CONTROL_LEN {
+                                if !ctrl.overflowed && ctrl.buf.len() < MAX_CONTROL_LEN {
                                     ctrl.buf.push(b);
+                                    completed = Some(std::mem::take(&mut ctrl.buf));
+                                } else {
+                                    terminated_cleanly = true;
                                 }
-                                completed = Some(std::mem::take(&mut ctrl.buf));
                                 break;
                             }
                             if b == b'\x1b' {
                                 ctrl.trailing_esc = Some(now);
                                 continue;
                             }
+                            ctrl.trailing_esc = None;
                             aborted_into_esc = true;
                             i -= 1;
                             break;
                         }
                         if is_osc && b == 0x07 {
                             ctrl.trailing_esc = None;
-                            if ctrl.buf.len() < MAX_CONTROL_LEN {
+                            if !ctrl.overflowed && ctrl.buf.len() < MAX_CONTROL_LEN {
                                 ctrl.buf.push(b);
+                                completed = Some(std::mem::take(&mut ctrl.buf));
+                            } else {
+                                terminated_cleanly = true;
                             }
-                            completed = Some(std::mem::take(&mut ctrl.buf));
                             break;
                         }
                         if b == 0x18 || b == 0x1a {
                             ctrl.trailing_esc = None;
-                            overflowed = true;
+                            terminated_cleanly = true;
                             break;
                         }
                         ctrl.trailing_esc = (b == b'\x1b').then_some(now);
-                        if ctrl.buf.len() < MAX_CONTROL_LEN {
-                            ctrl.buf.push(b);
-                        } else {
-                            overflowed = true;
-                            break;
+                        if !ctrl.overflowed {
+                            if ctrl.buf.len() < MAX_CONTROL_LEN {
+                                ctrl.buf.push(b);
+                            } else {
+                                ctrl.overflowed = true;
+                            }
                         }
                     }
                 }
                 if let Some(buf) = completed {
                     self.pending_control = None;
                     self.finish_control(buf, out);
+                } else if terminated_cleanly {
+                    self.pending_control = None;
                 } else if aborted_into_esc {
                     self.pending_control = None;
                     self.pending_esc = Some((now, 1));
-                } else if overflowed {
-                    self.pending_control = None;
                 }
                 continue;
             }
@@ -392,6 +459,7 @@ impl LiveDecoder {
             if !self.pending_csi.is_empty() {
                 let b = bytes[i];
                 if (0x20..=0x3f).contains(&b) && self.pending_csi.len() < MAX_CSI_LEN {
+                    self.pending_csi_at = Some(now);
                     self.pending_csi.push(b);
                     i += 1;
                     continue;
@@ -399,6 +467,7 @@ impl LiveDecoder {
                 if (0x40..=0x7e).contains(&b) {
                     self.pending_csi.push(b);
                     i += 1;
+                    self.pending_csi_at = None;
                     let seq = std::mem::take(&mut self.pending_csi);
                     if self.pending_csi_esc.take().is_some() {
                         if seq.len() == 3
@@ -428,12 +497,7 @@ impl LiveDecoder {
                     continue;
                 }
                 // Unexpected byte or length cap: flush buffered bytes verbatim and re-process `b`.
-                if self.pending_csi_esc.take().is_some() {
-                    self.emit_raw_esc(1, out);
-                }
-                let seq = std::mem::take(&mut self.pending_csi);
-                self.parser.parse(&seq, true);
-                self.drain_parser(None, out);
+                self.flush_incomplete_csi(out);
                 continue;
             }
 
@@ -451,12 +515,23 @@ impl LiveDecoder {
                 }
                 match rem[1] {
                     b'[' => {
+                        self.pending_csi_at = Some(now);
                         self.pending_csi.extend_from_slice(b"\x1b[");
                         i += 2;
                     }
                     b']' | b'P' | b'_' => {
-                        self.pending_control =
-                            Some(PendingControl { buf: vec![b'\x1b', rem[1]], started_at: now, trailing_esc: None });
+                        self.pending_control = Some(PendingControl {
+                            buf: vec![b'\x1b', rem[1]],
+                            overflowed: false,
+                            started_at: now,
+                            trailing_esc: None,
+                        });
+                        i += 2;
+                    }
+                    b'O' if rem.len() >= 3 && !matches!(rem[2], b'A'..=b'D' | b'H' | b'F' | b'P'..=b'S') => {
+                        self.emit_raw_esc(1, out);
+                        self.parser.parse(b"O", false);
+                        self.drain_parser(None, out);
                         i += 2;
                     }
                     b'\x1b' => {
@@ -467,6 +542,7 @@ impl LiveDecoder {
                         match rem[2] {
                             b'[' => {
                                 self.pending_csi_esc = Some(now);
+                                self.pending_csi_at = Some(now);
                                 self.pending_csi.extend_from_slice(b"\x1b[");
                                 i += 3;
                             }
@@ -477,9 +553,16 @@ impl LiveDecoder {
                                 } else if rem.len() == 3 {
                                     self.pending_ss3_alt = Some(now);
                                     break;
-                                } else {
+                                } else if matches!(rem[3], b'H' | b'F' | b'P'..=b'S') {
                                     self.emit_raw_esc(1, out);
-                                    i += 1;
+                                    self.parser.parse(&rem[1..4], false);
+                                    self.drain_parser(None, out);
+                                    i += 4;
+                                } else {
+                                    self.emit_raw_esc(2, out);
+                                    self.parser.parse(b"O", false);
+                                    self.drain_parser(None, out);
+                                    i += 3;
                                 }
                             }
                             _ => {
@@ -896,5 +979,187 @@ mod tests {
                 Event::Key(KeyEvent::new(KeyCode::Char('i'), Modifiers::NONE)),
             ]
         );
+    }
+
+    #[test]
+    fn overlong_control_reply_stays_discarding_until_st_or_timeout_without_leaking_keys() {
+        let t0 = std::time::Instant::now();
+
+        // 1) >1024-byte DCS across multiple chunks stays discarded until ST `\x1b\\`.
+        let mut dec = LiveDecoder::default();
+        let mut out = Vec::new();
+        let mut body = b"\x1bP>|".to_vec();
+        body.resize(MAX_CONTROL_LEN + 200, b'x');
+        body.extend_from_slice(b"\x07tail");
+        dec.feed_at(&body[..600], true, t0, &mut out);
+        dec.feed_at(&body[600..], false, t0 + std::time::Duration::from_millis(5), &mut out);
+        assert!(out.is_empty(), "oversized DCS must not leak remainder bytes before ST: {out:?}");
+        dec.feed_at(b"more\x1b\\ok", false, t0 + std::time::Duration::from_millis(10), &mut out);
+        assert_eq!(
+            out,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('o'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('k'), Modifiers::NONE)),
+            ]
+        );
+
+        // 2) >1024-byte OSC terminated by BEL (`0x07`) drops cleanly and resumes input.
+        let mut dec_osc = LiveDecoder::default();
+        let mut out_osc = Vec::new();
+        let mut osc = b"\x1b]52;c;".to_vec();
+        osc.resize(MAX_CONTROL_LEN + 100, b'A');
+        osc.push(0x07);
+        osc.extend_from_slice(b"hi");
+        dec_osc.feed_at(&osc, false, t0, &mut out_osc);
+        assert_eq!(
+            out_osc,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('h'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('i'), Modifiers::NONE)),
+            ]
+        );
+
+        // 3) >1024-byte probe tail seeded through `strip_replies_with_tail` discards remainder.
+        let mut probe = b"\x1b[?62;22c\x1bP>|".to_vec();
+        probe.resize(probe.len() + MAX_CONTROL_LEN + 50, b'z');
+        let (typed, tail) = crate::term_input::strip_replies_with_tail(&probe);
+        assert!(typed.is_empty());
+        let mut dec_seed = LiveDecoder::default();
+        let mut out_seed = Vec::new();
+        dec_seed.seed_handoff(&tail, t0, &mut out_seed);
+        assert!(out_seed.is_empty());
+        dec_seed.feed_at(b"rest\x1b\\go", false, t0 + std::time::Duration::from_millis(5), &mut out_seed);
+        assert_eq!(
+            out_seed,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('g'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('o'), Modifiers::NONE)),
+            ]
+        );
+
+        // 4) CAN (`0x18`) aborts an overflowed control string immediately.
+        let mut dec_can = LiveDecoder::default();
+        let mut out_can = Vec::new();
+        dec_can.feed_at(&osc[..MAX_CONTROL_LEN + 10], true, t0, &mut out_can);
+        assert!(out_can.is_empty());
+        dec_can.feed_at(b"\x18ab", false, t0 + std::time::Duration::from_millis(5), &mut out_can);
+        assert_eq!(
+            out_can,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('b'), Modifiers::NONE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn flush_expired_esc_returns_timestamp_for_bare_control_prefix_and_clears_stale_trailing_esc() {
+        let t0 = std::time::Instant::now();
+
+        // 1) Bare `ESC ]` returns `Some(t0)` with `Alt+]` on CONTROL_REPLY_TIMEOUT.
+        let mut dec = LiveDecoder::default();
+        let mut out = Vec::new();
+        dec.feed_at(b"\x1b]", false, t0, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(dec.flush_expired_esc(t0 + CONTROL_REPLY_TIMEOUT, &mut out), Some(t0));
+        assert_eq!(out, vec![Event::Key(KeyEvent::new(KeyCode::Char(']'), Modifiers::ALT))]);
+
+        // 2) Expired trailing ESC inside an OSC body does NOT allow a late `\` to match ST.
+        let mut dec_esc = LiveDecoder::default();
+        let mut out_esc = Vec::new();
+        dec_esc.feed_at(b"\x1b]11;rgb:0/0/0\x1b", false, t0, &mut out_esc);
+        let esc_expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+        assert_eq!(dec_esc.flush_expired_esc(esc_expired, &mut out_esc), Some(t0));
+        assert!(out_esc.is_empty());
+        dec_esc.feed_at(b"\\late", false, esc_expired + std::time::Duration::from_millis(5), &mut out_esc);
+        assert!(out_esc.is_empty(), "late backslash must not close OSC after trailing ESC expired: {out_esc:?}");
+        assert!(dec_esc.control_deadline().is_some());
+
+        // 3) Simultaneous trailing_esc + CONTROL_REPLY_TIMEOUT expiry stamps with started_at / drops cleanly.
+        let mut dec_both = LiveDecoder::default();
+        let mut out_both = Vec::new();
+        dec_both.feed_at(b"\x1b]", false, t0, &mut out_both);
+        dec_both.feed_at(b"\x1b", false, t0 + std::time::Duration::from_millis(210), &mut out_both);
+        assert_eq!(dec_both.flush_expired_esc(t0 + std::time::Duration::from_millis(260), &mut out_both), None);
+        assert!(out_both.is_empty());
+        assert!(dec_both.next_deadline().is_none());
+    }
+
+    #[test]
+    fn incomplete_csi_and_double_esc_csi_flush_after_seq_timeout_and_recover() {
+        let t0 = std::time::Instant::now();
+
+        let mut dec = LiveDecoder::default();
+        let mut out = Vec::new();
+        dec.feed_at(b"\x1b[", false, t0, &mut out);
+        assert!(out.is_empty());
+        assert!(dec.csi_deadline().is_some());
+        assert!(dec.flush_expired_esc(t0 + crate::term_input::EscJoin::ESC_TIMEOUT, &mut out).is_none());
+        let expired = t0 + crate::term_input::EscJoin::SEQ_TIMEOUT;
+        assert_eq!(dec.flush_expired_esc(expired, &mut out), Some(t0));
+        assert_eq!(
+            out,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('['), Modifiers::NONE)),
+            ]
+        );
+        assert!(dec.next_deadline().is_none());
+        out.clear();
+        dec.feed_at(b"\x1b[D", false, expired, &mut out);
+        assert_eq!(out, vec![Event::Key(KeyEvent::new(KeyCode::Left, Modifiers::NONE))]);
+
+        let mut dec2 = LiveDecoder::default();
+        let mut out2 = Vec::new();
+        dec2.feed_at(b"\x1b\x1b[", false, t0, &mut out2);
+        assert_eq!(dec2.flush_expired_esc(expired, &mut out2), Some(t0));
+        assert_eq!(
+            out2,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('['), Modifiers::NONE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_multibyte_utf8_across_short_reads_decodes_cleanly() {
+        let mut dec = LiveDecoder::default();
+        let mut out = Vec::new();
+        dec.feed(b"\xf0\x9f", false, &mut out);
+        assert!(out.is_empty());
+        dec.feed(b"\x98\x80", false, &mut out);
+        assert_eq!(out, vec![Event::Key(KeyEvent::new(KeyCode::Char('😀'), Modifiers::NONE))]);
+
+        out.clear();
+        dec.feed(b"\xe3\x81", false, &mut out);
+        assert!(out.is_empty());
+        dec.feed(b"\x82", false, &mut out);
+        assert_eq!(out, vec![Event::Key(KeyEvent::new(KeyCode::Char('あ'), Modifiers::NONE))]);
+    }
+
+    #[test]
+    fn pending_ss3_alt_with_non_arrow_or_esc_does_not_corrupt_following_csi() {
+        let mut dec_same = LiveDecoder::default();
+        let mut out_same = Vec::new();
+        dec_same.feed(b"\x1b\x1bO\x1b[D", false, &mut out_same);
+        assert_eq!(
+            out_same,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('O'), Modifiers::SHIFT)),
+                Event::Key(KeyEvent::new(KeyCode::Left, Modifiers::NONE)),
+            ]
+        );
+
+        let t0 = std::time::Instant::now();
+        let mut dec_split = LiveDecoder::default();
+        let mut out_split = Vec::new();
+        dec_split.feed_at(b"\x1b\x1bO", false, t0, &mut out_split);
+        assert!(out_split.is_empty());
+        dec_split.feed_at(b"\x1b[D", false, t0 + std::time::Duration::from_millis(2), &mut out_split);
+        assert_eq!(out_split, out_same);
     }
 }

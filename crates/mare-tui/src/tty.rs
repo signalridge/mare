@@ -1313,4 +1313,51 @@ mod tests {
             .expect("read error");
         assert_eq!(esc.event, Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)));
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_reader_flushes_expired_bare_control_incomplete_csi_and_split_utf8_over_pty() {
+        use std::io::Write as _;
+        let (mut master, slave) = open_test_pty();
+        let mut events = Events::from_unix_read_fd(UnixReadFd::Owned(slave)).unwrap();
+
+        // 1) Bare `\x1b]` must flush through `Events::next` after CONTROL_REPLY_TIMEOUT as Alt+].
+        master.write_all(b"\x1b]").unwrap();
+        master.flush().unwrap();
+        let alt_bracket = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out waiting for Alt+] from bare ESC ]")
+            .expect("stream ended")
+            .expect("read error");
+        assert_eq!(alt_bracket.event, Event::Key(KeyEvent::new(KeyCode::Char(']'), Modifiers::ALT)));
+
+        // 2) Incomplete `\x1b[` must flush through `Events::next` after SEQ_TIMEOUT as Esc + `[`.
+        master.write_all(b"\x1b[").unwrap();
+        master.flush().unwrap();
+        let ev1 = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out waiting for Escape from incomplete CSI")
+            .expect("stream ended")
+            .expect("read error");
+        let ev2 = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out waiting for '[' from incomplete CSI")
+            .expect("stream ended")
+            .expect("read error");
+        assert_eq!(ev1.event, Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)));
+        assert_eq!(ev2.event, Event::Key(KeyEvent::new(KeyCode::Char('['), Modifiers::NONE)));
+
+        // 3) Split multi-byte UTF-8 across two <1024-byte reads (`more == false`) decodes cleanly.
+        master.write_all(b"\xf0\x9f").unwrap();
+        master.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        master.write_all(b"\x98\x80").unwrap();
+        master.flush().unwrap();
+        let emoji = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out waiting for split UTF-8 char from PTY")
+            .expect("stream ended")
+            .expect("read error");
+        assert_eq!(emoji.event, Event::Key(KeyEvent::new(KeyCode::Char('😀'), Modifiers::NONE)));
+    }
 }

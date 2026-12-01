@@ -1022,3 +1022,20 @@ fn up_at_first_row_boundary_of_draft_enters_history() {
         "Up at the top-start boundary of an unsent draft should enter prompt history"
     );
 }
+
+#[test]
+fn undo_back_to_recalled_multiline_clears_recalled_marker_so_down_moves_cursor() {
+    let mut e = Editor::new();
+    e.recall("first\nsecond", true);
+    assert_eq!(e.cursor(), (0, 0));
+    typ(&mut e, "x");
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "first\nsecond");
+    assert_eq!(e.cursor(), (0, 0));
+    assert_eq!(
+        e.handle_key(key(KeyCode::Down)),
+        EditorAction::None,
+        "Down after undo back to recalled text must move to row 1, not trap in HistoryNext"
+    );
+    assert_eq!(e.cursor(), (1, 0));
+}

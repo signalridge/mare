@@ -2268,13 +2268,45 @@ fn pty_resize_reflow_combines_history_and_live_area_in_single_sync_update() {
 #[cfg(unix)]
 #[test]
 fn startup_probe_handoff_preserves_partial_dcs_reply() {
-    let mut p = MareCmd::new().faux(json!([])).pty(100, 24);
-    p.wait_text("startup probe query", |s| s.contains("\x1b[c"));
-    // DA1 arrives before an incomplete XTVERSION DCS reply in the startup probe read.
-    p.send(b"\x1b[?62;22c\x1bP>|Wez");
-    p.wait_text("main UI ready after probe handoff", |s| s.contains(INPUT_BOX));
-    // sleep-ok: allow probe handoff into tty::Events to complete before sending the rest of DCS + text
-    std::thread::sleep(Duration::from_millis(200));
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cmd = MareCmd::new();
+    let probe_done = cmd.home_path().join("probe-done.json");
+    let answered = Arc::new(AtomicBool::new(false));
+    let mut p = cmd
+        .faux(json!([]))
+        .env("PROBE_DONE_FILE", &probe_done)
+        .init_tail(
+            "mare.on(\"ui/caps-changed\", function(c)\n\
+               if type(c.da1) == \"table\" and #c.da1 > 0 then\n\
+                 mare.fs.write(mare.env(\"PROBE_DONE_FILE\"), mare.json.encode({ probed = true }))\n\
+               end\n\
+             end)\n",
+        )
+        .respond(move |buf| {
+            // DA1 arrives before an incomplete XTVERSION DCS reply in the startup probe read.
+            if !answered.load(Ordering::Relaxed) && buf.windows(3).any(|w| w == b"\x1b[c") {
+                answered.store(true, Ordering::Relaxed);
+                Some(b"\x1b[?62;22c\x1bP>|Wez".to_vec())
+            } else {
+                None
+            }
+        })
+        .pty(100, 24);
+    // Wait deterministically for probe handoff (`ui/caps-changed` with `probed = true`) before
+    // sending the rest of the split DCS so we never race against `CONTROL_REPLY_TIMEOUT`.
+    let deadline = Instant::now() + Duration::from_secs(WAIT_SECS);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(&probe_done)
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && val["probed"] == json!(true)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for probe handoff marker");
+        // sleep-ok: tight 5ms poll avoids eating into the 250ms CONTROL_REPLY_TIMEOUT budget
+        std::thread::sleep(Duration::from_millis(5));
+    }
     p.send(b"Term 2024\x1b\\hello");
     p.wait_text("user text reached prompt", |s| screen(s).contains("hello"));
     let scr = screen(&p.text());

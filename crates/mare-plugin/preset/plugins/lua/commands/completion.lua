@@ -83,19 +83,24 @@ local function complete_paths(ev)
 	if tok == "" then
 		return nil
 	end
-	local pattern = mare.os == "windows" and "^(.*[/\\])([^/\\]*)$" or "^(.*/)([^/]*)$"
-	local dir, base = string.match(tok, pattern)
-	if not dir then
-		dir, base = "", tok
+	if tok == "~" then
+		dir, base = mare.os == "windows" and "~\\" or "~/", ""
+	else
+		local pattern = mare.os == "windows" and "^(.*[/\\])([^/\\]*)$" or "^(.*/)([^/]*)$"
+		dir, base = string.match(tok, pattern)
+		if not dir then
+			dir, base = "", tok
+		end
 	end
 	local list_dir = dir == "" and "." or dir
+	local dir_sep = (mare.os == "windows" and string.sub(dir, -1) == "\\") and "\\" or "/"
 	local items = {}
 	for _, e in ipairs(mare.fs.list(list_dir) or {}) do
 		if
 			string.sub(e.name, 1, #base) == base
 			and (string.sub(base, 1, 1) == "." or string.sub(e.name, 1, 1) ~= ".")
 		then
-			local p = dir .. e.name .. (e.kind == "dir" and "/" or "")
+			local p = dir .. e.name .. (e.kind == "dir" and dir_sep or "")
 			items[#items + 1] = { label = p, insert = p, icon = ui.file_icon(p), style = ui.filetype_style(p) }
 			if #items >= 50 then
 				break

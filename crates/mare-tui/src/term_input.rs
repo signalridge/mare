@@ -28,8 +28,33 @@ pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
                 i = end;
             } else {
                 let tail = &buf[i..];
-                let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES {
+                    tail.to_vec()
+                } else {
+                    // Carry a bounded prefix so the live decoder immediately enters its
+                    // overflow-discard control state, preserving a trailing ESC only when present.
+                    let mut prefix = tail[..MAX_PROBE_HANDOFF_BYTES].to_vec();
+                    if tail.ends_with(b"\x1b") {
+                        prefix[MAX_PROBE_HANDOFF_BYTES - 1] = b'\x1b';
+                    } else if prefix[MAX_PROBE_HANDOFF_BYTES - 1] == b'\x1b' {
+                        prefix[MAX_PROBE_HANDOFF_BYTES - 1] = b' ';
+                    }
+                    prefix
+                };
                 return (out, carried);
+            }
+        } else if buf[i..].starts_with(b"\x1b\x1b[") {
+            let fin = buf[i + 3..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 3 + p);
+            match fin {
+                Some(f) => {
+                    out.extend_from_slice(&buf[i..=f]);
+                    i = f + 1;
+                }
+                None => {
+                    let tail = &buf[i..];
+                    let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                    return (out, carried);
+                }
             }
         } else if buf[i..].starts_with(b"\x1b[") {
             // a CSI: parameters up to the final byte
@@ -54,10 +79,11 @@ pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
                     return (out, carried);
                 }
             }
-        } else if i + 2 == buf.len() && &buf[i..] == b"\x1bO" {
+        } else if (i + 3 == buf.len() && &buf[i..] == b"\x1b\x1bO")
+            || (i + 2 == buf.len() && (&buf[i..] == b"\x1bO" || &buf[i..] == b"\x1b\x1b"))
+            || (i + 1 == buf.len() && buf[i] == b'\x1b')
+        {
             return (out, buf[i..].to_vec());
-        } else if i + 1 == buf.len() && buf[i] == b'\x1b' {
-            return (out, vec![b'\x1b']);
         } else {
             out.push(buf[i]);
             i += 1;
@@ -1066,9 +1092,25 @@ mod tests {
         );
         assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b[6;20;"), (Vec::new(), b"\x1b[6;20;".to_vec()));
         assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b"), (Vec::new(), b"\x1b".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b"), (Vec::new(), b"\x1b\x1b".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1bO"), (Vec::new(), b"\x1b\x1bO".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b["), (Vec::new(), b"\x1b\x1b[".to_vec()));
         let mut overlong = b"\x1bP>|".to_vec();
         overlong.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'x');
-        assert_eq!(strip_replies_with_tail(&overlong), (Vec::new(), Vec::new()));
+        let (typed, tail) = strip_replies_with_tail(&overlong);
+        assert!(typed.is_empty());
+        assert_eq!(tail.len(), MAX_PROBE_HANDOFF_BYTES);
+        assert!(tail.starts_with(b"\x1bP>|"));
+
+        overlong.push(b'\x1b');
+        let (typed_esc, tail_esc) = strip_replies_with_tail(&overlong);
+        assert!(typed_esc.is_empty());
+        assert_eq!(tail_esc.len(), MAX_PROBE_HANDOFF_BYTES);
+        assert!(tail_esc.ends_with(b"\x1b"));
+
+        let mut overlong_csi = b"\x1b[".to_vec();
+        overlong_csi.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'1');
+        assert_eq!(strip_replies_with_tail(&overlong_csi), (Vec::new(), Vec::new()));
     }
 
     #[test]

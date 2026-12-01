@@ -1976,7 +1976,10 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
             mare.fs.list = function(dir)
                 listed[#listed + 1] = dir
                 if dir == "~/" or dir == "~\\" then
-                    return { { name = "native-home-file.txt", kind = "file" } }
+                    return {
+                        { name = "native-home-file.txt", kind = "file" },
+                        { name = "subdir", kind = "dir" },
+                    }
                 end
                 return orig_list(dir)
             end
@@ -1985,6 +1988,13 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 start = 5,
                 line_index = 0,
                 text = "open ~/",
+                force = true,
+            })
+            local bare_items = mare.ui.completion.collect({
+                token = "~",
+                start = 5,
+                line_index = 0,
+                text = "open ~",
                 force = true,
             })
             local orig_os = mare.os
@@ -1996,21 +2006,38 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 text = "open ~\\",
                 force = true,
             })
+            local win_bare_items = mare.ui.completion.collect({
+                token = "~",
+                start = 5,
+                line_index = 0,
+                text = "open ~",
+                force = true,
+            })
             mare.os = orig_os
             os.getenv = orig_getenv
             mare.fs.list = orig_list
-            return mare.json.encode({ listed = listed, items = items, win_items = win_items })
+            return mare.json.encode({
+                listed = listed,
+                items = items,
+                bare_items = bare_items,
+                win_items = win_items,
+                win_bare_items = win_bare_items,
+            })
             "#,
         )
         .await;
         let v: Value = serde_json::from_str(&got).unwrap();
         assert_eq!(
             v["listed"],
-            json!(["~/", "~\\"]),
+            json!(["~/", "~/", "~\\", "~\\"]),
             "tilde completion must pass raw tilde dir to mare.fs.list instead of rewriting via HOME: {v}"
         );
         assert_eq!(v["items"][0]["label"], "~/native-home-file.txt", "{v}");
+        assert_eq!(v["items"][1]["label"], "~/subdir/", "{v}");
+        assert_eq!(v["bare_items"][1]["label"], "~/subdir/", "{v}");
         assert_eq!(v["win_items"][0]["label"], "~\\native-home-file.txt", "{v}");
+        assert_eq!(v["win_items"][1]["label"], "~\\subdir\\", "{v}");
+        assert_eq!(v["win_bare_items"][1]["label"], "~\\subdir\\", "{v}");
         h.shutdown().await;
     })
     .await

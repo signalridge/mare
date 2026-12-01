@@ -219,10 +219,27 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         t.key(KeyCode::Down, Modifiers::NONE); // restore multiline draft
         assert_eq!(t.vt.editor_text(), "line one\nline two");
 
-        // empty input: Up recalls, and the next Up keeps going back
+        // wrapped single-line draft (width 70): Up moves to wrapped top visual row, then (0, 0),
+        // then enters history while preserving the wrapped draft, and Down restores it.
         t.key(KeyCode::End, Modifiers::NONE);
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        let wrapped = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        assert!(wrapped.len() > 70);
+        t.vt.type_str(wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // visual row 0, non-zero col (stays in wrapped draft)
+        assert_eq!(t.vt.editor_text(), wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 0) (stays in wrapped draft)
+        assert_eq!(t.vt.editor_text(), wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // history
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE); // restore wrapped draft
+        assert_eq!(t.vt.editor_text(), wrapped);
+
+        // empty input: Up recalls, and the next Up keeps going back
+        t.key(KeyCode::End, Modifiers::NONE);
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "");
         t.key(KeyCode::Up, Modifiers::NONE);

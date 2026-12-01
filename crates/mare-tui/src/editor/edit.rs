@@ -41,6 +41,7 @@ impl Editor {
         self.row = row.min(self.lines.len() - 1);
         self.col = col.min(self.lines[self.row].len());
         self.selection_anchor = None;
+        self.recalled = None;
         self.last_op = LastOp::Other;
         self.bump_text_rev();
     }
