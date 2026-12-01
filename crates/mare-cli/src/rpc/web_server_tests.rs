@@ -3802,6 +3802,38 @@ return {
             .await;
             assert!(missing_immut.starts_with("HTTP/1.1 404"), "{missing_immut}");
 
+            // 7b. `is_panel_entry` 200 OK & 304 Not Modified emit sandbox CSP + `X-Frame-Options: SAMEORIGIN`.
+            let panel_200 = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/panels/overview.html HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            let (p200_head, _) = split_http_head_body(&panel_200);
+            assert!(p200_head.starts_with("HTTP/1.1 200"), "{p200_head}");
+            assert_eq!(
+                header_value(&p200_head, "content-security-policy").as_deref(),
+                Some("sandbox allow-scripts; frame-ancestors 'self'")
+            );
+            assert_eq!(header_value(&p200_head, "x-frame-options").as_deref(), Some("SAMEORIGIN"));
+            let panel_etag = header_value(&p200_head, "etag").expect("panel etag");
+
+            let panel_304 = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/panels/overview.html HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: {panel_etag}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            let (p304_head, _) = split_http_head_body(&panel_304);
+            assert!(p304_head.starts_with("HTTP/1.1 304"), "{p304_head}");
+            assert_eq!(
+                header_value(&p304_head, "content-security-policy").as_deref(),
+                Some("sandbox allow-scripts; frame-ancestors 'self'")
+            );
+            assert_eq!(header_value(&p304_head, "x-frame-options").as_deref(), Some("SAMEORIGIN"));
+
             // 8. Non-loopback plain HTTP refuses panel entries (403), while non-loopback TLS allows them (200)
             let remote_bind: SocketAddr = "192.0.2.10:8443".parse().unwrap();
             let remote_peer: SocketAddr = "192.0.2.99:54321".parse().unwrap();
@@ -4317,6 +4349,47 @@ return {
             let _ = rt.host.kernel.emit("test/telemetry-withdraw", mlua::MultiValue::new()).await;
             let withdraw_notif = next_notification(&mut cr1, "webserver/panels-changed").await;
             assert_eq!(withdraw_notif["params"]["reason"], "services_changed");
+            let rev_after_withdraw = withdraw_notif["params"]["revision"].as_u64().unwrap();
+
+            // Subsequent runtime panel registration after readiness/session-switch transitions must
+            // advance `revision` strictly monotonically (`> rev_after_withdraw`, never duplicate/regress).
+            rpc_send(
+                &mut cw1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "webserver.register_assets",
+                    "params": { "dir": panel_dir.join("dist"), "prefix": "/mono-rt" }
+                }),
+            )
+            .await;
+            let _ = read_reply_collecting_notifs(&mut cr1, 12).await;
+            rpc_send(
+                &mut cw1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "webserver.register_panel",
+                    "params": {
+                        "panel_id": "mono_panel",
+                        "title": "Mono",
+                        "slot": "sidebar",
+                        "entry": "panels/live.html"
+                    }
+                }),
+            )
+            .await;
+            let (r13, n13) = read_reply_collecting_notifs(&mut cr1, 13).await;
+            assert!(r13["error"].is_null(), "{r13}");
+            let mono_notif = match n13.iter().find(|m| m["method"] == "webserver/panels-changed").cloned() {
+                Some(m) => m,
+                None => next_notification(&mut cr1, "webserver/panels-changed").await,
+            };
+            let rev_after_register = mono_notif["params"]["revision"].as_u64().unwrap();
+            assert!(
+                rev_after_register > rev_after_withdraw,
+                "panel change revision must remain strictly monotonic across readiness and registry mutations: {rev_after_register} vs {rev_after_withdraw}"
+            );
 
             // Touch asset manifest and re-sync declarative assets -> emits `webserver/assets-changed`.
             std::fs::write(panel_dist.join("live.html"), "<html>live-v2</html>").unwrap();

@@ -106,7 +106,7 @@ proc.wait()
 | `callback_timeout_ms` | 普通回调的期限（毫秒）。默认 30000，钳制到 `1..=3600000`。 |
 | `approval_timeout_ms` | 人工审批的期限。没有它时，审批会无期限地等待。 |
 
-结果包含 `protocol_version`、`server`（`{name, version}`）、`capabilities`，以及进程启动时打开的 `session` 快照（若有，包含 `session_id` 与 `session_epoch`）：
+结果包含 `protocol_version`、`server`（`{name, version, commit?, locked_commit?, branch?, local?, dirty?, dist_digest?}`）、`capabilities`，以及进程启动时打开的 `session` 快照（若有，包含 `session_id` 与 `session_epoch`）：
 
 | 字段 | 含义 |
 |---|---|
@@ -228,6 +228,8 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `dropped` | `{count}` | 流中被省略的未保留 `lossy` 或拒收事件计数。 |
 | `event` (`status/changed`) | `{type: "status/changed", data: {state, message, session, seq}}` | `state` 为 `idle`、`working` 或 `blocked`。仅在通过 `events.subscribe` 订阅选中时作为 `event` 通知下发（不是独立通知）。忽略比你见过的最后一个更小的 `seq`。 |
 | `fs/changed` | `{watch_id, changed_paths, truncated?}` | 活动 `fs.watch` 订阅下经策略过滤的文件系统变更（超过 8192 项时 `truncated: true`）。 |
+| `webserver/panels-changed` | `{revision, session_id?, reason?, asset_epoch?}` | 仅限主连接：面板注册、挂载代次、Cordis 服务可用性或活动会话发生变更。 |
+| `webserver/assets-changed` | `{revision, asset_epoch?, plugin?, prefix?, dist_digest?, reason?}` | 仅限主连接：静态 Web 资源挂载新增、更新或移除。 |
 | `ui.notify` | `{text, ...}` | 给用户的消息。 |
 | `ui/select-updated`、`ui/select-closed`、`ui/component-updated` | 见 [RPC 参考](../reference/rpc.md) | 正在打开的 `ui.select` 弹窗或已附着 UI 组件的增量更新。 |
 | `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |

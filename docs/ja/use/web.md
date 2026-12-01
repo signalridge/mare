@@ -1,6 +1,6 @@
 # ローカル WebSocket / HTTP リスナー
 
-mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.0 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。mare 単体にフロントエンドアプリは同梱されておらず、UI はプラグインや外部クライアントがこれらのエンドポイント越しに提供します。
+mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。mare 単体にフロントエンドアプリは同梱されておらず、UI はプラグインや外部クライアントがこれらのエンドポイント越しに提供します。
 
 ## リスナーの起動
 
@@ -36,7 +36,7 @@ mare web url
 | パス | 認証 | 役割 |
 |---|---|---|
 | `/readyz`, `/healthz` | 不要 | ヘルスチェック (`GET` は `{"status":"ready"}` を返し、`HEAD` はステータス `200`・空ボディを返す) |
-| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.0 ストリーム (1 テキストフレーム 1 JSON オブジェクト、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
+| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.2 ストリーム (1 テキストフレーム 1 JSON オブジェクト、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
 | プラグインルート (`webserver.register_route`) | 必要 | Lua プラグインまたは RPC から登録された動的 HTTP ハンドラー (`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`、上限 256 件) |
 | 静的アセット (`web = { dir }`) | 必要 | プラグイン定義または `webserver.register_assets` でマウントされた静的ファイル (上限 64 マウント、1 ファイル最大 32 MiB) |
 
@@ -155,6 +155,6 @@ return {
 
 ## 関連項目
 
-- [mare RPC プロトコル 3.0](../integrate/rpc.md): `/rpc` で使われるプロトコル仕様
+- [mare RPC プロトコル 3.2](../integrate/rpc.md): `/rpc` で使われるプロトコル仕様
 - [オプション](../configure/options.md): `webserver` の全オプションと既定値
 - [プラグイン](../extend/plugins.md): プラグインのライフサイクルと `web` 定義

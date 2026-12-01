@@ -1,6 +1,6 @@
 # Local WebSocket and HTTP listener
 
-mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.0 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). It does not bundle a standalone frontend app by itself; plugins or external clients supply the UI over those endpoints.
+mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). It does not bundle a standalone frontend app by itself; plugins or external clients supply the UI over those endpoints.
 
 ## Starting the listener
 
@@ -36,7 +36,7 @@ Opening that `?token=...` URL in a browser exchanges it for a session cookie and
 | Path | Auth required | Purpose |
 |---|---|---|
 | `/readyz`, `/healthz` | No | Health check: `GET` returns `{"status":"ready"}`, `HEAD` returns status `200` with an empty body |
-| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.0 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
+| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
 | Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes) |
 | Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, 32 MiB max per file) |
 
@@ -155,6 +155,6 @@ Active mounts and routes stay registered across the `HostManager` and are cleane
 
 ## Related
 
-- [mare RPC protocol 3.0](../integrate/rpc.md) for the protocol spoken over `/rpc`
+- [mare RPC protocol 3.2](../integrate/rpc.md) for the protocol spoken over `/rpc`
 - [Options](../configure/options.md) for every `webserver` field and default
 - [Plugins](../extend/plugins.md) for plugin lifecycle and `web` definitions

@@ -42,7 +42,7 @@ Documentation is organized by audience and available in English, Simplified Chin
 
 | Topic | English | 简体中文 | 日本語 |
 |---|---|---|---|
-| mare RPC 3.0 (JSON-RPC 2.0) | [RPC guide](en/integrate/rpc.md) · [RPC reference](en/reference/rpc.md) | [RPC 指南](zh/integrate/rpc.md) · [RPC 参考](zh/reference/rpc.md) | [RPC ガイド](ja/integrate/rpc.md) · [RPC リファレンス](ja/reference/rpc.md) |
+| mare RPC 3.2 (JSON-RPC 2.0) | [RPC guide](en/integrate/rpc.md) · [RPC reference](en/reference/rpc.md) | [RPC 指南](zh/integrate/rpc.md) · [RPC 参考](zh/reference/rpc.md) | [RPC ガイド](ja/integrate/rpc.md) · [RPC リファレンス](ja/reference/rpc.md) |
 | Agent Client Protocol | [ACP server](en/integrate/acp.md) | [ACP 服务器](zh/integrate/acp.md) | [ACP サーバー](ja/integrate/acp.md) |
 | Event stream & exit codes | [JSON stream](en/integrate/json-stream.md) · [Exit codes](en/reference/exit-codes.md) | [JSON 事件流](zh/integrate/json-stream.md) · [退出码](zh/reference/exit-codes.md) | [JSON イベントストリーム](ja/integrate/json-stream.md) · [終了コード](ja/reference/exit-codes.md) |
 

@@ -106,7 +106,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | `callback_timeout_ms` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
 | `approval_timeout_ms` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
-結果には、`protocol_version`、`server` (`{name, version}`)、`capabilities`、および起動時にセッションが開かれた場合は `session` スナップショット（`session_id` と `session_epoch` を含む）が含まれます。
+結果には、`protocol_version`、`server` (`{name, version, commit?, locked_commit?, branch?, local?, dirty?, dist_digest?}`)、`capabilities`、および起動時にセッションが開かれた場合は `session` スナップショット（`session_id` と `session_epoch` を含む）が含まれます。
 
 | フィールド | 意味 |
 |---|---|
@@ -228,6 +228,8 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 | `dropped` | `{count}` | ストリームから省略された未保持 `lossy` または拒否イベントの件数。 |
 | `event` (`status/changed`) | `{type: "status/changed", data: {state, message, session, seq}}` | `state` は `idle`、`working`、`blocked` のいずれか。単独通知ではなく、`events.subscribe` で選択された場合にのみ `event` 通知として配信されます。最後に見たものより小さい `seq` は無視してください。 |
 | `fs/changed` | `{watch_id, changed_paths, truncated?}` | 有効な `fs.watch` 購読に対するポリシー適用済みのファイル変更通知（8192 件超で `truncated: true`）。 |
+| `webserver/panels-changed` | `{revision, session_id?, reason?, asset_epoch?}` | プライマリ接続のみ: パネル登録、マウント世代、Cordis サービス可用性、またはアクティブセッションの変更。 |
+| `webserver/assets-changed` | `{revision, asset_epoch?, plugin?, prefix?, dist_digest?, reason?}` | プライマリ接続のみ: 静的 Web アセットマウントの追加・更新・削除。 |
 | `ui.notify` | `{text, ...}` | ユーザー向けのメッセージ。 |
 | `ui/select-updated`、`ui/select-closed`、`ui/component-updated` | [RPC リファレンス](../reference/rpc.md) を参照 | 開いている `ui.select` モーダルやアタッチ済み UI コンポーネントの差分更新。 |
 | `stream.failed` | `{error}` | イベントストリームが不完全で、接続は閉じられます。 |

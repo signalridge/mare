@@ -928,6 +928,16 @@ fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     })
 }
 
+fn apply_panel_entry_headers(builder: http::response::Builder, is_panel_entry: bool) -> http::response::Builder {
+    if is_panel_entry {
+        builder
+            .header("content-security-policy", "sandbox allow-scripts; frame-ancestors 'self'")
+            .header("x-frame-options", "SAMEORIGIN")
+    } else {
+        builder
+    }
+}
+
 fn asset_response(
     resolved: AssetResolve,
     req_headers: &HeaderMap,
@@ -968,6 +978,7 @@ fn asset_response(
                     .header("x-content-type-options", "nosniff")
                     .header(http::header::CACHE_CONTROL, cache_control)
                     .header(http::header::ETAG, &etag);
+                builder = apply_panel_entry_headers(builder, is_panel_entry);
                 if let Some(dd) = &dist_digest {
                     builder = builder.header("mare-dist-digest", dd);
                 }
@@ -983,6 +994,7 @@ fn asset_response(
                 .header("x-content-type-options", "nosniff")
                 .header(http::header::CACHE_CONTROL, cache_control)
                 .header(http::header::ETAG, &etag);
+            builder = apply_panel_entry_headers(builder, is_panel_entry);
             if let Some(dd) = &dist_digest {
                 builder = builder.header("mare-dist-digest", dd);
             }

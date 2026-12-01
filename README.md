@@ -31,7 +31,7 @@ At its core, mare is a small Rust kernel that confines processes, keeps sessions
 - **Built-in and user plugins**: built-ins use the same public Cordis service and event API as user plugins. Run `mare runtime` to inspect shipped sources; to replace a plugin, provide a same-name definition in a higher-precedence source with `override = true`, then run `/reload`.
 - **Rust safety boundary**: OS sandboxing (bubblewrap or Landlock on Linux, Seatbelt on macOS, restricted tokens and an optional enhanced tier on Windows), project trust, crash-safe JSONL sessions, pre-edit file snapshots (`/rewind`), and a Lua watchdog stay in Rust.
 - **Configured in Lua**: `~/.config/mare/init.lua` plus trusted `.mare/init.lua`, typed for LuaLS via `mare init`, with git package management (`mare.plugins.add` and `mare-lock.json`) and `mare --clean`.
-- **Every front end, one session model**: main-screen TUI with native scrollback, headless `-p` / `--json` for scripts and CI, bidirectional mare RPC protocol 3.0 (`--rpc`), authenticated `--web` HTTP/WebSocket RPC, and ACP (`mare acp`) for editors.
+- **Every front end, one session model**: main-screen TUI with native scrollback, headless `-p` / `--json` for scripts and CI, bidirectional mare RPC protocol 3.2 (`--rpc`), authenticated `--web` HTTP/WebSocket RPC, and ACP (`mare acp`) for editors.
 
 ## Quick start
 

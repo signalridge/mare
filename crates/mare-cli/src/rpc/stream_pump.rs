@@ -421,7 +421,7 @@ impl WebChangeTracker {
 
         if panels_rev > self.last_panels_rev {
             self.last_panels_rev = panels_rev;
-            self.emitted_panels_rev = self.emitted_panels_rev.max(panels_rev);
+            self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1).max(panels_rev);
             let ch = web.last_panels_change();
             let note = proto::WebserverPanelsChangedParams {
                 revision: self.emitted_panels_rev,

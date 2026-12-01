@@ -106,7 +106,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 | `callback_timeout_ms` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
 | `approval_timeout_ms` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
-The result has `protocol_version`, `server` (`{name, version}`), `capabilities`, and (when the process opened a session at startup) `session` (whose `session_id` and `session_epoch` identify the startup session):
+The result has `protocol_version`, `server` (`{name, version, commit?, locked_commit?, branch?, local?, dirty?, dist_digest?}`), `capabilities`, and (when the process opened a session at startup) `session` (whose `session_id` and `session_epoch` identify the startup session):
 
 | Field | Meaning |
 |---|---|
@@ -228,6 +228,8 @@ mare sends `$/cancel_request {id}` when a callback is no longer active (and acce
 | `dropped` | `{count}` | Count of unretained `lossy` or refused events omitted from the stream. |
 | `event` (`status/changed`) | `{type: "status/changed", data: {state, message, session, seq}}` | `state` is `idle`, `working` or `blocked`. Delivered as an `event` notification only when selected by `events.subscribe` (not sent as a standalone notification). Ignore a `seq` lower than the last one you saw. |
 | `fs/changed` | `{watch_id, changed_paths, truncated?}` | Policy-filtered filesystem changes for active `fs.watch` subscriptions (`truncated: true` above 8192 entries). |
+| `webserver/panels-changed` | `{revision, session_id?, reason?, asset_epoch?}` | Owner connections only: panel registrations, mount epochs, Cordis availability, or active session changed. |
+| `webserver/assets-changed` | `{revision, asset_epoch?, plugin?, prefix?, dist_digest?, reason?}` | Owner connections only: mounted static web assets added, updated, or removed. |
 | `ui.notify` | `{text, ...}` | A message for the user. |
 | `ui/select-updated`, `ui/select-closed`, `ui/component-updated` | see [RPC reference](../reference/rpc.md) | Incremental updates to an open `ui.select` modal or attached UI component. |
 | `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |

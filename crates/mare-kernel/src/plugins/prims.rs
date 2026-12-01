@@ -220,6 +220,7 @@ impl Kernel {
 
     /// `prims.owner.close(id)`: drop the record, cancel what it still runs, and invoke owner disposers. Idempotent.
     pub(crate) fn owner_close(&self, id: u64) {
+        let mut removed_service = false;
         let disposers = {
             let mut st = self.st();
             let Some(mut c) = st.ctxs.remove(&id) else { return };
@@ -230,11 +231,15 @@ impl Kernel {
                 let mine = entry.ctx == id;
                 if mine {
                     entry.lifetime.cancel();
+                    removed_service = true;
                 }
                 !mine
             });
             std::mem::take(&mut c.owner_disposers)
         };
+        if removed_service {
+            self.notify_services_changed();
+        }
         for (_, dispose) in disposers {
             if let Err(error) = dispose.call::<()>(()) {
                 tracing::warn!("owner disposer error: {error}");
@@ -822,5 +827,47 @@ mod tests {
         let _ = slot.borrow_mut().take();
         let err = OwnerEnterFuture { slot }.await.unwrap_err().to_string();
         assert!(err.contains("owner enter cancelled"), "{err}");
+    }
+
+    #[test]
+    fn owner_close_notifies_services_changed() {
+        let k = kernel_with_prims();
+        let lua = k.lua();
+        let owner = k.open_owner("ephemeral-prov", "user").unwrap();
+        let mut rev_rx = k.subscribe_services_changed();
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        k.add_service_wake(std::sync::Arc::downgrade(&wake));
+
+        let opts: Table = lua
+            .load(
+                r#"return {
+                    contract = {
+                        methods = {
+                            ping = {
+                                doc = "ping",
+                                expose = "both",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let impl_tbl = lua.create_table().unwrap();
+        impl_tbl.set("ping", lua.create_function(|_, _: MultiValue| Ok(true)).unwrap()).unwrap();
+        let val = Value::Table(impl_tbl);
+        let admitted = k.admit_service(owner, "ephemeral_svc", &val, Some(opts), false).unwrap();
+        k.register_admitted(owner, "ephemeral_svc", val, admitted).unwrap();
+        assert!(rev_rx.has_changed().unwrap());
+        let rev_before_close = *rev_rx.borrow_and_update();
+
+        k.owner_close(owner);
+        assert!(rev_rx.has_changed().unwrap());
+        let rev_after_close = *rev_rx.borrow_and_update();
+        assert!(rev_after_close > rev_before_close);
+        assert!(k.check_service_requirement("ephemeral_svc", &[], &[]).is_err());
     }
 }
