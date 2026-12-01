@@ -1093,11 +1093,54 @@ mod tests {
 
         let src_ff = dir.path().join(OsStr::from_bytes(b"mod_\xff.lua"));
         let src_fe = dir.path().join(OsStr::from_bytes(b"mod_\xfe.lua"));
-        write_settled(&src_ff, "return 101\n");
-        write_settled(&src_fe, "return 202\n");
+        let src_rep = dir.path().join("mod_\u{FFFD}.lua");
 
         let owner_ff = dir.path().join(OsStr::from_bytes(b"owner_\xff"));
         let owner_fe = dir.path().join(OsStr::from_bytes(b"owner_\xfe"));
+        let owner_rep = dir.path().join("owner_\u{FFFD}");
+
+        // Lossless encoding and cache-key partitioning must hold across all Unix platforms,
+        // including filesystems such as macOS APFS that reject non-UTF-8 filenames with EILSEQ.
+        let enc_src_ff = encode_cache_path(&normalize_cache_path(&src_ff)).unwrap();
+        let enc_src_fe = encode_cache_path(&normalize_cache_path(&src_fe)).unwrap();
+        let enc_src_rep = encode_cache_path(&normalize_cache_path(&src_rep)).unwrap();
+        assert_ne!(enc_src_ff, enc_src_fe);
+        assert_ne!(enc_src_ff, enc_src_rep);
+        assert_ne!(enc_src_fe, enc_src_rep);
+        assert_eq!(decode_cache_path(&enc_src_ff), Some(normalize_cache_path(&src_ff)));
+
+        let enc_own_ff = encode_cache_path(&normalize_cache_path(&owner_ff)).unwrap();
+        let enc_own_fe = encode_cache_path(&normalize_cache_path(&owner_fe)).unwrap();
+        let enc_own_rep = encode_cache_path(&normalize_cache_path(&owner_rep)).unwrap();
+        assert_ne!(enc_own_ff, enc_own_fe);
+        assert_ne!(enc_own_ff, enc_own_rep);
+        assert_ne!(enc_own_fe, enc_own_rep);
+        assert_eq!(decode_cache_path(&enc_own_ff), Some(normalize_cache_path(&owner_ff)));
+
+        assert_ne!(cache_path_for(&cache_dir, &[], &enc_src_ff), cache_path_for(&cache_dir, &[], &enc_src_fe));
+        assert_ne!(cache_path_for(&cache_dir, &[], &enc_src_ff), cache_path_for(&cache_dir, &[], &enc_src_rep));
+        assert_ne!(
+            cache_path_for(&cache_dir, &enc_own_ff, &enc_src_ff),
+            cache_path_for(&cache_dir, &enc_own_fe, &enc_src_ff)
+        );
+
+        match std::fs::write(&src_ff, "return 101\n") {
+            Ok(()) => {
+                let t = SystemTime::now() - Duration::from_secs(10);
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&src_ff)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(t))
+                    .unwrap();
+                write_settled(&src_fe, "return 202\n");
+            }
+            // macOS APFS rejects non-UTF-8 filenames in VFS (EILSEQ = 92).
+            #[cfg(target_os = "macos")]
+            Err(err) if err.raw_os_error() == Some(92) => return,
+            Err(err) => panic!("failed to write non-UTF-8 test source {}: {err}", src_ff.display()),
+        }
+
         std::fs::create_dir_all(&owner_ff).unwrap();
         std::fs::create_dir_all(&owner_fe).unwrap();
 
