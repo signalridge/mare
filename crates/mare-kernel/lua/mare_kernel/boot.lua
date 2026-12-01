@@ -525,6 +525,17 @@ return function(prims)
 		return root.reflect:get(name, false)
 	end
 
+	function booted.caller_id(caller)
+		if type(caller) == "number" then
+			return caller
+		end
+		if type(caller) == "table" and caller.fiber ~= nil then
+			local rpc_svc = root.reflect:get("rpc", false)
+			return calls.resolve_caller(caller.fiber, rpc_svc and rpc_svc.ids)
+		end
+		return nil
+	end
+
 	-- The built-in rows settle first, then the rest, as on the old path where user and project
 	-- plugins applied after the built-ins.
 	-- A row's lua/ dir is registered when the row is built (component()) and dropped by its owner's

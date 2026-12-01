@@ -23,7 +23,7 @@ return {
 		function service.list_panels(_, caller, params)
 			local session_id = type(params) == "table" and params.session_id or nil
 			local remote_admin = mare.contracts.is_remote_admin(caller)
-			return { data = mare.webserver.list_panels(session_id, remote_admin) }
+			return { data = mare.webserver.list_panels(session_id, remote_admin, caller) }
 		end
 
 		function service.register_route(_, caller, path, opts)

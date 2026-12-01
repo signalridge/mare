@@ -1501,7 +1501,7 @@
 | `mare.webserver.get()` |  |
 | `mare.webserver.list_routes()` |  |
 | `mare.webserver.list_assets()` |  |
-| `mare.webserver.list_panels(session_id, remote_admin)` |  |
+| `mare.webserver.list_panels(session_id, remote_admin, caller)` |  |
 | `mare.webserver.register_route(owner_name, path, opts)` |  |
 | `mare.webserver.register_assets(owner_name, dir, opts)` |  |
 | `mare.webserver.register_panel(owner_name, spec)` |  |

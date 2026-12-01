@@ -15,8 +15,9 @@ function mare.webserver.list_assets() end
 
 ---@param session_id? string
 ---@param remote_admin? boolean
+---@param caller? any
 ---@return mare.WebPanelInfo[]
-function mare.webserver.list_panels(session_id, remote_admin) end
+function mare.webserver.list_panels(session_id, remote_admin, caller) end
 
 ---@param owner_name string|nil
 ---@param path string

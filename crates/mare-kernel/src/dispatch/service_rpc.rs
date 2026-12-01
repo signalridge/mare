@@ -953,6 +953,47 @@ impl Kernel {
         None
     }
 
+    /// Evaluate whether `service` satisfies a web panel's RPC service requirement for a caller with
+    /// `remote_admin` privileges: required methods must be implemented, exported to RPC
+    /// (`expose = "both"`), and allowed for the caller's `remote_admin` status, while
+    /// `requires_capabilities` and explicit `capabilities` verify implementation presence.
+    pub fn check_service_requirement_for_rpc(
+        &self,
+        service: &str,
+        methods: &[String],
+        capabilities: &[String],
+        remote_admin: bool,
+    ) -> Result<(), String> {
+        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin, None)
+    }
+
+    /// Variant of [`Self::check_service_requirement_for_rpc`] that also checks per-caller
+    /// [`CallerAccess`] authorization (such as peer allowlists) when `caller` is `Some(ctx_id)`.
+    pub fn check_service_requirement_for_rpc_caller(
+        &self,
+        service: &str,
+        methods: &[String],
+        capabilities: &[String],
+        remote_admin: bool,
+        caller: Option<u64>,
+    ) -> Result<(), String> {
+        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin, caller)
+    }
+
+    /// Resolve a Lua service caller value (numeric `ctx_id` or Cordis `Context`) to its numeric `ctx_id`.
+    pub fn resolve_lua_caller_id(&self, caller: &Value) -> Option<u64> {
+        match caller {
+            Value::Integer(id) => u64::try_from(*id).ok(),
+            Value::Number(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => Some(*n as u64),
+            Value::Table(_) => {
+                let booted = self.lua().named_registry_value::<mlua::Table>("mare.cordis_boot").ok()?;
+                let f: Function = booted.get("caller_id").ok()?;
+                f.call::<Option<u64>>(caller.clone()).ok().flatten()
+            }
+            _ => None,
+        }
+    }
+
     /// Evaluate whether `service` is currently live on this kernel and implements every required
     /// method and contract capability. Returns `Ok(())` when satisfied, or a human-readable
     /// diagnostic reason otherwise.
@@ -962,20 +1003,7 @@ impl Kernel {
         methods: &[String],
         capabilities: &[String],
     ) -> Result<(), String> {
-        self.check_service_requirement_inner(service, methods, capabilities, false, true)
-    }
-
-    /// Evaluate whether `service` satisfies a web panel's RPC service requirement for a caller with
-    /// `remote_admin` privileges: required methods and capabilities must be implemented, exported to
-    /// RPC (`expose = "both"`), and allowed for the caller's `remote_admin` status.
-    pub fn check_service_requirement_for_rpc(
-        &self,
-        service: &str,
-        methods: &[String],
-        capabilities: &[String],
-        remote_admin: bool,
-    ) -> Result<(), String> {
-        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin)
+        self.check_service_requirement_inner(service, methods, capabilities, false, true, None)
     }
 
     fn check_service_requirement_inner(
@@ -985,60 +1013,67 @@ impl Kernel {
         capabilities: &[String],
         rpc_only: bool,
         remote_admin: bool,
+        caller: Option<u64>,
     ) -> Result<(), String> {
-        let state = self.st();
-        let Some(entry) = state.live_service(service) else {
-            drop(state);
-            if methods.is_empty() && capabilities.is_empty() && self.cordis_service(service).is_some() {
-                return Ok(());
-            }
-            return Err(format!("missing required service '{service}'"));
-        };
-        let check_rpc_spec = |kind: &str, name: &str, spec: &super::contracts::MethodSpec| -> Result<(), String> {
-            if !rpc_only {
-                return Ok(());
-            }
-            if !spec.remote() {
-                return Err(format!("service '{service}' {kind} '{name}' is not exported to RPC"));
-            }
-            if spec.admin && !remote_admin {
-                return Err(format!("service '{service}' {kind} '{name}' requires remote_admin privilege"));
-            }
-            Ok(())
-        };
-        for method in methods {
-            let Some(spec) = entry.contract.methods.get(method) else {
-                return Err(format!("service '{service}' missing required method '{method}'"));
+        let mut pending_access_checks: Vec<(&str, &'static str, bool)> = Vec::new();
+        let caller_access = {
+            let state = self.st();
+            let caller_access =
+                if rpc_only { caller.and_then(|id| state.caller_access.get(&id).cloned()) } else { None };
+            let Some(entry) = state.live_service(service) else {
+                drop(state);
+                if methods.is_empty() && capabilities.is_empty() && self.cordis_service(service).is_some() {
+                    return Ok(());
+                }
+                return Err(format!("missing required service '{service}'"));
             };
-            if !implemented(entry, method) {
-                return Err(format!("service '{service}' missing required method '{method}'"));
-            }
-            check_rpc_spec("method", method, spec)?;
-            for cap_name in &spec.requires_capabilities {
-                let Some(cap) = entry.contract.capabilities.get(cap_name) else {
-                    return Err(format!(
-                        "service '{service}' method '{method}' missing required capability '{cap_name}'"
-                    ));
+            for method in methods {
+                let Some(spec) = entry.contract.methods.get(method) else {
+                    return Err(format!("service '{service}' missing required method '{method}'"));
                 };
-                if !implemented(entry, &cap.method) {
-                    return Err(format!(
-                        "service '{service}' method '{method}' missing required capability '{cap_name}'"
-                    ));
+                if !implemented(entry, method) {
+                    return Err(format!("service '{service}' missing required method '{method}'"));
                 }
-                if let Some(cap_spec) = entry.contract.methods.get(&cap.method) {
-                    check_rpc_spec("capability", cap_name, cap_spec)?;
+                if rpc_only {
+                    if !spec.remote() {
+                        return Err(format!("service '{service}' method '{method}' is not exported to RPC"));
+                    }
+                    if caller_access.is_some() {
+                        pending_access_checks.push((method.as_str(), spec.access_name(), spec.admin));
+                    } else if spec.admin && !remote_admin {
+                        return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
+                    }
+                }
+                for cap_name in &spec.requires_capabilities {
+                    let ok =
+                        entry.contract.capabilities.get(cap_name).is_some_and(|cap| implemented(entry, &cap.method));
+                    if !ok {
+                        return Err(format!(
+                            "service '{service}' method '{method}' missing required capability '{cap_name}'"
+                        ));
+                    }
                 }
             }
-        }
-        for capability in capabilities {
-            let Some(cap) = entry.contract.capabilities.get(capability) else {
-                return Err(format!("service '{service}' missing required capability '{capability}'"));
-            };
-            if !implemented(entry, &cap.method) {
-                return Err(format!("service '{service}' missing required capability '{capability}'"));
+            for capability in capabilities {
+                let ok = entry.contract.capabilities.get(capability).is_some_and(|cap| implemented(entry, &cap.method));
+                if !ok {
+                    return Err(format!("service '{service}' missing required capability '{capability}'"));
+                }
             }
-            if let Some(cap_spec) = entry.contract.methods.get(&cap.method) {
-                check_rpc_spec("capability", capability, cap_spec)?;
+            caller_access
+        };
+
+        if let Some(access) = caller_access {
+            for (method, spec_access, is_admin) in pending_access_checks {
+                if !access.is_peer && is_admin && !remote_admin {
+                    return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
+                }
+                if !(access.allows)(service, method, spec_access) {
+                    if access.is_peer {
+                        return Err(format!("service '{service}' method '{method}' is not allowed for peer caller"));
+                    }
+                    return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
+                }
             }
         }
         Ok(())
@@ -2564,14 +2599,25 @@ mod tests {
                             admin_op = {
                                 doc = "admin rpc method",
                                 expose = "both",
+                                access = "primary",
                                 admin = true,
                                 params = { type = "object", properties = {}, additionalProperties = false },
                                 order = {},
                                 result = { type = "boolean" },
                             },
                             public_op = {
-                                doc = "public rpc method",
+                                doc = "public rpc method with internal Lua-only capability",
                                 expose = "both",
+                                access = "peer_default",
+                                requires_capabilities = { "lua_cap" },
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            peer_guarded = {
+                                doc = "peer-allowed method requiring explicit policy",
+                                expose = "both",
+                                access = "peer",
                                 params = { type = "object", properties = {}, additionalProperties = false },
                                 order = {},
                                 result = { type = "boolean" },
@@ -2583,35 +2629,58 @@ mod tests {
             .eval()
             .unwrap();
         let impl_tbl = lua.create_table().unwrap();
-        for m in ["local_only", "admin_op", "public_op"] {
+        for m in ["local_only", "admin_op", "public_op", "peer_guarded"] {
             impl_tbl.set(m, lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap()).unwrap();
         }
         let val = Value::Table(impl_tbl);
         let admitted = k.admit_service(provider, "svc", &val, Some(opts), false).unwrap();
         k.register_admitted(provider, "svc", val, admitted).unwrap();
 
-        // Direct Lua requirement still sees all implemented methods/capabilities, whereas RPC
-        // gating rejects `expose = "lua"` and checks caller `remote_admin` for `admin = true`.
+        // Direct Lua requirement still sees all implemented methods, whereas explicit RPC `methods`
+        // reject `expose = "lua"` and check caller authorization. Capabilities remain internal
+        // implementation prerequisites (backing methods need not be RPC-exported or non-admin).
         assert!(k.check_service_requirement("svc", &["local_only".into()], &[]).is_ok());
         assert_eq!(
             k.check_service_requirement_for_rpc("svc", &["local_only".into()], &[], true),
             Err("service 'svc' method 'local_only' is not exported to RPC".to_string())
         );
-        assert_eq!(
-            k.check_service_requirement_for_rpc("svc", &[], &["lua_cap".into()], true),
-            Err("service 'svc' capability 'lua_cap' is not exported to RPC".to_string())
-        );
+        assert!(k.check_service_requirement_for_rpc("svc", &[], &["lua_cap".into()], false).is_ok());
+        assert!(k.check_service_requirement_for_rpc("svc", &[], &["admin_cap".into()], false).is_ok());
         assert_eq!(
             k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &[], false),
             Err("service 'svc' method 'admin_op' requires remote_admin privilege".to_string())
         );
-        assert_eq!(
-            k.check_service_requirement_for_rpc("svc", &[], &["admin_cap".into()], false),
-            Err("service 'svc' capability 'admin_cap' requires remote_admin privilege".to_string())
-        );
-        assert!(k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &["admin_cap".into()], true).is_ok());
+        assert!(k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &[], true).is_ok());
+        // `public_op` requires `lua_cap` internally; because `local_only` is implemented, readiness succeeds.
         assert!(
             k.check_service_requirement_for_rpc("svc", &["public_op".into()], &["public_cap".into()], false).is_ok()
+        );
+
+        // Restricted peer caller: `peer_default` passes, `peer` passes only when allowlisted, `primary` fails.
+        let peer_caller = k.open_owner("peer_caller", "user").unwrap();
+        k.set_caller_access(
+            peer_caller,
+            Some(CallerAccess {
+                is_peer: true,
+                allows: Rc::new(|svc, method, access| {
+                    access == "peer_default" || (svc == "svc" && method == "peer_guarded")
+                }),
+                allows_session_path: Rc::new(|| false),
+            }),
+        );
+        assert!(
+            k.check_service_requirement_for_rpc_caller(
+                "svc",
+                &["public_op".into(), "peer_guarded".into()],
+                &["lua_cap".into()],
+                false,
+                Some(peer_caller),
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            k.check_service_requirement_for_rpc_caller("svc", &["admin_op".into()], &[], false, Some(peer_caller)),
+            Err("service 'svc' method 'admin_op' is not allowed for peer caller".to_string())
         );
     }
 
