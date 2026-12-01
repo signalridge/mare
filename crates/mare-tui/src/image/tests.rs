@@ -1627,7 +1627,7 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
     let src3 = Source::Path(p3_s.clone());
     assert_eq!(super::super::image_header::dimensions(&src3), Some((4, 4)));
     let rx3 = subscribe_path_events(&p3_s);
-    fail_next_open_with(&p3_s, ErrorKind::PermissionDenied);
+    fail_next_encode_open_with(&p3_s, ErrorKind::PermissionDenied);
     {
         let _b = blocking();
         let before = waited();
@@ -1733,7 +1733,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
 
     // 1. Header Poll::Dropped keeps StreamingMarkdown unsettled and recovers on next frame.
     let drop_hdr_path = dir.path().join("drop-hdr.png");
-    let drop_hdr_s = drop_hdr_path.to_string_lossy().into_owned();
+    let drop_hdr_s = drop_hdr_path.to_string_lossy().replace('\\', "/");
     std::fs::write(&drop_hdr_path, tiny()).unwrap();
     let drop_hdr_rx = subscribe_path_events(&drop_hdr_s);
     let mut sm_hdr_drop = super::super::markdown::StreamingMarkdown::new();
@@ -1761,7 +1761,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
 
     // 2. >6 consecutive transient header errors (8 failures) never settle to permanent Invalid.
     let exhaust_path = dir.path().join("exhaust-transient.png");
-    let exhaust_s = exhaust_path.to_string_lossy().into_owned();
+    let exhaust_s = exhaust_path.to_string_lossy().replace('\\', "/");
     std::fs::write(&exhaust_path, tiny()).unwrap();
     let exhaust_src = Source::Path(exhaust_s.clone());
     let exhaust_rx = subscribe_path_events(&exhaust_s);
@@ -1797,15 +1797,16 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
 
     // 3. Encode Poll::Dropped + load_with_meta transient open failures stay unsettled and recover.
     let enc_path = dir.path().join("drop-and-transient-enc.png");
-    let enc_s = enc_path.to_string_lossy().into_owned();
+    let enc_s = enc_path.to_string_lossy().replace('\\', "/");
     std::fs::write(&enc_path, tiny()).unwrap();
-    let enc_rx = subscribe_path_events(&enc_s);
     let mut sm_enc = super::super::markdown::StreamingMarkdown::new();
     sm_enc.push(&format!("![img]({enc_s})\n"));
 
-    // First settle header cleanly.
-    let _ = sm_enc.render_from(40, &theme, 0);
-    enc_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
+    // First settle header cleanly via `image_header::dimensions` so `render_from` cannot preemptively
+    // enqueue into `QUEUE` before `fail_next_spawn()` runs.
+    assert_eq!(super::super::image_header::dimensions(&Source::Path(enc_s.clone())), Some((4, 4)));
+    super::super::image_header::wait_header_idle_for_test();
+    let enc_rx = subscribe_path_events(&enc_s);
 
     // Drop encode job via QUEUE spawn failure: must stay unsettled (no frozen `"image worker unavailable"`).
     QUEUE.wait_idle();
@@ -1819,9 +1820,10 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
     );
     enc_rx.recv_until(|e| matches!(e, TestEvent::EncodeDropped), timeout);
 
-    // Inject 3 transient open errors into QUEUE (`load_with_meta`) -> enters ENCODE_BACKOFF, never caches Err.
+    // Inject 3 transient open errors scoped to encode (`load_with_meta`) -> enters ENCODE_BACKOFF,
+    // never caches Err and never stolen by `HEADER_CHECK_QUEUE` even past CHECK_COOLDOWN.
     for attempt in 1..=3u8 {
-        fail_next_open_with(&enc_s, ErrorKind::PermissionDenied);
+        fail_next_encode_open_with(&enc_s, ErrorKind::PermissionDenied);
         let u_tr = unsettled();
         let _ = sm_enc.render_from(40, &theme, 0);
         assert!(unsettled() > u_tr, "transient encode error must keep StreamingMarkdown unsettled");
@@ -1845,7 +1847,7 @@ fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
 
     // 4. SAMPLE_QUEUE Poll::Dropped during CACHE error recheck keeps encode unsettled until recheck runs.
     let recheck_drop_path = dir.path().join("drop-sample-recheck.png");
-    let recheck_drop_s = recheck_drop_path.to_string_lossy().into_owned();
+    let recheck_drop_s = recheck_drop_path.to_string_lossy().replace('\\', "/");
     let valid_png = tiny();
     let mut corrupt = valid_png.clone();
     let cn = corrupt.len();

@@ -818,6 +818,7 @@ mod tests {
 
     #[test]
     fn the_header_is_enough_and_garbage_has_no_size() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut img = image::RgbaImage::new(7, 3);
         img.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let mut png = std::io::Cursor::new(Vec::new());
@@ -878,6 +879,7 @@ mod tests {
 
     #[test]
     fn large_png_extended_webp_and_large_appn_jpeg_succeed_within_header_budget() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
 
         // 1. Valid 12x34 PNG with >4 KiB valid tEXt chunk (proper keyword\0value + IEEE CRC32) before IDAT.

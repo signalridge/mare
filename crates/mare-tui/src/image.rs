@@ -367,7 +367,7 @@ impl Source {
         match self {
             Self::Path(p) => {
                 use std::io::Read as _;
-                let file = match open_regular_or_injected(p) {
+                let file = match open_regular_or_injected_encode(p) {
                     Ok(f) => f,
                     Err(e) => {
                         return if classify_open_error_is_deterministic(&e) {
@@ -473,25 +473,62 @@ pub(crate) fn classify_open_error_is_deterministic(err: &std::io::Error) -> bool
 }
 
 #[cfg(test)]
-static INJECTED_OPEN_ERRS: LazyLock<
-    Mutex<std::collections::HashMap<String, std::collections::VecDeque<std::io::ErrorKind>>>,
-> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenFaultScope {
+    Any,
+    EncodeOnly,
+}
+
+#[cfg(test)]
+type OpenFaultMap =
+    Mutex<std::collections::HashMap<String, std::collections::VecDeque<(OpenFaultScope, std::io::ErrorKind)>>>;
+
+#[cfg(test)]
+static INJECTED_OPEN_ERRS: LazyLock<OpenFaultMap> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(test)]
 pub(crate) fn fail_next_open_with(path: &str, kind: std::io::ErrorKind) {
-    INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_string()).or_default().push_back(kind);
+    INJECTED_OPEN_ERRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path.to_string())
+        .or_default()
+        .push_back((OpenFaultScope::Any, kind));
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_encode_open_with(path: &str, kind: std::io::ErrorKind) {
+    INJECTED_OPEN_ERRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path.to_string())
+        .or_default()
+        .push_back((OpenFaultScope::EncodeOnly, kind));
+}
+
+#[cfg(test)]
+fn take_injected_open_err(path: &str, is_encode: bool) -> Option<std::io::ErrorKind> {
+    let mut g = INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner());
+    let q = g.get_mut(path)?;
+    let pos = q.iter().position(|&(scope, _)| scope == OpenFaultScope::Any || is_encode)?;
+    let (_, kind) = q.remove(pos)?;
+    if q.is_empty() {
+        g.remove(path);
+    }
+    Some(kind)
 }
 
 pub(crate) fn open_regular_or_injected(path: &str) -> std::io::Result<std::fs::File> {
     #[cfg(test)]
-    if let Some(kind) = {
-        let mut g = INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner());
-        let popped = g.get_mut(path).and_then(|q| q.pop_front());
-        if g.get(path).is_some_and(std::collections::VecDeque::is_empty) {
-            g.remove(path);
-        }
-        popped
-    } {
+    if let Some(kind) = take_injected_open_err(path, false) {
+        return Err(std::io::Error::new(kind, "injected open error"));
+    }
+    mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path)
+}
+
+fn open_regular_or_injected_encode(path: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    if let Some(kind) = take_injected_open_err(path, true) {
         return Err(std::io::Error::new(kind, "injected open error"));
     }
     mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path)
