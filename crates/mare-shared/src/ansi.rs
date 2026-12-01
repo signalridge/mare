@@ -428,10 +428,13 @@ pub fn is_screen_env(var: impl Fn(&str) -> Option<String>) -> bool {
     has_screen_session(&var) || (!has_zellij_session(&var) && !has_tmux_session(&var) && is_screen_term(&var))
 }
 
-/// Active or terminal-declared multiplexer name (`"zellij"`, `"tmux"`, or `"screen"`), if any.
+/// Primary multiplexer identity for reporting (`"zellij"`, `"tmux"`, or `"screen"`), if any.
 ///
-/// Session-marker precedence matches innermost/strictest layer (`ZELLIJ` > `TMUX`/`TMUX_PANE` >
-/// `STY`) before `TERM` prefixes (`tmux*`, `screen*`), treating empty values as unset.
+/// Uses deterministic precedence across session markers (`ZELLIJ` > `TMUX`/`TMUX_PANE` > `STY`)
+/// before `TERM` prefixes (`tmux*`, `screen*`), treating empty values as unset. Callers enforcing
+/// terminal restrictions or key handling under stacked multiplexers should check each layer's
+/// predicate (`has_zellij_session`, `is_tmux_env`, `is_screen_env`) rather than assuming this
+/// label uniquely identifies the innermost process.
 pub fn detect_multiplexer_name(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
     if has_zellij_session(&var) {
         Some("zellij")

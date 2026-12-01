@@ -76,7 +76,8 @@ pub fn lock_file() -> PathBuf {
 /// non-Unix `File::open` has no `O_NONBLOCK` flag; callers that must never stall a UI thread
 /// should run opens and reads on a background worker.
 pub fn open_regular_nonblocking(path: &Path, shown: &str) -> std::io::Result<std::fs::File> {
-    let not_regular = || std::io::Error::other(format!("cannot read {shown}: not a regular file"));
+    let not_regular =
+        || std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("cannot read {shown}: not a regular file"));
     let link_meta = std::fs::symlink_metadata(path)?;
     if link_meta.file_type().is_symlink() {
         if !std::fs::metadata(path)?.is_file() {

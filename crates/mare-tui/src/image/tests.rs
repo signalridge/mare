@@ -138,25 +138,56 @@ fn render_when_ready(src: &Source, max_rows: usize, max_cols: usize) -> Vec<Line
 
 static GATE: Mutex<bool> = Mutex::new(false);
 static GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+static GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 static HEADER_GATE: Mutex<bool> = Mutex::new(false);
 static HEADER_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+static HEADER_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Called by `prepare` after decoding (tests only).
+static META_GATE: Mutex<bool> = Mutex::new(false);
+static META_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+static META_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+static SAMPLE_GATE: Mutex<bool> = Mutex::new(false);
+static SAMPLE_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+static SAMPLE_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn wait_gate(gate: &Mutex<bool>, cv: &std::sync::Condvar, entered: &std::sync::atomic::AtomicUsize) {
+    let g = gate.lock().unwrap_or_else(|e| e.into_inner());
+    if *g {
+        entered.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        cv.notify_all();
+    }
+    drop(cv.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Called by `prepare` before decoding (tests only).
 pub(super) fn gate(src: &Source) {
     if matches!(src, Source::Bytes(b) if b.ends_with(b"gated"))
-        || matches!(src, Source::Path(p) if p.ends_with("-gated.png"))
+        || matches!(src, Source::Path(p) if p.ends_with("-gated.png") || p.contains("-allgated"))
     {
-        let g = GATE.lock().unwrap_or_else(|e| e.into_inner());
-        drop(GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
+        wait_gate(&GATE, &GATE_CV, &GATE_ENTERED);
     }
 }
 
 /// Called by `image_header::probe_path_dimensions` (tests only).
 pub(crate) fn gate_header(path: &str) {
-    if path.ends_with("-hdrgated.png") {
-        let g = HEADER_GATE.lock().unwrap_or_else(|e| e.into_inner());
-        drop(HEADER_GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
+    if path.ends_with("-hdrgated.png") || path.contains("-allgated") {
+        wait_gate(&HEADER_GATE, &HEADER_GATE_CV, &HEADER_GATE_ENTERED);
+    }
+}
+
+/// Called by metadata recheck workers (tests only).
+pub(crate) fn gate_meta(path: &str) {
+    if path.contains("-metagated") {
+        wait_gate(&META_GATE, &META_GATE_CV, &META_GATE_ENTERED);
+    }
+}
+
+/// Called by error-sample recheck workers (tests only).
+pub(crate) fn gate_sample(path: &str) {
+    if path.contains("-samplegated") {
+        wait_gate(&SAMPLE_GATE, &SAMPLE_GATE_CV, &SAMPLE_GATE_ENTERED);
     }
 }
 
@@ -182,6 +213,38 @@ impl Drop for HeaderClosed {
     fn drop(&mut self) {
         *HEADER_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
         HEADER_GATE_CV.notify_all();
+    }
+}
+
+struct MetaClosed;
+fn close_meta_gate() -> MetaClosed {
+    *META_GATE.lock().unwrap() = true;
+    MetaClosed
+}
+impl Drop for MetaClosed {
+    fn drop(&mut self) {
+        *META_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        META_GATE_CV.notify_all();
+    }
+}
+
+struct SampleClosed;
+fn close_sample_gate() -> SampleClosed {
+    *SAMPLE_GATE.lock().unwrap() = true;
+    SampleClosed
+}
+impl Drop for SampleClosed {
+    fn drop(&mut self) {
+        *SAMPLE_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        SAMPLE_GATE_CV.notify_all();
+    }
+}
+
+fn wait_until_entered(entered: &std::sync::atomic::AtomicUsize, prev: usize) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while entered.load(std::sync::atomic::Ordering::Acquire) == prev {
+        assert!(std::time::Instant::now() < end, "worker never reached closed gate");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -499,7 +562,7 @@ fn resource_layout_and_large_document_window_do_not_load_offscreen_images() {
     resolver.close();
     request.complete(Err("test completed".into()));
     // the worker stores the result before `ready_notify`, whose permit is kept until awaited
-    while cached(&(source.clone(), None, 80, 16, Protocol::Kitty, (8, 16))).is_none() {
+    while !matches!(cached(&(source.clone(), 80, 16, Protocol::Kitty, (8, 16)), false), CacheLookup::Hit(_)) {
         rt.block_on(async { tokio::time::timeout_at(deadline, super::ready()).await })
             .expect("image worker did not settle");
     }
@@ -516,7 +579,7 @@ fn sixel_recomputes_rows_and_restores_cursor_safely() {
         *p = image::Rgba([(x ^ y) as u8, (x * 3) as u8, (y * 5) as u8, 255]);
     }
     let png = png_bytes(&DynamicImage::ImageRgba8(img)).unwrap();
-    let enc = prepare(&(Source::Bytes(png.into()), None, 10, 8, Protocol::Sixel, (8, 16))).unwrap();
+    let enc = prepare(&(Source::Bytes(png.into()), 10, 8, Protocol::Sixel, (8, 16))).0.unwrap();
     assert!(enc.rows >= 1 && enc.rows <= 8);
     // Single-row render without trailing graphics newline ends with `\r`, not `\r\x1b[1A`.
     let out =
@@ -782,6 +845,12 @@ fn inherited_outer_markers_reconcile_with_active_term_program_probe_and_mux() {
     assert_eq!(detect(&env(&[("TERM_PROGRAM", "kitty")]), Some("kitty(0.35.0)"), &[62, 22]), Protocol::Kitty);
     assert_eq!(detect(&env(&[("TERM_PROGRAM", "iTerm.app")]), None, &[1, 2]), Protocol::Iterm2);
 
+    // DA1 vs active TERM vs inherited outer markers (#620).
+    assert_eq!(detect(&env(&[("TERM", "alacritty")]), None, &[4]), Protocol::None);
+    assert_eq!(detect(&env(&[("ITERM_SESSION_ID", "w0")]), None, &[4]), Protocol::Sixel);
+    assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1")]), None, &[4]), Protocol::Sixel);
+    assert_eq!(detect(&env(&[("TERM", "xterm-kitty"), ("TERM_PROGRAM", "vscode")]), None, &[4]), Protocol::Kitty);
+
     // Multiplexer and empty-env consistency (#622).
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "")]), None, &[]), Protocol::None);
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("TMUX", "")]), None, &[]), Protocol::Kitty);
@@ -799,28 +868,68 @@ fn inherited_outer_markers_reconcile_with_active_term_program_probe_and_mux() {
 
 #[test]
 fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    fn render_on_thread(src: Source) -> (Vec<Line>, u64) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let t = Theme::default();
+            let before = waited();
+            let started = Instant::now();
+            let lines = render(&src, 10, 40, 40, &t);
+            let elapsed = started.elapsed();
+            let _ = tx.send((lines, waited() - before, elapsed));
+        });
+        let (lines, delta, elapsed) =
+            rx.recv_timeout(Duration::from_millis(500)).expect("render thread blocked synchronously");
+        assert!(elapsed < Duration::from_millis(200), "render took {elapsed:?} > 200ms");
+        (lines, delta)
+    }
 
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let pic_path = dir.path().join("slow-hdrgated.png");
+    let pic_path = dir.path().join("slow-allgated.png");
     std::fs::write(&pic_path, tiny()).unwrap();
     let src = Source::Path(pic_path.to_string_lossy().into_owned());
-    let t = Theme::default();
 
-    // 1. Under Protocol::Kitty, render() must return immediately while header worker is stalled.
+    // 1. Header stalled + decode stalled under Kitty: first frame returns immediately while header
+    // worker is confirmed blocked inside HEADER_GATE; once header opens, frame with decode stalled
+    // in GATE returns immediately with 2 reserved rows.
     set_cell_px(2, 2);
     set_protocol(Protocol::Kitty);
+    let decode_closed = close_gate();
     {
-        let _closed = close_header_gate();
-        let before = waited();
-        let started = Instant::now();
-        let lines = render(&src, 10, 40, 40, &t);
-        let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_millis(200), "render blocked on stalled header read: {elapsed:?}");
-        assert_eq!(waited(), before + 1, "pending header must increment waited()");
+        let prev_hdr = HEADER_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+        let _hdr_closed = close_header_gate();
+        let (lines, delta) = render_on_thread(src.clone());
+        wait_until_entered(&HEADER_GATE_ENTERED, prev_hdr);
+        // Second render while worker is pinned inside header gate must still return immediately.
+        let (lines2, delta2) = render_on_thread(src.clone());
+        assert_eq!(delta, 1, "pending header must increment waited()");
+        assert_eq!(delta2, 1);
         assert!(lines.iter().all(|l| l.raw.is_none() && l.plain().is_empty()));
+        assert!(lines2.iter().all(|l| l.raw.is_none() && l.plain().is_empty()));
     }
+    // Header finishes; decode worker immediately blocks inside GATE.
+    let end = Instant::now() + Duration::from_secs(5);
+    let prev_dec = GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let reserved = loop {
+        let (lines, delta) = render_on_thread(src.clone());
+        if lines.len() == 2 && delta == 1 {
+            break lines;
+        }
+        assert!(Instant::now() < end, "header did not advance to decode stage");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    wait_until_entered(&GATE_ENTERED, prev_dec);
+    let (reserved2, delta2) = render_on_thread(src.clone());
+    assert_eq!(delta2, 1);
+    assert_eq!(reserved.len(), 2);
+    assert_eq!(reserved2.len(), 2);
+    assert!(reserved2.iter().all(|l| l.raw.is_none() && l.plain().is_empty()));
+    drop(decode_closed);
+
     let ready = render_when_ready(&src, 10, 40);
     assert_eq!(ready.len(), 2);
     assert!(ready[1].raw.is_some());
@@ -831,18 +940,81 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
     let src_none = Source::Path(pic_none.to_string_lossy().into_owned());
     set_protocol(Protocol::None);
     {
-        let _closed = close_header_gate();
-        let before = waited();
-        let started = Instant::now();
-        let ph = render(&src_none, 10, 40, 40, &t);
-        let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_millis(200), "placeholder render blocked on header read: {elapsed:?}");
-        assert_eq!(waited(), before + 1, "pending placeholder header must increment waited()");
+        let prev_hdr = HEADER_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+        let _hdr_closed = close_header_gate();
+        let (ph, delta) = render_on_thread(src_none.clone());
+        wait_until_entered(&HEADER_GATE_ENTERED, prev_hdr);
+        let (ph2, _) = render_on_thread(src_none.clone());
+        assert_eq!(delta, 1, "pending placeholder header must increment waited()");
         assert_eq!(ph[0].plain(), "[image: none-hdrgated.png]");
+        assert_eq!(ph2[0].plain(), "[image: none-hdrgated.png]");
     }
     let ph_ready = render_when_ready(&src_none, 10, 40);
     assert_eq!(ph_ready[0].plain(), "[image: none-hdrgated.png 4×4]");
 
+    // 3. Stalled metadata & error-sample rechecks during background revalidation must never block render().
+    let recheck_path = dir.path().join("recheck-metagated-samplegated.png");
+    std::fs::write(&recheck_path, b"corrupt-png-payload").unwrap();
+    let recheck_src = Source::Path(recheck_path.to_string_lossy().into_owned());
+    let _settled = render_when_ready(&recheck_src, 10, 40);
+    std::thread::sleep(Duration::from_millis(30)); // pass CHECK_COOLDOWN
+    {
+        let prev_meta = META_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+        let _meta_closed = close_meta_gate();
+        let _ = render_on_thread(recheck_src.clone());
+        wait_until_entered(&META_GATE_ENTERED, prev_meta);
+        let (_lines, _) = render_on_thread(recheck_src.clone());
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    {
+        let prev_sample = SAMPLE_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+        let _sample_closed = close_sample_gate();
+        let _ = render_on_thread(recheck_src.clone());
+        wait_until_entered(&SAMPLE_GATE_ENTERED, prev_sample);
+        let (_lines, _) = render_on_thread(recheck_src);
+    }
+
+    // 4. Valid >512 KiB APP1 JPEG (BudgetExceeded on header) falls back cleanly to background QUEUE decode.
+    let mut jpg_bytes = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])))
+        .to_rgb8()
+        .write_to(&mut jpg_bytes, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpg_bytes = jpg_bytes.into_inner();
+    let mut big_exif_jpg = vec![0xff, 0xd8];
+    for _ in 0..10 {
+        let payload = 60 * 1024usize;
+        big_exif_jpg.extend_from_slice(&[0xff, 0xe1]);
+        big_exif_jpg.extend_from_slice(&((payload + 2) as u16).to_be_bytes());
+        big_exif_jpg.resize(big_exif_jpg.len() + payload, b'X');
+    }
+    big_exif_jpg.extend_from_slice(&jpg_bytes[2..]);
+    let big_jpg_path = dir.path().join("big-exif.jpg");
+    std::fs::write(&big_jpg_path, &big_exif_jpg).unwrap();
+    set_protocol(Protocol::Kitty);
+    let rendered_jpg = render_when_ready(&Source::Path(big_jpg_path.to_string_lossy().into_owned()), 10, 40);
+    assert_eq!(rendered_jpg.len(), 2, "4x4 JPEG at 2x2 cell_px must render 2 rows");
+    assert!(rendered_jpg[1].raw.is_some(), "BudgetExceeded header must still render full image via QUEUE");
+
+    // 5. blocking() replay mode delegates header & decode I/O to background workers rather than
+    // running synchronously on the TUI thread (confirmed by worker thread hitting HEADER_GATE).
+    let replay_path = dir.path().join("replay-hdrgated.png");
+    std::fs::write(&replay_path, tiny()).unwrap();
+    let replay_src = Source::Path(replay_path.to_string_lossy().into_owned());
+    let prev_hdr = HEADER_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let hdr_closed = close_header_gate();
+    let (r_tx, r_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _b = blocking();
+        let _ = r_tx.send(render(&replay_src, 10, 40, 40, &Theme::default()));
+    });
+    wait_until_entered(&HEADER_GATE_ENTERED, prev_hdr);
+    drop(hdr_closed);
+    let replay_lines = r_rx.recv_timeout(Duration::from_secs(5)).expect("blocking replay timed out");
+    assert_eq!(replay_lines.len(), 2);
+    assert!(replay_lines[1].raw.is_some());
+
+    set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }
 
@@ -883,8 +1055,8 @@ fn non_regular_local_paths_do_not_block_or_probe() {
         assert_eq!(super::super::image_header::dimensions(&Source::Path(sock_s.clone())), None);
         assert_eq!(super::super::image_header::dimensions(&Source::Path("/dev/null".into())), None);
         assert_eq!(path_sample_hash(&fifo_s), None);
-        assert!(Source::Path(fifo_s.clone()).load().is_err());
-        assert!(Source::Path("/dev/zero".into()).load().is_err());
+        assert!(Source::Path(fifo_s.clone()).load_with_meta().0.is_err());
+        assert!(Source::Path("/dev/zero".into()).load_with_meta().0.is_err());
 
         let lines = render(&Source::Path(fifo_s), 10, 40, 40, &t);
         assert_eq!(lines.len(), 1);

@@ -45,7 +45,7 @@ impl App {
             "width_method": mare_tui::termcaps::width_method(&env, probe.grapheme_set).name(),
             // capabilities: image protocol, OSC 8 links, cell size, what the probe heard
             "images": image_protocol(&cfg, &env, Some(probe)).name(),
-            "hyperlinks": hyperlinks_by_env(&env),
+            "hyperlinks": hyperlinks(&env, probe.xtversion.as_deref()),
             "xtversion": probe.xtversion.clone().unwrap_or_default(),
             "da1": probe.da1.clone(),
             "cell_px": probe.cell_px.map(|(w, h)| serde_json::json!([w, h])).unwrap_or(serde_json::Value::Null),
@@ -230,17 +230,33 @@ pub(in crate::app) fn read_probe() -> ProbeReply {
 /// unfinished escape tail to hand off to the live input decoder.
 pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>, Vec<u8>);
 
-/// OSC 8 hyperlinks by environment: only terminals known
-/// to render them; unknown ones get `text (url)` so the URL never disappears.
-pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+/// OSC 8 hyperlinks: reconcile active `TERM`/`XTVERSION` against `TERM_PROGRAM` and inherited
+/// markers so e.g. `TERM=xterm-kitty` or a live Kitty/Ghostty probe overrides stale
+/// `TERM_PROGRAM=Apple_Terminal`, while multiplexers and non-graphics `TERM` disable OSC 8.
+pub(in crate::app) fn hyperlinks(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>) -> bool {
     if mare_shared::ansi::is_tmux_env(var) || mare_shared::ansi::is_screen_env(var) {
         return false;
     }
     let non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
     let lower = |k: &str| non_empty(k).unwrap_or_default().to_ascii_lowercase();
     let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
+    if term == "linux" || term == "dumb" || lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
         return false;
+    }
+    if let Some(xt) = xtversion.map(str::trim).filter(|s| !s.is_empty()) {
+        let xl = xt.to_ascii_lowercase();
+        if xl.contains("libvterm") {
+            return false;
+        }
+        if ["kitty", "ghostty", "wezterm", "iterm2", "warpterminal", "mintty", "foot", "contour"]
+            .iter()
+            .any(|k| xl.contains(k))
+        {
+            return true;
+        }
+    }
+    if term.contains("kitty") || term.contains("ghostty") || term == "alacritty" || term.starts_with("alacritty-") {
+        return true;
     }
     if !prog.is_empty() {
         return ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
@@ -252,9 +268,12 @@ pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) ->
         || non_empty("ITERM_SESSION_ID").is_some()
         || non_empty("WT_SESSION").is_some()
         || non_empty("ALACRITTY_WINDOW_ID").is_some()
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || term.starts_with("alacritty")
+}
+
+/// OSC 8 hyperlinks by environment alone (delegates to [`hyperlinks`] without probe data).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    hyperlinks(var, None)
 }
 
 /// Image protocol: `images_protocol` wins, else environment then probe.
@@ -367,5 +386,13 @@ mod tests {
             ("TERM", "xterm-256color"),
         ])));
         assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("KITTY_WINDOW_ID", "1")])));
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-kitty")])));
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-ghostty")])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "kitty"), ("TERM", "linux")])));
+        assert!(hyperlinks(
+            &env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]),
+            Some("kitty(0.35.0)")
+        ));
+        assert!(!hyperlinks(&env(&[("KITTY_WINDOW_ID", "1")]), Some("libvterm 0.3.3")));
     }
 }

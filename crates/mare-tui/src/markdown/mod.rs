@@ -760,7 +760,25 @@ impl<'t> Renderer<'t> {
             }
             Tag::Image { dest_url, .. } => {
                 let url = dest_url.to_string();
-                if is_local_path(&url) && std::path::Path::new(&url).is_file() {
+                let use_local_image = if is_local_path(&url) {
+                    match super::image_header::lookup_nonblocking(&super::image::Source::Path(url.clone())) {
+                        super::image_header::Lookup::Ready(Some(_)) | super::image_header::Lookup::BudgetExceeded => {
+                            true
+                        }
+                        super::image_header::Lookup::Ready(None) => false,
+                        super::image_header::Lookup::Pending => {
+                            if super::image::protocol() == super::image::Protocol::None {
+                                super::image::note_pending_local_image();
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                } else {
+                    false
+                };
+                if use_local_image {
                     self.image = Some(url);
                 } else {
                     let st = self.st("md.image");

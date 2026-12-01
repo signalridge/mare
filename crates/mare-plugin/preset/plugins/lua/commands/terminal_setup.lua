@@ -112,7 +112,9 @@ return function(_ctx)
 	do
 		lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(l) }), 2)
 	end
-	if c.multiplexer == "tmux" then
+	local has_tmux = c.multiplexer == "tmux"
+		or (c.multiplexer ~= "" and ((os.getenv("TMUX") or "") ~= "" or (os.getenv("TMUX_PANE") or "") ~= ""))
+	if has_tmux then
 		lines[#lines + 1] = ui.Gap()
 		lines[#lines + 1] = ui.Line({ ui.Span("tmux"):hl("MareHeading") })
 		for _, l in ipairs({
