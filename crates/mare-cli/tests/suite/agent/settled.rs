@@ -100,12 +100,11 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
         global(
             &h,
             "SIGNAL_FINISHED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,

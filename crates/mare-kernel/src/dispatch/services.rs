@@ -785,18 +785,16 @@ mod tests {
         let (release_tx, release_rx) = oneshot::channel();
         let entered = Rc::new(RefCell::new(Some(entered_tx)));
         let release = Rc::new(RefCell::new(Some(release_rx)));
-        let disposer = kernel
-            .lua()
-            .create_async_function(move |_, ()| {
-                let entered = entered.borrow_mut().take().unwrap();
-                let release = release.borrow_mut().take().unwrap();
-                async move {
-                    entered.send(()).unwrap();
-                    release.await.unwrap();
-                    Ok(())
-                }
-            })
-            .unwrap();
+        let disposer = mare_shared::lua::reg::test_async_fn(kernel.lua(), move |_, ()| {
+            let entered = entered.borrow_mut().take().unwrap();
+            let release = release.borrow_mut().take().unwrap();
+            async move {
+                entered.send(()).unwrap();
+                release.await.unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
         kernel
             .st()
             .ctxs

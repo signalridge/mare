@@ -189,17 +189,25 @@ pub(super) fn register_edit_ops(lua: &Lua, t: &Table, cwd: PathBuf) -> mlua::Res
     let c = cwd.clone();
     t.set(
         "patch_paths",
-        lua.create_function(move |lua, (patch, opts): (String, Option<Table>)| {
-            let resolve = match opts {
-                Some(o) => o.get::<Option<bool>>("resolve")?.unwrap_or(false),
-                None => false,
-            };
-            parse_patch_paths(lua, &patch, resolve.then_some(c.as_path()))
-        })?,
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.text.patch_paths",
+            move |lua, (patch, opts): (String, Option<Table>)| {
+                let resolve = match opts {
+                    Some(o) => o.get::<Option<bool>>("resolve")?.unwrap_or(false),
+                    None => false,
+                };
+                parse_patch_paths(lua, &patch, resolve.then_some(c.as_path()))
+            },
+        )?,
     )?;
-    t.set(
+    use mare_shared::lua::reg;
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.text",
         "replace",
-        lua.create_async_function(|lua, (s, old, new, all): (String, String, String, Option<bool>)| async move {
+        |lua, (s, old, new, all): (String, String, String, Option<bool>)| async move {
             let r = tokio::task::spawn_blocking(move || replace::replace(&s, &old, &new, all.unwrap_or(false)))
                 .await
                 .map_err(rt_err)?;
@@ -207,41 +215,32 @@ pub(super) fn register_edit_ops(lua: &Lua, t: &Table, cwd: PathBuf) -> mlua::Res
                 Ok(v) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&v)?)])),
                 Err(e) => nil_err(&lua, e),
             }
-        })?,
+        },
     )?;
     // apply_patch(patch, {dry_run}) -> {changes={{path, kind, move_to, old, new}}, summary} | nil, err
-    t.set(
-        "apply_patch",
-        lua.create_async_function(move |lua, (patch, o): (String, Option<Table>)| {
-            let c = cwd.clone();
-            // captured before any await: the tool execution context of the caller
-            let active = crate::exec_ctx::active(&lua);
-            async move { apply_patch_exec(lua, patch, o, c, active).await }
-        })?,
-    )?;
+    reg::set_async_fn(lua, t, "mare.text", "apply_patch", move |lua, (patch, o): (String, Option<Table>)| {
+        let c = cwd.clone();
+        // captured before any await: the tool execution context of the caller
+        let active = crate::exec_ctx::active(&lua);
+        async move { apply_patch_exec(lua, patch, o, c, active).await }
+    })?;
     // diff(old, new, {context=3, path}) -> unified diff text, added, removed, lines (async,
     // blocking pool). One diff serves all four: `added` / `removed` count exactly like
     // `diff_stats`, `lines` is the longer side's line count (`ui.Diff{unified=, lines=}` sizes
     // its gutter with it) — an edit result stores these instead of both texts.
-    t.set(
-        "diff",
-        lua.create_async_function(|_, (old, new, o): (String, String, Option<Table>)| async move {
-            let ctx = o.as_ref().and_then(|o| o.get::<Option<usize>>("context").ok().flatten()).unwrap_or(3);
-            let path = o.as_ref().and_then(|o| o.get::<Option<String>>("path").ok().flatten()).unwrap_or_default();
-            tokio::task::spawn_blocking(move || {
-                let e = mare_edit::unified_edit(&old, &new, ctx, &path);
-                (e.text, e.added, e.removed, e.lines)
-            })
-            .await
-            .map_err(rt_err)
-        })?,
-    )?;
-    t.set(
-        "diff_stats",
-        lua.create_async_function(|_, (old, new): (String, String)| async move {
-            tokio::task::spawn_blocking(move || mare_edit::diff_stats(&old, &new)).await.map_err(rt_err)
-        })?,
-    )?;
+    reg::set_async_fn(lua, t, "mare.text", "diff", |_, (old, new, o): (String, String, Option<Table>)| async move {
+        let ctx = o.as_ref().and_then(|o| o.get::<Option<usize>>("context").ok().flatten()).unwrap_or(3);
+        let path = o.as_ref().and_then(|o| o.get::<Option<String>>("path").ok().flatten()).unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            let e = mare_edit::unified_edit(&old, &new, ctx, &path);
+            (e.text, e.added, e.removed, e.lines)
+        })
+        .await
+        .map_err(rt_err)
+    })?;
+    reg::set_async_fn(lua, t, "mare.text", "diff_stats", |_, (old, new): (String, String)| async move {
+        tokio::task::spawn_blocking(move || mare_edit::diff_stats(&old, &new)).await.map_err(rt_err)
+    })?;
     Ok(())
 }
 

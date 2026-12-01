@@ -251,76 +251,76 @@ pub fn retain(s: &str, bytes: usize, lines: usize, suffix: &str) -> Result<(Stri
 pub(super) fn register_truncate_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // truncate(s, {max_lines=2000, max_bytes=51200, keep="head"|"tail"|"middle", max_line_chars=0})
     //   -> text, {truncated, total_lines, shown_lines, omitted_lines}
-    t.set(
-        "truncate",
-        lua.create_function(|lua, (s, o): (String, Option<Table>)| {
-            let g = |k: &str, d: usize| o.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten()).unwrap_or(d);
-            let keep = match o.as_ref().and_then(|o| o.get::<Option<String>>("keep").ok().flatten()).as_deref() {
-                Some("tail") => Keep::Tail,
-                Some("middle") => Keep::Middle,
-                _ => Keep::Head,
-            };
-            let r = truncate(&s, g("max_lines", 2000), g("max_bytes", 50 * 1024), keep, g("max_line_chars", 0));
-            let info = lua.create_table()?;
-            info.set("truncated", r.truncated)?;
-            info.set("total_lines", r.total_lines)?;
-            info.set("shown_lines", r.shown_lines)?;
-            info.set("omitted_lines", r.omitted_lines)?;
-            info.set("head_lines", r.head_lines)?;
-            info.set("tail_lines", r.tail_lines)?;
-            Ok((r.text, info))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "truncate", |lua, (s, o): (String, Option<Table>)| {
+        let g = |k: &str, d: usize| o.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten()).unwrap_or(d);
+        let keep = match o.as_ref().and_then(|o| o.get::<Option<String>>("keep").ok().flatten()).as_deref() {
+            Some("tail") => Keep::Tail,
+            Some("middle") => Keep::Middle,
+            _ => Keep::Head,
+        };
+        let r = truncate(&s, g("max_lines", 2000), g("max_bytes", 50 * 1024), keep, g("max_line_chars", 0));
+        let info = lua.create_table()?;
+        info.set("truncated", r.truncated)?;
+        info.set("total_lines", r.total_lines)?;
+        info.set("shown_lines", r.shown_lines)?;
+        info.set("omitted_lines", r.omitted_lines)?;
+        info.set("head_lines", r.head_lines)?;
+        info.set("tail_lines", r.tail_lines)?;
+        Ok((r.text, info))
+    })?;
     // A generic bounded preview with a reserved, intact recovery notice.
-    t.set(
-        "retain",
-        lua.create_function(|_, (s, o): (String, Table)| {
-            let bytes = o.get::<Option<usize>>("max_bytes")?.unwrap_or(51200);
-            let lines = o.get::<Option<usize>>("max_lines")?.unwrap_or(2000);
-            let suffix = o.get::<Option<String>>("suffix")?.unwrap_or_default();
-            retain(&s, bytes, lines, &suffix).map_err(rt_err)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "retain", |_, (s, o): (String, Table)| {
+        let bytes = o.get::<Option<usize>>("max_bytes")?.unwrap_or(51200);
+        let lines = o.get::<Option<usize>>("max_lines")?.unwrap_or(2000);
+        let suffix = o.get::<Option<String>>("suffix")?.unwrap_or_default();
+        retain(&s, bytes, lines, &suffix).map_err(rt_err)
+    })?;
     // cut(s, n, {keep = "head"|"tail", unit = "bytes"|"chars"}) -> string: the first / last `n`
     //   bytes (never splitting a UTF-8 sequence) or code points (raw bytes when `s` isn't UTF-8)
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "cut",
-        lua.create_function(|lua, (s, n, o): (mlua::LuaString, i64, Option<Table>)| {
+        |lua, (s, n, o): (mlua::LuaString, i64, Option<Table>)| {
             let opt = |k: &str| o.as_ref().and_then(|o| o.get::<Option<String>>(k).ok().flatten());
             let tail = opt("keep").as_deref() == Some("tail");
             let chars = opt("unit").as_deref() == Some("chars");
             let b = s.as_bytes();
             lua.create_string(cut(&b, n.max(0) as usize, tail, chars))
-        })?,
+        },
     )?;
     // Shared UTF-8 byte-boundary helpers (same rules as Rust `job::Ring`): never split a valid
     // multi-byte UTF-8 sequence while leaving genuinely invalid raw bytes untouched.
     // Indices follow Lua 1-based byte conventions (`align_start` returns 1..=#s+1; `align_end`
     // returns 0..=#s so `string.sub(s, 1, stop)` returns `""` when budget < first codepoint).
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "utf8_align_start",
-        lua.create_function(|_, (s, start): (mlua::LuaString, i64)| {
+        |_, (s, start): (mlua::LuaString, i64)| {
             let b = s.as_bytes();
             let pos = if start <= 1 { 0 } else { ((start - 1) as usize).min(b.len()) };
             Ok(align_start_cut(&b, pos) + 1)
-        })?,
+        },
     )?;
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "utf8_align_end",
-        lua.create_function(|_, (s, stop): (mlua::LuaString, i64)| {
+        |_, (s, stop): (mlua::LuaString, i64)| {
             let b = s.as_bytes();
             let pos = if stop <= 0 { 0 } else { (stop as usize).min(b.len()) };
             Ok(align_end_cut(&b, pos))
-        })?,
+        },
     )?;
-    t.set(
-        "utf8_trim_tail",
-        lua.create_function(|lua, s: mlua::LuaString| {
-            let b = s.as_bytes();
-            let trim = trailing_incomplete_utf8_len(&b);
-            lua.create_string(&b[..b.len() - trim])
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "utf8_trim_tail", |lua, s: mlua::LuaString| {
+        let b = s.as_bytes();
+        let trim = trailing_incomplete_utf8_len(&b);
+        lua.create_string(&b[..b.len() - trim])
+    })?;
     Ok(())
 }
 
@@ -349,7 +349,8 @@ mod tests {
         let mare = lua.create_table().unwrap();
         let text = lua.create_table().unwrap();
         register_truncate_ops(&lua, &text).unwrap();
-        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        text.set("trunc_width", mare_shared::lua::reg::test_sync_fn(&lua, |_, (s, _): (String, usize)| Ok(s)).unwrap())
+            .unwrap();
         mare.set("text", text).unwrap();
         lua.globals().set("mare", mare).unwrap();
 
@@ -418,7 +419,8 @@ mod tests {
         let mare = lua.create_table().unwrap();
         let text = lua.create_table().unwrap();
         register_truncate_ops(&lua, &text).unwrap();
-        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        text.set("trunc_width", mare_shared::lua::reg::test_sync_fn(&lua, |_, (s, _): (String, usize)| Ok(s)).unwrap())
+            .unwrap();
         mare.set("text", text).unwrap();
         lua.globals().set("mare", mare).unwrap();
 

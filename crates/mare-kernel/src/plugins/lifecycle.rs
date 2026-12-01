@@ -382,10 +382,10 @@ mod tests {
                 assert!(k.dispose_ctx_inner(999_999).await.is_empty());
 
                 let id = k.host_owner().unwrap();
-                let bad_disposer = k
-                    .lua()
-                    .create_function(|_, ()| -> mlua::Result<()> { Err(mlua::Error::runtime("disposer boom")) })
-                    .unwrap();
+                let bad_disposer = mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| -> mlua::Result<()> {
+                    Err(mlua::Error::runtime("disposer boom"))
+                })
+                .unwrap();
                 k.st().ctxs.get_mut(&id).unwrap().owner_disposers.insert(1, bad_disposer);
                 let _ = k.dispose_ctx_inner(id).await;
                 assert!(k.dispose_ctx_inner(id).await.is_empty());

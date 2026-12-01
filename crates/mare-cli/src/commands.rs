@@ -279,7 +279,7 @@ async fn mcp_cli(cwd: &Path, trusted: bool, approve: bool, action: &str, server:
     req.set("tty", tty)?;
     req.set(
         "ask",
-        lua.create_async_function(|_, (title, _opts): (String, Option<mlua::Table>)| async move {
+        mare_shared::lua::reg::internal_async_fn(lua, |_, (title, _opts): (String, Option<mlua::Table>)| async move {
             if !std::io::stdin().is_terminal() {
                 std::future::pending::<()>().await;
             }

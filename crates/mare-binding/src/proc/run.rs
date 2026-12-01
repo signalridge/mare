@@ -16,7 +16,7 @@ use super::super::platform::Signal;
 use super::super::task::opt_token;
 use super::build::{PROTECTION_CLEANUP_GRACE, SpawnOpts, build, parse_opts, spawn_monitored};
 use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, open_spill, status_table};
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 struct RunOpts {
     spawn: SpawnOpts,
@@ -398,13 +398,10 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
 pub(super) fn register_run(lua: &Lua, t: &Table, cwd: String) -> mlua::Result<()> {
     // run{cmd, args, cwd, env, input, timeout_ms, kill_grace_ms, cancel, on_output=fn(chunk), max_output}
     //   -> {code, signal, stdout, stderr, timed_out, cancelled, stop_unconfirmed?, dropped}
-    t.set(
-        "run",
-        lua.create_async_function(move |lua, opts: Table| {
-            let cwd = cwd.clone();
-            async move { execute_run(lua, opts, cwd).await }
-        })?,
-    )
+    reg::set_async_fn(lua, t, "mare.proc", "run", move |lua, opts: Table| {
+        let cwd = cwd.clone();
+        async move { execute_run(lua, opts, cwd).await }
+    })
 }
 
 async fn sleep_until(deadline: Option<tokio::time::Instant>) {

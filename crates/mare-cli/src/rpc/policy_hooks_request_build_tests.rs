@@ -553,13 +553,11 @@ async fn rpc_policy_voter_on_request_ready_is_asked_and_its_deny_stops_the_turn(
             while rpc_read(&mut cr).await["id"] != 9 {}
             let streamed = std::rc::Rc::new(std::cell::Cell::new(false));
             let flag = streamed.clone();
-            let streamed_fn = host
-                .lua()
-                .create_function(move |_, ()| {
-                    flag.set(true);
-                    Ok(())
-                })
-                .unwrap();
+            let streamed_fn = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+                flag.set(true);
+                Ok(())
+            })
+            .unwrap();
             host.lua().globals().set("STREAMED", streamed_fn).unwrap();
             host.lua()
                 .load(

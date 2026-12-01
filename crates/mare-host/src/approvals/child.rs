@@ -558,7 +558,7 @@ impl Host {
         let policy = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (policy_host, captured_policy) = (self.clone(), policy.clone());
         let (policy_call, policy_info, policy_verdict) = (call.clone(), info.clone(), verdict.clone());
-        let check_policy = lua.create_async_function(move |lua, ()| {
+        let check_policy = mare_shared::lua::reg::internal_async_fn(lua, move |lua, ()| {
             let (host, captured) = (policy_host.clone(), captured_policy.clone());
             let (call, info, verdict) = (policy_call.clone(), policy_info.clone(), policy_verdict.clone());
             mare_kernel::as_host(async move {
@@ -577,7 +577,7 @@ impl Host {
         let host = self.clone();
         let answer_policy = policy.clone();
         let (c, i, v) = (call.clone(), info.clone(), verdict.clone());
-        let answer = lua.create_async_function(move |lua, binding: mlua::Table| {
+        let answer = mare_shared::lua::reg::internal_async_fn(lua, move |lua, binding: mlua::Table| {
             let host = host.clone();
             let (mut c, i, v) = (c.clone(), i.clone(), v.clone());
             let answer_policy = answer_policy.borrow().clone();

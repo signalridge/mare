@@ -30,15 +30,16 @@ pub(crate) fn install_early(kernel: &mare_kernel::Kernel, mare: &Table) -> mlua:
         None => lua.create_table()?,
     };
 
+    use mare_shared::lua::reg;
     let slot = Rc::clone(&host_slot);
-    let failures = lua.create_function(move |lua, ()| match slot.borrow().upgrade() {
+    let failures = reg::sync_fn(lua, "mare.plugins.failures", move |lua, ()| match slot.borrow().upgrade() {
         Some(host) => plugin_failures::to_lua(lua, &host.failures()),
         None => lua.create_table(),
     })?;
 
     let k = kernel.clone();
     let slot = Rc::clone(&host_slot);
-    let status = lua.create_function(move |lua, name: String| {
+    let status = reg::sync_fn(lua, "mare.plugins.status", move |lua, name: String| {
         let row = k.plugin_tree_row(&name).unwrap_or(None);
         let tree = row.map_or_else(Vec::new, |r| vec![r]);
         let host = slot.borrow().upgrade();
@@ -48,7 +49,7 @@ pub(crate) fn install_early(kernel: &mare_kernel::Kernel, mare: &Table) -> mlua:
 
     let k = kernel.clone();
     let slot = Rc::clone(&host_slot);
-    let list = lua.create_function(move |lua, ()| {
+    let list = reg::sync_fn(lua, "mare.plugins.list", move |lua, ()| {
         let out = lua.create_table()?;
         let tree = k.plugin_tree().unwrap_or_default();
         let host = slot.borrow().upgrade();
@@ -60,25 +61,29 @@ pub(crate) fn install_early(kernel: &mare_kernel::Kernel, mare: &Table) -> mlua:
     })?;
 
     let k = kernel.clone();
-    let declaring = lua.create_function(move |lua, (field, value): (String, String)| {
+    let declaring = reg::sync_fn(lua, "mare.plugins.declaring", move |lua, (field, value): (String, String)| {
         let names = k.declaring(&field, &value);
         lua.create_sequence_from(names)
     })?;
 
     let k = kernel.clone();
-    let report_problem = lua.create_function(move |_, (plugin, key, message): (String, String, String)| {
-        if plugin.is_empty() {
-            return Err(mlua::Error::runtime("mare.plugins.report_problem needs a plugin name"));
-        }
-        if key.is_empty() {
-            return Err(mlua::Error::runtime("mare.plugins.report_problem needs a problem key"));
-        }
-        k.report_declaration_problem(&plugin, &key, &message);
-        Ok(())
-    })?;
+    let report_problem = reg::sync_fn(
+        lua,
+        "mare.plugins.report_problem",
+        move |_, (plugin, key, message): (String, String, String)| {
+            if plugin.is_empty() {
+                return Err(mlua::Error::runtime("mare.plugins.report_problem needs a plugin name"));
+            }
+            if key.is_empty() {
+                return Err(mlua::Error::runtime("mare.plugins.report_problem needs a problem key"));
+            }
+            k.report_declaration_problem(&plugin, &key, &message);
+            Ok(())
+        },
+    )?;
 
     let k = kernel.clone();
-    let clear_problem = lua.create_function(move |_, (plugin, key): (String, String)| {
+    let clear_problem = reg::sync_fn(lua, "mare.plugins.clear_problem", move |_, (plugin, key): (String, String)| {
         k.clear_declaration_problem(&plugin, &key);
         Ok(())
     })?;

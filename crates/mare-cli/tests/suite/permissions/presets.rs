@@ -585,15 +585,13 @@ async fn quiet_ro_trust_downgrade_survives_fork_and_reload() {
 
         let (reload_tx, reload_rx) = tokio::sync::oneshot::channel();
         let reload_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(reload_tx)));
-        let on_reload = h
-            .lua()
-            .create_function(move |_, _: mlua::Table| {
-                if let Some(tx) = reload_tx.borrow_mut().take() {
-                    let _ = tx.send(());
-                }
-                Ok(())
-            })
-            .unwrap();
+        let on_reload = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, _: mlua::Table| {
+            if let Some(tx) = reload_tx.borrow_mut().take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        })
+        .unwrap();
         let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
         h.kernel.host_on(&ctx, owner, "reload/completed", on_reload, mare_kernel::HostOn::default()).unwrap();
         exec(&h, r#"N = {}; C.cordis:get("commands"):run("/reload")"#).await;

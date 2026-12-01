@@ -21,7 +21,7 @@ use super::{
     empty_body, full_body,
 };
 use crate::task::Token;
-use mare_shared::lua::{nil_err, rt_err};
+use mare_shared::lua::{nil_err, reg, rt_err};
 
 pub(super) struct UpgradeGuard {
     pub(super) phase: Arc<AtomicU8>,
@@ -122,7 +122,7 @@ impl UserData for HttpRequest {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("read", |lua, this, ()| async move {
+        reg::async_method(m, "mare.HttpRequest", "read", |lua, this, ()| async move {
             let mut st = this.body.lock().await;
             let Some(inc) = st.incoming.as_mut() else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
@@ -155,7 +155,7 @@ impl UserData for HttpRequest {
             }
         });
 
-        m.add_async_method("body", |lua, this, ()| async move {
+        reg::async_method(m, "mare.HttpRequest", "body", |lua, this, ()| async move {
             match this.read_all_body().await {
                 Ok(bytes) => {
                     let s = lua.create_string(&bytes)?;
@@ -165,7 +165,7 @@ impl UserData for HttpRequest {
             }
         });
 
-        m.add_async_method("text", |lua, this, ()| async move {
+        reg::async_method(m, "mare.HttpRequest", "text", |lua, this, ()| async move {
             match this.read_all_body().await {
                 Ok(bytes) => {
                     let s = String::from_utf8(bytes).map_err(|e| rt_err(format!("invalid UTF-8 body: {e}")))?;
@@ -175,7 +175,7 @@ impl UserData for HttpRequest {
             }
         });
 
-        m.add_async_method("json", |lua, this, ()| async move {
+        reg::async_method(m, "mare.HttpRequest", "json", |lua, this, ()| async move {
             match this.read_all_body().await {
                 Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
                     Ok(v) => Ok(MultiValue::from_vec(vec![mare_shared::lua::json_to_lua_with_null(&lua, &v)?])),
@@ -185,7 +185,7 @@ impl UserData for HttpRequest {
             }
         });
 
-        m.add_async_method("upgrade", |lua, this, ()| async move {
+        reg::async_method(m, "mare.HttpRequest", "upgrade", |lua, this, ()| async move {
             let (on_upgrade, ws_key, ws_config, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained, peer_eof) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {

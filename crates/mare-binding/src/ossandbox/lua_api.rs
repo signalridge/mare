@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 use mlua::{Lua, Table, Value};
 
 use super::backend::backend;
@@ -39,46 +39,51 @@ where
     // check(op, target, policy?, cwd?) -> true | false, reason, denial
     // op: "write"|"read"|"network"|"exec"; policy omitted/nil → the current policy
     let c1 = cwd_of.clone();
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.proc.sandbox",
         "check",
-        lua.create_function(move |lua, (op, target, spec, cwd): (String, String, Value, Option<String>)| {
+        move |lua, (op, target, spec, cwd): (String, String, Value, Option<String>)| {
             handle_check(lua, &op, &target, &spec, &c1(cwd))
-        })?,
+        },
     )?;
     // policy(spec, cwd?) -> normalized policy table | nil when unconfined
     let c2 = cwd_of.clone();
-    t.set(
-        "policy",
-        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            Policy::from_lua(lua, &spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "policy", move |lua, (spec, cwd): (Value, Option<String>)| {
+        Policy::from_lua(lua, &spec, &c2(cwd))?.map(|p| p.to_lua(lua)).transpose()
+    })?;
     // Check workspace-specific mount preparation before asking for approval. This can briefly
     // create and remove an owned empty mount point, so it is not part of a status-only query.
     let preflight_cwd = cwd_of.clone();
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.proc.sandbox",
         "preflight_protection",
-        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            handle_preflight_protection(lua, &spec, &preflight_cwd(cwd))
-        })?,
+        move |lua, (spec, cwd): (Value, Option<String>)| handle_preflight_protection(lua, &spec, &preflight_cwd(cwd)),
     )?;
     // intersect(a, b, cwd?) -> policy table | nil: per-dimension intersection (nil = the current
     // policy; unconfined on both sides → nil). An approval answer narrows a request with this.
     let c4 = cwd_of.clone();
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.proc.sandbox",
         "intersect",
-        lua.create_function(move |lua, (a, b, cwd): (Value, Value, Option<String>)| {
-            handle_intersect(lua, &a, &b, &c4(cwd))
-        })?,
+        move |lua, (a, b, cwd): (Value, Value, Option<String>)| handle_intersect(lua, &a, &b, &c4(cwd)),
     )?;
     // within(path, roots) -> bool: `path` (resolved; a dangling symlink is outside) lies under
     // one of `roots` — subset checks for approved write scopes
     let c5 = cwd_of.clone();
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.proc.sandbox",
         "within",
-        lua.create_function(move |_, (path, roots, opts): (String, Vec<String>, Option<Table>)| {
+        move |_, (path, roots, opts): (String, Vec<String>, Option<Table>)| {
             handle_within(&path, &roots, opts, &c5(None))
-        })?,
+        },
     )?;
     Ok(())
 }
@@ -90,46 +95,39 @@ where
     // snapshot_current() -> normalized policy spec, opaque host policy, and omitted missing roots.
     // Session recovery uses the userdata with its captured host setter to restore the exact
     // validated policy without reparsing a replaceable Lua table.
-    t.set(
-        "snapshot_current",
-        lua.create_function(|lua, ()| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(rt_err("sandbox: cannot snapshot the session policy inside a tool call"));
-            }
-            let policy = super::session::enforce_ceiling(lua, current(lua));
-            build_snapshot_response(lua, policy)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "snapshot_current", |lua, ()| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(rt_err("sandbox: cannot snapshot the session policy inside a tool call"));
+        }
+        let policy = super::session::enforce_ceiling(lua, current(lua));
+        build_snapshot_response(lua, policy)
+    })?;
     // snapshot_policy(spec) -> normalized policy spec, opaque host Policy, and omitted missing
     // roots. Permissions uses this public policy snapshot API to set the configured default
     // before applying its preset, even if the session service started first with no current policy.
     let snapshot_cwd = cwd_of.clone();
-    t.set(
-        "snapshot_policy",
-        lua.create_function(move |lua, spec: Value| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(rt_err("sandbox: cannot snapshot a policy inside a tool call"));
-            }
-            let policy = Policy::from_lua(lua, &spec, &snapshot_cwd(None))?;
-            let policy = super::session::enforce_ceiling(lua, policy);
-            build_snapshot_response(lua, policy)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "snapshot_policy", move |lua, spec: Value| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(rt_err("sandbox: cannot snapshot a policy inside a tool call"));
+        }
+        let policy = Policy::from_lua(lua, &spec, &snapshot_cwd(None))?;
+        let policy = super::session::enforce_ceiling(lua, policy);
+        build_snapshot_response(lua, policy)
+    })?;
     // restore_snapshot(snapshot) -> normalized policy | false, omitted missing roots. Session
     // recovery passes its opaque PolicyUd, so this host path revalidates/filter roots and applies
     // the policy without calling a replaceable Lua `set_current` function.
-    t.set("restore_snapshot", lua.create_function(|lua, snapshot: Value| handle_restore_snapshot(lua, &snapshot))?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "restore_snapshot", |lua, snapshot: Value| {
+        handle_restore_snapshot(lua, &snapshot)
+    })?;
     // Session recovery may omit only roots that have actually disappeared.  Do not turn
     // permission errors or other invalid roots into missing paths.
-    t.set(
-        "root_missing",
-        lua.create_function(|lua, path: String| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(mare_shared::lua::rt_err("sandbox: cannot inspect session roots inside a tool call"));
-            }
-            Ok(root_missing(std::path::Path::new(&path)))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "root_missing", |lua, path: String| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(mare_shared::lua::rt_err("sandbox: cannot inspect session roots inside a tool call"));
+        }
+        Ok(root_missing(std::path::Path::new(&path)))
+    })?;
     Ok(())
 }
 
@@ -138,48 +136,46 @@ where
     F: Fn(Option<String>) -> PathBuf + Clone + 'static,
 {
     // generation() -> integer, changes whenever the current policy changes
-    t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "generation", |lua, ()| Ok(generation(lua)))?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
-    t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "current", |lua, ()| {
+        current(lua).map(|p| p.to_lua(lua)).transpose()
+    })?;
     // check_set(spec|nil, cwd?) -> true; validates against ceiling and persistent PTY fence without mutating state
     let c_check = cwd_of.clone();
-    t.set(
-        "check_set",
-        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
-            }
-            let p = Policy::from_lua(lua, &spec, &c_check(cwd))?;
-            let _ = super::session::check_set_current(lua, p)?;
-            Ok(true)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "check_set", move |lua, (spec, cwd): (Value, Option<String>)| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
+        }
+        let p = Policy::from_lua(lua, &spec, &c_check(cwd))?;
+        let _ = super::session::check_set_current(lua, p)?;
+        Ok(true)
+    })?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);
     // takes effect from the next call
     let c3 = cwd_of.clone();
-    t.set(
-        "set_current",
-        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
-            }
-            let p = Policy::from_lua(lua, &spec, &c3(cwd))?;
-            let p = set_current(lua, p)?;
-            let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
-            Ok(out)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "set_current", move |lua, (spec, cwd): (Value, Option<String>)| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
+        }
+        let p = Policy::from_lua(lua, &spec, &c3(cwd))?;
+        let p = set_current(lua, p)?;
+        let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
+        Ok(out)
+    })?;
     Ok(())
 }
 
 fn register_info_fns(lua: &Lua, t: &Table) -> mlua::Result<()> {
-    t.set("marker", lua.create_function(|_, level: String| Ok(Level::parse(&level)?.marker()))?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "marker", |_, level: String| Ok(Level::parse(&level)?.marker()))?;
     // msys_failure{mechanism, code, program?, output?} -> "SANDBOX_MSYS_UNSUPPORTED: …" | nil
-    t.set("msys_failure", lua.create_function(|_, o: Table| handle_msys_failure(&o))?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "msys_failure", |_, o: Table| handle_msys_failure(&o))?;
     t.set("levels", vec!["read-only", "workspace-write", "danger-full-access"])?;
     // capabilities(cwd?) -> {platform, mechanism, enforcement, levels, network_filter,
     //                        network_block, restrict_read, temp?}
-    t.set("capabilities", lua.create_function(|lua, cwd: Option<String>| handle_capabilities(lua, cwd))?)?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "capabilities", |lua, cwd: Option<String>| {
+        handle_capabilities(lua, cwd)
+    })?;
     Ok(())
 }
 

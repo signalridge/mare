@@ -470,7 +470,7 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
         assert!(!called, "a method the contract does not declare is not callable");
         // a function added to the live implementation after `provide` is found too
         let usage = host.service_table("usage").unwrap();
-        usage.raw_set("late", host.kernel.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+        usage.raw_set("late", mare_shared::lua::reg::test_sync_fn(host.kernel.lua(), |_, ()| Ok(())).unwrap()).unwrap();
         let problems = undeclared_functions(&host);
         assert_eq!(problems, ["`usage` implementation has `late`, which its contract does not declare"]);
         host.shutdown().await;
@@ -2977,4 +2977,1007 @@ fn permissions_public_rpc_and_commands_run_session_id_are_locked() {
     let run_req = run_wire["required"].as_array().expect("commands.run required");
     assert!(!run_req.iter().any(|v| v == "session_id"), "commands.run session_id must remain optional: {run_req:?}");
     assert!(run_req.iter().any(|v| v == "line"), "commands.run must still require line");
+}
+
+#[derive(Default)]
+struct DeclaredAsyncSurface {
+    functions: BTreeMap<String, bool>,
+    fields: BTreeMap<String, bool>,
+    duplicate_decls: Vec<String>,
+    stray_async: Vec<String>,
+}
+
+fn canonical_api_name(raw: &str) -> String {
+    normalize(&raw.replace(':', "."))
+}
+
+fn strip_doc_class_name(rest: &str) -> Option<String> {
+    let name = rest.split(|c: char| c.is_whitespace() || c == ':').next()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn parse_declared_async_surface(files: &[(std::path::PathBuf, String)]) -> DeclaredAsyncSurface {
+    let fn_re = regex::Regex::new(r"^function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\(").unwrap();
+    let local_tbl_re = regex::Regex::new(r"^local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{\}").unwrap();
+    let field_re = regex::Regex::new(r"^---@field\s+([A-Za-z_][A-Za-z0-9_]*)\??\s+(.+)$").unwrap();
+    let mut out = DeclaredAsyncSurface::default();
+
+    for (path, text) in files {
+        let rel = path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown.lua");
+        let mut current_class: Option<String> = None;
+        let mut recent_class: Option<String> = None;
+        let mut class_aliases: BTreeMap<String, String> = BTreeMap::new();
+        let mut pending_async_line: Option<usize> = None;
+        let mut pending_overload_async_line: Option<usize> = None;
+
+        for (idx, line) in text.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                if let Some(ln) = pending_async_line.take() {
+                    out.stray_async.push(format!("{rel}:{ln}: ---@async followed by blank line"));
+                }
+                pending_overload_async_line = None;
+                current_class = None;
+                recent_class = None;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("---@class ") {
+                if let Some(ln) = pending_async_line.take() {
+                    out.stray_async.push(format!("{rel}:{ln}: stray ---@async attached to ---@class"));
+                }
+                pending_overload_async_line = None;
+                current_class = strip_doc_class_name(rest);
+                recent_class = current_class.clone();
+                continue;
+            }
+            if trimmed == "---@async" || trimmed.starts_with("---@async ") {
+                if pending_async_line.is_some() {
+                    out.stray_async.push(format!("{rel}:{line_no}: duplicate ---@async directive"));
+                }
+                pending_async_line = Some(line_no);
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("---@overload ") {
+                let trimmed_rest = rest.trim_start();
+                let is_async = trimmed_rest.starts_with("async fun(");
+                let is_sync = !is_async && trimmed_rest.starts_with("fun(");
+                if is_async {
+                    pending_overload_async_line = Some(line_no);
+                }
+                if let Some(cls) = &current_class
+                    && (is_async || is_sync)
+                {
+                    let key = canonical_api_name(&format!("{cls}.__call"));
+                    if let Some(prev) = out.functions.insert(key.clone(), is_async)
+                        && prev != is_async
+                    {
+                        out.duplicate_decls
+                            .push(format!("{rel}:{line_no}: conflicting duplicate __call overload `{key}`"));
+                    }
+                }
+                continue;
+            }
+            if let Some(caps) = field_re.captures(trimmed) {
+                if let Some(cls) = &current_class {
+                    let field_name = &caps[1];
+                    let ty = caps[2].trim();
+                    let is_async_field = ty.contains("async fun(");
+                    let is_sync_field = !is_async_field && (ty.starts_with("fun(") || ty.starts_with("(fun("));
+                    if is_async_field || is_sync_field {
+                        let key = canonical_api_name(&format!("{cls}.{field_name}"));
+                        match out.fields.get(&key).copied() {
+                            Some(prev) if prev != is_async_field => {
+                                out.duplicate_decls.push(format!("{rel}:{line_no}: conflicting @field {key}"));
+                            }
+                            _ => {
+                                out.fields.insert(key, is_async_field);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if trimmed.starts_with("--") {
+                continue;
+            }
+            if let Some(caps) = fn_re.captures(trimmed) {
+                let raw_name = &caps[1];
+                let mut parts = raw_name.splitn(2, ['.', ':']);
+                let head = parts.next().unwrap_or("");
+                let resolved = if matches!(head, "mare" | "ui" | "cordis") {
+                    raw_name.to_string()
+                } else if let Some(cls) = class_aliases.get(head) {
+                    match parts.next() {
+                        Some(rest) => format!("{cls}.{rest}"),
+                        None => cls.clone(),
+                    }
+                } else {
+                    raw_name.to_string()
+                };
+                let key = canonical_api_name(&resolved);
+                let is_async = pending_async_line.take().is_some();
+                if let Some(ln) = pending_overload_async_line.take()
+                    && !is_async
+                {
+                    out.stray_async.push(format!("{rel}:{ln}: ---@overload async fun without ---@async on `{key}`"));
+                }
+                if let Some(prev) = out.functions.insert(key.clone(), is_async)
+                    && prev != is_async
+                {
+                    out.duplicate_decls.push(format!(
+                        "{rel}:{line_no}: conflicting duplicate function declaration `{key}` (was async={prev}, now async={is_async})"
+                    ));
+                }
+                current_class = None;
+                recent_class = None;
+                continue;
+            }
+            if let Some(ln) = pending_async_line.take() {
+                out.stray_async.push(format!("{rel}:{ln}: stray ---@async before `{trimmed}`"));
+            }
+            pending_overload_async_line = None;
+            if let Some(caps) = local_tbl_re.captures(trimmed)
+                && let Some(cls) = recent_class.take()
+            {
+                class_aliases.insert(caps[1].to_string(), cls);
+            } else {
+                recent_class = None;
+            }
+            current_class = None;
+        }
+        if let Some(ln) = pending_async_line {
+            out.stray_async.push(format!("{rel}:{ln}: trailing ---@async at EOF"));
+        }
+    }
+
+    out
+}
+
+fn non_generated_mare_types() -> Vec<(std::path::PathBuf, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n == "contracts") {
+                    continue;
+                }
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "lua")
+                && !p.file_name().unwrap().to_string_lossy().ends_with(".gen.lua")
+            {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&preset().join("types"), &mut files);
+    files.sort();
+    files.into_iter().map(|p| (p.clone(), std::fs::read_to_string(p).unwrap())).collect()
+}
+
+fn rust_manifest_parity_errors(
+    manifest: &BTreeMap<String, mare_shared::lua::reg::CallableKind>,
+    declared: &DeclaredAsyncSurface,
+    lua_async_wrappers: &BTreeSet<&str>,
+    lua_async_callback_fields: &BTreeSet<&str>,
+    rust_internal_not_in_types: &BTreeSet<&str>,
+) -> Vec<String> {
+    use mare_shared::lua::reg::CallableKind;
+    let mut errors = Vec::new();
+    errors.extend(declared.stray_async.iter().cloned());
+    errors.extend(declared.duplicate_decls.iter().cloned());
+
+    let lookup_declared = |norm: &str| -> Option<bool> {
+        declared.functions.get(norm).copied().or_else(|| declared.fields.get(norm).copied())
+    };
+
+    // Direction 1: Every Rust-registered public callable must agree with types/ asyncness.
+    for (raw_name, kind) in manifest {
+        let norm = canonical_api_name(raw_name);
+        if rust_internal_not_in_types.contains(norm.as_str()) {
+            continue;
+        }
+        match kind {
+            CallableKind::Conflict => {
+                errors.push(format!("Rust manifest conflict: `{raw_name}` registered as both sync and async"));
+            }
+            CallableKind::Async => match lookup_declared(&norm) {
+                Some(true) => {}
+                Some(false) => errors.push(format!("missing ---@async in types/ for async Rust binding `{norm}`")),
+                None => errors.push(format!("async Rust binding `{norm}` missing from types/")),
+            },
+            CallableKind::Sync => match lookup_declared(&norm) {
+                Some(false) => {}
+                Some(true) => errors.push(format!("stale ---@async in types/ for sync Rust binding `{norm}`")),
+                None => errors.push(format!("sync Rust binding `{norm}` missing from types/")),
+            },
+        }
+    }
+
+    // Direction 2: Every ---@async declaration in non-generated types/ must be either backed by
+    // an async Rust registration or explicitly listed as a pure-Lua async helper/wrapper.
+    let rust_by_norm: BTreeMap<String, CallableKind> =
+        manifest.iter().map(|(k, v)| (canonical_api_name(k), *v)).collect();
+    for (name, &is_async) in &declared.functions {
+        if !is_async {
+            continue;
+        }
+        match rust_by_norm.get(name) {
+            Some(CallableKind::Async) => {}
+            Some(CallableKind::Sync) => {
+                // Already flagged in Direction 1 as stale ---@async.
+            }
+            Some(CallableKind::Conflict) => {}
+            None => {
+                if !lua_async_wrappers.contains(name.as_str()) {
+                    errors.push(format!(
+                        "types/ marks `{name}` as ---@async, but no async Rust registration or Lua wrapper allowlist entry exists"
+                    ));
+                }
+            }
+        }
+    }
+    for (name, &is_async) in &declared.fields {
+        if !is_async {
+            continue;
+        }
+        match rust_by_norm.get(name) {
+            Some(CallableKind::Async) => {}
+            Some(CallableKind::Sync) => {}
+            Some(CallableKind::Conflict) => {}
+            None => {
+                if !lua_async_callback_fields.contains(name.as_str()) {
+                    errors.push(format!(
+                        "types/ declares `@field {name}` as async fun, but no async Rust registration or callback-field allowlist entry exists"
+                    ));
+                }
+            }
+        }
+    }
+
+    for &wrapper in lua_async_wrappers {
+        if !matches!(declared.functions.get(wrapper), Some(true)) {
+            errors.push(format!("allowlisted Lua async wrapper `{wrapper}` is no longer ---@async in types/: drop it"));
+        }
+        if matches!(rust_by_norm.get(wrapper), Some(CallableKind::Sync)) {
+            errors.push(format!("allowlisted `{wrapper}` is actually registered as sync in Rust"));
+        }
+    }
+    for &field in lua_async_callback_fields {
+        if !matches!(declared.fields.get(field), Some(true)) {
+            errors
+                .push(format!("allowlisted async callback field `{field}` is no longer async fun in types/: drop it"));
+        }
+        if matches!(rust_by_norm.get(field), Some(CallableKind::Sync)) {
+            errors.push(format!("allowlisted `{field}` is actually registered as sync in Rust"));
+        }
+    }
+
+    errors
+}
+
+fn collect_vm_c_callables(
+    tbl: &mlua::Table,
+    prefix: &str,
+    skip_subtrees: &BTreeSet<&str>,
+    visited: &mut BTreeSet<usize>,
+    out: &mut BTreeSet<String>,
+) {
+    let ptr = tbl.to_pointer() as usize;
+    if !visited.insert(ptr) {
+        return;
+    }
+    for pair in tbl.clone().pairs::<mlua::Value, mlua::Value>().flatten() {
+        let mlua::Value::String(k) = pair.0 else {
+            continue;
+        };
+        let Ok(key) = k.to_str() else {
+            continue;
+        };
+        if key.starts_with('_') {
+            continue;
+        }
+        let path = canonical_api_name(&format!("{prefix}.{key}"));
+        if skip_subtrees.contains(path.as_str()) {
+            continue;
+        }
+        match pair.1 {
+            mlua::Value::Function(f) => {
+                if f.info().what == "C" {
+                    out.insert(path);
+                }
+            }
+            mlua::Value::Table(sub) => {
+                collect_vm_c_callables(&sub, &path, skip_subtrees, visited, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn audit_vm_public_c_callables(
+    lua: &mlua::Lua,
+    vm_manifest: &BTreeMap<String, mare_shared::lua::reg::CallableKind>,
+    skip_subtrees: &BTreeSet<&str>,
+    allowed_unregistered_c_paths: &BTreeSet<&str>,
+) -> Vec<String> {
+    let mut c_paths = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    for root in ["mare", "ui"] {
+        if let Ok(tbl) = lua.globals().get::<mlua::Table>(root) {
+            collect_vm_c_callables(&tbl, root, skip_subtrees, &mut visited, &mut c_paths);
+        }
+    }
+    let registered: BTreeSet<String> = vm_manifest.keys().map(|k| canonical_api_name(k)).collect();
+    c_paths
+        .into_iter()
+        .filter(|path| !registered.contains(path) && !allowed_unregistered_c_paths.contains(path.as_str()))
+        .map(|path| format!("unclassified public C callable `{path}` is not registered via mare_shared::lua::reg"))
+        .collect()
+}
+
+fn load_generated_service_types() -> BTreeMap<String, (std::path::PathBuf, String)> {
+    let mut out = BTreeMap::new();
+    let dir = preset().join("types/mare/services");
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(svc) = name.strip_suffix(".gen.lua") {
+            let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("failed reading {}: {e}", p.display()));
+            out.insert(svc.to_string(), (p, text));
+        }
+    }
+    out
+}
+
+fn service_manifest_parity_errors(
+    svc_manifest: &BTreeMap<(String, String), mare_shared::lua::reg::CallableKind>,
+    all_contracts: &BTreeMap<String, mare_kernel::ServiceContract>,
+    gen_files: &BTreeMap<String, (std::path::PathBuf, String)>,
+) -> Vec<String> {
+    use mare_kernel::contracts::{Expose, MethodProvider};
+    use mare_shared::lua::reg::CallableKind;
+
+    // Built-in `kernel` host methods implemented in Lua (`mare_kernel/plugins/kernel.lua`)
+    // rather than Rust `service_*_fn`.
+    const LUA_HOST_KERNEL_METHODS: &[&str] = &[
+        "plugins",
+        "problems",
+        "stalled",
+        "is_builtin",
+        "plugin_row",
+        "provides",
+        "reload",
+        "reload_barrier",
+        "reload_generation",
+        "session_epoch",
+    ];
+
+    let mut errors = Vec::new();
+    let classes = service_classes();
+    let parsed_gen: BTreeMap<String, DeclaredAsyncSurface> = gen_files
+        .iter()
+        .map(|(svc, pair)| (svc.clone(), parse_declared_async_surface(std::slice::from_ref(pair))))
+        .collect();
+
+    for ((svc, method), kind) in svc_manifest {
+        if *kind == CallableKind::Conflict {
+            errors.push(format!("service {svc}.{method} has conflicting sync/async registrations"));
+            continue;
+        }
+        let is_async = *kind == CallableKind::Async;
+        let Some(contract) = all_contracts.get(svc) else {
+            errors.push(format!("unknown contract `{svc}` for registered method `{method}`"));
+            continue;
+        };
+        let Some(spec) = contract.methods.get(method) else {
+            errors.push(format!("service method `{svc}.{method}` not declared in contract"));
+            continue;
+        };
+        if !matches!(spec.expose, Expose::Lua | Expose::Both) {
+            errors.push(format!("service method `{svc}.{method}` is not Lua-exposed"));
+        }
+        if spec.lua_async != is_async {
+            errors.push(format!(
+                "contract `{svc}.{method}` has async={}, but Rust registered is_async={is_async}",
+                spec.lua_async
+            ));
+        }
+        let Some(gen_surface) = parsed_gen.get(svc) else {
+            errors.push(format!("missing generated service LuaLS `{svc}.gen.lua`"));
+            continue;
+        };
+        let Some(class_name) = classes.get(svc) else {
+            errors.push(format!("ctx.lua has no class mapping for `{svc}`"));
+            continue;
+        };
+        let key = canonical_api_name(&format!("{class_name}.{method}"));
+        match gen_surface.functions.get(&key).copied() {
+            Some(gen_async) if gen_async == is_async => {}
+            Some(gen_async) => errors.push(format!(
+                "generated service `{svc}.gen.lua` has async={gen_async} for `{key}`, but Rust registered is_async={is_async}"
+            )),
+            None => errors.push(format!(
+                "generated service `{svc}.gen.lua` is missing Rust-backed method `{key}`"
+            )),
+        }
+    }
+
+    for (svc, contract) in all_contracts.iter().filter(|(_, c)| c.owner.is_none()) {
+        let gen_surface = parsed_gen.get(svc);
+        let Some(class_name) = classes.get(svc) else {
+            errors.push(format!("ctx.lua has no class mapping for `{svc}`"));
+            continue;
+        };
+        for (method, spec) in &contract.methods {
+            if spec.provider == MethodProvider::Host
+                && !(svc == mare_shared::KERNEL_SERVICE_NAME && LUA_HOST_KERNEL_METHODS.contains(&method.as_str()))
+                && !svc_manifest.contains_key(&(svc.clone(), method.clone()))
+            {
+                errors
+                    .push(format!("host-provided contract method `{svc}.{method}` is missing from service_snapshot()"));
+            }
+            if matches!(spec.expose, Expose::Lua | Expose::Both)
+                && let Some(gen_surface) = gen_surface
+            {
+                let key = canonical_api_name(&format!("{class_name}.{method}"));
+                match gen_surface.functions.get(&key).copied() {
+                    Some(gen_async) if gen_async == spec.lua_async => {}
+                    Some(gen_async) => errors.push(format!(
+                        "`{svc}.gen.lua` `{key}` async={gen_async} disagrees with contract async={}",
+                        spec.lua_async
+                    )),
+                    None => errors.push(format!("`{svc}.gen.lua` missing Lua-exposed contract method `{key}`")),
+                }
+            }
+        }
+    }
+
+    errors
+}
+
+async fn drive_rpc_initialize(
+    rpc: std::rc::Rc<mare_cli::rpc::RpcRuntime>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    tokio::io::WriteHalf<tokio::io::DuplexStream>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let (client, server) = tokio::io::duplex(131_072);
+    let (sr, sw) = tokio::io::split(server);
+    let task = tokio::task::spawn_local(mare_cli::rpc::serve_manager(rpc, sr, sw, true, None, std::future::pending()));
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut cr = BufReader::new(cr);
+
+    let init_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocol_version": "3.0",
+            "capabilities": { "ui": true, "hooks": true }
+        }
+    });
+    let mut line = serde_json::to_string(&init_req).unwrap();
+    line.push('\n');
+    cw.write_all(line.as_bytes()).await.unwrap();
+    cw.flush().await.unwrap();
+
+    loop {
+        let mut resp = String::new();
+        let n = cr.read_line(&mut resp).await.unwrap();
+        assert!(n > 0, "RPC server closed before initialize reply");
+        let msg: Value = serde_json::from_str(&resp).unwrap();
+        if msg.get("id") == Some(&json!(1)) {
+            assert!(msg.get("error").is_none(), "initialize failed: {msg}");
+            break;
+        }
+    }
+    (task, cr, cw)
+}
+
+#[tokio::test]
+async fn rust_lua_async_parity_holds_bidirectionally() {
+    local(async {
+        use mare_shared::lua::reg::{self, CallableKind};
+
+        let env = TestEnv::new().await;
+        // 1. Local UI frontend host
+        let host = env.host().all_builtins().no_session().build().await;
+        mare_binding::register_public_userdata(host.lua()).unwrap();
+        mare_shared::lua::register_task_userdata(host.lua()).unwrap();
+        mare_host::register_public_host_apis(host.lua()).unwrap();
+
+        let mare_tbl: mlua::Table = host.lua().globals().get("mare").unwrap();
+        let ui_tbl: mlua::Table = host.lua().globals().get("ui").unwrap();
+        mare_binding::ui::install(host.lua(), &mare_tbl, ui_tbl, mare_binding::ui::UiShared::new()).unwrap();
+
+        let watch_dir = env.cwd.join("watch-probe");
+        std::fs::create_dir_all(&watch_dir).unwrap();
+        let watch_dir_str = watch_dir.to_string_lossy().into_owned();
+        let owners = host.kernel.owners_table_for_parity().unwrap();
+        host.lua().globals().set("_parity_owners", owners).unwrap();
+        let entered: i64 = eval(
+            &host,
+            &format!(
+                r#"
+                local handle, err = mare.fs.watch({watch_dir_str:?}, function() end)
+                assert(handle, err)
+                handle:stop()
+                local spill = mare.spill.new_local()
+                spill.dispose()
+                local out = _parity_owners.enter(nil, function()
+                    mare.task.sleep(1)
+                    return 99
+                end)
+                _parity_owners = nil
+                return out
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(entered, 99, "mare.host.Owners.enter must suspend across mare.task.sleep");
+
+        let local_vm = reg::vm_manifest_kinds(host.lua());
+        assert!(
+            !local_vm.values().any(|k| *k == CallableKind::Conflict),
+            "local frontend VM has sync/async manifest conflicts: {local_vm:?}"
+        );
+
+        // 2. RPC frontend host (exercises rpc::forward_ui::install_shell_mirror_on & forward_ui_on)
+        let rpc_dir = env.cwd.join("rpc-probe");
+        std::fs::create_dir_all(&rpc_dir).unwrap();
+        let rpc_opts = mare_host::HostOptions {
+            cwd: rpc_dir,
+            mode: mare_plugin::Mode::Rpc,
+            config: json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } }
+            }),
+            load_init: false,
+            project_trusted: true,
+            args: json!({ "no_session": true }),
+            no_user_plugins: true,
+        };
+        let manager = mare_host::HostManager::new();
+        let rpc_rt = manager.create_session(rpc_opts.clone()).await.unwrap();
+        let rpc_sid = rpc_rt.session_id.clone();
+        let rpc = mare_cli::rpc::RpcRuntime::new(manager.clone(), rpc_opts, rpc_rt.host.clone(), Some(rpc_sid), false);
+        let (rpc_task, mut cr, mut cw) = drive_rpc_initialize(rpc.clone()).await;
+
+        let select_lua = async {
+            rpc_rt
+                .host
+                .lua()
+                .load(
+                    r#"
+                    local _, err = mare.ui.select({
+                        items = { "a" },
+                        on_open = function(h)
+                            assert(type(h:is_open()) == "boolean", "expected SelectHandle:is_open boolean")
+                            assert(type(h:update({ "b" })) == "boolean", "expected SelectHandle:update boolean")
+                            assert(type(h.close) == "function", "expected RPC SelectHandle:close method")
+                        end,
+                    })
+                    assert(err ~= "unavailable", "expected RPC UI responder to be attached")
+                    "#,
+                )
+                .eval_async::<mlua::Value>()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:#}"))
+        };
+        let responder = async {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let mut line = String::new();
+                    let n = cr.read_line(&mut line).await?;
+                    anyhow::ensure!(n > 0, "RPC server closed before ui/select request");
+                    let msg: Value = serde_json::from_str(&line)?;
+                    if msg.get("method").and_then(Value::as_str) == Some(mare_protocol::methods::UI_SELECT) {
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": msg.get("id").cloned().unwrap(),
+                            "result": { "cancelled": true }
+                        });
+                        let mut out = serde_json::to_string(&reply)?;
+                        out.push('\n');
+                        cw.write_all(out.as_bytes()).await?;
+                        cw.flush().await?;
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                }
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out waiting for ui/select RPC request"))?
+        };
+        tokio::try_join!(select_lua, responder).unwrap();
+
+        mare_binding::register_public_userdata(rpc_rt.host.lua()).unwrap();
+        mare_shared::lua::register_task_userdata(rpc_rt.host.lua()).unwrap();
+        mare_host::register_public_host_apis(rpc_rt.host.lua()).unwrap();
+        let rpc_vm = reg::vm_manifest_kinds(rpc_rt.host.lua());
+        assert!(
+            !rpc_vm.values().any(|k| *k == CallableKind::Conflict),
+            "RPC frontend VM has sync/async manifest conflicts: {rpc_vm:?}"
+        );
+        assert_eq!(
+            rpc_vm.get("ui.confirm").copied(),
+            Some(CallableKind::Async),
+            "RPC frontend must register ui.confirm as async"
+        );
+        assert_eq!(
+            rpc_vm.get("mare.SelectHandle:is_open").copied(),
+            Some(CallableKind::Sync),
+            "RPC frontend must register mare.SelectHandle:is_open as sync"
+        );
+        assert_eq!(
+            rpc_vm.get("mare.SelectHandle:update").copied(),
+            Some(CallableKind::Sync),
+            "RPC frontend must register mare.SelectHandle:update as sync"
+        );
+        assert_eq!(
+            rpc_vm.get("mare.SelectHandle:close").copied(),
+            Some(CallableKind::Sync),
+            "RPC frontend must register mare.SelectHandle:close as sync"
+        );
+
+        // 3. Walk live C callables on `mare.*` and `ui.*` across BOTH frontends to verify zero
+        //    unclassified public Rust registrations.
+        let skip_internal_subtrees: BTreeSet<&str> =
+            ["ui.frontend", "mare.config", "mare.loader", "mare.host"].into_iter().collect();
+        // `ui.theme_style` in `ui_components.lua` directly aliases the C function created for `ui.style`
+        // while wrapping `ui.style` in Lua; its declaration (`types/mare/ui.lua`) is still verified sync.
+        let allowed_unregistered: BTreeSet<&str> = ["ui.theme_style"].into_iter().collect();
+        for (label, lua, vm) in [("local", host.lua(), &local_vm), ("rpc", rpc_rt.host.lua(), &rpc_vm)] {
+            let unreg = audit_vm_public_c_callables(lua, vm, &skip_internal_subtrees, &allowed_unregistered);
+            assert!(unreg.is_empty(), "{label} VM has unclassified public C callables:\n{}", unreg.join("\n"));
+        }
+
+        // 4. Merge all frontend manifests + UserData manifest and check bidirectional parity.
+        let userdata: BTreeMap<String, CallableKind> = reg::userdata_snapshot()
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("mare.ParityProbe") && !k.starts_with("mare.ParityClass"))
+            .collect();
+        let merged = reg::merge_frontend_manifests([&local_vm, &rpc_vm], &userdata);
+        let declared = parse_declared_async_surface(&non_generated_mare_types());
+        let lua_wrappers: BTreeSet<&str> = BTreeSet::new();
+        let lua_fields: BTreeSet<&str> = [
+            "mare.HttpResponse.body",
+            "mare.PluginDef.apply",
+            "mare.Provider.login",
+            "mare.Provider.prepare",
+            "mare.ToolDef.execute",
+            "mare.WebFetchBackend.fetch",
+            "mare.WebSearchBackend.search",
+        ]
+        .into_iter()
+        .collect();
+        let rust_internal: BTreeSet<&str> = BTreeSet::new();
+        let errors = rust_manifest_parity_errors(&merged, &declared, &lua_wrappers, &lua_fields, &rust_internal);
+        assert!(errors.is_empty(), "Rust <-> types/ async parity errors ({}):\n{}", errors.len(), errors.join("\n"));
+
+        // 5. Verify Rust-backed `service_async_fn`/`service_sync_fn` methods match contracts & `.gen.lua`.
+        let svc_manifest = reg::service_snapshot();
+        let all_contracts = contracts();
+        assert!(
+            svc_manifest.contains_key(&("options".to_string(), "get".to_string()))
+                && svc_manifest.contains_key(&("options".to_string(), "set".to_string())),
+            "options service methods must register in service_snapshot: {svc_manifest:?}"
+        );
+        let gen_files = load_generated_service_types();
+        let svc_errors = service_manifest_parity_errors(&svc_manifest, &all_contracts, &gen_files);
+        assert!(
+            svc_errors.is_empty(),
+            "Rust <-> contract <-> .gen.lua service async parity errors ({}):\n{}",
+            svc_errors.len(),
+            svc_errors.join("\n")
+        );
+
+        rpc_task.abort();
+        drop(cr);
+        drop(cw);
+        drop(rpc);
+        manager.shutdown_all().await;
+        host.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rust_lua_async_parity_mutation_counter_tests() {
+    local(async {
+        use mare_shared::lua::reg::{self, CallableKind};
+
+        let base_types = vec![(
+            std::path::PathBuf::from("sample.lua"),
+            r#"---@class mare.Sample
+local Sample = {}
+---@async
+function Sample:run() end
+function Sample:sync_op() end
+---@class mare.DynHandle
+---@field save async fun()
+---@class mare.DynNs
+mare.dyn = {}
+---@async
+function mare.dyn.fetch() end
+function mare.dyn.info() end
+"#
+            .to_string(),
+        )];
+        let declared = parse_declared_async_surface(&base_types);
+        assert!(declared.stray_async.is_empty(), "{:?}", declared.stray_async);
+        assert!(declared.duplicate_decls.is_empty(), "{:?}", declared.duplicate_decls);
+
+        let mut manifest = BTreeMap::new();
+        manifest.insert("mare.Sample:run".to_string(), CallableKind::Async);
+        manifest.insert("mare.Sample:sync_op".to_string(), CallableKind::Sync);
+        manifest.insert("mare.DynHandle.save".to_string(), CallableKind::Async);
+        manifest.insert("mare.dyn.fetch".to_string(), CallableKind::Async);
+        manifest.insert("mare.dyn.info".to_string(), CallableKind::Sync);
+
+        let empty = BTreeSet::new();
+        assert!(rust_manifest_parity_errors(&manifest, &declared, &empty, &empty, &empty).is_empty());
+
+        // Mutation 1: Real booted Host VM + mutated real `types/mare/fs.lua` — removing `---@async` from `mare.fs.read`
+        let env = TestEnv::new().await;
+        let host = env.host().all_builtins().no_session().build().await;
+        let real_vm = reg::vm_manifest_kinds(host.lua());
+        let fs_path = preset().join("types/mare/fs.lua");
+        let fs_text = std::fs::read_to_string(&fs_path).unwrap();
+        let read_pos = fs_text.find("function mare.fs.read(").expect("mare.fs.read missing in fs.lua");
+        let block_start = fs_text[..read_pos].rfind("\n---@async\n").expect("---@async above mare.fs.read missing");
+        let mutated_fs = format!("{}\n{}", &fs_text[..block_start], &fs_text[block_start + "\n---@async\n".len()..]);
+        assert_ne!(fs_text, mutated_fs, "failed to mutate real mare.fs.read declaration");
+        let mutated_types: Vec<(std::path::PathBuf, String)> = non_generated_mare_types()
+            .into_iter()
+            .map(|(p, text)| if p == fs_path { (p, mutated_fs.clone()) } else { (p, text) })
+            .collect();
+        let errs = rust_manifest_parity_errors(
+            &real_vm,
+            &parse_declared_async_surface(&mutated_types),
+            &empty,
+            &empty,
+            &empty,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("missing ---@async") && e.contains("mare.fs.read")),
+            "expected real types/mare/fs.lua mutation against real Host VM to fail parity, got: {errs:?}"
+        );
+
+        // Mutation 1b: Real `service_snapshot()` + mutated real `options.gen.lua` & `workspace.gen.lua`
+        let real_svc = reg::service_snapshot();
+        let real_contracts = contracts();
+        let base_gen = load_generated_service_types();
+        let mut missing_svc_async_gen = base_gen.clone();
+        let (opt_path, opt_text) = missing_svc_async_gen.get("options").unwrap().clone();
+        let opt_get_pos = opt_text.find("function M:get(").expect("OptionsService M:get missing");
+        let opt_async_pos =
+            opt_text[..opt_get_pos].rfind("\n---@async\n").expect("---@async above OptionsService:get missing");
+        let mutated_opt_text =
+            format!("{}\n{}", &opt_text[..opt_async_pos], &opt_text[opt_async_pos + "\n---@async\n".len()..]);
+        missing_svc_async_gen.insert("options".to_string(), (opt_path, mutated_opt_text));
+        let svc_errs = service_manifest_parity_errors(&real_svc, &real_contracts, &missing_svc_async_gen);
+        assert!(
+            svc_errs.iter().any(|e| e.contains("options.gen.lua") && e.contains("OptionsService.get")),
+            "expected mutated options.gen.lua missing ---@async failure, got: {svc_errs:?}"
+        );
+
+        let mut stale_svc_async_gen = base_gen;
+        let (ws_path, ws_text) = stale_svc_async_gen.get("workspace").unwrap().clone();
+        let mutated_ws_text = ws_text.replacen("function M:get(", "---@async\nfunction M:get(", 1);
+        assert_ne!(ws_text, mutated_ws_text);
+        stale_svc_async_gen.insert("workspace".to_string(), (ws_path, mutated_ws_text));
+        let svc_errs = service_manifest_parity_errors(&real_svc, &real_contracts, &stale_svc_async_gen);
+        assert!(
+            svc_errs.iter().any(|e| e.contains("workspace.gen.lua") && e.contains("WorkspaceService.get")),
+            "expected mutated workspace.gen.lua stale ---@async failure, got: {svc_errs:?}"
+        );
+        host.shutdown().await;
+
+        // Mutation 2: Real runtime `UserData` `coded_async_field_method` vs `coded_sync_field_method`
+        struct ProbeAsync;
+        impl mlua::UserData for ProbeAsync {
+            fn add_fields<F: mlua::UserDataFields<Self>>(f: &mut F) {
+                reg::coded_async_field_method(
+                    f,
+                    "mare.ParityProbeAsync",
+                    "call",
+                    "mare.test.parity_probe_async",
+                    "@parity_probe_async",
+                    |_, (): ()| async move { Ok((true, "async_ok")) },
+                );
+            }
+        }
+        struct ProbeSync;
+        impl mlua::UserData for ProbeSync {
+            fn add_fields<F: mlua::UserDataFields<Self>>(f: &mut F) {
+                reg::coded_sync_field_method(
+                    f,
+                    "mare.ParityProbeSync",
+                    "call",
+                    "mare.test.parity_probe_sync",
+                    "@parity_probe_sync",
+                    |_, (): ()| Ok((true, "sync_ok")),
+                );
+            }
+        }
+
+        // Mutation 3: Two distinct UserData classes registering the same method name `run`
+        struct ClassA;
+        impl mlua::UserData for ClassA {
+            fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+                reg::sync_method(m, "mare.ParityClassA", "run", |_, _, ()| Ok("a"));
+            }
+        }
+        struct ClassB;
+        impl mlua::UserData for ClassB {
+            fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+                reg::async_method(m, "mare.ParityClassB", "run", |_, _, ()| async { Ok("b") });
+            }
+        }
+
+        let lua = mlua::Lua::new();
+        reg::register_userdata::<ProbeAsync>(&lua).unwrap();
+        reg::register_userdata::<ProbeSync>(&lua).unwrap();
+        reg::register_userdata::<ClassA>(&lua).unwrap();
+        reg::register_userdata::<ClassB>(&lua).unwrap();
+        lua.globals().set("pa", ProbeAsync).unwrap();
+        lua.globals().set("ps", ProbeSync).unwrap();
+        lua.globals().set("ca", ClassA).unwrap();
+        lua.globals().set("cb", ClassB).unwrap();
+        let probe_res: (String, String, String, String) =
+            lua.load(r#"return pa.call(), ps.call(), ca:run(), cb:run()"#).eval_async().await.unwrap();
+        assert_eq!(probe_res, ("async_ok".into(), "sync_ok".into(), "a".into(), "b".into()));
+
+        let ud = reg::userdata_snapshot();
+        assert_eq!(ud.get("mare.ParityProbeAsync:call").copied(), Some(CallableKind::Async));
+        assert_eq!(ud.get("mare.ParityProbeSync:call").copied(), Some(CallableKind::Sync));
+        assert_eq!(ud.get("mare.ParityClassA:run").copied(), Some(CallableKind::Sync));
+        assert_eq!(ud.get("mare.ParityClassB:run").copied(), Some(CallableKind::Async));
+
+        let matching_ud_decl = vec![(
+            std::path::PathBuf::from("probe.lua"),
+            r#"---@class mare.ParityProbeAsync
+---@field call async fun(): string
+---@class mare.ParityProbeSync
+---@field call fun(): string
+---@class mare.ParityClassA
+local ParityClassA = {}
+function ParityClassA:run() end
+---@class mare.ParityClassB
+local ParityClassB = {}
+---@async
+function ParityClassB:run() end
+"#
+            .to_string(),
+        )];
+        let probe_manifest: BTreeMap<String, CallableKind> =
+            ud.into_iter().filter(|(k, _)| k.starts_with("mare.Parity")).collect();
+        assert!(
+            rust_manifest_parity_errors(
+                &probe_manifest,
+                &parse_declared_async_surface(&matching_ud_decl),
+                &empty,
+                &empty,
+                &empty
+            )
+            .is_empty()
+        );
+        // Flipping `async fun()` -> `fun()` on ProbeAsync.call and adding stale ---@async on ClassA:run
+        let flipped_ud_decl = vec![(
+            std::path::PathBuf::from("probe.lua"),
+            matching_ud_decl[0]
+                .1
+                .replace("call async fun()", "call fun()")
+                .replace("function ParityClassA:run() end", "---@async\nfunction ParityClassA:run() end"),
+        )];
+        let errs = rust_manifest_parity_errors(
+            &probe_manifest,
+            &parse_declared_async_surface(&flipped_ud_decl),
+            &empty,
+            &empty,
+            &empty,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("missing ---@async") && e.contains("mare.ParityProbeAsync.call"))
+                && errs.iter().any(|e| e.contains("stale ---@async") && e.contains("mare.ParityClassA.run")),
+            "expected field-method and multi-class parity failures, got: {errs:?}"
+        );
+
+        // Mutation 4: Unclassified public C callable placed directly on `mare` fails runtime introspection
+        let mare_probe = lua.create_table().unwrap();
+        mare_probe.raw_set("unclassified_probe", reg::internal_sync_fn(&lua, |_, ()| Ok(())).unwrap()).unwrap();
+        lua.globals().set("mare", mare_probe).unwrap();
+        let vm_empty = reg::vm_manifest_kinds(&lua);
+        let c_errs = audit_vm_public_c_callables(&lua, &vm_empty, &BTreeSet::new(), &BTreeSet::new());
+        assert!(
+            c_errs.iter().any(|e| e.contains("mare.unclassified_probe")),
+            "expected unclassified C callable error, got: {c_errs:?}"
+        );
+
+        // Mutation 5: Real cross-frontend VM drift (`Sync` on VM A + `Async` on VM B requires `---@async` in LuaLS)
+        let vm_a = mlua::Lua::new();
+        reg::sync_fn(&vm_a, "ui.shared_op", |_, ()| Ok("sync")).unwrap();
+        let vm_b = mlua::Lua::new();
+        reg::async_fn(&vm_b, "ui.shared_op", |_, ()| async { Ok("async") }).unwrap();
+        let fe_a = reg::vm_manifest_kinds(&vm_a);
+        let fe_b = reg::vm_manifest_kinds(&vm_b);
+        let merged_ab = reg::merge_frontend_manifests([&fe_a, &fe_b], &BTreeMap::new());
+        assert_eq!(merged_ab.get("ui.shared_op").copied(), Some(CallableKind::Async));
+
+        let shared_async_luals = vec![(
+            std::path::PathBuf::from("ui_shared.lua"),
+            "ui = {}\n---@async\nfunction ui.shared_op() end\n".to_string(),
+        )];
+        let shared_sync_luals =
+            vec![(std::path::PathBuf::from("ui_shared.lua"), "ui = {}\nfunction ui.shared_op() end\n".to_string())];
+        assert!(
+            rust_manifest_parity_errors(
+                &merged_ab,
+                &parse_declared_async_surface(&shared_async_luals),
+                &empty,
+                &empty,
+                &empty
+            )
+            .is_empty()
+        );
+        let errs = rust_manifest_parity_errors(
+            &merged_ab,
+            &parse_declared_async_surface(&shared_sync_luals),
+            &empty,
+            &empty,
+            &empty,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("missing ---@async") && e.contains("ui.shared_op")),
+            "expected cross-frontend missing ---@async error, got: {errs:?}"
+        );
+
+        let merged_sync = reg::merge_frontend_manifests([&fe_a], &BTreeMap::new());
+        let errs = rust_manifest_parity_errors(
+            &merged_sync,
+            &parse_declared_async_surface(&shared_async_luals),
+            &empty,
+            &empty,
+            &empty,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("stale ---@async") && e.contains("ui.shared_op")),
+            "expected stale ---@async when only sync frontend exists, got: {errs:?}"
+        );
+
+        // Mutation 5b: Missing declaration on CallableKind::Sync fails parity
+        let vm_missing_sync = mlua::Lua::new();
+        reg::sync_fn(&vm_missing_sync, "ui.undocumented_sync", |_, ()| Ok(())).unwrap();
+        let errs =
+            rust_manifest_parity_errors(&reg::vm_manifest_kinds(&vm_missing_sync), &declared, &empty, &empty, &empty);
+        assert!(
+            errs.iter().any(|e| e.contains("missing from types/") && e.contains("ui.undocumented_sync")),
+            "expected missing declaration error on CallableKind::Sync, got: {errs:?}"
+        );
+
+        // Mutation 6: stray ---@async on ---@class & conflicting single-VM registration
+        let stray = vec![(
+            std::path::PathBuf::from("sample.lua"),
+            "---@async\n---@class mare.Bad\nlocal Bad = {}\n".to_string(),
+        )];
+        let stray_decl = parse_declared_async_surface(&stray);
+        assert!(!stray_decl.stray_async.is_empty(), "expected stray ---@async detection");
+
+        let mut conflict_manifest = manifest.clone();
+        conflict_manifest.insert("mare.dyn.fetch".to_string(), CallableKind::Conflict);
+        let errs = rust_manifest_parity_errors(&conflict_manifest, &declared, &empty, &empty, &empty);
+        assert!(
+            errs.iter().any(|e| e.contains("conflict") && e.contains("mare.dyn.fetch")),
+            "expected conflict error, got: {errs:?}"
+        );
+    })
+    .await;
 }

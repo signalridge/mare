@@ -1,4 +1,5 @@
 use super::*;
+use mare_shared::lua::reg;
 
 pub(super) type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 struct GuardedStream {
@@ -200,7 +201,7 @@ impl UserData for Response {
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // read() -> next body chunk | nil
-        m.add_async_method("read", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Response", "read", |lua, this, ()| async move {
             let mut g = this.body.lock().await;
             let Some(s) = g.as_mut() else { return Ok(Value::Nil) };
             match next_watched(&this, s, None, None).await {
@@ -221,11 +222,11 @@ impl UserData for Response {
         });
         // text() -> whole remaining body. Same idle watchdog and `transport:` prefix as read(), so
         // a reset or a stalled error body (llm.http_error reads it) is retryable, not a hang.
-        m.add_async_method("text", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Response", "text", |lua, this, ()| async move {
             let out = read_all(&this).await?;
             lua.create_string(&out)
         });
-        m.add_async_method("json", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Response", "json", |lua, this, ()| async move {
             let out = read_all(&this).await?;
             let v: serde_json::Value = serde_json::from_slice(&out).map_err(|e| {
                 rt_err(format!("{MALFORMED}invalid JSON body: {}", mare_shared::redact::redact_str(&e.to_string())))
@@ -233,7 +234,7 @@ impl UserData for Response {
             json_to_lua(&lua, &v)
         });
         // next_event() -> {event, data, id} | nil  (SSE)
-        m.add_async_method("next_event", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Response", "next_event", |lua, this, ()| async move {
             let mut sg = this.sse.lock().await;
             if sg.is_none() {
                 let body = this.body.lock().await.take();
@@ -295,14 +296,14 @@ impl UserData for Response {
                 return Ok(Value::Table(t));
             }
         });
-        m.add_method("mark_progress", |_, this, ()| {
+        reg::sync_method(m, "mare.Response", "mark_progress", |_, this, ()| {
             this.seen_progress.store(true, std::sync::atomic::Ordering::SeqCst);
             if let Ok(mut last) = this.last_progress.lock() {
                 *last = std::time::Instant::now();
             }
             Ok(())
         });
-        m.add_async_method("close", |_, this, ()| async move {
+        reg::async_method(m, "mare.Response", "close", |_, this, ()| async move {
             this.close_token.cancel();
             this.body.lock().await.take();
             this.sse.lock().await.take();

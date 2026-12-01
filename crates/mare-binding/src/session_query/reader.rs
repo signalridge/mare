@@ -1,5 +1,5 @@
 //! Event-level reading with neighborhood summaries and UTF-8 bounded chunking.
-use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, json_to_lua_lossless_bounded, reg, rt_err};
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -194,53 +194,47 @@ pub(super) fn read_item_projected(
 }
 
 pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
-    store.set(
-        "read_event",
-        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
-            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = cancel.clone().drop_guard();
-            let prepared: mlua::Result<_> = (|| {
-                let live = parse_live(&lua, &opts)?;
-                let args: Read = super::parse_args(&lua, mlua::Value::Table(args))?;
-                let source = scope(&lua)?;
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((args, source, live, projector))
-            })();
-            async move {
-                let _guard = guard;
-                let (args, source, live, projector) = prepared?;
-                let result = run_blocking(move || {
-                    let position: Position = decode(&args.event_id)?;
-                    let mut corpus = corpus_with_live(&source, &cancel, Some(&position.session_id), None, &live)?;
-                    read_projected(&mut corpus, args, &projector)
-                })
-                .await?;
-                json_to_lua(&lua, &result)
-            }
-        })?,
-    )?;
-    store.set(
-        "read_item",
-        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
-            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = cancel.clone().drop_guard();
-            let prepared: mlua::Result<_> = (|| {
-                let live = parse_live(&lua, &opts)?;
-                let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;
-                let source = scope(&lua)?;
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((args, source, live, projector))
-            })();
-            async move {
-                let _guard = guard;
-                let (args, source, live, projector) = prepared?;
-                let result = run_blocking(move || {
-                    let mut corpus = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
-                    read_item_projected(&mut corpus, args, &projector)
-                })
-                .await?;
-                json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
-            }
-        })?,
-    )
+    reg::set_async_fn(lua, store, "mare.store", "read_event", |lua, (args, opts): (Table, Option<Table>)| {
+        let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+        let guard = cancel.clone().drop_guard();
+        let prepared: mlua::Result<_> = (|| {
+            let live = parse_live(&lua, &opts)?;
+            let args: Read = super::parse_args(&lua, mlua::Value::Table(args))?;
+            let source = scope(&lua)?;
+            let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+            Ok((args, source, live, projector))
+        })();
+        async move {
+            let _guard = guard;
+            let (args, source, live, projector) = prepared?;
+            let result = run_blocking(move || {
+                let position: Position = decode(&args.event_id)?;
+                let mut corpus = corpus_with_live(&source, &cancel, Some(&position.session_id), None, &live)?;
+                read_projected(&mut corpus, args, &projector)
+            })
+            .await?;
+            json_to_lua(&lua, &result)
+        }
+    })?;
+    reg::set_async_fn(lua, store, "mare.store", "read_item", |lua, (args, opts): (Table, Option<Table>)| {
+        let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+        let guard = cancel.clone().drop_guard();
+        let prepared: mlua::Result<_> = (|| {
+            let live = parse_live(&lua, &opts)?;
+            let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;
+            let source = scope(&lua)?;
+            let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+            Ok((args, source, live, projector))
+        })();
+        async move {
+            let _guard = guard;
+            let (args, source, live, projector) = prepared?;
+            let result = run_blocking(move || {
+                let mut corpus = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
+                read_item_projected(&mut corpus, args, &projector)
+            })
+            .await?;
+            json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
+        }
+    })
 }

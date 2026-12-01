@@ -408,3 +408,14 @@ impl ShutdownReport {
         !self.unconfirmed_tasks.is_empty() || !self.unconfirmed_trees.is_empty()
     }
 }
+
+/// Eagerly triggers public host `UserData` and child-VM capability registrations for
+/// API-parity inspection without launching a subagent session.
+#[doc(hidden)]
+pub fn register_public_host_apis(lua: &mlua::Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<agent::AgentHandle>(lua)?;
+    mare_shared::lua::reg::register_userdata::<agent::SubagentTranscriptReader>(lua)?;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    approvals::shared_rule::install(lua, tx)?;
+    Ok(())
+}

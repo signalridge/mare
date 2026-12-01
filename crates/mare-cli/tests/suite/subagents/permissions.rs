@@ -1294,14 +1294,12 @@ async fn ancestor_tightening_after_tool_freeze_before_child_reserve_reaches_new_
             b2.wait();
         });
 
-        let wait_tighten = h
-            .lua()
-            .create_function(move |_, ()| {
-                at_freeze.wait();
-                after_tighten.wait();
-                Ok(())
-            })
-            .unwrap();
+        let wait_tighten = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+            at_freeze.wait();
+            after_tighten.wait();
+            Ok(())
+        })
+        .unwrap();
         h.lua().globals().set("WAIT_ANCESTOR_TIGHTEN", wait_tighten).unwrap();
 
         let msgs: String = eval(

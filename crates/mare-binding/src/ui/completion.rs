@@ -13,7 +13,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use mare_shared::lua::call_async;
+use mare_shared::lua::{call_async, reg};
 use mare_shared::ui::{CompletionSourceMeta, UiCmd, UiShared};
 
 use super::non_neg_int;
@@ -163,103 +163,94 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     let comp = lua.create_table()?;
 
     let s = shared.clone();
-    comp.set(
-        "register",
-        lua.create_function(move |lua, spec: Table| {
-            let name: String = spec
-                .get::<Option<String>>("name")?
-                .filter(|n| !n.trim().is_empty())
-                .ok_or_else(|| mlua::Error::runtime("mare.ui.completion.register: non-empty `name` is required"))?;
-            let triggers = parse_triggers(spec.get::<Value>("triggers")?)?;
-            let complete: Function = spec
-                .get::<Option<Function>>("complete")?
-                .ok_or_else(|| mlua::Error::runtime("mare.ui.completion.register: `complete` function is required"))?;
-            let enabled: Value = spec.get("enabled")?;
-            match &enabled {
-                Value::Nil | Value::Boolean(_) | Value::Function(_) => {}
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "mare.ui.completion.register: `enabled` must be a boolean or function",
-                    ));
-                }
+    reg::set_sync_fn(lua, &comp, "ui.completion", "register", move |lua, spec: Table| {
+        let name: String = spec
+            .get::<Option<String>>("name")?
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(|| mlua::Error::runtime("mare.ui.completion.register: non-empty `name` is required"))?;
+        let triggers = parse_triggers(spec.get::<Value>("triggers")?)?;
+        let complete: Function = spec
+            .get::<Option<Function>>("complete")?
+            .ok_or_else(|| mlua::Error::runtime("mare.ui.completion.register: `complete` function is required"))?;
+        let enabled: Value = spec.get("enabled")?;
+        match &enabled {
+            Value::Nil | Value::Boolean(_) | Value::Function(_) => {}
+            _ => {
+                return Err(mlua::Error::runtime(
+                    "mare.ui.completion.register: `enabled` must be a boolean or function",
+                ));
             }
-            let min_prefix = non_neg_usize(spec.get::<Value>("min_prefix")?, "min_prefix")?.unwrap_or(0);
-            let score_offset = score_offset_i32(spec.get::<Value>("score_offset")?)?;
-            let timeout_ms = non_neg_usize(spec.get::<Value>("timeout_ms")?, "timeout_ms")?
-                .map(|n| n.max(1) as u64)
-                .unwrap_or(DEFAULT_TIMEOUT_MS);
+        }
+        let min_prefix = non_neg_usize(spec.get::<Value>("min_prefix")?, "min_prefix")?.unwrap_or(0);
+        let score_offset = score_offset_i32(spec.get::<Value>("score_offset")?)?;
+        let timeout_ms = non_neg_usize(spec.get::<Value>("timeout_ms")?, "timeout_ms")?
+            .map(|n| n.max(1) as u64)
+            .unwrap_or(DEFAULT_TIMEOUT_MS);
 
-            let id = s.next_id.fetch_add(1, Ordering::Relaxed);
-            let cb_tbl = lua.named_registry_value::<Table>(CALLBACKS_REG_KEY)?;
-            let entry = lua.create_table()?;
-            entry.set("complete", complete)?;
-            entry.set("enabled", enabled)?;
-            cb_tbl.set(id, entry)?;
+        let id = s.next_id.fetch_add(1, Ordering::Relaxed);
+        let cb_tbl = lua.named_registry_value::<Table>(CALLBACKS_REG_KEY)?;
+        let entry = lua.create_table()?;
+        entry.set("complete", complete)?;
+        entry.set("enabled", enabled)?;
+        cb_tbl.set(id, entry)?;
 
-            s.completion_sources.write().unwrap().push(CompletionSourceMeta {
-                id,
-                name,
-                triggers,
-                min_prefix,
-                score_offset,
-                timeout_ms,
-            });
+        s.completion_sources.write().unwrap().push(CompletionSourceMeta {
+            id,
+            name,
+            triggers,
+            min_prefix,
+            score_offset,
+            timeout_ms,
+        });
 
-            let s_rel = s.clone();
-            let released = Arc::new(AtomicBool::new(false));
-            let release = lua.create_function(move |lua, ()| {
-                if released.swap(true, Ordering::AcqRel) {
-                    return Ok(());
-                }
-                s_rel.completion_sources.write().unwrap().retain(|src| src.id != id);
-                if let Ok(cb_tbl) = lua.named_registry_value::<Table>(CALLBACKS_REG_KEY) {
-                    let _ = cb_tbl.set(id, Value::Nil);
-                }
-                s_rel.send(UiCmd::CompletionSourceRemoved { id });
-                Ok(())
-            })?;
-            Ok(release)
-        })?,
-    )?;
+        let s_rel = s.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let release = reg::internal_sync_fn(lua, move |lua, ()| {
+            if released.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            s_rel.completion_sources.write().unwrap().retain(|src| src.id != id);
+            if let Ok(cb_tbl) = lua.named_registry_value::<Table>(CALLBACKS_REG_KEY) {
+                let _ = cb_tbl.set(id, Value::Nil);
+            }
+            s_rel.send(UiCmd::CompletionSourceRemoved { id });
+            Ok(())
+        })?;
+        Ok(release)
+    })?;
 
     // Collect merged completion items from all registered sources matching `ev` (for tests & RPC).
     let s = shared.clone();
-    comp.set(
-        "collect",
-        lua.create_async_function(move |lua, ev: Table| {
-            let s = s.clone();
-            async move {
-                let token = ev.get::<Option<String>>("token")?.unwrap_or_default();
-                let force = ev.get::<Option<bool>>("force")?.unwrap_or(true);
-                let ranked = collect_ranked(&lua, &s, &Value::Table(ev), &token, force).await;
-                let out = lua.create_table()?;
-                for (i, (_, tbl)) in ranked.into_iter().enumerate() {
-                    out.set(i + 1, tbl)?;
-                }
-                Ok(Value::Table(out))
+    reg::set_async_fn(lua, &comp, "ui.completion", "collect", move |lua, ev: Table| {
+        let s = s.clone();
+        async move {
+            let token = ev.get::<Option<String>>("token")?.unwrap_or_default();
+            let force = ev.get::<Option<bool>>("force")?.unwrap_or(true);
+            let ranked = collect_ranked(&lua, &s, &Value::Table(ev), &token, force).await;
+            let out = lua.create_table()?;
+            for (i, (_, tbl)) in ranked.into_iter().enumerate() {
+                out.set(i + 1, tbl)?;
             }
-        })?,
-    )?;
+            Ok(Value::Table(out))
+        }
+    })?;
 
     // Support `mare.ui.completion.register(...)` even without extra helpers.
     let s = shared.clone();
-    comp.set(
-        "list",
-        lua.create_function(move |lua, ()| {
-            let out = lua.create_table()?;
-            for (i, m) in s.completion_sources.read().unwrap().iter().enumerate() {
-                let row = lua.create_table()?;
-                row.set("id", m.id)?;
-                row.set("name", m.name.as_str())?;
-                row.set("triggers", m.triggers.clone())?;
-                row.set("min_prefix", m.min_prefix)?;
-                row.set("score_offset", m.score_offset)?;
-                row.set("timeout_ms", m.timeout_ms)?;
-                out.set(i + 1, row)?;
-            }
-            Ok(MultiValue::from_vec(vec![Value::Table(out)]))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &comp, "ui.completion", "list", move |lua, ()| {
+        let out = lua.create_table()?;
+        for (i, m) in s.completion_sources.read().unwrap().iter().enumerate() {
+            let row = lua.create_table()?;
+            row.set("id", m.id)?;
+            row.set("name", m.name.as_str())?;
+            row.set("triggers", m.triggers.clone())?;
+            row.set("min_prefix", m.min_prefix)?;
+            row.set("score_offset", m.score_offset)?;
+            row.set("timeout_ms", m.timeout_ms)?;
+            out.set(i + 1, row)?;
+        }
+        Ok(MultiValue::from_vec(vec![Value::Table(out)]))
+    })?;
 
     ui.set("completion", comp)?;
     Ok(())

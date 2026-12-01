@@ -256,8 +256,9 @@ pub struct AgentHandle {
 
 impl UserData for AgentHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("subagent_id", |_, this, ()| Ok(this.id.clone()));
-        m.add_method("info", |lua, this, ()| {
+        use mare_shared::lua::reg;
+        reg::sync_method(m, "mare.SubagentHandle", "subagent_id", |_, this, ()| Ok(this.id.clone()));
+        reg::sync_method(m, "mare.SubagentHandle", "info", |lua, this, ()| {
             json_to_lua_lossless_bounded(
                 lua,
                 &serde_json::to_value(&this.info).map_err(rt_err)?,
@@ -265,7 +266,7 @@ impl UserData for AgentHandle {
             )
         });
         // next_event() -> {name, payload} | nil when finished
-        m.add_async_method("next_event", |lua, this, ()| async move {
+        reg::async_method(m, "mare.SubagentHandle", "next_event", |lua, this, ()| async move {
             match this.events.lock().await.recv().await {
                 Some(ev) => {
                     let t = lua.create_table()?;
@@ -277,7 +278,7 @@ impl UserData for AgentHandle {
             }
         });
         // wait() -> result {text, messages, usage} (raises on failure)
-        m.add_async_method("wait", |lua, this, ()| async move {
+        reg::async_method(m, "mare.SubagentHandle", "wait", |lua, this, ()| async move {
             // Completion belongs to the handle, never to an individual waiter. Each call
             // owns its subscription, so cancellation cannot consume a receiver or retain
             // an exclusive lock needed by a later Lua coroutine.
@@ -292,7 +293,7 @@ impl UserData for AgentHandle {
                 Err(e) => Err(rt_err(e.to_string())),
             }
         });
-        m.add_method("cancel", |_, this, ()| {
+        reg::sync_method(m, "mare.SubagentHandle", "cancel", |_, this, ()| {
             if let Some(scope) = &this.cancel_scope {
                 scope.cancel_as("parent");
             } else {
@@ -300,7 +301,7 @@ impl UserData for AgentHandle {
             }
             Ok(())
         });
-        m.add_method("steer", |lua, this, text: String| {
+        reg::sync_method(m, "mare.SubagentHandle", "steer", |lua, this, text: String| {
             let sync = match (this.inherits_parent_preset, this.cancel_scope.as_ref()) {
                 (true, Some(scope)) => Some(parent_permission_sync(lua, scope)?),
                 _ => None,
@@ -333,14 +334,15 @@ impl SubagentTranscriptReader {
 
 impl UserData for SubagentTranscriptReader {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("snapshot", |lua, this, ()| {
+        use mare_shared::lua::reg;
+        reg::sync_method(m, "mare.SubagentTranscriptReader", "snapshot", |lua, this, ()| {
             json_to_lua_lossless_bounded(
                 lua,
                 &serde_json::to_value(&this.snapshot).map_err(rt_err)?,
                 HISTORY_LOSSLESS_MAX_NODES,
             )
         });
-        m.add_async_method("next_event", |lua, this, ()| async move {
+        reg::async_method(m, "mare.SubagentTranscriptReader", "next_event", |lua, this, ()| async move {
             let mut guard = this.cursor.lock().await;
             let Some(cursor) = guard.as_mut() else {
                 return Ok(Value::Nil);
@@ -374,7 +376,7 @@ impl UserData for SubagentTranscriptReader {
             }
             Ok(Value::Table(t))
         });
-        m.add_method("close", |_, this, ()| {
+        reg::sync_method(m, "mare.SubagentTranscriptReader", "close", |_, this, ()| {
             this.closed.cancel();
             if let Ok(mut guard) = this.cursor.try_lock() {
                 *guard = None;
@@ -1064,95 +1066,91 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         pending_drains: Vec::new(),
         draining: false,
     }))));
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
-    t.set("start", mare_shared::lua_error::wrap_coded(lua, "@subagent/wrap", lua.create_function(start_raw)?)?)?;
     t.set(
-        "tool_allowed",
-        lua.create_function(|lua, (name, source): (String, Option<String>)| {
-            let ceiling = lua.app_data_ref::<ToolCeiling>().ok_or_else(|| rt_err("tool ceiling unavailable"))?;
-            Ok(ceiling.allows(&name, source.as_deref()))
-        })?,
+        "start",
+        mare_shared::lua_error::wrap_coded(
+            lua,
+            "@subagent/wrap",
+            reg::sync_fn(lua, "mare.subagent.start", start_raw)?,
+        )?,
     )?;
-    t.set(
+    reg::set_sync_fn(lua, &t, "mare.subagent", "tool_allowed", |lua, (name, source): (String, Option<String>)| {
+        let ceiling = lua.app_data_ref::<ToolCeiling>().ok_or_else(|| rt_err("tool ceiling unavailable"))?;
+        Ok(ceiling.allows(&name, source.as_deref()))
+    })?;
+    reg::set_sync_fn(
+        lua,
+        &t,
+        "mare.subagent",
         "tool_discovered_allowed",
-        lua.create_function(|lua, (name, source): (String, Option<String>)| {
+        |lua, (name, source): (String, Option<String>)| {
             let ceiling = lua.app_data_ref::<ToolCeiling>().ok_or_else(|| rt_err("tool ceiling unavailable"))?;
             Ok(ceiling.allows_discovered(&name, source.as_deref()))
-        })?,
+        },
     )?;
-    t.set(
-        "drain_session",
-        lua.create_async_function(|lua, ()| async move {
-            let timeout = lua
-                .app_data_ref::<ParentHost>()
-                .and_then(|p| p.0.upgrade())
-                .map(|host| host.shutdown_grace())
-                .unwrap_or(DEFAULT_DRAIN_TIMEOUT);
-            drain_session_inner(
-                &lua,
-                "session_switch",
-                timeout,
-                "subagents did not stop before the session switch",
-                "child notifications did not drain before the session switch",
-            )
-            .await
-        })?,
-    )?;
-    t.set(
-        "list",
-        lua.create_function(|lua, ()| {
-            let list = registry(lua)?.list();
-            json_to_lua_lossless_bounded(lua, &serde_json::to_value(list).map_err(rt_err)?, HISTORY_LOSSLESS_MAX_NODES)
-        })?,
-    )?;
-    t.set(
-        "get",
-        lua.create_function(|lua, id: Value| {
-            let Value::String(id) = id else { return Err(rt_err("subagent_id must be a string")) };
-            let id = id.to_str()?.to_owned();
-            let item = registry(lua)?.get(&id);
-            match item {
-                Some(info) => json_to_lua_lossless_bounded(
-                    lua,
-                    &serde_json::to_value(info).map_err(rt_err)?,
-                    HISTORY_LOSSLESS_MAX_NODES,
-                ),
-                None => Ok(Value::Nil),
-            }
-        })?,
-    )?;
-    t.set(
-        "wait",
-        lua.create_async_function(|lua, (id, opts): (String, Option<Table>)| async move {
-            let reg = registry(&lua)?;
-            let timeout_ms = match opts.as_ref().map(|o| o.get::<Value>("timeout_ms")).transpose()? {
-                None | Some(Value::Nil) => None,
-                Some(Value::Integer(ms)) if ms >= 0 => Some(ms as u64),
-                Some(Value::Integer(_)) => return Err(rt_err("invalid timeout_ms: must be >= 0")),
-                Some(_) => return Err(rt_err("invalid timeout_ms: expected integer")),
-            };
-            let cancel =
-                opts.as_ref().and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten()).and_then(|v| match v {
-                    Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
-                    _ => None,
-                });
-            let res = reg.wait(&id, timeout_ms, cancel).await.map_err(rt_err)?;
-            json_to_lua_lossless_bounded(&lua, &serde_json::to_value(res).map_err(rt_err)?, HISTORY_LOSSLESS_MAX_NODES)
-        })?,
-    )?;
-    t.set(
-        "steer",
-        lua.create_function(|lua, (id, text): (String, String)| {
-            registry(lua)?
-                .steer_with_sync(&id, text, peer_caller_source(lua), |scope| {
-                    parent_permission_sync(lua, scope).map(Some).map_err(|e| e.to_string())
-                })
-                .map_err(rt_err)
-        })?,
-    )?;
-    t.set(
+    reg::set_async_fn(lua, &t, "mare.subagent", "drain_session", |lua, ()| async move {
+        let timeout = lua
+            .app_data_ref::<ParentHost>()
+            .and_then(|p| p.0.upgrade())
+            .map(|host| host.shutdown_grace())
+            .unwrap_or(DEFAULT_DRAIN_TIMEOUT);
+        drain_session_inner(
+            &lua,
+            "session_switch",
+            timeout,
+            "subagents did not stop before the session switch",
+            "child notifications did not drain before the session switch",
+        )
+        .await
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "list", |lua, ()| {
+        let list = registry(lua)?.list();
+        json_to_lua_lossless_bounded(lua, &serde_json::to_value(list).map_err(rt_err)?, HISTORY_LOSSLESS_MAX_NODES)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "get", |lua, id: Value| {
+        let Value::String(id) = id else { return Err(rt_err("subagent_id must be a string")) };
+        let id = id.to_str()?.to_owned();
+        let item = registry(lua)?.get(&id);
+        match item {
+            Some(info) => json_to_lua_lossless_bounded(
+                lua,
+                &serde_json::to_value(info).map_err(rt_err)?,
+                HISTORY_LOSSLESS_MAX_NODES,
+            ),
+            None => Ok(Value::Nil),
+        }
+    })?;
+    reg::set_async_fn(lua, &t, "mare.subagent", "wait", |lua, (id, opts): (String, Option<Table>)| async move {
+        let reg = registry(&lua)?;
+        let timeout_ms = match opts.as_ref().map(|o| o.get::<Value>("timeout_ms")).transpose()? {
+            None | Some(Value::Nil) => None,
+            Some(Value::Integer(ms)) if ms >= 0 => Some(ms as u64),
+            Some(Value::Integer(_)) => return Err(rt_err("invalid timeout_ms: must be >= 0")),
+            Some(_) => return Err(rt_err("invalid timeout_ms: expected integer")),
+        };
+        let cancel =
+            opts.as_ref().and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten()).and_then(|v| match v {
+                Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
+                _ => None,
+            });
+        let res = reg.wait(&id, timeout_ms, cancel).await.map_err(rt_err)?;
+        json_to_lua_lossless_bounded(&lua, &serde_json::to_value(res).map_err(rt_err)?, HISTORY_LOSSLESS_MAX_NODES)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "steer", |lua, (id, text): (String, String)| {
+        registry(lua)?
+            .steer_with_sync(&id, text, peer_caller_source(lua), |scope| {
+                parent_permission_sync(lua, scope).map(Some).map_err(|e| e.to_string())
+            })
+            .map_err(rt_err)
+    })?;
+    reg::set_async_fn(
+        lua,
+        &t,
+        "mare.subagent",
         "steer_with_receipt",
-        lua.create_async_function(|lua, (id, text, opts): (String, String, Option<Table>)| async move {
+        |lua, (id, text, opts): (String, String, Option<Table>)| async move {
             let reg = registry(&lua)?;
             let src = peer_caller_source(&lua);
             let client_id = opts.and_then(|o| o.get::<Option<String>>("client_id").ok().flatten());
@@ -1163,43 +1161,37 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .await
                 .map_err(rt_err)?;
             json_to_lua(&lua, &serde_json::to_value(receipt).map_err(rt_err)?)
-        })?,
+        },
     )?;
-    t.set(
-        "open_transcript",
-        lua.create_async_function(|lua, id: String| async move {
-            let reg = registry(&lua)?;
-            let open = reg.open_transcript(&id).await.map_err(rt_err)?;
-            Ok(SubagentTranscriptReader::from_open(open))
-        })?,
-    )?;
-    t.set("cancel", lua.create_function(|lua, id: String| registry(lua)?.cancel(&id).map_err(rt_err))?)?;
+    reg::set_async_fn(lua, &t, "mare.subagent", "open_transcript", |lua, id: String| async move {
+        let reg = registry(&lua)?;
+        let open = reg.open_transcript(&id).await.map_err(rt_err)?;
+        Ok(SubagentTranscriptReader::from_open(open))
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "cancel", |lua, id: String| registry(lua)?.cancel(&id).map_err(rt_err))?;
     // Only bindings minted by this host are eligible to join a live row to a transcript.
-    t.set(
-        "identity",
-        lua.create_function(|lua, id: Value| {
-            let Value::String(id) = id else {
-                return Err(rt_err("subagent identity id must be a string"));
-            };
-            let id = id.to_str()?.to_owned();
-            let scope = current_session_scope(lua)?;
-            let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| {
-                let guard = b.0.lock().ok()?;
-                let binding = guard.by_subagent.get(&id).cloned()?;
-                let (parent, session_epoch) = scope.as_ref()?;
-                (binding.get("parent_session_id").and_then(serde_json::Value::as_str) == Some(parent.as_str())
-                    && binding.get("parent_session_epoch").and_then(serde_json::Value::as_str)
-                        == Some(session_epoch.as_str()))
-                .then_some(binding)
-            });
-            match binding {
-                Some(binding) => json_to_lua(lua, &binding),
-                None => Ok(Value::Nil),
-            }
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "identity", |lua, id: Value| {
+        let Value::String(id) = id else {
+            return Err(rt_err("subagent identity id must be a string"));
+        };
+        let id = id.to_str()?.to_owned();
+        let scope = current_session_scope(lua)?;
+        let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| {
+            let guard = b.0.lock().ok()?;
+            let binding = guard.by_subagent.get(&id).cloned()?;
+            let (parent, session_epoch) = scope.as_ref()?;
+            (binding.get("parent_session_id").and_then(serde_json::Value::as_str) == Some(parent.as_str())
+                && binding.get("parent_session_epoch").and_then(serde_json::Value::as_str)
+                    == Some(session_epoch.as_str()))
+            .then_some(binding)
+        });
+        match binding {
+            Some(binding) => json_to_lua(lua, &binding),
+            None => Ok(Value::Nil),
+        }
+    })?;
     // what of a config value would not reach a sub-agent's VM (functions it can't carry)
-    t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
+    reg::set_sync_fn(lua, &t, "mare.subagent", "uncarried", |lua, v: Value| mare_shared::carry::uncarried(lua, v))?;
     crate::approvals::proposed_rule::install(lua, &t)?;
     lua.set_named_registry_value(SUBAGENT_TABLE_KEY, t.clone())?;
     mare.set(mare_plugin::SUBAGENT_GLOBAL_NAME, t)?;

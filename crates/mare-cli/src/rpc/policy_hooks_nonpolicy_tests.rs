@@ -729,12 +729,15 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             let release_rx = std::rc::Rc::new(tokio::sync::Mutex::new(release_rx));
             lua.globals()
-                .set("notify_win_sub_entered", lua.create_function(move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap())
+                .set(
+                    "notify_win_sub_entered",
+                    mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap(),
+                )
                 .unwrap();
             lua.globals()
                 .set(
                     "wait_win_sub_release",
-                    lua.create_async_function(move |_, ()| {
+                    mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let rx = release_rx.clone();
                         async move {
                             let _ = rx.lock().await.recv().await;
@@ -747,7 +750,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             lua.globals()
                 .set(
                     "cancel_win_sub_request",
-                    lua.create_function(|_, ()| {
+                    mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
                         crate::rpc::request_cancel().cancel();
                         Ok(())
                     })

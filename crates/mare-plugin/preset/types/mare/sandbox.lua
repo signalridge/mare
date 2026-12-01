@@ -25,6 +25,7 @@ local Sandbox = {}
 --- Cancellation/timeouts terminate and reap the worker process (including native C work).
 --- Failed process cleanup reports stop_unconfirmed. Host callbacks still require cooperative
 --- cancellation; confirmed worker exit never implies external effects were rolled back.
+---@async
 ---@param code string text only
 ---@param opts? mare.SandboxOptions per-run limits/expose/cancel/output callback; retained capabilities expire each run
 ---@return {result:any, output:string,state_lost?:boolean}|nil

@@ -894,13 +894,11 @@ async fn session_ended_not_emitted_on_failed_close_or_child_mode() {
         )
         .await;
         h.prompt("hello", json!({})).await.unwrap();
-        let fail = h
-            .lua()
-            .create_function(|lua, ()| {
-                mare_binding::exec_gate::fail_session_journal_ops(lua, 0, false, true);
-                Ok(())
-            })
-            .unwrap();
+        let fail = mare_shared::lua::reg::test_sync_fn(h.lua(), |lua, ()| {
+            mare_binding::exec_gate::fail_session_journal_ops(lua, 0, false, true);
+            Ok(())
+        })
+        .unwrap();
         global(&h, "FAIL_CLOSE", fail);
         let ok: bool = eval(
             &h,
@@ -1702,13 +1700,11 @@ async fn multi_runtime_delete_command_rolls_back_on_failure_and_closes_after_suc
         let deleted_ids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         {
             let deleted_ids = std::sync::Arc::clone(&deleted_ids);
-            let record_deleted = h
-                .lua()
-                .create_function(move |_, sid: String| {
-                    deleted_ids.lock().unwrap().push(sid);
-                    Ok(())
-                })
-                .unwrap();
+            let record_deleted = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, sid: String| {
+                deleted_ids.lock().unwrap().push(sid);
+                Ok(())
+            })
+            .unwrap();
             h.lua().globals().set("RECORD_DELETED", record_deleted).unwrap();
         }
 
@@ -1873,13 +1869,11 @@ async fn multi_runtime_delete_refuses_busy_turn_and_blocks_late_write_resurrecti
         let late_write_blocked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let flag = std::sync::Arc::clone(&late_write_blocked);
-            let record = h
-                .lua()
-                .create_function(move |_, blocked: bool| {
-                    flag.store(blocked, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
-                })
-                .unwrap();
+            let record = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, blocked: bool| {
+                flag.store(blocked, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
             h.lua().globals().set("RECORD_LATE_BLOCKED", record).unwrap();
         }
         exec(

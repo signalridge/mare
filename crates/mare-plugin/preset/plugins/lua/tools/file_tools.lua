@@ -224,9 +224,9 @@ return function(D)
 			local sel, total
 			if (st.size or 0) >= cfg.read_stream_min_bytes then
 				-- large file: stream it, keep only the window
-				local w, werr = mare.fs.read_window(path, { offset = offset, limit = limit })
+				local w, werr, wkind = mare.fs.read_window(path, { offset = offset, limit = limit })
 				if not w then
-					if string.find(tostring(werr), "(not_text)", 1, true) then
+					if wkind == "not_text" then
 						return not_text
 					end
 					error(werr, 0)

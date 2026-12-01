@@ -13,4 +13,5 @@ function M:get() end
 ---@param trusted boolean
 ---@param save? boolean
 ---@return table
+---@async
 function M:set_trust(trusted, save) end

@@ -349,7 +349,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
         rpc.set_peer_cleanup(Box::new(cleanup));
     } else {
         let lua = host.lua();
-        let off = lua.create_function(move |_, _: mlua::MultiValue| {
+        let off = mare_shared::lua::reg::internal_sync_fn(lua, move |_, _: mlua::MultiValue| {
             cleanup();
             Ok(())
         })?;

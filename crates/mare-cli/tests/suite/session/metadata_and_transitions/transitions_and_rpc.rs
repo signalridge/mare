@@ -146,12 +146,11 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
         global(
             &h,
             "SIGNAL_SETTLED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    settled_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                settled_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,
@@ -253,12 +252,11 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
         global(
             &h,
             "SIGNAL_FAILED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    failed_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                failed_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,

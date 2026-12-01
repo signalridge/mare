@@ -156,9 +156,10 @@ async fn crash_guard_corruption_during_finish_and_release_notifies_user() {
             .globals()
             .set(
                 "corrupt_guard",
-                h.lua()
-                    .create_function(move |_, ()| std::fs::write(&guard, b"{corrupt").map_err(mlua::Error::external))
-                    .unwrap(),
+                mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                    std::fs::write(&guard, b"{corrupt").map_err(mlua::Error::external)
+                })
+                .unwrap(),
             )
             .unwrap();
 

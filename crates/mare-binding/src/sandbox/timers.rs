@@ -1,5 +1,6 @@
 //! Timers belong to one execution scope, never keep a completed script alive.
 use super::limits::Limits;
+use mare_shared::lua::reg;
 use mlua::{Function, Lua, Table};
 use std::{
     cell::{Cell, RefCell},
@@ -33,7 +34,7 @@ pub(super) fn install(
     let create = timers.clone();
     env.set(
         "setTimeout",
-        lua.create_function(move |_, (callback, ms): (Function, Option<f64>)| {
+        reg::worker_sync_fn(lua, move |_, (callback, ms): (Function, Option<f64>)| {
             if epoch.load(std::sync::atomic::Ordering::SeqCst) != birth {
                 return Err(mlua::Error::runtime("timer belongs to an expired execution"));
             }
@@ -64,7 +65,7 @@ pub(super) fn install(
     let clear = timers.clone();
     env.set(
         "clearTimeout",
-        lua.create_function(move |_, id: Option<u64>| {
+        reg::worker_sync_fn(lua, move |_, id: Option<u64>| {
             if let Some(id) = id
                 && let Some(task) = clear.0.borrow_mut().remove(&id)
             {
@@ -75,7 +76,7 @@ pub(super) fn install(
     )?;
     env.set(
         "sleep",
-        lua.create_async_function(|_, ms: f64| async move {
+        reg::worker_async_fn(lua, |_, ms: f64| async move {
             tokio::time::sleep(delay(ms, None)).await;
             Ok(())
         })?,

@@ -531,35 +531,33 @@ mod tests {
                 let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel::<bool>();
                 let entered_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(entered_tx)));
                 let cancelled_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(cancelled_tx)));
-                let mock_input = host
-                    .lua()
-                    .create_async_function(move |_, t: mlua::Table| {
-                        let entered_tx = entered_tx.clone();
-                        let cancelled_tx = cancelled_tx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            let cancel = t
-                                .get::<Option<mlua::AnyUserData>>("cancel")?
-                                .and_then(|ud| ud.borrow::<mare_binding::task::Token>().ok().map(|tok| tok.0.clone()));
-                            let was_cancelled = match cancel {
-                                Some(tok) => {
-                                    tok.cancelled().await;
-                                    true
-                                }
-                                None => {
-                                    std::future::pending::<()>().await;
-                                    false
-                                }
-                            };
-                            if let Some(tx) = cancelled_tx.borrow_mut().take() {
-                                let _ = tx.send(was_cancelled);
-                            }
-                            Ok(mlua::Value::Nil)
+                let mock_input = mare_shared::lua::reg::test_async_fn(host.lua(), move |_, t: mlua::Table| {
+                    let entered_tx = entered_tx.clone();
+                    let cancelled_tx = cancelled_tx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.borrow_mut().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        let cancel = t
+                            .get::<Option<mlua::AnyUserData>>("cancel")?
+                            .and_then(|ud| ud.borrow::<mare_binding::task::Token>().ok().map(|tok| tok.0.clone()));
+                        let was_cancelled = match cancel {
+                            Some(tok) => {
+                                tok.cancelled().await;
+                                true
+                            }
+                            None => {
+                                std::future::pending::<()>().await;
+                                false
+                            }
+                        };
+                        if let Some(tx) = cancelled_tx.borrow_mut().take() {
+                            let _ = tx.send(was_cancelled);
+                        }
+                        Ok(mlua::Value::Nil)
+                    }
+                })
+                .unwrap();
                 let ui: mlua::Table = host.lua().globals().get::<mlua::Table>("mare").unwrap().get("ui").unwrap();
                 ui.set("input", mock_input).unwrap();
 

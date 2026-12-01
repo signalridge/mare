@@ -37,7 +37,7 @@ mod view;
 const QUEUE_CHUNKS: usize = 32;
 const MAX_WRITE: usize = 16 * 1024;
 
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 #[cfg(test)]
 static ACTIVE_PTY_WRITERS: AtomicUsize = AtomicUsize::new(0);
@@ -459,17 +459,17 @@ impl Pty {
 
 impl UserData for Pty {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("write", |lua, this, data: mlua::LuaString| {
+        reg::sync_method(m, "mare.Pty", "write", |lua, this, data: mlua::LuaString| {
             crate::exec_lifetime::check_mutation(lua, "pty write")?;
             this.lease.check(lua)?;
             this.write(&data.as_bytes())
         });
         read::methods(m);
-        m.add_method("foreground", |lua, this, ()| {
+        reg::sync_method(m, "mare.Pty", "foreground", |lua, this, ()| {
             this.lease.check(lua)?;
             this.foreground(lua)
         });
-        m.add_method("signal", |lua, this, (signal, opts): (String, Option<Table>)| {
+        reg::sync_method(m, "mare.Pty", "signal", |lua, this, (signal, opts): (String, Option<Table>)| {
             crate::exec_lifetime::check_mutation(lua, "pty signal")?;
             let protected_pgid = opts.as_ref().map(|t| t.get::<Option<u32>>("protected_pgid")).transpose()?.flatten();
             this.lease.check(lua)?;
@@ -480,7 +480,7 @@ impl UserData for Pty {
                 Inner::Bridged { .. } => Err(rt_err("PTY_SIGNAL_UNSUPPORTED: foreground signalling unavailable")),
             }
         });
-        m.add_method("resize", |lua, this, (cols, rows): (u16, u16)| {
+        reg::sync_method(m, "mare.Pty", "resize", |lua, this, (cols, rows): (u16, u16)| {
             crate::exec_lifetime::check_mutation(lua, "pty resize")?;
             this.lease.check(lua)?;
             validate_size(cols, rows)?;
@@ -488,14 +488,14 @@ impl UserData for Pty {
             this.view.lock().unwrap().resize(rows, cols);
             Ok(())
         });
-        m.add_method("kill", |lua, this, ()| {
+        reg::sync_method(m, "mare.Pty", "kill", |lua, this, ()| {
             crate::exec_lifetime::check_mutation(lua, "pty kill")?;
             this.kill()
         });
         // stop{grace_ms?} -> {stopped, stop_unconfirmed}: SIGTERM the tree, wait grace_ms
         // (default 3000), SIGKILL / end the job, then wait (bounded) for the exit and for the rest
         // of the group. Unconfirmed: don't reuse this terminal.
-        m.add_async_method("stop", |lua, this, opts: Option<Table>| async move {
+        reg::async_method(m, "mare.Pty", "stop", |lua, this, opts: Option<Table>| async move {
             crate::exec_lifetime::check_mutation(&lua, "pty stop")?;
             let grace_ms = opts.map(|o| o.get::<Option<u64>>("grace_ms")).transpose()?.flatten();
             if grace_ms.is_some_and(|ms| ms > 30_000) {
@@ -547,7 +547,7 @@ impl UserData for Pty {
             t.set("stop_unconfirmed", !confirmed)?;
             Ok(t)
         });
-        m.add_method("exit_status", |lua, this, ()| {
+        reg::sync_method(m, "mare.Pty", "exit_status", |lua, this, ()| {
             let value = match &this.inner {
                 Inner::Native(native) => native.term().lock().unwrap().exit_status().map_err(rt_err)?,
                 Inner::Bridged { child, .. } => child.lock().unwrap().try_wait().map_err(rt_err)?.map(|s| {
@@ -572,10 +572,12 @@ impl UserData for Pty {
                 .transpose()
         });
         // try_wait() -> exit code | nil while running
-        m.add_method("try_wait", |_, this, ()| this.try_wait());
-        m.add_method("pid", |_, this, ()| Ok(this.pid()));
+        reg::sync_method(m, "mare.Pty", "try_wait", |_, this, ()| this.try_wait());
+        reg::sync_method(m, "mare.Pty", "pid", |_, this, ()| Ok(this.pid()));
         // sandbox() -> what the confinement actually enforces (nil when unconfined)
-        m.add_method("sandbox", |lua, this, ()| this._sandbox.as_ref().map(|p| p.report(lua)).transpose());
+        reg::sync_method(m, "mare.Pty", "sandbox", |lua, this, ()| {
+            this._sandbox.as_ref().map(|p| p.report(lua)).transpose()
+        });
     }
 }
 
@@ -866,23 +868,20 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set(
-        "capabilities",
-        lua.create_function(|lua, ()| {
-            let caps = lua.create_table()?;
-            caps.set("streaming_text", true)?;
-            caps.set("terminal_view", true)?;
-            caps.set("max_view_cells", 200000)?;
-            caps.set("policy_fence", true)?;
-            caps.set("max_write_bytes", MAX_WRITE)?;
-            caps.set("queue_chunks", QUEUE_CHUNKS)?;
-            caps.set("output_chunk_bytes", 8192)?;
-            caps.set("foreground", cfg!(unix))?;
-            caps.set("foreground_signals", cfg!(unix))?;
-            Ok(caps)
-        })?,
-    )?;
-    t.set("spawn", lua.create_function(move |lua, opts: Table| spawn(lua, opts, &cwd))?)?;
+    reg::set_sync_fn(lua, &t, "mare.pty", "capabilities", |lua, ()| {
+        let caps = lua.create_table()?;
+        caps.set("streaming_text", true)?;
+        caps.set("terminal_view", true)?;
+        caps.set("max_view_cells", 200000)?;
+        caps.set("policy_fence", true)?;
+        caps.set("max_write_bytes", MAX_WRITE)?;
+        caps.set("queue_chunks", QUEUE_CHUNKS)?;
+        caps.set("output_chunk_bytes", 8192)?;
+        caps.set("foreground", cfg!(unix))?;
+        caps.set("foreground_signals", cfg!(unix))?;
+        Ok(caps)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.pty", "spawn", move |lua, opts: Table| spawn(lua, opts, &cwd))?;
     mare.set("pty", t)?;
     Ok(())
 }

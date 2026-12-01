@@ -64,7 +64,7 @@ pub async fn run(opts: HostOptions, req: Request) -> Result<i32> {
     }
     t.set(
         "say",
-        lua.create_function(|_, text: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, text: String| {
             let mut out = std::io::stdout().lock();
             let _ = writeln!(out, "{text}");
             let _ = out.flush();
@@ -73,7 +73,7 @@ pub async fn run(opts: HostOptions, req: Request) -> Result<i32> {
     )?;
     t.set(
         "ask",
-        lua.create_async_function(|_, (title, opts): (String, Option<mlua::Table>)| async move {
+        mare_shared::lua::reg::internal_async_fn(lua, |_, (title, opts): (String, Option<mlua::Table>)| async move {
             let secret = opts.as_ref().and_then(|o| o.get::<Option<bool>>("secret").ok().flatten()).unwrap_or(false);
             if secret {
                 // never echo a secret: keys come from stdin with --with-api-key

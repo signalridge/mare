@@ -89,15 +89,13 @@ async fn once_timers_inner() {
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let s2 = seen.clone();
     let (ctx, owner) = (k.host_ctx().unwrap(), k.host_owner().unwrap());
-    let f = k
-        .lua()
-        .create_function(move |_, ev: mlua::Table| {
-            if ev.get::<String>("message")?.contains("dispose boom") {
-                s2.set(true);
-            }
-            Ok(())
-        })
-        .unwrap();
+    let f = mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ev: mlua::Table| {
+        if ev.get::<String>("message")?.contains("dispose boom") {
+            s2.set(true);
+        }
+        Ok(())
+    })
+    .unwrap();
     k.host_on(&ctx, owner, "kernel/error", f, mare_kernel::HostOn::default()).unwrap();
     crate::common::unload_plugin(&k, "t").await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -258,7 +256,7 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
             k.start().await.unwrap();
             let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let value = k.lua().create_table().unwrap();
-            value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+            value.set("callback", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(())).unwrap()).unwrap();
             k.emit("channels/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
             assert!(cursor.try_recv().unwrap().is_none());
             assert!(cursor.failure().borrow().is_none());

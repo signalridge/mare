@@ -1492,10 +1492,7 @@ async fn disconnect_releases_external_editor_lock_before_inflight_grace() {
             let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
             let entered_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(entered_tx)));
             let release_rx = std::rc::Rc::new(std::cell::RefCell::new(Some(release_rx)));
-            let hold_fn = rt
-                .host
-                .lua()
-                .create_async_function(move |_, _ev: mlua::Value| {
+            let hold_fn = mare_shared::lua::reg::test_async_fn(rt.host.lua(), move |_, _ev: mlua::Value| {
                     let entered_tx = entered_tx.clone();
                     let release_rx = release_rx.clone();
                     async move {

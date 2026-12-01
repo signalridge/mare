@@ -1186,13 +1186,11 @@ mod tests {
                 // Release the blocked writer only once `--timeout` enters `host.shutdown()` and
                 // emits `app/shutdown`, proving the writer thread error is preserved across
                 // cancellation of `run_inner`'s `Output::line` future.
-                let release_cb = host
-                    .lua()
-                    .create_function(move |_, ()| {
-                        let _ = release_tx.send(());
-                        Ok(())
-                    })
-                    .unwrap();
+                let release_cb = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+                    let _ = release_tx.send(());
+                    Ok(())
+                })
+                .unwrap();
                 let mare = host.lua().globals().get::<mlua::Table>("mare").unwrap();
                 let on = mare.get::<mlua::Function>("on").unwrap();
                 on.call::<mlua::Value>(("app/shutdown", release_cb)).unwrap();

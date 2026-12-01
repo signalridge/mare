@@ -142,13 +142,11 @@ async fn a_host_listener_runs_in_the_hosts_context_whoever_emits() {
         expose(&h);
         let seen = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
         let record = seen.clone();
-        let f = h
-            .lua()
-            .create_function(move |lua, _: mlua::MultiValue| {
-                record.set(Some(mare_shared::exec_ctx::current(lua).is_some()));
-                Ok(())
-            })
-            .unwrap();
+        let f = mare_shared::lua::reg::test_sync_fn(h.lua(), move |lua, _: mlua::MultiValue| {
+            record.set(Some(mare_shared::exec_ctx::current(lua).is_some()));
+            Ok(())
+        })
+        .unwrap();
         let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
         h.kernel.host_on(&ctx, owner, "custom/host-x1", f, mare_kernel::HostOn::default()).unwrap();
         exec(

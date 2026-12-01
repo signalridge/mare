@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mare_shared::lua::reg;
 use mare_shared::wire_projection::{WireByteStream, hook as projection_hook};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -590,18 +591,20 @@ async fn close_all_procs(mgr: ProcManager) -> mlua::Result<()> {
 
 impl UserData for ProcManager {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("spawn", |lua, this, opts: Table| spawn_process(lua, this, opts));
-        methods.add_async_method("write", |lua, this, opts: Table| {
+        reg::sync_method(methods, "mare.ProcManager", "spawn", |lua, this, opts: Table| spawn_process(lua, this, opts));
+        reg::async_method(methods, "mare.ProcManager", "write", |lua, this, opts: Table| {
             let mgr = this.clone();
             async move { write_process(lua, mgr, opts).await }
         });
-        methods.add_method("resize", |lua, this, opts: Table| resize_process(lua, this, opts));
-        methods.add_method("kill", |lua, this, opts: Table| kill_process(lua, this, opts));
-        methods.add_async_method("close_all", |_lua, this, ()| {
+        reg::sync_method(methods, "mare.ProcManager", "resize", |lua, this, opts: Table| {
+            resize_process(lua, this, opts)
+        });
+        reg::sync_method(methods, "mare.ProcManager", "kill", |lua, this, opts: Table| kill_process(lua, this, opts));
+        reg::async_method(methods, "mare.ProcManager", "close_all", |_lua, this, ()| {
             let mgr = this.clone();
             async move { close_all_procs(mgr).await }
         });
-        methods.add_method("counts", |lua, this, ()| {
+        reg::sync_method(methods, "mare.ProcManager", "counts", |lua, this, ()| {
             reap_lingering_trees(&this.inner);
             let st = this.inner.borrow();
             let t = lua.create_table()?;
@@ -614,7 +617,7 @@ impl UserData for ProcManager {
 
 pub(super) fn install(lua: &Lua, proc_tbl: &Table, cwd: String) -> mlua::Result<()> {
     let default_cwd = PathBuf::from(cwd);
-    proc_tbl.set("manager", lua.create_function(move |_, ()| Ok(ProcManager::new(default_cwd.clone())))?)?;
+    reg::set_sync_fn(lua, proc_tbl, "mare.proc", "manager", move |_, ()| Ok(ProcManager::new(default_cwd.clone())))?;
     Ok(())
 }
 

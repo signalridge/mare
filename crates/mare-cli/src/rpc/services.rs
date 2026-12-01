@@ -130,26 +130,25 @@ async fn invoke_export_on_with_id(
     let slot: Rc<std::cell::RefCell<Option<Result<J, mare_kernel::ServiceCallError>>>> =
         Rc::new(std::cell::RefCell::new(None));
     let slot_write = slot.clone();
-    let call_fn = lua
-        .create_async_function(move |_, ()| {
-            let host = host.clone();
-            let reader = reader.clone();
-            let service = service.clone();
-            let method = method.clone();
-            let arguments = arguments.clone();
-            let cancel = cancel.clone();
-            let registration_id = registration_id.clone();
-            let slot_write = slot_write.clone();
-            async move {
-                let res = host
-                    .kernel
-                    .call_service_export_with_id(ctx_id, reader, &service, &method, arguments, cancel, registration_id)
-                    .await;
-                *slot_write.borrow_mut() = Some(res);
-                Ok(())
-            }
-        })
-        .map_err(mare_kernel::ServiceCallError::from)?;
+    let call_fn = mare_shared::lua::reg::internal_async_fn(lua, move |_, ()| {
+        let host = host.clone();
+        let reader = reader.clone();
+        let service = service.clone();
+        let method = method.clone();
+        let arguments = arguments.clone();
+        let cancel = cancel.clone();
+        let registration_id = registration_id.clone();
+        let slot_write = slot_write.clone();
+        async move {
+            let res = host
+                .kernel
+                .call_service_export_with_id(ctx_id, reader, &service, &method, arguments, cancel, registration_id)
+                .await;
+            *slot_write.borrow_mut() = Some(res);
+            Ok(())
+        }
+    })
+    .map_err(mare_kernel::ServiceCallError::from)?;
     mare_binding::exec_ctx::run_host_query(lua, &target.cwd, call_fn, mlua::MultiValue::new())
         .await
         .map_err(mare_kernel::ServiceCallError::from)?;
@@ -1034,40 +1033,43 @@ async fn install_service_on(
         let (positional, rest) = (wire.order.clone(), wire.rest);
         implementation.set(
             name.as_str(),
-            lua.create_async_function(move |lua, (_implementation, caller, args): (Value, Value, MultiValue)| {
-                let remote = remote.clone();
-                let order = positional.clone();
-                async move {
-                    if args.len() > order.len() + usize::from(rest) {
-                        return Err(mlua::Error::runtime("too many positional service arguments"));
-                    }
-                    let mut object = serde_json::Map::new();
-                    for (index, value) in args.into_iter().enumerate() {
-                        if value.is_nil() {
-                            continue;
+            mare_shared::lua::reg::internal_async_fn(
+                lua,
+                move |lua, (_implementation, caller, args): (Value, Value, MultiValue)| {
+                    let remote = remote.clone();
+                    let order = positional.clone();
+                    async move {
+                        if args.len() > order.len() + usize::from(rest) {
+                            return Err(mlua::Error::runtime("too many positional service arguments"));
                         }
-                        match order.get(index) {
-                            Some(key) => {
-                                object.insert(key.clone(), mare_shared::lua::strict_lua_to_json(&lua, value)?);
+                        let mut object = serde_json::Map::new();
+                        for (index, value) in args.into_iter().enumerate() {
+                            if value.is_nil() {
+                                continue;
                             }
-                            None => match mare_shared::lua::strict_lua_to_json(&lua, value)? {
-                                J::Object(options) => {
-                                    for (key, value) in options {
-                                        if order.contains(&key) || object.contains_key(&key) {
-                                            return Err(mlua::Error::runtime(format!(
-                                                "service option `{key}` is also a positional parameter"
-                                            )));
-                                        }
-                                        object.insert(key, value);
-                                    }
+                            match order.get(index) {
+                                Some(key) => {
+                                    object.insert(key.clone(), mare_shared::lua::strict_lua_to_json(&lua, value)?);
                                 }
-                                _ => return Err(mlua::Error::runtime("service options must be a table")),
-                            },
+                                None => match mare_shared::lua::strict_lua_to_json(&lua, value)? {
+                                    J::Object(options) => {
+                                        for (key, value) in options {
+                                            if order.contains(&key) || object.contains_key(&key) {
+                                                return Err(mlua::Error::runtime(format!(
+                                                    "service option `{key}` is also a positional parameter"
+                                                )));
+                                            }
+                                            object.insert(key, value);
+                                        }
+                                    }
+                                    _ => return Err(mlua::Error::runtime("service options must be a table")),
+                                },
+                            }
                         }
+                        remote.invoke(&lua, caller, J::Object(object)).await
                     }
-                    remote.invoke(&lua, caller, J::Object(object)).await
-                }
-            })?,
+                },
+            )?,
         )?;
         if let Some(entry) = wire.entry {
             methods.set(name.as_str(), entry)?;
@@ -1375,6 +1377,7 @@ mod tests {
         const FIELD_LITERAL_ALLOWLIST: &[(&str, &str, &str)] = &[
             ("forward_approvals.rs", "permissions", r#"t.set("#),
             ("forward_ui.rs", "ui", r#"lua.globals().get::<Table>("mare")?.get("ui")?"#),
+            ("forward_ui.rs", "ui", r#"const UI_LUA_NAMESPACE: &str = "ui";"#),
             ("forward_ui.rs", "status", r#"broadcast_component(&sid, &host, Some(methods::UI_STATUS), "status""#),
             ("forward_ui.rs", "context", r#"o.get::<Option<String>>("context")"#),
             ("forward_ui.rs", "options", r#"qt.get::<Option<Table>>("options")"#),

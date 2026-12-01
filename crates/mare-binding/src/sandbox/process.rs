@@ -1,5 +1,5 @@
 use super::{execution::Session, limits::Limits, wire::Capability};
-use mare_shared::lua::{nil_err, strict_lua_to_json};
+use mare_shared::lua::{nil_err, reg, strict_lua_to_json};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use std::sync::{
     Arc, Mutex,
@@ -16,7 +16,7 @@ pub(super) struct Settings {
     pub generation: u64,
     pub persistent: bool,
 }
-struct Sandbox {
+pub(super) struct Sandbox {
     base: Settings,
     persistent: bool,
     used: AtomicBool,
@@ -189,7 +189,7 @@ impl Sandbox {
 }
 impl UserData for Sandbox {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("stop", |_, this, ()| {
+        reg::sync_method(methods, "mare.LuaSandbox", "stop", |_, this, ()| {
             if let Some(limits) = this.active.lock().unwrap().as_ref() {
                 limits.stop("cancelled");
             } else if this.persistent {
@@ -202,7 +202,7 @@ impl UserData for Sandbox {
             }
             Ok(())
         });
-        methods.add_async_method("close", |_, this, ()| async move {
+        reg::async_method(methods, "mare.LuaSandbox", "close", |_, this, ()| async move {
             if let Some(limits) = this.active.lock().unwrap().as_ref() {
                 limits.stop("cancelled");
             }
@@ -218,152 +218,157 @@ impl UserData for Sandbox {
             }
             Ok(confirmed)
         });
-        methods.add_async_method("run", |lua, this, (code, options): (String, Option<Table>)| async move {
-            if this.poisoned.load(Ordering::SeqCst) {
-                return failure(
-                    &lua,
-                    "sandbox: stop_unconfirmed; close the worker before reuse",
-                    String::new(),
-                    false,
-                    true,
-                    true,
-                );
-            }
-            if this.running.swap(true, Ordering::SeqCst) {
-                return nil_err(&lua, "sandbox: execution already running");
-            }
-            struct RunGuard<'a> {
-                sandbox: &'a Sandbox,
-                armed: std::cell::Cell<bool>,
-                kill_armed: std::cell::Cell<bool>,
-                tree_id: std::cell::RefCell<Option<crate::trees::TreeIdentity>>,
-            }
-            impl Drop for RunGuard<'_> {
-                fn drop(&mut self) {
-                    if self.armed.get() {
-                        if self.kill_armed.get() {
-                            crate::trees::signal_tree_identity(
-                                self.tree_id.borrow().as_ref(),
-                                crate::platform::Signal::Kill,
-                            );
+        reg::async_method(
+            methods,
+            "mare.LuaSandbox",
+            "run",
+            |lua, this, (code, options): (String, Option<Table>)| async move {
+                if this.poisoned.load(Ordering::SeqCst) {
+                    return failure(
+                        &lua,
+                        "sandbox: stop_unconfirmed; close the worker before reuse",
+                        String::new(),
+                        false,
+                        true,
+                        true,
+                    );
+                }
+                if this.running.swap(true, Ordering::SeqCst) {
+                    return nil_err(&lua, "sandbox: execution already running");
+                }
+                struct RunGuard<'a> {
+                    sandbox: &'a Sandbox,
+                    armed: std::cell::Cell<bool>,
+                    kill_armed: std::cell::Cell<bool>,
+                    tree_id: std::cell::RefCell<Option<crate::trees::TreeIdentity>>,
+                }
+                impl Drop for RunGuard<'_> {
+                    fn drop(&mut self) {
+                        if self.armed.get() {
+                            if self.kill_armed.get() {
+                                crate::trees::signal_tree_identity(
+                                    self.tree_id.borrow().as_ref(),
+                                    crate::platform::Signal::Kill,
+                                );
+                            }
+                            self.sandbox.poisoned.store(true, Ordering::SeqCst);
+                            if let Ok(mut state) = self.sandbox.session.try_lock() {
+                                *state = None;
+                            }
                         }
-                        self.sandbox.poisoned.store(true, Ordering::SeqCst);
-                        if let Ok(mut state) = self.sandbox.session.try_lock() {
-                            *state = None;
-                        }
-                    }
-                    self.sandbox.running.store(false, Ordering::SeqCst);
-                    *self.sandbox.active.lock().unwrap() = None;
-                }
-            }
-            let guard = RunGuard {
-                sandbox: &this,
-                armed: std::cell::Cell::new(false),
-                kill_armed: std::cell::Cell::new(false),
-                tree_id: std::cell::RefCell::new(None),
-            };
-            if !this.persistent && this.used.swap(true, Ordering::SeqCst) {
-                return nil_err(&lua, "sandbox: VM is single-use");
-            }
-            let settings = this.settings(&lua, &options)?;
-            if let Err(error) = settings.limits.size(code.len()) {
-                return failure(
-                    &lua,
-                    error,
-                    String::new(),
-                    settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
-                    false,
-                    false,
-                );
-            }
-            *this.active.lock().unwrap() = Some(settings.limits.clone());
-            this.output.lock().unwrap().clear();
-            let mut state = this.session.lock().await;
-            let previous = this.generation.load(Ordering::SeqCst) > 1;
-            let lost = previous && state.is_none() && this.persistent;
-            if state.is_none() {
-                *state = Some(Session::spawn(&this.executable)?);
-            }
-            *guard.tree_id.borrow_mut() = state.as_ref().and_then(Session::tree_identity);
-            guard.armed.set(true);
-            guard.kill_armed.set(true);
-            let ledger = Arc::new(Mutex::new(super::output::Ledger::new(settings.limits.output_bytes)));
-            let (mut result, completed) =
-                state.as_mut().unwrap().run(&lua, &settings, code, &this.output, &ledger).await;
-            let mut confirmed = true;
-            if !this.persistent || !completed {
-                let (stopped, drained) = state
-                    .as_mut()
-                    .unwrap()
-                    .close_with_stop_flag(settings.limits.stop_grace, settings.limits.drain_grace, || {
-                        guard.kill_armed.set(false);
-                    })
-                    .await;
-                confirmed = stopped;
-                if confirmed {
-                    guard.armed.set(false);
-                }
-                if !drained {
-                    result = Err(mlua::Error::runtime("sandbox worker output did not drain cleanly"));
-                }
-                if let Err(error) = &result {
-                    let diagnostic = state.as_ref().unwrap().diagnostic();
-                    if !diagnostic.is_empty() {
-                        result = Err(mlua::Error::runtime(format!("{error}\nworker stderr: {diagnostic}")));
+                        self.sandbox.running.store(false, Ordering::SeqCst);
+                        *self.sandbox.active.lock().unwrap() = None;
                     }
                 }
-                if confirmed {
-                    *state = None;
-                } else {
-                    this.poisoned.store(true, Ordering::SeqCst);
-                    result = Err(mlua::Error::runtime("sandbox: stop_unconfirmed (worker process not reaped)"));
+                let guard = RunGuard {
+                    sandbox: &this,
+                    armed: std::cell::Cell::new(false),
+                    kill_armed: std::cell::Cell::new(false),
+                    tree_id: std::cell::RefCell::new(None),
+                };
+                if !this.persistent && this.used.swap(true, Ordering::SeqCst) {
+                    return nil_err(&lua, "sandbox: VM is single-use");
                 }
-            }
-            guard.armed.set(false);
-            // Streaming is irrevocable. Final retained output is a fitting prefix; callers
-            // that already received chunks must not interpret this as a retraction.
-            let value = match &result {
-                Ok(Value::Table(table)) => Some(strict_lua_to_json(&lua, table.get::<Value>("result")?)?),
-                _ => None,
-            };
-            let settled = ledger.lock().unwrap().finish(value, result.as_ref().err().map(ToString::to_string));
-            let retained: String = settled.items.iter().filter_map(serde_json::Value::as_str).collect();
-            *this.output.lock().unwrap() = retained.clone();
-            if let Some(error) = settled.error {
-                return failure(
-                    &lua,
-                    error,
-                    retained,
-                    settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
-                    !confirmed,
-                    !completed || lost,
-                );
-            } else if let Ok(Value::Table(table)) = &result {
-                table.set("output", retained)?;
-            }
-            match result {
-                Ok(Value::Table(table)) => {
-                    table.set("state_lost", lost)?;
-                    Ok(MultiValue::from_vec(vec![Value::Table(table)]))
+                let settings = this.settings(&lua, &options)?;
+                if let Err(error) = settings.limits.size(code.len()) {
+                    return failure(
+                        &lua,
+                        error,
+                        String::new(),
+                        settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
+                        false,
+                        false,
+                    );
                 }
-                Ok(value) => Ok(MultiValue::from_vec(vec![value])),
-                Err(error) => failure(
-                    &lua,
-                    error,
-                    this.output.lock().unwrap().clone(),
-                    settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
-                    !confirmed,
-                    !completed || lost,
-                ),
-            }
-        });
+                *this.active.lock().unwrap() = Some(settings.limits.clone());
+                this.output.lock().unwrap().clear();
+                let mut state = this.session.lock().await;
+                let previous = this.generation.load(Ordering::SeqCst) > 1;
+                let lost = previous && state.is_none() && this.persistent;
+                if state.is_none() {
+                    *state = Some(Session::spawn(&this.executable)?);
+                }
+                *guard.tree_id.borrow_mut() = state.as_ref().and_then(Session::tree_identity);
+                guard.armed.set(true);
+                guard.kill_armed.set(true);
+                let ledger = Arc::new(Mutex::new(super::output::Ledger::new(settings.limits.output_bytes)));
+                let (mut result, completed) =
+                    state.as_mut().unwrap().run(&lua, &settings, code, &this.output, &ledger).await;
+                let mut confirmed = true;
+                if !this.persistent || !completed {
+                    let (stopped, drained) = state
+                        .as_mut()
+                        .unwrap()
+                        .close_with_stop_flag(settings.limits.stop_grace, settings.limits.drain_grace, || {
+                            guard.kill_armed.set(false);
+                        })
+                        .await;
+                    confirmed = stopped;
+                    if confirmed {
+                        guard.armed.set(false);
+                    }
+                    if !drained {
+                        result = Err(mlua::Error::runtime("sandbox worker output did not drain cleanly"));
+                    }
+                    if let Err(error) = &result {
+                        let diagnostic = state.as_ref().unwrap().diagnostic();
+                        if !diagnostic.is_empty() {
+                            result = Err(mlua::Error::runtime(format!("{error}\nworker stderr: {diagnostic}")));
+                        }
+                    }
+                    if confirmed {
+                        *state = None;
+                    } else {
+                        this.poisoned.store(true, Ordering::SeqCst);
+                        result = Err(mlua::Error::runtime("sandbox: stop_unconfirmed (worker process not reaped)"));
+                    }
+                }
+                guard.armed.set(false);
+                // Streaming is irrevocable. Final retained output is a fitting prefix; callers
+                // that already received chunks must not interpret this as a retraction.
+                let value = match &result {
+                    Ok(Value::Table(table)) => Some(strict_lua_to_json(&lua, table.get::<Value>("result")?)?),
+                    _ => None,
+                };
+                let settled = ledger.lock().unwrap().finish(value, result.as_ref().err().map(ToString::to_string));
+                let retained: String = settled.items.iter().filter_map(serde_json::Value::as_str).collect();
+                *this.output.lock().unwrap() = retained.clone();
+                if let Some(error) = settled.error {
+                    return failure(
+                        &lua,
+                        error,
+                        retained,
+                        settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
+                        !confirmed,
+                        !completed || lost,
+                    );
+                } else if let Ok(Value::Table(table)) = &result {
+                    table.set("output", retained)?;
+                }
+                match result {
+                    Ok(Value::Table(table)) => {
+                        table.set("state_lost", lost)?;
+                        Ok(MultiValue::from_vec(vec![Value::Table(table)]))
+                    }
+                    Ok(value) => Ok(MultiValue::from_vec(vec![value])),
+                    Err(error) => failure(
+                        &lua,
+                        error,
+                        this.output.lock().unwrap().clone(),
+                        settings.limits.cancel.is_cancelled() || settings.owner_cancel.is_cancelled(),
+                        !confirmed,
+                        !completed || lost,
+                    ),
+                }
+            },
+        );
     }
 }
 pub(super) fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let api = lua.create_table()?;
     super::output::install(lua, &api)?;
-    api.set("complete", lua.create_function(|_, ()| Ok(super::completion::Complete))?)?;
-    api.set("new", lua.create_function(|lua, opts: Option<Table>| Sandbox::new(lua, opts))?)?;
+    reg::set_sync_fn(lua, &api, "mare.sandbox", "complete", |_, ()| Ok(super::completion::Complete))?;
+    reg::set_sync_fn(lua, &api, "mare.sandbox", "new", |lua, opts: Option<Table>| Sandbox::new(lua, opts))?;
     mare.set("sandbox", api)
 }
 

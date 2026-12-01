@@ -471,6 +471,7 @@ mod static_contracts {
         pub lua_unchecked: bool,
         pub history_result: bool,
         pub lua_kind_errors: bool,
+        pub lua_async: bool,
     }
 
     pub(super) struct StaticEventSpec {
@@ -599,6 +600,7 @@ mod static_contracts {
                             lua_unchecked: m.lua_unchecked,
                             history_result: m.history_result,
                             lua_kind_errors: m.lua_kind_errors,
+                            lua_async: m.lua_async,
                         },
                     )
                 })
@@ -798,7 +800,7 @@ pub use mare_shared::lua::isolated_env;
 /// to stderr in structured stdio modes (`--json`, `--rpc`, `acp`) before freezing stdlib.
 fn redirect_lua_stdout(lua: &Lua) -> mlua::Result<()> {
     let tostring: mlua::Function = lua.globals().get("tostring")?;
-    let print_fn = lua.create_function(move |_, args: mlua::MultiValue| {
+    let print_fn = mare_shared::lua::reg::internal_sync_fn(lua, move |_, args: mlua::MultiValue| {
         use std::io::Write;
         let mut out = String::new();
         for (idx, val) in args.into_iter().enumerate() {
@@ -878,27 +880,26 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
 
     mare.set("version", env!("CARGO_PKG_VERSION"))?;
     let semver_tbl = lua.create_table()?;
-    semver_tbl.set(
-        "compare",
-        lua.create_function(|_, (a, b): (String, String)| {
-            Ok(mare_shared::version::compare(&a, &b).map(|ord| match ord {
-                std::cmp::Ordering::Less => -1i8,
-                std::cmp::Ordering::Equal => 0i8,
-                std::cmp::Ordering::Greater => 1i8,
-            }))
-        })?,
-    )?;
-    semver_tbl.set(
+    mare_shared::lua::reg::set_sync_fn(lua, &semver_tbl, "mare.semver", "compare", |_, (a, b): (String, String)| {
+        Ok(mare_shared::version::compare(&a, &b).map(|ord| match ord {
+            std::cmp::Ordering::Less => -1i8,
+            std::cmp::Ordering::Equal => 0i8,
+            std::cmp::Ordering::Greater => 1i8,
+        }))
+    })?;
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &semver_tbl,
+        "mare.semver",
         "is_newer",
-        lua.create_function(|_, (candidate, current): (String, String)| {
-            Ok(mare_shared::version::is_newer_semver(&candidate, &current))
-        })?,
+        |_, (candidate, current): (String, String)| Ok(mare_shared::version::is_newer_semver(&candidate, &current)),
     )?;
-    semver_tbl.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &semver_tbl,
+        "mare.semver",
         "is_newer_release",
-        lua.create_function(|_, (candidate, current): (String, String)| {
-            Ok(mare_shared::version::is_newer_release(&candidate, &current))
-        })?,
+        |_, (candidate, current): (String, String)| Ok(mare_shared::version::is_newer_release(&candidate, &current)),
     )?;
     mare.set("semver", semver_tbl)?;
     mare.set("api_version", env!("MARE_API_VERSION"))?;
@@ -929,11 +930,13 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     let install_tbl = lua.create_table()?;
     install_tbl.set(
         "channel",
-        lua.create_function(|_, ()| Ok(crate::install::InstallInfo::detect_current().channel.as_str()))?,
+        mare_shared::lua::reg::sync_fn(lua, "mare.install.channel", |_, ()| {
+            Ok(crate::install::InstallInfo::detect_current().channel.as_str())
+        })?,
     )?;
     install_tbl.set(
         "info",
-        lua.create_function(|lua, method: Option<String>| {
+        mare_shared::lua::reg::sync_fn(lua, "mare.install.info", |lua, method: Option<String>| {
             let info = match method.as_deref().and_then(crate::install::InstallChannel::parse_method) {
                 Some(ch) => crate::install::InstallInfo::for_channel(ch),
                 None => crate::install::InstallInfo::detect_current(),
@@ -943,32 +946,44 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     )?;
     install_tbl.set(
         "update_command",
-        lua.create_function(|_, ()| Ok(crate::install::InstallInfo::detect_current().command))?,
-    )?;
-    install_tbl
-        .set("is_managed", lua.create_function(|_, ()| Ok(crate::install::InstallInfo::detect_current().managed))?)?;
-    install_tbl.set(
-        "update_check_disabled",
-        lua.create_function(|_, ()| Ok(mare_shared::env::is_update_check_disabled_env()))?,
-    )?;
-    install_tbl.set(
-        "policy",
-        lua.create_function(|lua, (config_update_check, plugin_enabled): (mlua::Value, Option<bool>)| {
-            let cfg_val = match config_update_check {
-                mlua::Value::Nil => None,
-                v => Some(mare_shared::lua::lua_to_json(lua, v)?),
-            };
-            Ok(crate::install::UpdatePolicy::resolve(
-                cfg_val.as_ref(),
-                plugin_enabled,
-                mare_shared::env::is_update_check_disabled_env(),
-            )
-            .as_str())
+        mare_shared::lua::reg::sync_fn(lua, "mare.install.update_command", |_, ()| {
+            Ok(crate::install::InstallInfo::detect_current().command)
         })?,
     )?;
     install_tbl.set(
+        "is_managed",
+        mare_shared::lua::reg::sync_fn(lua, "mare.install.is_managed", |_, ()| {
+            Ok(crate::install::InstallInfo::detect_current().managed)
+        })?,
+    )?;
+    install_tbl.set(
+        "update_check_disabled",
+        mare_shared::lua::reg::sync_fn(lua, "mare.install.update_check_disabled", |_, ()| {
+            Ok(mare_shared::env::is_update_check_disabled_env())
+        })?,
+    )?;
+    install_tbl.set(
+        "policy",
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.install.policy",
+            |lua, (config_update_check, plugin_enabled): (mlua::Value, Option<bool>)| {
+                let cfg_val = match config_update_check {
+                    mlua::Value::Nil => None,
+                    v => Some(mare_shared::lua::lua_to_json(lua, v)?),
+                };
+                Ok(crate::install::UpdatePolicy::resolve(
+                    cfg_val.as_ref(),
+                    plugin_enabled,
+                    mare_shared::env::is_update_check_disabled_env(),
+                )
+                .as_str())
+            },
+        )?,
+    )?;
+    install_tbl.set(
         "stage_update",
-        lua.create_async_function(|lua, api_url: Option<String>| async move {
+        mare_shared::lua::reg::async_fn(lua, "mare.install.stage_update", |lua, api_url: Option<String>| async move {
             let info = crate::install::InstallInfo::detect_current();
             if info.managed {
                 return mare_shared::lua::json_to_lua(
@@ -1009,44 +1024,40 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare.set("project", project)?;
     // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
     let envt = lua.create_table()?;
-    envt.set("get", lua.create_function(|_, k: String| Ok(std::env::var(k).ok()))?)?;
-    envt.set(
-        "hostname",
-        lua.create_function(|_, ()| {
-            os_hostname().map_err(|e| mlua::Error::external(format!("mare.env.hostname failed: {e}")))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "get", |_, k: String| Ok(std::env::var(k).ok()))?;
+    mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "hostname", |_, ()| {
+        os_hostname().map_err(|e| mlua::Error::external(format!("mare.env.hostname failed: {e}")))
+    })?;
     envt.set("os", std::env::consts::OS)?;
     envt.set("arch", std::env::consts::ARCH)?;
     envt.set("home", dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))?;
     let envmeta = lua.create_table()?;
-    envmeta.set("__call", lua.create_function(|_, (_, k): (mlua::Value, String)| Ok(std::env::var(k).ok()))?)?;
+    envmeta.set(
+        "__call",
+        mare_shared::lua::reg::sync_fn(lua, "mare.env.__call", |_, (_, k): (mlua::Value, String)| {
+            Ok(std::env::var(k).ok())
+        })?,
+    )?;
     envt.set_metatable(Some(envmeta))?;
     mare.set("env", envt)?;
-    mare.set(
-        "log",
-        lua.create_function(|_, (level, msg): (String, String)| {
-            match level.as_str() {
-                "error" => tracing::error!(target: "lua", "{msg}"),
-                "warn" => tracing::warn!(target: "lua", "{msg}"),
-                "debug" => tracing::debug!(target: "lua", "{msg}"),
-                _ => tracing::info!(target: "lua", "{msg}"),
-            }
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &mare, "mare", "log", |_, (level, msg): (String, String)| {
+        match level.as_str() {
+            "error" => tracing::error!(target: "lua", "{msg}"),
+            "warn" => tracing::warn!(target: "lua", "{msg}"),
+            "debug" => tracing::debug!(target: "lua", "{msg}"),
+            _ => tracing::info!(target: "lua", "{msg}"),
+        }
+        Ok(())
+    })?;
     // date(fmt?) -> local time string (strftime), e.g. "%Y-%m-%d"
-    mare.set(
-        "date",
-        lua.create_function(|_, (fmt, ms): (Option<String>, Option<f64>)| {
-            let ts = match ms {
-                Some(ms) => jiff::Timestamp::from_millisecond(ms as i64).map_err(mare_shared::lua::rt_err)?,
-                None => jiff::Timestamp::now(),
-            };
-            let z = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
-            Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &mare, "mare", "date", |_, (fmt, ms): (Option<String>, Option<f64>)| {
+        let ts = match ms {
+            Some(ms) => jiff::Timestamp::from_millisecond(ms as i64).map_err(mare_shared::lua::rt_err)?,
+            None => jiff::Timestamp::now(),
+        };
+        let z = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
+        Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
+    })?;
     config_origin::install(lua, &mare)?;
     // small std additions used by plugins (documented in types/mare/std.lua)
     lua.load(include_str!("../preset/core_table.lua")).set_name("@core/table").exec()?;
@@ -1054,28 +1065,25 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     // sources, Neovim `:verbose set` style). The debug library isn't loaded, so ask mlua.
     // `mare.caller_site(skip)` skips that many more frames first: a plugin's `config_api` function
     // names its caller's line, not its own.
-    mare.set(
-        "caller_site",
-        lua.create_function(|lua, skip: Option<usize>| {
-            for level in 1 + skip.unwrap_or(0).min(16)..32 {
-                let found = lua.inspect_stack(level, |d| {
-                    let src = d.source();
-                    let s = src.source.as_deref().unwrap_or("");
-                    if s.starts_with('@') && !s.starts_with("@core/") && !s.starts_with("@preset/") {
-                        Some(format!("{}:{}", &s[1..], d.current_line().unwrap_or(0)))
-                    } else {
-                        None
-                    }
-                });
-                match found {
-                    Some(Some(w)) => return Ok(Some(w)),
-                    Some(None) => continue,
-                    None => break,
+    mare_shared::lua::reg::set_sync_fn(lua, &mare, "mare", "caller_site", |lua, skip: Option<usize>| {
+        for level in 1 + skip.unwrap_or(0).min(16)..32 {
+            let found = lua.inspect_stack(level, |d| {
+                let src = d.source();
+                let s = src.source.as_deref().unwrap_or("");
+                if s.starts_with('@') && !s.starts_with("@core/") && !s.starts_with("@preset/") {
+                    Some(format!("{}:{}", &s[1..], d.current_line().unwrap_or(0)))
+                } else {
+                    None
                 }
+            });
+            match found {
+                Some(Some(w)) => return Ok(Some(w)),
+                Some(None) => continue,
+                None => break,
             }
-            Ok(None)
-        })?,
-    )?;
+        }
+        Ok(None)
+    })?;
     engines::config::install(lua, &mare, &config)?;
     lua.globals().set("mare", mare.clone())?;
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;
@@ -1101,7 +1109,7 @@ fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
         let raw: mlua::Function = g.get(name)?;
         g.set(
             name,
-            lua.create_function(move |lua, args: mlua::MultiValue| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, args: mlua::MultiValue| {
                 let mut a = args.into_vec();
                 if name == "loadfile"
                     && let Some(arg) = a.first().filter(|v| !matches!(v, mlua::Value::Nil))
@@ -1173,10 +1181,13 @@ fn resolve_snapshot_update_mode(override_update: bool) -> &'static str {
 
 fn build_snapshot_io(lua: &Lua) -> mlua::Result<Table> {
     let io_tbl = lua.create_table()?;
-    io_tbl.set("read_file", lua.create_function(|_, path: String| Ok(std::fs::read_to_string(&path).ok()))?)?;
+    io_tbl.set(
+        "read_file",
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, path: String| Ok(std::fs::read_to_string(&path).ok()))?,
+    )?;
     io_tbl.set(
         "write_file",
-        lua.create_function(|_, (path, content): (String, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, (path, content): (String, String)| {
             let p = std::path::Path::new(&path);
             if let Some(parent) = p.parent()
                 && !parent.as_os_str().is_empty()
@@ -1190,10 +1201,15 @@ fn build_snapshot_io(lua: &Lua) -> mlua::Result<Table> {
             }
         })?,
     )?;
-    io_tbl.set("remove_file", lua.create_function(|_, path: String| Ok(std::fs::remove_file(&path).is_ok()))?)?;
+    io_tbl.set(
+        "remove_file",
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, path: String| Ok(std::fs::remove_file(&path).is_ok()))?,
+    )?;
     io_tbl.set(
         "update_mode",
-        lua.create_function(|_, override_update: bool| Ok(resolve_snapshot_update_mode(override_update)))?,
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, override_update: bool| {
+            Ok(resolve_snapshot_update_mode(override_update))
+        })?,
     )?;
     Ok(io_tbl)
 }
@@ -1564,21 +1580,20 @@ mod tests {
         ] {
             mare_shared::profile::record_callback_timing(std::time::Duration::from_micros(micros), plugin, event);
         }
-        let timings = lua
-            .create_function(|lua, limit: usize| {
-                let result = lua.create_table()?;
-                for (i, row) in mare_shared::profile::callback_timings(limit).into_iter().enumerate() {
-                    let value = lua.create_table()?;
-                    value.set("plugin", row.plugin)?;
-                    value.set("event", row.event)?;
-                    value.set("count", row.count)?;
-                    value.set("total_ms", row.total_ms)?;
-                    value.set("max_ms", row.max_ms)?;
-                    result.raw_set(i + 1, value)?;
-                }
-                Ok(result)
-            })
-            .unwrap();
+        let timings = mare_shared::lua::reg::test_sync_fn(&lua, |lua, limit: usize| {
+            let result = lua.create_table()?;
+            for (i, row) in mare_shared::profile::callback_timings(limit).into_iter().enumerate() {
+                let value = lua.create_table()?;
+                value.set("plugin", row.plugin)?;
+                value.set("event", row.event)?;
+                value.set("count", row.count)?;
+                value.set("total_ms", row.total_ms)?;
+                value.set("max_ms", row.max_ms)?;
+                result.raw_set(i + 1, value)?;
+            }
+            Ok(result)
+        })
+        .unwrap();
         lua.globals().set("__real_callback_timings", timings).unwrap();
         let profile_src = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/profile.lua"),

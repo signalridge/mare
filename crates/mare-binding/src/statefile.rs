@@ -96,36 +96,33 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
-    t.set(
-        "read",
-        lua.create_function(|lua, ()| {
-            let path = mare_shared::paths::state_file();
-            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
-            match read(&path) {
-                Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
-                    lua,
-                    &serde_json::Value::Object(m.unwrap_or_default()),
-                )?])),
-                Err(e) => nil_err(lua, e),
-            }
-        })?,
-    )?;
-    t.set("update", lua.create_function(|lua, f: Function| update(lua, mare_shared::paths::state_file(), f))?)?;
-    t.set(
-        "set",
-        lua.create_function(|lua, (key, value): (String, Value)| {
-            if key == "version" {
-                return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
-            }
-            let f = lua.create_function(move |_, t: Table| {
-                t.set(key.as_str(), value.clone())?;
-                Ok(())
-            })?;
-            update(lua, mare_shared::paths::state_file(), f)?;
+    reg::set_sync_fn(lua, &t, "mare.state", "read", |lua, ()| {
+        let path = mare_shared::paths::state_file();
+        crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+        match read(&path) {
+            Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
+                lua,
+                &serde_json::Value::Object(m.unwrap_or_default()),
+            )?])),
+            Err(e) => nil_err(lua, e),
+        }
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.state", "update", |lua, f: Function| {
+        update(lua, mare_shared::paths::state_file(), f)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.state", "set", |lua, (key, value): (String, Value)| {
+        if key == "version" {
+            return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
+        }
+        let f = reg::internal_sync_fn(lua, move |_, t: Table| {
+            t.set(key.as_str(), value.clone())?;
             Ok(())
-        })?,
-    )?;
+        })?;
+        update(lua, mare_shared::paths::state_file(), f)?;
+        Ok(())
+    })?;
     t.set("path", mare_shared::paths::state_file().to_string_lossy().into_owned())?;
     crate::state_namespace::install(lua, &t)?;
     mare.set("state", t)?;

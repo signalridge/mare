@@ -46,7 +46,7 @@ pub fn error_metatable(lua: &Lua) -> mlua::Result<Table> {
     let meta = lua.create_table()?;
     meta.set(
         "__tostring",
-        lua.create_function(|lua, error: Table| {
+        crate::lua::reg::internal_sync_fn(lua, |lua, error: Table| {
             let text = format!("{}: {}", error.get::<String>("code")?, error.get::<String>("message")?);
             remember(lua, &text, error)?;
             Ok(text)

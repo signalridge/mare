@@ -17,7 +17,7 @@ use super::platform::{self, ProcessBackend, Signal};
 use super::proc::{build, open_spill, parse_opts};
 use super::task::opt_token;
 use super::text::truncate::{split_utf8_boundary, trailing_incomplete_utf8_len};
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 const DEFAULT_CAP: usize = 1024 * 1024;
 const DEFAULT_READ: usize = 50 * 1024;
@@ -451,17 +451,19 @@ impl Job {
 
 impl UserData for Job {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("pid", |_, this, ()| Ok(this.pid));
-        m.add_method("status", |lua, this, ()| this.status(lua));
+        reg::sync_method(m, "mare.Job", "pid", |_, this, ()| Ok(this.pid));
+        reg::sync_method(m, "mare.Job", "status", |lua, this, ()| this.status(lua));
         // sandbox() -> what was actually enforced; sandbox_denied(output?) -> real refusals only
-        m.add_method("sandbox", |lua, this, ()| this.sandbox_prepared().map(|p| p.report(lua)).transpose());
-        m.add_method("sandbox_denied", |lua, this, output: Option<String>| {
+        reg::sync_method(m, "mare.Job", "sandbox", |lua, this, ()| {
+            this.sandbox_prepared().map(|p| p.report(lua)).transpose()
+        });
+        reg::sync_method(m, "mare.Job", "sandbox_denied", |lua, this, output: Option<String>| {
             let Some(p) = this.sandbox_prepared() else { return Ok(None) };
             p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
         });
         // read{max_bytes?, stream?} -> {text, dropped, offset, done}: everything after the cursor
         // (consumed); `done` once the process exited and all output was read
-        m.add_method("read", |lua, this, o: Option<Table>| {
+        reg::sync_method(m, "mare.Job", "read", |lua, this, o: Option<Table>| {
             let max =
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
@@ -477,7 +479,7 @@ impl UserData for Job {
             Ok(t)
         });
         // read_at(offset, {max_bytes?, stream?}) -> {text, next, dropped}: does not move the cursor
-        m.add_method("read_at", |lua, this, (offset, o): (u64, Option<Table>)| {
+        reg::sync_method(m, "mare.Job", "read_at", |lua, this, (offset, o): (u64, Option<Table>)| {
             let max =
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
@@ -490,14 +492,14 @@ impl UserData for Job {
             Ok(t)
         });
         // tail(n) -> last n bytes (live view)
-        m.add_method("tail", |lua, this, n: Option<usize>| {
+        reg::sync_method(m, "mare.Job", "tail", |lua, this, n: Option<usize>| {
             let n = n.unwrap_or(4096);
             let st = this.state.lock().unwrap();
             let data = st.ring.tail(n);
             lua.create_string(&data)
         });
         // wait{timeout_ms?, cancel?} -> status table + timed_out / cancelled
-        m.add_async_method("wait", |lua, this, o: Option<Table>| async move {
+        reg::async_method(m, "mare.Job", "wait", |lua, this, o: Option<Table>| async move {
             let timeout = o
                 .as_ref()
                 .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
@@ -530,7 +532,7 @@ impl UserData for Job {
         // job, then wait (bounded) for the reap and for the rest of the group. Unconfirmed →
         // stop_unconfirmed. `interrupt`: a user's interrupt, SIGINT to the
         // group and a moment to stop first, like `run`'s cancellation.
-        m.add_async_method("stop", |lua, this, opts: Option<Table>| async move {
+        reg::async_method(m, "mare.Job", "stop", |lua, this, opts: Option<Table>| async move {
             let grace = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<f64>>("grace_ms").ok().flatten())
@@ -584,7 +586,7 @@ impl UserData for Job {
             Ok(t)
         });
         // kill(signal?) — the whole process group; status turns "exited" once it really stopped
-        m.add_method("kill", |_, this, sig: Option<String>| {
+        reg::sync_method(m, "mare.Job", "kill", |_, this, sig: Option<String>| {
             if let Some(pty) = this.pty()
                 && matches!(sig.as_deref(), Some("KILL"))
             {
@@ -593,48 +595,53 @@ impl UserData for Job {
             super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
-        m.add_async_method("write", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
-            crate::exec_lifetime::check_mutation(&lua, "proc write")?;
-            let close_stdin =
-                opts.as_ref().and_then(|o| o.get::<Option<bool>>("close_stdin").ok().flatten()).unwrap_or(false);
-            if this.state.lock().unwrap().exit.is_some() {
-                return Err(rt_err("process has exited"));
-            }
-            if let Some(lease) = &this.lease {
-                lease.check(&lua)?;
-            }
-            match &this.input {
-                Input::Pipe(stdin) => {
-                    let mut g = stdin.lock().await;
-                    let bytes = data.as_bytes();
-                    if !bytes.is_empty() || !close_stdin {
-                        let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
-                        if !bytes.is_empty() {
-                            w.write_all(&bytes).await.map_err(rt_err)?;
-                            w.flush().await.map_err(rt_err)?;
+        reg::async_method(
+            m,
+            "mare.Job",
+            "write",
+            |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
+                crate::exec_lifetime::check_mutation(&lua, "proc write")?;
+                let close_stdin =
+                    opts.as_ref().and_then(|o| o.get::<Option<bool>>("close_stdin").ok().flatten()).unwrap_or(false);
+                if this.state.lock().unwrap().exit.is_some() {
+                    return Err(rt_err("process has exited"));
+                }
+                if let Some(lease) = &this.lease {
+                    lease.check(&lua)?;
+                }
+                match &this.input {
+                    Input::Pipe(stdin) => {
+                        let mut g = stdin.lock().await;
+                        let bytes = data.as_bytes();
+                        if !bytes.is_empty() || !close_stdin {
+                            let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
+                            if !bytes.is_empty() {
+                                w.write_all(&bytes).await.map_err(rt_err)?;
+                                w.flush().await.map_err(rt_err)?;
+                            }
                         }
+                        if close_stdin {
+                            g.take();
+                        }
+                        Ok(())
                     }
-                    if close_stdin {
-                        g.take();
+                    Input::Pty(slot) => {
+                        let Some(pty) = slot.lock().unwrap().clone() else {
+                            return Err(rt_err("process has exited"));
+                        };
+                        if close_stdin {
+                            return Err(rt_err("cannot close stdin on a PTY job"));
+                        }
+                        let bytes = data.as_bytes();
+                        if !bytes.is_empty() {
+                            pty.write(&bytes)?;
+                        }
+                        Ok(())
                     }
-                    Ok(())
                 }
-                Input::Pty(slot) => {
-                    let Some(pty) = slot.lock().unwrap().clone() else {
-                        return Err(rt_err("process has exited"));
-                    };
-                    if close_stdin {
-                        return Err(rt_err("cannot close stdin on a PTY job"));
-                    }
-                    let bytes = data.as_bytes();
-                    if !bytes.is_empty() {
-                        pty.write(&bytes)?;
-                    }
-                    Ok(())
-                }
-            }
-        });
-        m.add_async_method("close_stdin", |_, this, ()| async move {
+            },
+        );
+        reg::async_method(m, "mare.Job", "close_stdin", |_, this, ()| async move {
             match &this.input {
                 Input::Pipe(stdin) => {
                     stdin.lock().await.take();
@@ -1046,7 +1053,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
         });
     });
     let proc: Table = mare.get("proc")?;
-    proc.set("start", lua.create_function(move |lua, opts: Table| start(lua, &opts, &cwd))?)?;
+    reg::set_sync_fn(lua, &proc, "mare.proc", "start", move |lua, opts: Table| start(lua, &opts, &cwd))?;
     Ok(())
 }
 

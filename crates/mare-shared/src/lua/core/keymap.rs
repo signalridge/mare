@@ -169,15 +169,24 @@ mod tests {
         let km = handle(&lua).unwrap();
         km.set(
             "current_source",
-            lua.create_function(|_, ()| Ok((2u8, "plugin".to_string(), "demo".to_string()))).unwrap(),
+            crate::lua::reg::test_sync_fn(&lua, |_, ()| Ok((2u8, "plugin".to_string(), "demo".to_string()))).unwrap(),
         )
         .unwrap();
-        km.set("maps", lua.create_function(|lua, ()| lua.create_table()).unwrap()).unwrap();
-        km.set("finish_reload", lua.create_function(|_, _strict: bool| Ok(vec!["diag".to_string()])).unwrap()).unwrap();
-        km.set("begin_reload", lua.create_function(|_, ()| Ok(())).unwrap()).unwrap();
-        km.set("rollback_reload", lua.create_function(|_, ()| Ok(())).unwrap()).unwrap();
-        km.set("config_actions_commit", lua.create_function(|_, _snap: Value| Ok(())).unwrap()).unwrap();
-        km.set("config_validate_stage", lua.create_function(|_, (_s, _p): (Table, Value)| Ok(())).unwrap()).unwrap();
+        km.set("maps", crate::lua::reg::test_sync_fn(&lua, |lua, ()| lua.create_table()).unwrap()).unwrap();
+        km.set(
+            "finish_reload",
+            crate::lua::reg::test_sync_fn(&lua, |_, _strict: bool| Ok(vec!["diag".to_string()])).unwrap(),
+        )
+        .unwrap();
+        km.set("begin_reload", crate::lua::reg::test_sync_fn(&lua, |_, ()| Ok(())).unwrap()).unwrap();
+        km.set("rollback_reload", crate::lua::reg::test_sync_fn(&lua, |_, ()| Ok(())).unwrap()).unwrap();
+        km.set("config_actions_commit", crate::lua::reg::test_sync_fn(&lua, |_, _snap: Value| Ok(())).unwrap())
+            .unwrap();
+        km.set(
+            "config_validate_stage",
+            crate::lua::reg::test_sync_fn(&lua, |_, (_s, _p): (Table, Value)| Ok(())).unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(current_source(&lua).unwrap(), Some((2, "plugin".to_string(), "demo".to_string())));
         assert!(maps(&lua).unwrap().is_some());

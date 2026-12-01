@@ -318,16 +318,15 @@ async fn all_builtin_lazy_modules_stub_shared_table_exports() {
             let lua = h.kernel.lua();
             let mare_tbl: mlua::Table = lua.globals().get("mare").unwrap();
             let getup = unsafe { lua.create_c_function(test_lua_getupvalue) }.unwrap();
-            let fn_src = lua
-                .create_function(|_, f: mlua::Function| {
-                    let info = f.info();
-                    Ok(format!(
-                        "{}:{}",
-                        info.short_src.as_deref().unwrap_or("?"),
-                        info.line_defined.unwrap_or(0)
-                    ))
-                })
-                .unwrap();
+            let fn_src = mare_shared::lua::reg::test_sync_fn(lua, |_, f: mlua::Function| {
+                let info = f.info();
+                Ok(format!(
+                    "{}:{}",
+                    info.short_src.as_deref().unwrap_or("?"),
+                    info.line_defined.unwrap_or(0)
+                ))
+            })
+            .unwrap();
             mare_tbl.set("_test_getupvalue", getup).unwrap();
             mare_tbl.set("_test_fn_src", fn_src).unwrap();
         }

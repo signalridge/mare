@@ -460,17 +460,16 @@ async fn committed_session_append_publishes_when_rpc_caller_ctx_disposes() {
             .globals()
             .set(
                 "_TEST_APPEND_BARRIER",
-                h.lua()
-                    .create_async_function(move |_, ()| {
-                        let entered = entered_fn.clone();
-                        let release = release_fn.clone();
-                        async move {
-                            entered.notify_waiters();
-                            release.notified().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
+                mare_shared::lua::reg::test_async_fn(h.lua(), move |_, ()| {
+                    let entered = entered_fn.clone();
+                    let release = release_fn.clone();
+                    async move {
+                        entered.notify_waiters();
+                        release.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap(),
             )
             .unwrap();
         exec(

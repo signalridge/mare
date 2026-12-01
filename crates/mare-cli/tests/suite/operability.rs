@@ -340,9 +340,7 @@ async fn branch_summary_interrupt_cancels_the_request_and_allows_another_run() {
         expose(&h);
         global(&h, "K", h.service_table("compact").unwrap());
         let k_emit = h.kernel.clone();
-        let emit_host = h
-            .lua()
-            .create_async_function(move |_, (ev, val): (String, mlua::Value)| {
+        let emit_host = mare_shared::lua::reg::test_async_fn(h.lua(), move |_, (ev, val): (String, mlua::Value)| {
                 let k = k_emit.clone();
                 async move {
                     k.emit(&ev, mlua::MultiValue::from_vec(vec![val])).await;

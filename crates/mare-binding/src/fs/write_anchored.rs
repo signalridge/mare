@@ -218,19 +218,16 @@ fn write_beneath_fd(
 }
 
 #[cfg(unix)]
-fn verify_dir_identity(dir_fd: &std::os::fd::OwnedFd, expected: &Path) -> std::io::Result<()> {
+fn verify_dir_identity(dir_fd: &std::os::fd::OwnedFd, expected: &Path) -> FsResult<()> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(dir_fd.as_raw_fd(), &mut st) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        return Err(FsFailure::from(std::io::Error::last_os_error()));
     }
     let meta = std::fs::symlink_metadata(expected)?;
     if !meta.is_dir() || (st.st_dev as u64, st.st_ino as u64) != (meta.dev(), meta.ino()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("directory identity changed while opening {}", expected.display()),
-        ));
+        return Err(FsFailure::denied(format!("directory identity changed while opening {}", expected.display())));
     }
     Ok(())
 }
@@ -244,6 +241,16 @@ pub(crate) fn open_parent_dir_from_root(
     mode: Option<u32>,
     policy: Option<&crate::ossandbox::Policy>,
 ) -> std::io::Result<(std::os::fd::OwnedFd, PathBuf, std::ffi::OsString)> {
+    open_parent_dir_from_root_typed(root, rel, mode, policy).map_err(FsFailure::into_io_error)
+}
+
+#[cfg(unix)]
+pub(super) fn open_parent_dir_from_root_typed(
+    root: &Path,
+    rel: &Path,
+    mode: Option<u32>,
+    policy: Option<&crate::ossandbox::Policy>,
+) -> FsResult<(std::os::fd::OwnedFd, PathBuf, std::ffi::OsString)> {
     open_parent_dir_from_root_opts(root, rel, mode, policy, true)
 }
 
@@ -254,7 +261,7 @@ fn open_parent_dir_from_root_opts(
     mode: Option<u32>,
     policy: Option<&crate::ossandbox::Policy>,
     create_parents: bool,
-) -> std::io::Result<(std::os::fd::OwnedFd, PathBuf, std::ffi::OsString)> {
+) -> FsResult<(std::os::fd::OwnedFd, PathBuf, std::ffi::OsString)> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
@@ -306,13 +313,13 @@ fn open_parent_dir_from_root_opts(
                     if unsafe { libc::mkdirat(cur.as_raw_fd(), cc.as_ptr(), dir_mode) } != 0 {
                         let err = std::io::Error::last_os_error();
                         if err.kind() != std::io::ErrorKind::AlreadyExists {
-                            return Err(err);
+                            return Err(FsFailure::from(err));
                         }
                     }
                     cur = open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)?;
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(FsFailure::from(e)),
             }
         }
         cur = match openat_dir_nofollow(cur.as_raw_fd(), c) {
@@ -327,12 +334,12 @@ fn open_parent_dir_from_root_opts(
                 if unsafe { libc::mkdirat(cur.as_raw_fd(), cc.as_ptr(), dir_mode) } != 0 {
                     let err = std::io::Error::last_os_error();
                     if err.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(err);
+                        return Err(FsFailure::from(err));
                     }
                 }
                 openat_dir_nofollow(cur.as_raw_fd(), c)?
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(FsFailure::from(e)),
         };
     }
 
@@ -344,7 +351,7 @@ fn open_parent_dir_from_root_opts(
             Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
                 cur = openat_dir_nofollow(cur.as_raw_fd(), Path::new("."))?;
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(FsFailure::from(e)),
         }
     }
 
@@ -527,24 +534,18 @@ pub(super) fn write_anchored(
     atomic: bool,
     create_new: bool,
     mode: Option<u32>,
-) -> std::io::Result<()> {
+) -> FsResult<()> {
     use std::path::Component;
     let norm_root = normalize_lexical(root);
     let norm_path = normalize_lexical(path);
     let rel = norm_path.strip_prefix(&norm_root).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("anchored write path {} is outside root {}", path.display(), root.display()),
-        )
+        FsFailure::denied(format!("anchored write path {} is outside root {}", path.display(), root.display()))
     })?;
     if rel.as_os_str().is_empty()
         || rel.file_name().is_none()
         || !rel.components().all(|c| matches!(c, Component::Normal(_)))
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("invalid anchored write relative path: {}", rel.display()),
-        ));
+        return Err(FsFailure::io_failed(format!("invalid anchored write relative path: {}", rel.display())));
     }
     let private = mode.is_some_and(|m| m & 0o077 == 0);
     if !norm_root.exists() {
@@ -564,9 +565,9 @@ pub(super) fn write_anchored(
             .open(&norm_root)?;
         #[cfg(target_os = "linux")]
         if let Some(res) = write_beneath_fd(root_file.as_fd(), rel, data, append, atomic, create_new, mode) {
-            return res;
+            return res.map_err(FsFailure::from);
         }
-        write_anchored_nofollow(root_file.as_fd(), rel, data, append, atomic, create_new, mode)
+        write_anchored_nofollow(root_file.as_fd(), rel, data, append, atomic, create_new, mode).map_err(FsFailure::from)
     }
     #[cfg(windows)]
     {
@@ -575,7 +576,7 @@ pub(super) fn write_anchored(
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (data, append, atomic, create_new, mode, private);
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "anchored root writes are unsupported"))
+        Err(FsFailure::io_failed("anchored root writes are unsupported"))
     }
 }
 
@@ -587,7 +588,7 @@ fn is_windows_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(windows)]
-fn open_win_pinned_dir(path: &Path) -> std::io::Result<std::fs::File> {
+fn open_win_pinned_dir(path: &Path) -> FsResult<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -599,10 +600,7 @@ fn open_win_pinned_dir(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)?;
     let meta = dir.metadata()?;
     if is_windows_reparse_or_symlink(&meta) || !meta.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("refusing reparse point or non-directory: {}", path.display()),
-        ));
+        return Err(FsFailure::denied(format!("refusing reparse point or non-directory: {}", path.display())));
     }
     Ok(dir)
 }
@@ -619,11 +617,8 @@ fn open_win_parent_dir_from_root(
     create_parents: bool,
     private: bool,
     policy: Option<&crate::ossandbox::Policy>,
-) -> std::io::Result<(Vec<std::fs::File>, PathBuf, std::ffi::OsString)> {
-    let name = rel
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?
-        .to_owned();
+) -> FsResult<(Vec<std::fs::File>, PathBuf, std::ffi::OsString)> {
+    let name = rel.file_name().ok_or_else(|| FsFailure::io_failed("missing file name"))?.to_owned();
     let root_handle = open_win_pinned_dir(norm_root)?;
     let root_opened = crate::fs::opened_path(&root_handle)?;
     let mut cur_opened = root_opened.clone();
@@ -633,7 +628,7 @@ fn open_win_parent_dir_from_root(
         let next = cur_opened.join(comp.as_os_str());
         let handle = match open_win_pinned_dir(&next) {
             Ok(h) => h,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create_parents => {
+            Err(e) if e.kind == crate::fs::error::FsErrorKind::NotFound && create_parents => {
                 if let Some(pol) = policy
                     && !pol.can_write(&next)
                 {
@@ -644,17 +639,14 @@ fn open_win_parent_dir_from_root(
                 match res {
                     Ok(()) => open_win_pinned_dir(&next)?,
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => open_win_pinned_dir(&next)?,
-                    Err(err) => return Err(err),
+                    Err(err) => return Err(FsFailure::from(err)),
                 }
             }
             Err(e) => return Err(e),
         };
         cur_opened = crate::fs::opened_path(&handle)?;
         if !win_path_within(&cur_opened, &root_opened) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("anchored path escaped root: {}", cur_opened.display()),
-            ));
+            return Err(FsFailure::denied(format!("anchored path escaped root: {}", cur_opened.display())));
         }
         pinned.push(handle);
     }
@@ -730,7 +722,7 @@ pub(super) fn write_anchored_windows(
     create_new: bool,
     _mode: Option<u32>,
     private: bool,
-) -> std::io::Result<()> {
+) -> FsResult<()> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
@@ -738,14 +730,14 @@ pub(super) fn write_anchored_windows(
     let target = dir_path.join(&name);
     let existing_meta = match std::fs::symlink_metadata(&target) {
         Ok(meta) if is_windows_reparse_or_symlink(&meta) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing reparse point target in anchored root write: {}", target.display()),
-            ));
+            return Err(FsFailure::denied(format!(
+                "refusing reparse point target in anchored root write: {}",
+                target.display()
+            )));
         }
         Ok(meta) => Some(meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
+        Err(e) => return Err(FsFailure::from(e)),
     };
     if atomic && !append {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -766,24 +758,25 @@ pub(super) fn write_anchored_windows(
         drop(f);
         if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
+            return Err(FsFailure::from(e));
         }
         let res = win_rename_in_dir(&tmp_path, &target, !create_new).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp_path);
         });
         drop(pinned);
-        return res;
+        return res.map_err(FsFailure::from);
     }
     if create_new {
         if private {
-            return mare_shared::private::create_new(&target)?.write_all(data);
+            return mare_shared::private::create_new(&target)?.write_all(data).map_err(FsFailure::from);
         }
         return std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&target)?
-            .write_all(data);
+            .write_all(data)
+            .map_err(FsFailure::from);
     }
     if private && existing_meta.is_some() {
         mare_shared::private::restrict(&target)?;
@@ -796,39 +789,31 @@ pub(super) fn write_anchored_windows(
         oo.truncate(true);
     }
     if private {
-        return mare_shared::private::open(&mut oo, &target)?.write_all(data);
+        return mare_shared::private::open(&mut oo, &target)?.write_all(data).map_err(FsFailure::from);
     }
-    oo.open(&target)?.write_all(data)
+    oo.open(&target)?.write_all(data).map_err(FsFailure::from)
 }
 
-fn outside_writable_err(path: &Path) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        format!("sandbox: {} changed after the policy check (now outside the writable roots)", path.display()),
-    )
+fn outside_writable_err(path: &Path) -> FsFailure {
+    FsFailure::denied(format!(
+        "sandbox: {} changed after the policy check (now outside the writable roots)",
+        path.display()
+    ))
 }
 
 #[cfg(unix)]
-fn check_dir_entry_policy(path: &Path, pol: &crate::ossandbox::Policy, write_only: bool) -> std::io::Result<()> {
+fn check_dir_entry_policy(path: &Path, pol: &crate::ossandbox::Policy, write_only: bool) -> FsResult<()> {
     if !pol.can_write(path) {
         return Err(deny_write(path, pol));
     }
     if !write_only && !pol.can_read(path) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("sandbox: read {} denied {}", path.display(), pol.denied_marker()),
-        ));
+        return Err(FsFailure::denied(format!("sandbox: read {} denied {}", path.display(), pol.denied_marker())));
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn remove_dir_all_fd(
-    parent_fd: i32,
-    name: &Path,
-    target_path: &Path,
-    pol: &crate::ossandbox::Policy,
-) -> std::io::Result<()> {
+fn remove_dir_all_fd(parent_fd: i32, name: &Path, target_path: &Path, pol: &crate::ossandbox::Policy) -> FsResult<()> {
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -851,7 +836,7 @@ fn remove_dir_all_fd(
     let dup_fd = dir_fd.try_clone()?;
     let dir_ptr = unsafe { libc::fdopendir(dup_fd.into_raw_fd()) };
     if dir_ptr.is_null() {
-        return Err(std::io::Error::last_os_error());
+        return Err(FsFailure::from(std::io::Error::last_os_error()));
     }
     let mut entries = Vec::new();
     loop {
@@ -877,32 +862,29 @@ fn remove_dir_all_fd(
             if err.kind() == std::io::ErrorKind::NotFound {
                 continue;
             }
-            return Err(err);
+            return Err(FsFailure::from(err));
         }
         if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
             remove_dir_all_fd(dir_fd.as_raw_fd(), entry_p, &full, pol)?;
         } else if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_entry.as_ptr(), 0) } != 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::NotFound {
-                return Err(err);
+                return Err(FsFailure::from(err));
             }
         }
     }
     let c_name = cs(name)?;
     if unsafe { libc::unlinkat(parent_fd, c_name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        return Err(FsFailure::from(std::io::Error::last_os_error()));
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn remove_dir_all_win(dir: &Path, pol: &crate::ossandbox::Policy) -> std::io::Result<()> {
+fn remove_dir_all_win(dir: &Path, pol: &crate::ossandbox::Policy) -> FsResult<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if is_windows_reparse_or_symlink(&meta) || !meta.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("refusing reparse point during anchored remove: {}", dir.display()),
-        ));
+        return Err(FsFailure::denied(format!("refusing reparse point during anchored remove: {}", dir.display())));
     }
     let _pinned = open_win_pinned_dir(dir)?;
     for entry in std::fs::read_dir(dir)? {
@@ -920,12 +902,16 @@ fn remove_dir_all_win(dir: &Path, pol: &crate::ossandbox::Policy) -> std::io::Re
             std::fs::remove_file(&child)?;
         }
     }
-    std::fs::remove_dir(dir)
+    std::fs::remove_dir(dir).map_err(FsFailure::from)
 }
 
 pub(crate) fn anchored_mkdir_all(path: &Path, policy: Option<&crate::ossandbox::Policy>) -> std::io::Result<()> {
+    anchored_mkdir_all_typed(path, policy).map_err(FsFailure::into_io_error)
+}
+
+fn anchored_mkdir_all_typed(path: &Path, policy: Option<&crate::ossandbox::Policy>) -> FsResult<()> {
     let Some(pol) = policy else {
-        return std::fs::create_dir_all(path);
+        return std::fs::create_dir_all(path).map_err(FsFailure::from);
     };
     let physical = crate::ossandbox::resolve(path)?;
     if !pol.can_write(path) || !pol.can_write(&physical) {
@@ -938,10 +924,7 @@ pub(crate) fn anchored_mkdir_all(path: &Path, policy: Option<&crate::ossandbox::
         }
         let meta = std::fs::symlink_metadata(&root)?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing symlink as anchored directory: {}", root.display()),
-            ));
+            return Err(FsFailure::denied(format!("refusing symlink as anchored directory: {}", root.display())));
         }
         return Ok(());
     }
@@ -960,14 +943,14 @@ pub(crate) fn anchored_mkdir_all(path: &Path, policy: Option<&crate::ossandbox::
         if unsafe { libc::mkdirat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0o777) } != 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(err);
+                return Err(FsFailure::from(err));
             }
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
             if unsafe { libc::fstatat(dir_fd.as_raw_fd(), c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-                return Err(std::io::Error::last_os_error());
+                return Err(FsFailure::from(std::io::Error::last_os_error()));
             }
             if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
-                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, err));
+                return Err(FsFailure::from(std::io::Error::new(std::io::ErrorKind::AlreadyExists, err)));
             }
         }
         Ok(())
@@ -984,16 +967,16 @@ pub(crate) fn anchored_mkdir_all(path: &Path, policy: Option<&crate::ossandbox::
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 let meta = std::fs::symlink_metadata(&leaf_path)?;
                 if is_windows_reparse_or_symlink(&meta) || !meta.is_dir() {
-                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, err));
+                    return Err(FsFailure::from(std::io::Error::new(std::io::ErrorKind::AlreadyExists, err)));
                 }
                 Ok(())
             }
-            Err(err) => Err(err),
+            Err(err) => Err(FsFailure::from(err)),
         }
     }
     #[cfg(not(any(unix, windows)))]
     {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "anchored mkdir unsupported"))
+        Err(FsFailure::io_failed("anchored mkdir unsupported"))
     }
 }
 
@@ -1002,12 +985,17 @@ pub(crate) fn anchored_remove(
     recursive: bool,
     policy: Option<&crate::ossandbox::Policy>,
 ) -> std::io::Result<()> {
+    anchored_remove_typed(path, recursive, policy).map_err(FsFailure::into_io_error)
+}
+
+fn anchored_remove_typed(path: &Path, recursive: bool, policy: Option<&crate::ossandbox::Policy>) -> FsResult<()> {
     let Some(pol) = policy else {
         let meta = std::fs::symlink_metadata(path)?;
         if meta.is_dir() && !meta.file_type().is_symlink() {
-            return if recursive { std::fs::remove_dir_all(path) } else { std::fs::remove_dir(path) };
+            return if recursive { std::fs::remove_dir_all(path) } else { std::fs::remove_dir(path) }
+                .map_err(FsFailure::from);
         }
-        return std::fs::remove_file(path);
+        return std::fs::remove_file(path).map_err(FsFailure::from);
     };
     let leaf =
         path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?;
@@ -1033,18 +1021,18 @@ pub(crate) fn anchored_remove(
         let c_name = CString::new(name.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstatat(dir_fd.as_raw_fd(), c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(FsFailure::from(std::io::Error::last_os_error()));
         }
         if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
             if recursive {
                 remove_dir_all_fd(dir_fd.as_raw_fd(), Path::new(&name), &leaf_path, pol)
             } else if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-                Err(std::io::Error::last_os_error())
+                Err(FsFailure::from(std::io::Error::last_os_error()))
             } else {
                 Ok(())
             }
         } else if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
-            Err(std::io::Error::last_os_error())
+            Err(FsFailure::from(std::io::Error::last_os_error()))
         } else {
             Ok(())
         }
@@ -1058,17 +1046,21 @@ pub(crate) fn anchored_remove(
         }
         let meta = std::fs::symlink_metadata(&leaf_path)?;
         if meta.is_dir() && !is_windows_reparse_or_symlink(&meta) {
-            if recursive { remove_dir_all_win(&leaf_path, pol) } else { std::fs::remove_dir(&leaf_path) }
+            if recursive {
+                remove_dir_all_win(&leaf_path, pol)
+            } else {
+                std::fs::remove_dir(&leaf_path).map_err(FsFailure::from)
+            }
         } else if meta.is_dir() {
-            std::fs::remove_dir(&leaf_path)
+            std::fs::remove_dir(&leaf_path).map_err(FsFailure::from)
         } else {
-            std::fs::remove_file(&leaf_path)
+            std::fs::remove_file(&leaf_path).map_err(FsFailure::from)
         }
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (root, rel, recursive);
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "anchored remove unsupported"))
+        Err(FsFailure::io_failed("anchored remove unsupported"))
     }
 }
 
@@ -1077,8 +1069,12 @@ pub(crate) fn anchored_rename(
     dst: &Path,
     policy: Option<&crate::ossandbox::Policy>,
 ) -> std::io::Result<()> {
+    anchored_rename_typed(src, dst, policy).map_err(FsFailure::into_io_error)
+}
+
+fn anchored_rename_typed(src: &Path, dst: &Path, policy: Option<&crate::ossandbox::Policy>) -> FsResult<()> {
     let Some(pol) = policy else {
-        return std::fs::rename(src, dst);
+        return std::fs::rename(src, dst).map_err(FsFailure::from);
     };
     let resolve_parent_target = |p: &Path| -> std::io::Result<PathBuf> {
         let leaf =
@@ -1097,16 +1093,10 @@ pub(crate) fn anchored_rename(
         return Err(deny_write(&dst_phys, pol));
     }
     if !pol.can_read(src) || !pol.can_read(&src_phys) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("sandbox: read {} denied {}", src_phys.display(), pol.denied_marker()),
-        ));
+        return Err(FsFailure::denied(format!("sandbox: read {} denied {}", src_phys.display(), pol.denied_marker())));
     }
     if !pol.can_read(dst) || !pol.can_read(&dst_phys) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("sandbox: read {} denied {}", dst_phys.display(), pol.denied_marker()),
-        ));
+        return Err(FsFailure::denied(format!("sandbox: read {} denied {}", dst_phys.display(), pol.denied_marker())));
     }
     let (src_root, src_rel) = anchor(&pol.writable, &src_phys).ok_or_else(|| outside_writable_err(&src_phys))?;
     let (dst_root, dst_rel) = anchor(&pol.writable, &dst_phys).ok_or_else(|| outside_writable_err(&dst_phys))?;
@@ -1129,7 +1119,7 @@ pub(crate) fn anchored_rename(
         let c_src = CString::new(src_name.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
         let c_dst = CString::new(dst_name.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
         if unsafe { libc::renameat(src_dir.as_raw_fd(), c_src.as_ptr(), dst_dir.as_raw_fd(), c_dst.as_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
+            return Err(FsFailure::from(std::io::Error::last_os_error()));
         }
         Ok(())
     }
@@ -1150,18 +1140,18 @@ pub(crate) fn anchored_rename(
         if let Ok(meta) = std::fs::symlink_metadata(&dst_target)
             && is_windows_reparse_or_symlink(&meta)
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing reparse point target in anchored rename: {}", dst_target.display()),
-            ));
+            return Err(FsFailure::denied(format!(
+                "refusing reparse point target in anchored rename: {}",
+                dst_target.display()
+            )));
         }
         let res = win_rename_in_dir(&src_target, &dst_target, true);
         drop((_src_pinned, dst_pinned));
-        res
+        res.map_err(FsFailure::from)
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (src_root, src_rel, dst_root, dst_rel);
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "anchored rename unsupported"))
+        Err(FsFailure::io_failed("anchored rename unsupported"))
     }
 }

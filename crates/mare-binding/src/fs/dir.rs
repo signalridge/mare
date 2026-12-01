@@ -4,6 +4,8 @@ use std::path::Path;
 
 use mare_shared::lua::rt_err;
 
+use super::error::{FsErrorKind, FsFailure, FsResult};
+
 pub(super) struct WalkOpts {
     pub(super) hidden: bool,
     pub(super) gitignore: bool,
@@ -101,22 +103,34 @@ pub(super) struct ListDirOpts {
     pub(super) max_entries: Option<usize>,
 }
 
+fn handle_entry_allowed_err(err: FsFailure, strict: bool, filter_denied: bool) -> FsResult<()> {
+    if strict && (!filter_denied || err.kind != FsErrorKind::Denied) { Err(err) } else { Ok(()) }
+}
+
 pub(super) fn list_dir_entries_checked(
     dir: &Path,
     resolved_dir: Option<&Path>,
     policies: &[crate::ossandbox::Policy],
     policy_cwd: &Path,
     opts: ListDirOpts,
-) -> std::io::Result<(Vec<(String, EntryKind)>, bool)> {
+) -> FsResult<(Vec<(String, EntryKind)>, bool)> {
     let ListDirOpts { strict, no_follow, filter_denied, max_entries } = opts;
     let cap = max_entries.unwrap_or(usize::MAX);
     let mut v = Vec::new();
     let mut truncated = false;
 
     if no_follow {
-        let dir_file = super::open_dir_no_follow(dir, None)?;
-        let opened_dir = super::opened_path(&dir_file)?;
-        super::read::check_policies_read(policies, &opened_dir, policy_cwd)?;
+        let dir_file = match super::open_dir_no_follow(dir, None) {
+            Ok(f) => f,
+            Err(e) => return if strict { Err(FsFailure::from(e)) } else { Ok((Vec::new(), false)) },
+        };
+        let opened_dir = match super::opened_path(&dir_file) {
+            Ok(p) => p,
+            Err(e) => return if strict { Err(FsFailure::from(e)) } else { Ok((Vec::new(), false)) },
+        };
+        if let Err(e) = super::read::check_policies_read(policies, &opened_dir, policy_cwd) {
+            return if strict { Err(e) } else { Ok((Vec::new(), false)) };
+        }
         #[cfg(unix)]
         {
             return list_dir_entries_from_fd(dir_file, &opened_dir, policies, policy_cwd, strict, filter_denied, cap);
@@ -125,28 +139,24 @@ pub(super) fn list_dir_entries_checked(
         {
             let rd = match std::fs::read_dir(&opened_dir) {
                 Ok(rd) => rd,
-                Err(e) if strict => return Err(e),
+                Err(e) if strict => return Err(FsFailure::from(e)),
                 Err(_) => return Ok((Vec::new(), false)),
             };
             for entry in rd {
                 let entry = match entry {
                     Ok(entry) => entry,
-                    Err(e) if strict => return Err(e),
+                    Err(e) if strict => return Err(FsFailure::from(e)),
                     Err(_) => continue,
                 };
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let child_path = opened_dir.join(&name);
-                if host_protected(policies, &child_path) {
-                    continue;
-                }
-                if super::read::check_read_with_symlink(policies, &child_path, policy_cwd).is_err() {
-                    if strict && !filter_denied {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            format!("read_dir blocked by policy for {}", child_path.display()),
-                        ));
+                match list_entry_allowed(policies, &child_path, policy_cwd) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(err) => {
+                        handle_entry_allowed_err(err, strict, filter_denied)?;
+                        continue;
                     }
-                    continue;
                 }
                 if v.len() >= cap {
                     truncated = true;
@@ -155,7 +165,10 @@ pub(super) fn list_dir_entries_checked(
                 let kind = match entry.file_type() {
                     Ok(ft) if ft.is_dir() => EntryKind::Dir,
                     Ok(ft) if ft.is_file() => EntryKind::File,
-                    _ => EntryKind::Other,
+                    Ok(_) => EntryKind::Other,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) if strict => return Err(FsFailure::from_io(e)),
+                    Err(_) => EntryKind::Other,
                 };
                 v.push((name, kind));
             }
@@ -172,7 +185,7 @@ pub(super) fn list_dir_entries_checked(
             }
             physical
         }
-        None => match super::read::check_read_with_symlink(policies, dir, policy_cwd) {
+        None => match super::read::check_read_with_symlink_typed(policies, dir, policy_cwd) {
             Ok(p) => {
                 owned_physical = p;
                 &owned_physical
@@ -182,26 +195,21 @@ pub(super) fn list_dir_entries_checked(
     };
     let rd = match std::fs::read_dir(physical_dir) {
         Ok(rd) => rd,
-        Err(e) if strict => return Err(e),
+        Err(e) if strict => return Err(FsFailure::from(e)),
         Err(_) => return Ok((Vec::new(), false)),
     };
     for entry in rd {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(e) if strict => return Err(e),
+            Err(e) if strict => return Err(FsFailure::from(e)),
             Err(_) => continue,
         };
         let path = entry.path();
         match list_entry_allowed(policies, &path, policy_cwd) {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(_) => {
-                if strict && !filter_denied {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("read_dir blocked by policy for {}", path.display()),
-                    ));
-                }
+            Err(err) => {
+                handle_entry_allowed_err(err, strict, filter_denied)?;
                 continue;
             }
         }
@@ -212,7 +220,15 @@ pub(super) fn list_dir_entries_checked(
         let kind = match std::fs::metadata(&path) {
             Ok(m) if m.is_dir() => EntryKind::Dir,
             Ok(m) if m.is_file() => EntryKind::File,
-            _ => EntryKind::Other,
+            Ok(_) => EntryKind::Other,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::symlink_metadata(&path) {
+                Ok(_) => EntryKind::Other,
+                Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e2) if strict => return Err(FsFailure::from_io(e2)),
+                Err(_) => EntryKind::Other,
+            },
+            Err(e) if strict => return Err(FsFailure::from_io(e)),
+            Err(_) => EntryKind::Other,
         };
         v.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
@@ -236,31 +252,41 @@ fn lexical_dangling_target(path: &Path, raw_target: std::path::PathBuf) -> std::
     lexical
 }
 
-fn list_entry_allowed(policies: &[crate::ossandbox::Policy], path: &Path, policy_cwd: &Path) -> std::io::Result<bool> {
-    if host_protected(policies, path) {
-        return Ok(false);
-    }
-    match super::read::check_read_with_symlink(policies, path, policy_cwd) {
-        Ok(_) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let Ok(meta) = std::fs::symlink_metadata(path) else {
-                return Ok(false);
+fn list_entry_allowed(policies: &[crate::ossandbox::Policy], path: &Path, policy_cwd: &Path) -> FsResult<bool> {
+    let resolved = if policies.is_empty() {
+        crate::ossandbox::resolve(path).map(Some).map_err(FsFailure::from_io)
+    } else {
+        super::read::check_read_with_symlink_typed_inner(policies, path, policy_cwd, true)
+    };
+    match resolved {
+        Ok(Some(physical)) => Ok(!host_protected(policies, &physical)),
+        Ok(None) => Ok(false),
+        Err(err) => {
+            if err.kind != FsErrorKind::NotFound {
+                return Err(err);
+            }
+            let meta = match std::fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(FsFailure::from_io(e)),
             };
             if !meta.file_type().is_symlink() {
                 return Ok(false);
             }
-            let Ok(raw_target) = std::fs::read_link(path) else {
-                return Ok(false);
+            let raw_target = match std::fs::read_link(path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(FsFailure::from_io(e)),
             };
             let target = lexical_dangling_target(path, raw_target);
-            if host_protected(policies, &target) {
-                return Ok(false);
+            match crate::ossandbox::access::check_dangling_read_policies(policies, path, &target, policy_cwd) {
+                Ok(allowed) => Ok(allowed),
+                Err(crate::ossandbox::access::ReadPoliciesError::Denied { policy_index, denial, .. }) => {
+                    Err(FsFailure::denied(policies[policy_index].denial_marker(&denial)))
+                }
+                Err(crate::ossandbox::access::ReadPoliciesError::Io(e)) => Err(FsFailure::from_io(e)),
             }
-            super::read::check_policies_read(policies, path, policy_cwd)?;
-            super::read::check_policies_read(policies, &target, policy_cwd)?;
-            Ok(true)
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -273,7 +299,7 @@ fn list_dir_entries_from_fd(
     strict: bool,
     filter_denied: bool,
     cap: usize,
-) -> std::io::Result<(Vec<(String, EntryKind)>, bool)> {
+) -> FsResult<(Vec<(String, EntryKind)>, bool)> {
     use std::ffi::CStr;
     use std::os::fd::IntoRawFd;
 
@@ -283,7 +309,7 @@ fn list_dir_entries_from_fd(
         let err = std::io::Error::last_os_error();
         unsafe { libc::close(raw_fd) };
         if strict {
-            return Err(err);
+            return Err(FsFailure::from(err));
         }
         return Ok((Vec::new(), false));
     }
@@ -303,7 +329,7 @@ fn list_dir_entries_from_fd(
         if dent.is_null() {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error().unwrap_or(0) != 0 && strict {
-                return Err(err);
+                return Err(FsFailure::from(err));
             }
             break;
         }
@@ -317,13 +343,8 @@ fn list_dir_entries_from_fd(
         match list_entry_allowed(policies, &child_path, policy_cwd) {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(_) => {
-                if strict && !filter_denied {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("read_dir blocked by policy for {}", child_path.display()),
-                    ));
-                }
+            Err(err) => {
+                handle_entry_allowed_err(err, strict, filter_denied)?;
                 continue;
             }
         }
@@ -340,6 +361,13 @@ fn list_dir_entries_from_fd(
                 _ => EntryKind::Other,
             }
         } else {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                continue;
+            }
+            if strict {
+                return Err(FsFailure::from_io(err));
+            }
             EntryKind::Other
         };
         v.push((name, kind));
@@ -366,6 +394,7 @@ pub(crate) fn list_dir_entries(
     let policies: Vec<crate::ossandbox::Policy> = policy.cloned().into_iter().collect();
     list_dir_entries_checked(dir, None, &policies, Path::new("/"), ListDirOpts { strict, ..Default::default() })
         .map(|(v, _)| v)
+        .map_err(FsFailure::into_io_error)
 }
 
 #[cfg(test)]

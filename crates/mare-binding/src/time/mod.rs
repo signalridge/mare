@@ -161,15 +161,12 @@ pub fn query(value: serde_json::Value) -> Result<serde_json::Value, String> {
 }
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set(
-        "query",
-        lua.create_function(|lua, value: Value| {
-            let result = strict_lua_to_json(lua, value).map_err(|e| e.to_string()).and_then(query);
-            match result {
-                Ok(v) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua_lossless(lua, &v)?])),
-                Err(e) => nil_err(lua, e),
-            }
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.time", "query", |lua, value: Value| {
+        let result = strict_lua_to_json(lua, value).map_err(|e| e.to_string()).and_then(query);
+        match result {
+            Ok(v) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua_lossless(lua, &v)?])),
+            Err(e) => nil_err(lua, e),
+        }
+    })?;
     mare.set("time", t)
 }

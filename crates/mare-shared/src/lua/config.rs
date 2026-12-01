@@ -432,7 +432,7 @@ mod tests {
                 .is_none()
         );
 
-        let c_fn = lua.create_function(|_, ()| Ok(())).unwrap();
+        let c_fn = crate::lua::reg::test_sync_fn(&lua, |_, ()| Ok(())).unwrap();
         let mut b6 = 64;
         assert!(
             config_fingerprint_value(&lua, Value::Function(c_fn), &mut stack, &mut seen, &mut b6, false)

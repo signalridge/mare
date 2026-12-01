@@ -484,12 +484,15 @@ async fn save_value(
     pending.0.take();
     Ok((true, mlua::Value::Table(result)))
 }
-fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>) -> mlua::Result<Table> {
+fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_dispose: bool) -> mlua::Result<Table> {
+    use mare_shared::lua::reg;
     let api = lua.create_table()?;
     api.set("identity", digest(store.config.root.as_os_str().as_encoded_bytes()))?;
     let save_store = store.clone();
-    let save_raw =
-        lua.create_async_function(move |lua, (owner, text, opts): (String, mlua::LuaString, Option<Table>)| {
+    let save_raw = reg::async_fn(
+        lua,
+        &format!("{prefix}.save"),
+        move |lua, (owner, text, opts): (String, mlua::LuaString, Option<Table>)| {
             let store = save_store.clone();
             async move {
                 let bytes = text.as_bytes().to_vec();
@@ -502,10 +505,11 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>) -> mlua::Result<Tab
                 };
                 save_value(&lua, &store, owner, bytes, save_opts).await
             }
-        })?;
+        },
+    )?;
     api.set("save", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", save_raw)?)?;
     let read_store = store.clone();
-    let read_raw = lua.create_async_function(move |lua, args: mlua::MultiValue| {
+    let read_raw = reg::async_fn(lua, &format!("{prefix}.read"), move |lua, args: mlua::MultiValue| {
         let store = read_store.clone();
         async move {
             let (spill_id, opts) = match parse_spill_args(args, "mare.spill.read", true) {
@@ -567,73 +571,78 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>) -> mlua::Result<Tab
     })?;
     api.set("read", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", read_raw)?)?;
     let delete_store = store.clone();
-    let delete_raw = lua.create_async_function(move |lua, args: mlua::MultiValue| {
-        let store = delete_store.clone();
-        async move {
-            let (spill_id, opts) = match parse_spill_args(args, "mare.spill.delete", true) {
-                Ok(v) => v,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            if let Some(o) = &opts {
-                for item in o.clone().pairs::<String, mlua::Value>() {
-                    let (key, _) = item?;
-                    if key != "session_id" {
-                        return coded_result(&lua, "invalid_arguments", &format!("unknown spill delete option: {key}"));
+    let delete_raw =
+        mare_shared::lua::reg::async_fn(lua, &format!("{prefix}.delete"), move |lua, args: mlua::MultiValue| {
+            let store = delete_store.clone();
+            async move {
+                let (spill_id, opts) = match parse_spill_args(args, "mare.spill.delete", true) {
+                    Ok(v) => v,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if let Some(o) = &opts {
+                    for item in o.clone().pairs::<String, mlua::Value>() {
+                        let (key, _) = item?;
+                        if key != "session_id" {
+                            return coded_result(
+                                &lua,
+                                "invalid_arguments",
+                                &format!("unknown spill delete option: {key}"),
+                            );
+                        }
                     }
                 }
+                let owner = match resolve_read_or_delete_owner(&lua, opts.as_ref()) {
+                    Ok(owner) => owner,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                let _lease = store.lease().await?;
+                let base = store.config.root.clone();
+                let path = match path_for_spill_id(&base, &owner, &spill_id) {
+                    Ok(p) => p,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if let Err(e) = check(&lua, &path, false) {
+                    return coded_result(&lua, "denied", &e.to_string());
+                }
+                let removed = tokio::task::spawn_blocking(move || {
+                    validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+                    fs::remove_file(path).map_err(|e| ("spill.unknown_spill", e.to_string()))
+                })
+                .await
+                .map_err(rt_err)?;
+                if let Err((code, msg)) = removed {
+                    return coded_result(&lua, code, &msg);
+                }
+                Ok((true, mlua::Value::Nil))
             }
-            let owner = match resolve_read_or_delete_owner(&lua, opts.as_ref()) {
-                Ok(owner) => owner,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            let _lease = store.lease().await?;
-            let base = store.config.root.clone();
-            let path = match path_for_spill_id(&base, &owner, &spill_id) {
-                Ok(p) => p,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            if let Err(e) = check(&lua, &path, false) {
-                return coded_result(&lua, "denied", &e.to_string());
-            }
-            let removed = tokio::task::spawn_blocking(move || {
-                validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
-                fs::remove_file(path).map_err(|e| ("spill.unknown_spill", e.to_string()))
-            })
-            .await
-            .map_err(rt_err)?;
-            if let Err((code, msg)) = removed {
-                return coded_result(&lua, code, &msg);
-            }
-            Ok((true, mlua::Value::Nil))
-        }
-    })?;
+        })?;
     api.set("delete", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", delete_raw)?)?;
-    bytes::install(lua, &api, store.clone())?;
-    api.set(
-        "dispose",
-        lua.create_async_function(move |lua, ()| {
-            let store = store.clone();
-            async move {
-                check(&lua, &store.config.root, false)?;
-                let report = store.dispose().await?;
-                let out = lua.create_table()?;
-                out.set("removed", report.removed)?;
-                out.set("warnings", report.warnings)?;
-                Ok(out)
-            }
-        })?,
-    )?;
+    bytes::install(lua, &api, store.clone(), prefix)?;
+    if with_dispose {
+        api.set(
+            "dispose",
+            mare_shared::lua::reg::async_fn(lua, &format!("{prefix}.dispose"), move |lua, ()| {
+                let store = store.clone();
+                async move {
+                    check(&lua, &store.config.root, false)?;
+                    let report = store.dispose().await?;
+                    let out = lua.create_table()?;
+                    out.set("removed", report.removed)?;
+                    out.set("warnings", report.warnings)?;
+                    Ok(out)
+                }
+            })?,
+        )?;
+    }
     Ok(api)
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let default = local::Store::new(local::Config::resolve(None, &cwd, None).map_err(rt_err)?);
-    let api = store_api(lua, default)?;
-    // The default backend belongs to the VM; a plugin may only dispose objects it creates.
-    api.raw_remove("dispose")?;
+    let api = store_api(lua, default, "mare.spill", false)?;
     api.set(
         "new_local",
-        lua.create_async_function(move |lua, opts: Option<Table>| {
+        mare_shared::lua::reg::async_fn(lua, "mare.spill.new_local", move |lua, opts: Option<Table>| {
             let cwd = cwd.clone();
             async move {
                 if let Some(opts) = &opts {
@@ -654,7 +663,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
                 }
                 let store = local::Store::new(config);
                 store.start(scope).await;
-                store_api(&lua, store)
+                store_api(&lua, store, "mare.LocalSpill", true)
             }
         })?,
     )?;

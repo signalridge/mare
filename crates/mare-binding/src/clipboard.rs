@@ -844,34 +844,38 @@ pub fn install(lua: &Lua, mare: &Table, ui: Arc<UiShared>) -> mlua::Result<()> {
     // ignore it, so callers never claim "copied" for that path.
     t.set(
         "copy",
-        lua.create_async_function(move |lua, (text, opts): (mlua::LuaString, Option<mlua::Table>)| {
-            let ui = ui.clone();
-            async move {
-                let pref = parse_copy_backend_opt(opts, ui.clipboard_backend())?;
-                let text = text.to_string_lossy();
-                let bytes = text.len();
-                // clipboard tools are separate processes: off the Lua thread; OSC 52 still goes
-                // through the write exit (a channel send) while the TUI is attached
-                let r = tokio::task::spawn_blocking(move || copy_with_backend(&text, &ui, pref))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r);
-                let out = lua.create_table()?;
-                out.set("bytes", bytes)?;
-                match r {
-                    Ok(m) => {
-                        out.set("ok", true)?;
-                        out.set("method", m.name())?;
-                        out.set("verified", m != Method::Osc52)?;
+        mare_shared::lua::reg::async_fn(
+            lua,
+            "mare.clipboard.copy",
+            move |lua, (text, opts): (mlua::LuaString, Option<mlua::Table>)| {
+                let ui = ui.clone();
+                async move {
+                    let pref = parse_copy_backend_opt(opts, ui.clipboard_backend())?;
+                    let text = text.to_string_lossy();
+                    let bytes = text.len();
+                    // clipboard tools are separate processes: off the Lua thread; OSC 52 still goes
+                    // through the write exit (a channel send) while the TUI is attached
+                    let r = tokio::task::spawn_blocking(move || copy_with_backend(&text, &ui, pref))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let out = lua.create_table()?;
+                    out.set("bytes", bytes)?;
+                    match r {
+                        Ok(m) => {
+                            out.set("ok", true)?;
+                            out.set("method", m.name())?;
+                            out.set("verified", m != Method::Osc52)?;
+                        }
+                        Err(e) => {
+                            out.set("ok", false)?;
+                            out.set("error", e)?;
+                        }
                     }
-                    Err(e) => {
-                        out.set("ok", false)?;
-                        out.set("error", e)?;
-                    }
+                    Ok(out)
                 }
-                Ok(out)
-            }
-        })?,
+            },
+        )?,
     )?;
     t.set("max_osc52_bytes", OSC52_MAX_RAW_BYTES)?;
     mare.set("clipboard", t)?;

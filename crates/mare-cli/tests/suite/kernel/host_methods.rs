@@ -136,7 +136,7 @@ async fn provider_cannot_implement_a_host_method() {
 async fn peer_without_grant_is_denied_a_host_method() {
     local(async {
         let k = host_method_kernel();
-        let func = k.lua().create_function(|_, x: i64| Ok(x * 2)).unwrap();
+        let func = mare_shared::lua::reg::test_sync_fn(k.lua(), |_, x: i64| Ok(x * 2)).unwrap();
         k.register_host_method("mixed", "host_op", func).unwrap();
         let provider = r#"
         return {
@@ -350,22 +350,20 @@ async fn cross_kernel_mark_call_committed_does_not_suppress_outer_export_cancel(
         let entered_cb = std::sync::Arc::clone(&entered);
         let hold_cb = std::sync::Arc::clone(&hold);
         let h_b_cb = h_b.clone();
-        let bridge = h_a
-            .lua()
-            .create_async_function(move |_, ()| {
-                let entered_cb = std::sync::Arc::clone(&entered_cb);
-                let hold_cb = std::sync::Arc::clone(&hold_cb);
-                let h_b_cb = h_b_cb.clone();
-                async move {
-                    let svc_b = h_b_cb.service_table("cross-svc").unwrap();
-                    let mark_fn: mlua::Function = svc_b.get("mark")?;
-                    let _: bool = mark_fn.call_async(svc_b).await?;
-                    entered_cb.notify_one();
-                    hold_cb.notified().await;
-                    Ok(())
-                }
-            })
-            .unwrap();
+        let bridge = mare_shared::lua::reg::test_async_fn(h_a.lua(), move |_, ()| {
+            let entered_cb = std::sync::Arc::clone(&entered_cb);
+            let hold_cb = std::sync::Arc::clone(&hold_cb);
+            let h_b_cb = h_b_cb.clone();
+            async move {
+                let svc_b = h_b_cb.service_table("cross-svc").unwrap();
+                let mark_fn: mlua::Function = svc_b.get("mark")?;
+                let _: bool = mark_fn.call_async(svc_b).await?;
+                entered_cb.notify_one();
+                hold_cb.notified().await;
+                Ok(())
+            }
+        })
+        .unwrap();
         let mare_tbl: mlua::Table = h_a.lua().globals().get("mare").unwrap();
         mare_tbl.set("_cross_bridge", bridge).unwrap();
 
@@ -545,11 +543,10 @@ async fn async_host_method_strips_outer_plugin_owner_when_consumer_is_root() {
         k.register_host_method_async(
             "mixed",
             "host_op",
-            k.lua()
-                .create_async_function(|_, _x: i64| async move {
-                    Ok(mare_kernel::active_owner_id().map(|id| id as i64).unwrap_or(-1))
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_async_fn(k.lua(), |_, _x: i64| async move {
+                Ok(mare_kernel::active_owner_id().map(|id| id as i64).unwrap_or(-1))
+            })
+            .unwrap(),
         )
         .unwrap();
 

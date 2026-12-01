@@ -5,7 +5,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
 use sha2::{Digest, Sha256};
 
-use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, rt_err, strict_lua_to_json};
+use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, reg, rt_err, strict_lua_to_json};
 
 pub fn random_hex(n: usize) -> String {
     let mut v = vec![0u8; n];
@@ -126,16 +126,16 @@ struct OutputSchema {
 
 impl UserData for OutputSchema {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("value", |lua, this, ()| {
+        reg::sync_method(m, "mare.OutputSchema", "value", |lua, this, ()| {
             let value = json_to_lua_lossless(lua, &this.wire)?;
             mare_shared::lua::mark_tool_schema(lua, &value)?;
             Ok(value)
         });
-        m.add_method("validate", |lua, this, value: Value| {
+        reg::sync_method(m, "mare.OutputSchema", "validate", |lua, this, value: Value| {
             let value = strict_lua_to_json(lua, value)?;
             this.schema.validate(&value).map_err(rt_err)
         });
-        m.add_method("validate_text", |lua, this, text: String| {
+        reg::sync_method(m, "mare.OutputSchema", "validate_text", |lua, this, text: String| {
             let parsed = this.schema.validate_json_text(&text).map_err(rt_err)?;
             json_to_lua_lossless(lua, &parsed)
         });
@@ -149,21 +149,21 @@ struct ToolSchema {
 
 impl UserData for ToolSchema {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("value", |lua, this, ()| {
+        reg::sync_method(m, "mare.ToolSchema", "value", |lua, this, ()| {
             let value = json_to_lua_lossless(lua, &this.wire)?;
             mare_shared::lua::mark_tool_schema(lua, &value)?;
             Ok(value)
         });
-        m.add_method("validate", |lua, this, value: Value| {
+        reg::sync_method(m, "mare.ToolSchema", "validate", |lua, this, value: Value| {
             let value = strict_lua_to_json(lua, value)?;
             this.schema.validate(&value).map_err(rt_err)
         });
-        m.add_method("validate_projected", |lua, this, (value, revision): (Value, u64)| {
+        reg::sync_method(m, "mare.ToolSchema", "validate_projected", |lua, this, (value, revision): (Value, u64)| {
             let value = strict_lua_to_json(lua, value)?;
             let value = crate::projection::restore_json(lua, value, revision)?;
             this.schema.validate(&value).map_err(rt_err)
         });
-        m.add_method("fingerprint", |_, this, ()| {
+        reg::sync_method(m, "mare.ToolSchema", "fingerprint", |_, this, ()| {
             let mut value = this.wire.clone();
             value.sort_all_objects();
             serde_json::to_string(&value).map_err(rt_err)
@@ -173,173 +173,138 @@ impl UserData for ToolSchema {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let json = lua.create_table()?;
-    json.set(
-        "encode",
-        lua.create_function(|lua, (v, opts): (Value, Option<Table>)| {
-            let j = lua_to_json(lua, v)?;
-            let pretty = opts.and_then(|o| o.get::<Option<bool>>("pretty").ok().flatten()).unwrap_or(false);
-            if pretty { serde_json::to_string_pretty(&j) } else { serde_json::to_string(&j) }.map_err(rt_err)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &json, "mare.json", "encode", |lua, (v, opts): (Value, Option<Table>)| {
+        let j = lua_to_json(lua, v)?;
+        let pretty = opts.and_then(|o| o.get::<Option<bool>>("pretty").ok().flatten()).unwrap_or(false);
+        if pretty { serde_json::to_string_pretty(&j) } else { serde_json::to_string(&j) }.map_err(rt_err)
+    })?;
     // decode(s) -> value | nil, err
-    json.set(
-        "decode",
-        lua.create_function(|lua, s: mlua::LuaString| {
-            match serde_json::from_slice::<serde_json::Value>(&s.as_bytes()) {
-                Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
-                Err(e) => nil_err(lua, e),
-            }
-        })?,
-    )?;
-    json.set(
-        "decode_unique",
-        lua.create_function(|lua, s: mlua::LuaString| match parse_unique_json(&s.as_bytes()) {
+    reg::set_sync_fn(lua, &json, "mare.json", "decode", |lua, s: mlua::LuaString| {
+        match serde_json::from_slice::<serde_json::Value>(&s.as_bytes()) {
             Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
             Err(e) => nil_err(lua, e),
-        })?,
-    )?;
-    json.set(
+        }
+    })?;
+    reg::set_sync_fn(lua, &json, "mare.json", "decode_unique", |lua, s: mlua::LuaString| {
+        match parse_unique_json(&s.as_bytes()) {
+            Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
+            Err(e) => nil_err(lua, e),
+        }
+    })?;
+    reg::set_sync_fn(
+        lua,
+        &json,
+        "mare.json",
         "decode_lossless",
-        lua.create_function(|lua, s: mlua::LuaString| {
-            match serde_json::from_slice::<serde_json::Value>(&s.as_bytes()) {
-                Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua_lossless(lua, &v)?])),
-                Err(e) => nil_err(lua, e),
-            }
-        })?,
+        |lua, s: mlua::LuaString| match serde_json::from_slice::<serde_json::Value>(&s.as_bytes()) {
+            Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua_lossless(lua, &v)?])),
+            Err(e) => nil_err(lua, e),
+        },
     )?;
-    json.set(
-        "encode_strict",
-        lua.create_function(|lua, v: Value| serde_json::to_string(&strict_lua_to_json(lua, v)?).map_err(rt_err))?,
-    )?;
-    json.set(
-        "clone",
-        lua.create_function(|lua, v: Value| {
-            let json = strict_lua_to_json(lua, v)?;
-            json_to_lua_lossless(lua, &json)
-        })?,
-    )?;
-    json.set(
-        "copy_metadata",
-        lua.create_function(|lua, (source, target): (Value, Value)| {
-            mare_shared::lua::copy_json_metadata(lua, &source, &target)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &json, "mare.json", "encode_strict", |lua, v: Value| {
+        serde_json::to_string(&strict_lua_to_json(lua, v)?).map_err(rt_err)
+    })?;
+    reg::set_sync_fn(lua, &json, "mare.json", "clone", |lua, v: Value| {
+        let json = strict_lua_to_json(lua, v)?;
+        json_to_lua_lossless(lua, &json)
+    })?;
+    reg::set_sync_fn(lua, &json, "mare.json", "copy_metadata", |lua, (source, target): (Value, Value)| {
+        mare_shared::lua::copy_json_metadata(lua, &source, &target)
+    })?;
     // mark a table to encode as a JSON array (even when empty)
-    json.set(
-        "array",
-        lua.create_function(|lua, t: Option<Table>| {
-            let t = match t {
-                Some(t) => t,
-                None => lua.create_table()?,
-            };
-            t.set_metatable(Some(lua.array_metatable()))?;
-            Ok(t)
-        })?,
-    )?;
-    json.set(
-        "is_array",
-        lua.create_function(|lua, t: Table| Ok(t.metatable().is_some_and(|mt| mt == lua.array_metatable())))?,
-    )?;
+    reg::set_sync_fn(lua, &json, "mare.json", "array", |lua, t: Option<Table>| {
+        let t = match t {
+            Some(t) => t,
+            None => lua.create_table()?,
+        };
+        t.set_metatable(Some(lua.array_metatable()))?;
+        Ok(t)
+    })?;
+    reg::set_sync_fn(lua, &json, "mare.json", "is_array", |lua, t: Table| {
+        Ok(t.metatable().is_some_and(|mt| mt == lua.array_metatable()))
+    })?;
     json.set("null", lua.null())?;
     mare.set("json", json)?;
 
     let schemas = lua.create_table()?;
-    schemas.set(
-        "compile",
-        lua.create_function(|lua, value: Value| {
-            let wire = strict_lua_to_json(lua, value)?;
-            let schema = mare_shared::schema::Schema::compile(wire.clone()).map_err(rt_err)?;
-            lua.create_userdata(ToolSchema { schema, wire })
-        })?,
-    )?;
-    schemas.set(
-        "compile_external",
-        lua.create_function(|lua, value: Value| {
-            let wire = strict_lua_to_json(lua, value)?;
-            let schema = mare_shared::schema::Schema::compile_external(wire.clone()).map_err(rt_err)?;
-            lua.create_userdata(ToolSchema { schema, wire })
-        })?,
-    )?;
-    schemas.set(
-        "compile_output",
-        lua.create_function(|lua, value: Value| {
-            if let Value::UserData(ud) = &value
-                && let Ok(existing) = ud.borrow::<OutputSchema>()
-            {
-                return lua
-                    .create_userdata(OutputSchema { schema: existing.schema.clone(), wire: existing.wire.clone() });
-            }
-            let wire = strict_lua_to_json(lua, value)?;
-            let schema = mare_shared::schema::OutputSchema::compile(wire.clone()).map_err(rt_err)?;
-            lua.create_userdata(OutputSchema { schema, wire })
-        })?,
-    )?;
-    schemas.set(
-        "compile_value",
-        lua.create_function(|lua, value: Value| {
-            let wire = strict_lua_to_json(lua, value)?;
-            let schema = mare_shared::schema::Schema::compile_value(wire.clone()).map_err(rt_err)?;
-            lua.create_userdata(ToolSchema { schema, wire })
-        })?,
-    )?;
-    schemas.set(
-        "redact",
-        lua.create_function(|lua, (schema, value): (Value, Value)| {
-            let schema = strict_lua_to_json(lua, schema)?;
-            let value = if value.is_nil() { None } else { Some(strict_lua_to_json(lua, value)?) };
-            let result = mare_shared::schema_redaction::redact(&schema, value).map_err(rt_err)?;
-            json_to_lua_lossless(lua, &result.into_json())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &schemas, "mare.schema", "compile", |lua, value: Value| {
+        let wire = strict_lua_to_json(lua, value)?;
+        let schema = mare_shared::schema::Schema::compile(wire.clone()).map_err(rt_err)?;
+        lua.create_userdata(ToolSchema { schema, wire })
+    })?;
+    reg::set_sync_fn(lua, &schemas, "mare.schema", "compile_external", |lua, value: Value| {
+        let wire = strict_lua_to_json(lua, value)?;
+        let schema = mare_shared::schema::Schema::compile_external(wire.clone()).map_err(rt_err)?;
+        lua.create_userdata(ToolSchema { schema, wire })
+    })?;
+    reg::set_sync_fn(lua, &schemas, "mare.schema", "compile_output", |lua, value: Value| {
+        if let Value::UserData(ud) = &value
+            && let Ok(existing) = ud.borrow::<OutputSchema>()
+        {
+            return lua.create_userdata(OutputSchema { schema: existing.schema.clone(), wire: existing.wire.clone() });
+        }
+        let wire = strict_lua_to_json(lua, value)?;
+        let schema = mare_shared::schema::OutputSchema::compile(wire.clone()).map_err(rt_err)?;
+        lua.create_userdata(OutputSchema { schema, wire })
+    })?;
+    reg::set_sync_fn(lua, &schemas, "mare.schema", "compile_value", |lua, value: Value| {
+        let wire = strict_lua_to_json(lua, value)?;
+        let schema = mare_shared::schema::Schema::compile_value(wire.clone()).map_err(rt_err)?;
+        lua.create_userdata(ToolSchema { schema, wire })
+    })?;
+    reg::set_sync_fn(lua, &schemas, "mare.schema", "redact", |lua, (schema, value): (Value, Value)| {
+        let schema = strict_lua_to_json(lua, schema)?;
+        let value = if value.is_nil() { None } else { Some(strict_lua_to_json(lua, value)?) };
+        let result = mare_shared::schema_redaction::redact(&schema, value).map_err(rt_err)?;
+        json_to_lua_lossless(lua, &result.into_json())
+    })?;
     mare.set("schema", schemas)?;
 
     let c = lua.create_table()?;
-    c.set("sha256", lua.create_function(|_, s: mlua::LuaString| Ok(crate::hash::sha256_hex(&s.as_bytes())))?)?;
-    c.set(
-        "random_bytes",
-        lua.create_function(|lua, n: usize| {
-            let mut v = vec![0u8; n];
-            rand::fill(&mut v[..]);
-            lua.create_string(&v)
-        })?,
-    )?;
-    c.set("random_hex", lua.create_function(|_, n: usize| Ok(random_hex(n)))?)?;
-    c.set("uuid", lua.create_function(|_, ()| Ok(uuid::Uuid::now_v7().to_string()))?)?;
-    c.set("base64_encode", lua.create_function(|_, s: mlua::LuaString| Ok(STANDARD.encode(&*s.as_bytes())))?)?;
-    c.set(
-        "base64_decode",
-        lua.create_function(|lua, s: String| match STANDARD.decode(s.trim()) {
+    reg::set_sync_fn(lua, &c, "mare.crypto", "sha256", |_, s: mlua::LuaString| {
+        Ok(crate::hash::sha256_hex(&s.as_bytes()))
+    })?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "random_bytes", |lua, n: usize| {
+        let mut v = vec![0u8; n];
+        rand::fill(&mut v[..]);
+        lua.create_string(&v)
+    })?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "random_hex", |_, n: usize| Ok(random_hex(n)))?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "uuid", |_, ()| Ok(uuid::Uuid::now_v7().to_string()))?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "base64_encode", |_, s: mlua::LuaString| {
+        Ok(STANDARD.encode(&*s.as_bytes()))
+    })?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "base64_decode", |lua, s: String| match STANDARD.decode(s.trim()) {
+        Ok(b) => Ok(Some(lua.create_string(&b)?)),
+        Err(_) => Ok(None),
+    })?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "base64url_encode", |_, s: mlua::LuaString| {
+        Ok(URL_SAFE_NO_PAD.encode(&*s.as_bytes()))
+    })?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "base64url_decode", |lua, s: String| {
+        match URL_SAFE_NO_PAD.decode(s.trim().trim_end_matches('=')) {
             Ok(b) => Ok(Some(lua.create_string(&b)?)),
             Err(_) => Ok(None),
-        })?,
-    )?;
-    c.set(
-        "base64url_encode",
-        lua.create_function(|_, s: mlua::LuaString| Ok(URL_SAFE_NO_PAD.encode(&*s.as_bytes())))?,
-    )?;
-    c.set(
-        "base64url_decode",
-        lua.create_function(|lua, s: String| match URL_SAFE_NO_PAD.decode(s.trim().trim_end_matches('=')) {
-            Ok(b) => Ok(Some(lua.create_string(&b)?)),
-            Err(_) => Ok(None),
-        })?,
-    )?;
+        }
+    })?;
     // pkce() -> {verifier, challenge}
-    c.set(
-        "pkce",
-        lua.create_function(|lua, ()| {
-            let mut v = [0u8; 32];
-            rand::fill(&mut v[..]);
-            let verifier = URL_SAFE_NO_PAD.encode(v);
-            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-            let t = lua.create_table()?;
-            t.set("verifier", verifier)?;
-            t.set("challenge", challenge)?;
-            Ok(t)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &c, "mare.crypto", "pkce", |lua, ()| {
+        let mut v = [0u8; 32];
+        rand::fill(&mut v[..]);
+        let verifier = URL_SAFE_NO_PAD.encode(v);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let t = lua.create_table()?;
+        t.set("verifier", verifier)?;
+        t.set("challenge", challenge)?;
+        Ok(t)
+    })?;
     mare.set("crypto", c)?;
     Ok(())
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    reg::register_userdata::<OutputSchema>(lua)?;
+    reg::register_userdata::<ToolSchema>(lua)
 }
 
 #[cfg(test)]

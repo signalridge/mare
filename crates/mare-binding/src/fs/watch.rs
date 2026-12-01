@@ -213,7 +213,7 @@ pub(super) async fn start_watch(lua: &Lua, cwd: &Path, raw_path: &str, on_change
     let stop_slot = Rc::clone(&task_slot);
     handle.set(
         "stop",
-        lua.create_async_function(move |_, ()| {
+        mare_shared::lua::reg::async_fn(lua, "mare.FsWatchHandle:stop", move |_, ()| {
             let slot = Rc::clone(&stop_slot);
             async move {
                 let handle = slot.borrow_mut().take();

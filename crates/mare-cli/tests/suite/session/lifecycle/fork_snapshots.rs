@@ -405,16 +405,14 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
             let append = mode == "append";
             let close = mode == "close" || mode == "both";
             let fail_discard = mode == "both";
-            let fail = h
-                .lua()
-                .create_function(move |lua, ()| {
-                    mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
-                    if fail_discard {
-                        mare_binding::exec_gate::fail_next_discard_before_release(lua);
-                    }
-                    Ok(())
-                })
-                .unwrap();
+            let fail = mare_shared::lua::reg::test_sync_fn(h.lua(), move |lua, ()| {
+                mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
+                if fail_discard {
+                    mare_binding::exec_gate::fail_next_discard_before_release(lua);
+                }
+                Ok(())
+            })
+            .unwrap();
             global(&h, "FAIL_RETIRE", fail);
             let (ok, err, switching, fork_path, barrier): (bool, String, bool, String, String) = eval(
                 &h,

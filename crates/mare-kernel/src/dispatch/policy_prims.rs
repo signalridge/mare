@@ -92,10 +92,11 @@ pub(crate) fn service_list(kernel: &Kernel, kind: &str, point: &str) -> mlua::Re
 }
 
 pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
     t.set(
         "attach",
-        lua.create_function(|lua, lists: Option<mlua::Function>| match lists {
+        reg::sync_fn(lua, "mare.host.Policy.attach", |lua, lists: Option<mlua::Function>| match lists {
             Some(f) => lua.set_named_registry_value(LISTS, f),
             None => lua.unset_named_registry_value(LISTS),
         })?,
@@ -108,7 +109,7 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     let k = kernel.clone();
     t.set(
         "timeout_ms",
-        lua.create_function(move |_, ()| {
+        reg::internal_sync_fn(lua, move |_, ()| {
             let ms = Kernel::from_weak(&k)
                 .map(|kernel| u64::try_from(kernel.policy_timeout().as_millis()).unwrap_or(u64::MAX))
                 .unwrap_or(30_000);
@@ -122,7 +123,7 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     // the guard cannot see it: hence exec_ctx here. Raises a coded `denied`.
     t.set(
         "unconfined",
-        lua.create_function(|lua, what: String| {
+        reg::internal_sync_fn(lua, |lua, what: String| {
             if mare_shared::exec_ctx::is_active(lua)? {
                 return Err(mlua::Error::external(mare_shared::errors::Coded {
                     code: "denied",
@@ -139,7 +140,7 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     let k = kernel.clone();
     t.set(
         "changed",
-        lua.create_function(move |_, ()| {
+        reg::sync_fn(lua, "mare.host.Policy.changed", move |_, ()| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 kernel.bump_policy_epoch();
             }
@@ -149,25 +150,29 @@ pub(crate) fn policy_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> ml
     let k = kernel.clone();
     t.set(
         "decide",
-        lua.create_async_function(move |_, (point, options, args): (String, Option<Table>, MultiValue)| {
-            let k = k.clone();
-            async move {
-                let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
-                let options = PolicyOptions {
-                    require_explicit_approval: options
-                        .map(|o| o.get::<Option<bool>>("require_explicit_approval"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or(false),
-                };
-                // the one decision path folds the policy service's voters
-                kernel.policy_with(&point, args, options).await
-            }
-        })?,
+        reg::async_fn(
+            lua,
+            "mare.host.Policy.decide",
+            move |_, (point, options, args): (String, Option<Table>, MultiValue)| {
+                let k = k.clone();
+                async move {
+                    let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                    let options = PolicyOptions {
+                        require_explicit_approval: options
+                            .map(|o| o.get::<Option<bool>>("require_explicit_approval"))
+                            .transpose()?
+                            .flatten()
+                            .unwrap_or(false),
+                    };
+                    // the one decision path folds the policy service's voters
+                    kernel.policy_with(&point, args, options).await
+                }
+            },
+        )?,
     )?;
     t.set(
         "rewrite",
-        lua.create_async_function(move |_, (point, call): (String, Table)| {
+        reg::async_fn(lua, "mare.host.Policy.rewrite", move |_, (point, call): (String, Table)| {
             let k = kernel.clone();
             async move {
                 let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
@@ -190,7 +195,7 @@ mod tests {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         let make_list = |ms: Value| -> mlua::Result<Vec<Voter>> {
             let entry = k.lua().create_table()?;
-            entry.set("fn", k.lua().create_function(|_, ()| Ok("allow"))?)?;
+            entry.set("fn", mare_shared::lua::reg::internal_sync_fn(k.lua(), |_, ()| Ok("allow"))?)?;
             entry.set("timeout_ms", ms)?;
             let list = k.lua().create_table()?;
             list.set(1, entry)?;

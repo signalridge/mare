@@ -1047,13 +1047,11 @@ mod tests {
                 let host = Host::with_ui(opts, ui).await.unwrap();
                 let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let ran_cb = ran.clone();
-                let cb = host
-                    .lua()
-                    .create_function(move |_, ()| {
-                        ran_cb.store(true, std::sync::atomic::Ordering::SeqCst);
-                        Ok(())
-                    })
-                    .unwrap();
+                let cb = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+                    ran_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
                 let mare = host.lua().globals().get::<mlua::Table>("mare").unwrap();
                 let on = mare.get::<mlua::Function>("on").unwrap();
                 on.call::<mlua::Value>(("app/shutdown", cb)).unwrap();

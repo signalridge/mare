@@ -87,7 +87,7 @@ impl TaskHandle {
 impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // task:wait() -> results... (raises the task's error)
-        m.add_async_method("wait", |_, this, ()| async move {
+        super::reg::async_method(m, "mare.Task", "wait", |_, this, ()| async move {
             // every waiter gets the result: the first takes the receiver and stores it, the others
             // (waiting on that lock meanwhile) read what it stored
             if let Some(rx) = this.result_rx.lock().await.take() {
@@ -106,11 +106,11 @@ impl UserData for TaskHandle {
                 None => Ok(MultiValue::new()),
             }
         });
-        m.add_method("abort", |_, this, ()| {
+        super::reg::sync_method(m, "mare.Task", "abort", |_, this, ()| {
             this.abort.abort();
             Ok(())
         });
-        m.add_method("done", |_, this, ()| Ok(this.abort.is_finished()));
+        super::reg::sync_method(m, "mare.Task", "done", |_, this, ()| Ok(this.abort.is_finished()));
     }
 }
 
@@ -120,15 +120,20 @@ pub struct Token(pub tokio_util::sync::CancellationToken);
 
 impl UserData for Token {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("cancel", |_, this, ()| {
+        super::reg::sync_method(m, "mare.Token", "cancel", |_, this, ()| {
             this.0.cancel();
             Ok(())
         });
-        m.add_method("is_cancelled", |_, this, ()| Ok(this.0.is_cancelled()));
-        m.add_method("child", |_, this, ()| Ok(Self(this.0.child_token())));
-        m.add_async_method("wait", |_, this, ()| async move {
+        super::reg::sync_method(m, "mare.Token", "is_cancelled", |_, this, ()| Ok(this.0.is_cancelled()));
+        super::reg::sync_method(m, "mare.Token", "child", |_, this, ()| Ok(Self(this.0.child_token())));
+        super::reg::async_method(m, "mare.Token", "wait", |_, this, ()| async move {
             this.0.cancelled().await;
             Ok(())
         });
     }
+}
+
+pub fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    super::reg::register_userdata::<TaskHandle>(lua)?;
+    super::reg::register_userdata::<Token>(lua)
 }

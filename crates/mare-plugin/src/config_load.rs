@@ -126,7 +126,7 @@ fn ensure_lazy_registry(
         mt.raw_set("_view", config_view.cloned())?;
         mt.raw_set(
             "__index",
-            lua.create_function(move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
                 let mlua::Value::String(k) = key else { return Ok(mlua::Value::Nil) };
                 let Ok(name) = k.to_str() else { return Ok(mlua::Value::Nil) };
                 let entry = reg_idx.borrow_mut().schemas_defaults.remove(name.as_ref());
@@ -138,7 +138,7 @@ fn ensure_lazy_registry(
         )?;
         mt.raw_set(
             "__pairs",
-            lua.create_function(move |lua, tbl: mlua::Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, tbl: mlua::Table| {
                 let pending: Vec<(String, LazyBuiltinEntry)> =
                     reg_pairs.borrow_mut().schemas_defaults.drain().collect();
                 if !pending.is_empty() {
@@ -161,7 +161,7 @@ fn ensure_lazy_registry(
         let mt = lua.create_table()?;
         mt.raw_set(
             "__index",
-            lua.create_function(move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
                 let mlua::Value::String(k) = key else { return Ok(mlua::Value::Nil) };
                 let Ok(name) = k.to_str() else { return Ok(mlua::Value::Nil) };
                 let tags = reg_idx.borrow_mut().slots.remove(name.as_ref());
@@ -173,7 +173,7 @@ fn ensure_lazy_registry(
         )?;
         mt.raw_set(
             "__pairs",
-            lua.create_function(move |lua, tbl: mlua::Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, tbl: mlua::Table| {
                 let pending: Vec<(String, Vec<String>)> = reg_pairs.borrow_mut().slots.drain().collect();
                 for (name, tags) in pending {
                     tbl.raw_set(name, slot_entry(lua, "builtin", &tags)?)?;
@@ -526,7 +526,7 @@ async fn run_init_layers(
         Ok(None)
     }
     fn resolver(lua: &mlua::Lua, root: Option<PathBuf>) -> mlua::Result<mlua::Function> {
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             let Some(ref root) = root else {
                 return Ok(None);
             };
@@ -534,7 +534,7 @@ async fn run_init_layers(
         })
     }
     fn loader_fn(lua: &mlua::Lua, root: Option<PathBuf>, used: Used) -> mlua::Result<mlua::Function> {
-        lua.create_function(move |lua, (name, env): (String, mlua::Table)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (name, env): (String, mlua::Table)| {
             let Some(ref root) = root else {
                 return Ok((None::<mlua::Function>, Some(format!("config module not found: {name}"))));
             };

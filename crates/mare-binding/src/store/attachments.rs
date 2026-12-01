@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, UserData, UserDataMethods};
 
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 use super::host_only;
 
@@ -233,12 +233,12 @@ impl AttachmentStage {
 
 impl UserData for AttachmentStage {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("close", |lua, this, ()| {
+        reg::sync_method(m, "mare.AttachmentStage", "close", |lua, this, ()| {
             host_only(lua, "close attachment staging")?;
             this.inner.lock().unwrap().take();
             Ok(())
         });
-        m.add_async_method("write", |lua, this, (name, data): (String, mlua::LuaString)| {
+        reg::async_method(m, "mare.AttachmentStage", "write", |lua, this, (name, data): (String, mlua::LuaString)| {
             let allowed = host_only(&lua, "write staged attachment");
             let stage = this.acquire();
             let bytes = data.as_bytes().to_vec();

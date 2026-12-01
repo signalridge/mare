@@ -196,7 +196,7 @@ fn message_entry(id: &str, parent: &Option<String>, message: Json) -> Json {
 /// This transcript does not register a durable-start journal or provide tool recovery.
 pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result<()> {
     let lua = host.lua();
-    let f = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+    let f = mare_shared::lua::reg::internal_sync_fn(lua, move |lua, args: mlua::Variadic<Value>| {
         mare_shared::session_barrier::barrier(lua).check()?;
         let ev = match args.len() {
             0 => Value::Nil,

@@ -158,7 +158,7 @@ fn scoped_call_future(lua: &Lua, context: Option<Table>, f: Function, args: Mult
     let slot: Rc<RefCell<Option<Pending>>> = Rc::new(RefCell::new(None));
     let out = slot.clone();
     let mut call = Some((f, args));
-    let starter = lua.create_function_mut(move |_, ()| {
+    let starter = crate::lua::reg::internal_sync_fn_mut(lua, move |_, ()| {
         let (f, args) = call.take().expect("scoped_call starter runs once");
         *out.borrow_mut() = Some(f.call_async::<MultiValue>(args));
         Ok(())
@@ -287,14 +287,14 @@ impl CoroutineDriverInner {
             let yield_slot = self.yield_slot.clone();
             let exec_ptr = self.exec_ptr.clone();
             let exec_threads = self.exec_threads.clone();
-            let on_enter = lua.create_function(move |_, th: Thread| {
+            let on_enter = crate::lua::reg::internal_sync_fn(lua, move |_, th: Thread| {
                 let ptr = th.to_pointer();
                 exec_ptr.set(Some(ptr));
                 exec_threads.borrow_mut().insert(ptr, yield_slot.clone());
                 Ok(())
             })?;
             let close_err = self.close_err.clone();
-            let on_close = lua.create_function(move |_, err: Value| {
+            let on_close = crate::lua::reg::internal_sync_fn(lua, move |_, err: Value| {
                 *close_err.borrow_mut() = Some(err);
                 Ok(())
             })?;
@@ -370,8 +370,8 @@ impl Drop for CoroutineDriverInner {
 
 impl UserData for CoroutineDriver {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("step", |lua, this, args: MultiValue| this.0.borrow_mut().step(lua, args));
-        m.add_method("close", |lua, this, ()| Ok(this.0.borrow_mut().close(lua)));
+        crate::lua::reg::internal_method(m, "step", |lua, this, args: MultiValue| this.0.borrow_mut().step(lua, args));
+        crate::lua::reg::internal_method(m, "close", |lua, this, ()| Ok(this.0.borrow_mut().close(lua)));
     }
 }
 
@@ -402,7 +402,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     let pending_wakers: PendingMap = Rc::new(RefCell::new(HashMap::new()));
 
     let pending_wakers_wait = pending_wakers.clone();
-    let await_pending = lua.create_async_function(move |_, thread: Thread| {
+    let await_pending = crate::lua::reg::internal_async_fn(lua, move |_, thread: Thread| {
         let pw = pending_wakers_wait.borrow().get(&thread.to_pointer()).cloned();
         async move {
             let Some(pw) = pw else {
@@ -436,7 +436,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
 
     let exec_threads_yield = exec_threads.clone();
     let running_for_yield = raw_running.clone();
-    let await_yield = lua.create_async_function(move |_lua, args: MultiValue| {
+    let await_yield = crate::lua::reg::internal_async_fn(lua, move |_lua, args: MultiValue| {
         let th: mlua::Result<Thread> = running_for_yield.call(());
         let slot = th.ok().and_then(|t| exec_threads_yield.borrow().get(&t.to_pointer()).cloned());
         async move {
@@ -535,7 +535,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
 
     let exec_threads_drv = exec_threads.clone();
     let pending_wakers_drv = pending_wakers.clone();
-    let new_driver = lua.create_function(move |lua, (f, co_th): (Function, Thread)| {
+    let new_driver = crate::lua::reg::internal_sync_fn(lua, move |lua, (f, co_th): (Function, Thread)| {
         lua.create_userdata(CoroutineDriver(RefCell::new(CoroutineDriverInner {
             f,
             wrapped_f: wrapped_f.clone(),
@@ -620,7 +620,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     let wrap_resume = transparent;
     co.set(
         "create",
-        lua.create_function(move |lua, f: Function| {
+        crate::lua::reg::internal_sync_fn(lua, move |lua, f: Function| {
             let trampoline: Function = make_trampoline.call(f)?;
             let th: Thread = raw_create.call(trampoline)?;
             crate::lua::attach_cov_hook(lua, &th);

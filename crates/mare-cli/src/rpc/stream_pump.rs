@@ -18,7 +18,7 @@ pub(super) fn attach_connection_listeners_on(
         return;
     };
     let md_conn = Rc::downgrade(conn);
-    if let Ok(listener) = host.lua().create_function(move |lua, payload: mlua::Value| {
+    if let Ok(listener) = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |lua, payload: mlua::Value| {
         let Some(conn) = md_conn.upgrade() else {
             return Ok(());
         };
@@ -37,7 +37,7 @@ pub(super) fn attach_connection_listeners_on(
         tracing::warn!("rpc markdown-changed listener: {error}");
     }
     let fs_conn = Rc::downgrade(conn);
-    if let Ok(fs_listener) = host.lua().create_function(move |lua, payload: mlua::Value| {
+    if let Ok(fs_listener) = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |lua, payload: mlua::Value| {
         let Some(conn) = fs_conn.upgrade() else {
             return Ok(());
         };
@@ -65,7 +65,7 @@ pub(super) fn attach_connection_listeners_on(
     let del_host = Arc::downgrade(host);
     let del_conn = Rc::downgrade(conn);
     let sid_fallback = session_id.to_owned();
-    if let Ok(on_deleted) = host.lua().create_function(move |lua, payload: mlua::Value| {
+    if let Ok(on_deleted) = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |lua, payload: mlua::Value| {
         let Ok(ev) = mare_shared::lua::lua_to_json(lua, payload) else {
             return Ok(());
         };

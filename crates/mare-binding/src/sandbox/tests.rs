@@ -129,8 +129,7 @@ async fn instruction_hook_does_not_lose_async_callback_wakeup() {
         // local task on the next turn. Sweeping instruction padding guarantees the
         // 1000-instruction hook fires inside mlua's `=__mlua_async_poll` wrapper between
         // `poll()` returning `Poll::Pending` and `yield(PENDING)`.
-        let async_ping = lua
-            .create_async_function(|_, x: i64| async move {
+        let async_ping = mare_shared::lua::reg::test_async_fn(&lua, |_, x: i64| async move {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 tokio::task::spawn_local(async move {
                     let _ = tx.send(x + 1);

@@ -491,12 +491,10 @@ async fn terminal_clipboard_reload_syncs_before_plugin_apply_and_preserves_mid_r
         let h = env.host().user_config(true).no_session().build().await;
         expose(&h);
         let ui_for_lua = h.ui.clone();
-        let read_ui_fn = h
-            .lua()
-            .create_function(move |_, ()| {
-                Ok(ui_for_lua.clipboard_backend() == mare_shared::ui::ClipboardBackend::Terminal)
-            })
-            .unwrap();
+        let read_ui_fn = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+            Ok(ui_for_lua.clipboard_backend() == mare_shared::ui::ClipboardBackend::Terminal)
+        })
+        .unwrap();
         h.lua()
             .globals()
             .get::<mlua::Table>("mare")

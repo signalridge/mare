@@ -382,7 +382,8 @@ mod tests {
         assert_eq!(dotted_get(&root, "a"), Some(&serde_json::json!(1)));
 
         let lua = mlua::Lua::new();
-        let nil_fn = lua.create_function(|_, (_val, _src): (Value, String)| Ok(Value::Nil)).unwrap();
+        let nil_fn =
+            mare_shared::lua::reg::test_sync_fn(&lua, |_, (_val, _src): (Value, String)| Ok(Value::Nil)).unwrap();
         let layer = serde_json::json!({ "k": "v" });
         let out = check_layer(&lua, &nil_fn, &layer, "cli").unwrap();
         assert_eq!(out, layer);

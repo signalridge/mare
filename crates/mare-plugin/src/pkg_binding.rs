@@ -238,21 +238,22 @@ async fn run_pkg_action(lua: &Lua, action: String, name: Option<String>, opts: O
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = match mare.get::<Option<Table>>("plugins")? {
         Some(plugins) => plugins,
         None => lua.create_table()?,
     };
-    t.set(
-        "diagnostics",
-        lua.create_async_function(|lua, ()| async move {
-            let cfg = current_config(&lua)?;
-            let diagnostics = run_blocking(&lua, move || mare_plugin_manager::diagnostics(&cfg)).await?;
-            json_to_lua(&lua, &serde_json::to_value(diagnostics).map_err(rt_err)?)
-        })?,
-    )?;
-    t.set(
+    reg::set_async_fn(lua, &t, "mare.plugins", "diagnostics", |lua, ()| async move {
+        let cfg = current_config(&lua)?;
+        let diagnostics = run_blocking(&lua, move || mare_plugin_manager::diagnostics(&cfg)).await?;
+        json_to_lua(&lua, &serde_json::to_value(diagnostics).map_err(rt_err)?)
+    })?;
+    reg::set_async_fn(
+        lua,
+        &t,
+        "mare.plugins",
         "check",
-        lua.create_async_function(|lua, (names, opts): (Option<Vec<String>>, Option<Table>)| async move {
+        |lua, (names, opts): (Option<Vec<String>>, Option<Table>)| async move {
             let cfg = current_config(&lua)?;
             let token = op_token(&opts);
             let _guard = token.clone().drop_guard();
@@ -268,105 +269,98 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             .await?
             .map_err(rt_err)?;
             json_to_lua(&lua, &serde_json::to_value(rows).map_err(rt_err)?)
-        })?,
+        },
     )?;
-    t.set(
-        "queue_auto_update",
-        lua.create_function(|lua, names: Vec<String>| {
-            let cfg = current_config(lua)?;
-            mare_plugin_manager::queue_pending_updates(&cfg, &names).map_err(rt_err)
-        })?,
-    )?;
-    t.set(
-        "list_installed",
-        lua.create_async_function(|lua, opts: Option<Table>| async move {
-            let cfg = current_config(&lua)?;
-            let with_manifest =
-                opts.as_ref().and_then(|o| o.get::<Option<bool>>("manifest").ok().flatten()).unwrap_or(false);
-            let token = op_token(&opts);
-            let guard = token.clone().drop_guard();
-            let rows = run_blocking(&lua, move || -> anyhow::Result<Vec<J>> {
-                let list = mare_plugin_manager::with_cancel(&token, || mare_plugin_manager::status(&cfg))?;
-                Ok(list
-                    .into_iter()
-                    .map(|mut s| {
-                        let manifest = if with_manifest && s.installed && !s.disabled {
-                            mare_plugin_manager::manifest(std::path::Path::new(&s.dir))
-                                .ok()
-                                .flatten()
-                                .map(manifest_info)
-                        } else {
-                            None
-                        };
-                        s.url = mare_shared::redact::redact_str(&s.url);
-                        s.problem = s.problem.map(|p| mare_shared::redact::redact_str(&p));
-                        let mut row = serde_json::to_value(&s).unwrap_or(J::Null);
-                        if let (Some(map), Some(m)) = (row.as_object_mut(), manifest) {
-                            map.insert("manifest".into(), m);
-                        }
-                        row
-                    })
-                    .collect())
-            })
-            .await?;
-            guard.disarm();
-            match rows {
-                Ok(r) => json_to_lua(&lua, &J::Array(r)),
-                Err(e) => Err(mlua::Error::runtime(format!("{e:#}"))),
-            }
-        })?,
-    )?;
-    t.set(
+    reg::set_sync_fn(lua, &t, "mare.plugins", "queue_auto_update", |lua, names: Vec<String>| {
+        let cfg = current_config(lua)?;
+        mare_plugin_manager::queue_pending_updates(&cfg, &names).map_err(rt_err)
+    })?;
+    reg::set_async_fn(lua, &t, "mare.plugins", "list_installed", |lua, opts: Option<Table>| async move {
+        let cfg = current_config(&lua)?;
+        let with_manifest =
+            opts.as_ref().and_then(|o| o.get::<Option<bool>>("manifest").ok().flatten()).unwrap_or(false);
+        let token = op_token(&opts);
+        let guard = token.clone().drop_guard();
+        let rows = run_blocking(&lua, move || -> anyhow::Result<Vec<J>> {
+            let list = mare_plugin_manager::with_cancel(&token, || mare_plugin_manager::status(&cfg))?;
+            Ok(list
+                .into_iter()
+                .map(|mut s| {
+                    let manifest = if with_manifest && s.installed && !s.disabled {
+                        mare_plugin_manager::manifest(std::path::Path::new(&s.dir)).ok().flatten().map(manifest_info)
+                    } else {
+                        None
+                    };
+                    s.url = mare_shared::redact::redact_str(&s.url);
+                    s.problem = s.problem.map(|p| mare_shared::redact::redact_str(&p));
+                    let mut row = serde_json::to_value(&s).unwrap_or(J::Null);
+                    if let (Some(map), Some(m)) = (row.as_object_mut(), manifest) {
+                        map.insert("manifest".into(), m);
+                    }
+                    row
+                })
+                .collect())
+        })
+        .await?;
+        guard.disarm();
+        match rows {
+            Ok(r) => json_to_lua(&lua, &J::Array(r)),
+            Err(e) => Err(mlua::Error::runtime(format!("{e:#}"))),
+        }
+    })?;
+    reg::set_async_fn(
+        lua,
+        &t,
+        "mare.plugins",
         "run",
-        lua.create_async_function(|lua, (action, name, opts): (String, Option<String>, Option<Table>)| async move {
+        |lua, (action, name, opts): (String, Option<String>, Option<Table>)| async move {
             run_pkg_action(&lua, action, name, opts).await
-        })?,
+        },
     )?;
     for (method, action) in [("install", "install"), ("update", "update"), ("uninstall", "uninstall")] {
-        t.set(
+        reg::set_async_fn(
+            lua,
+            &t,
+            "mare.plugins",
             method,
-            lua.create_async_function(move |lua, (name, opts): (Option<String>, Option<Table>)| async move {
+            move |lua, (name, opts): (Option<String>, Option<Table>)| async move {
                 run_pkg_action(&lua, action.to_string(), name, opts).await
-            })?,
+            },
         )?;
     }
-    t.set(
-        "manifest",
-        lua.create_async_function(|lua, name: String| async move {
-            let cfg = current_config(&lua)?;
-            let m = run_blocking(&lua, move || -> anyhow::Result<Option<mare_plugin_manager::Manifest>> {
-                let Some(row) = mare_plugin_manager::status(&cfg)?.into_iter().find(|s| s.name == name) else {
-                    return Ok(None);
-                };
-                if !row.installed || row.disabled {
-                    return Ok(None);
-                }
-                mare_plugin_manager::manifest(std::path::Path::new(&row.dir))
-            })
-            .await?
-            .map_err(rt_err)?;
-            match m {
-                Some(manifest) => json_to_lua(&lua, &serde_json::to_value(manifest).map_err(rt_err)?),
-                None => Ok(Value::Nil),
+    reg::set_async_fn(lua, &t, "mare.plugins", "manifest", |lua, name: String| async move {
+        let cfg = current_config(&lua)?;
+        let m = run_blocking(&lua, move || -> anyhow::Result<Option<mare_plugin_manager::Manifest>> {
+            let Some(row) = mare_plugin_manager::status(&cfg)?.into_iter().find(|s| s.name == name) else {
+                return Ok(None);
+            };
+            if !row.installed || row.disabled {
+                return Ok(None);
             }
-        })?,
-    )?;
-    t.set(
-        "catalog",
-        lua.create_async_function(|lua, ()| async move {
-            let cwd: String = lua.globals().get::<Table>("mare")?.get("cwd")?;
-            let cfg = current_config(&lua)?;
-            let r =
-                run_blocking(&lua, move || mare_plugin_manager::extras_for(std::path::Path::new(&cwd), &cfg)).await?;
-            match r {
-                Ok(list) => json_to_lua(&lua, &serde_json::to_value(list).map_err(rt_err)?),
-                Err(e) => Err(mlua::Error::runtime(format!("{e:#}"))),
-            }
-        })?,
-    )?;
-    t.set(
+            mare_plugin_manager::manifest(std::path::Path::new(&row.dir))
+        })
+        .await?
+        .map_err(rt_err)?;
+        match m {
+            Some(manifest) => json_to_lua(&lua, &serde_json::to_value(manifest).map_err(rt_err)?),
+            None => Ok(Value::Nil),
+        }
+    })?;
+    reg::set_async_fn(lua, &t, "mare.plugins", "catalog", |lua, ()| async move {
+        let cwd: String = lua.globals().get::<Table>("mare")?.get("cwd")?;
+        let cfg = current_config(&lua)?;
+        let r = run_blocking(&lua, move || mare_plugin_manager::extras_for(std::path::Path::new(&cwd), &cfg)).await?;
+        match r {
+            Ok(list) => json_to_lua(&lua, &serde_json::to_value(list).map_err(rt_err)?),
+            Err(e) => Err(mlua::Error::runtime(format!("{e:#}"))),
+        }
+    })?;
+    reg::set_async_fn(
+        lua,
+        &t,
+        "mare.plugins",
         "set_enabled",
-        lua.create_async_function(|lua, (name, on, source): (String, bool, Option<String>)| async move {
+        |lua, (name, on, source): (String, bool, Option<String>)| async move {
             let cfg = current_config(&lua)?;
             let r =
                 run_blocking(&lua, move || mare_plugin_manager::set_extra(&name, on, source.as_deref(), &cfg)).await?;
@@ -375,171 +369,152 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 Err(e) => vec![Value::Nil, Value::String(lua.create_string(format!("{e:#}"))?)],
             };
             Ok(mlua::MultiValue::from_vec(v))
-        })?,
+        },
     )?;
-    t.set(
-        "fetch_catalog",
-        lua.create_async_function(|lua, opts: Option<Table>| async move {
-            let cfg = current_config(&lua)?;
-            let token = op_token(&opts);
-            let check = token.clone();
-            let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
-            let (r, log) =
-                run_logged(&lua, token, on_line, move |sink| mare_plugin_manager::fetch_catalog_for(&cfg, sink))
-                    .await?;
-            outcome(&lua, r, log, check.is_cancelled())
-        })?,
-    )?;
-    t.set(
-        "doctor",
-        lua.create_async_function(|lua, ()| async move {
-            let mare: Table = lua.globals().get("mare")?;
+    reg::set_async_fn(lua, &t, "mare.plugins", "fetch_catalog", |lua, opts: Option<Table>| async move {
+        let cfg = current_config(&lua)?;
+        let token = op_token(&opts);
+        let check = token.clone();
+        let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
+        let (r, log) =
+            run_logged(&lua, token, on_line, move |sink| mare_plugin_manager::fetch_catalog_for(&cfg, sink)).await?;
+        outcome(&lua, r, log, check.is_cancelled())
+    })?;
+    reg::set_async_fn(lua, &t, "mare.plugins", "doctor", |lua, ()| async move {
+        let mare: Table = lua.globals().get("mare")?;
+        let cwd: String = mare.get("cwd")?;
+        let trusted: bool = mare.get::<Option<bool>>("trusted")?.unwrap_or(false);
+        let cfg = current_config(&lua)?;
+        let checks = run_blocking(&lua, move || {
+            let mut v = mare_plugin_manager::doctor_for(&cfg);
+            let (ok, detail) = plugin_name_check(&cfg, std::path::Path::new(&cwd), trusted);
+            v.push(("plugin names".into(), ok, detail));
+            v
+        })
+        .await?;
+        let out = lua.create_table()?;
+        for (name, ok, detail) in checks {
+            let c = lua.create_table()?;
+            c.set("name", name)?;
+            c.set("ok", ok)?;
+            c.set("detail", detail)?;
+            out.push(c)?;
+        }
+        Ok(out)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.plugins", "watched", |lua, ()| {
+        let mut v = vec![
+            mare_config::user_init().to_string_lossy().into_owned(),
+            mare_plugin_manager::extras_path(&serde_json::json!({})).to_string_lossy().into_owned(),
+        ];
+        let mare: Table = lua.globals().get("mare")?;
+        let scoped = mare_plugin_manager::extras_path(&current_config(lua)?).to_string_lossy().into_owned();
+        if !v.contains(&scoped) {
+            v.push(scoped);
+        }
+        if mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
             let cwd: String = mare.get("cwd")?;
-            let trusted: bool = mare.get::<Option<bool>>("trusted")?.unwrap_or(false);
-            let cfg = current_config(&lua)?;
-            let checks = run_blocking(&lua, move || {
-                let mut v = mare_plugin_manager::doctor_for(&cfg);
-                let (ok, detail) = plugin_name_check(&cfg, std::path::Path::new(&cwd), trusted);
-                v.push(("plugin names".into(), ok, detail));
-                v
-            })
-            .await?;
-            let out = lua.create_table()?;
-            for (name, ok, detail) in checks {
-                let c = lua.create_table()?;
-                c.set("name", name)?;
-                c.set("ok", ok)?;
-                c.set("detail", detail)?;
-                out.push(c)?;
+            if let Some(mare_dir) = mare_shared::project::resource_root(std::path::Path::new(&cwd)).mare_dir() {
+                v.push(mare_dir.join("init.lua").to_string_lossy().into_owned());
             }
-            Ok(out)
-        })?,
-    )?;
-    t.set(
-        "watched",
-        lua.create_function(|lua, ()| {
-            let mut v = vec![
-                mare_config::user_init().to_string_lossy().into_owned(),
-                mare_plugin_manager::extras_path(&serde_json::json!({})).to_string_lossy().into_owned(),
-            ];
-            let mare: Table = lua.globals().get("mare")?;
-            let scoped = mare_plugin_manager::extras_path(&current_config(lua)?).to_string_lossy().into_owned();
-            if !v.contains(&scoped) {
-                v.push(scoped);
+        }
+        // only the `lua/` modules the config actually required, never the whole directory
+        if let Some(m) = lua.app_data_ref::<crate::config_load::ConfigModules>() {
+            v.extend(m.0.iter().map(|p| p.to_string_lossy().into_owned()));
+        }
+        Ok(v)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.plugins", "dirs", |lua, kind: Option<String>| {
+        let out = lua.create_table()?;
+        // --no-user-plugins loads no package at all: none of their content either
+        let mare: Table = lua.globals().get("mare")?;
+        if mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false) {
+            if let Some(k) = kind.as_deref()
+                && !mare_plugin_manager::CONTENT_KINDS.contains(&k)
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "mare.plugins.dirs: unknown kind {k} ({})",
+                    mare_plugin_manager::CONTENT_KINDS.join(" | ")
+                )));
             }
-            if mare.get::<Option<bool>>("trusted")?.unwrap_or(false) {
-                let cwd: String = mare.get("cwd")?;
-                if let Some(mare_dir) = mare_shared::project::resource_root(std::path::Path::new(&cwd)).mare_dir() {
-                    v.push(mare_dir.join("init.lua").to_string_lossy().into_owned());
-                }
-            }
-            // only the `lua/` modules the config actually required, never the whole directory
-            if let Some(m) = lua.app_data_ref::<crate::config_load::ConfigModules>() {
-                v.extend(m.0.iter().map(|p| p.to_string_lossy().into_owned()));
-            }
-            Ok(v)
-        })?,
-    )?;
-    t.set(
-        "dirs",
-        lua.create_function(|lua, kind: Option<String>| {
-            let out = lua.create_table()?;
-            // --no-user-plugins loads no package at all: none of their content either
-            let mare: Table = lua.globals().get("mare")?;
-            if mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false) {
-                if let Some(k) = kind.as_deref()
-                    && !mare_plugin_manager::CONTENT_KINDS.contains(&k)
-                {
-                    return Err(mlua::Error::runtime(format!(
-                        "mare.plugins.dirs: unknown kind {k} ({})",
-                        mare_plugin_manager::CONTENT_KINDS.join(" | ")
-                    )));
-                }
-                return Ok(out);
-            }
-            let cfg = current_config(lua)?;
-            let dirs = mare_plugin_manager::resource_dirs(&cfg, kind.as_deref())
-                .map_err(|e| mlua::Error::runtime(format!("mare.plugins.dirs: {e}")))?;
-            for (name, dir) in dirs {
-                let row = lua.create_table()?;
-                row.set("name", name)?;
-                row.set("dir", dir.to_string_lossy().replace('\\', "/"))?;
-                out.push(row)?;
-            }
-            Ok(out)
-        })?,
-    )?;
+            return Ok(out);
+        }
+        let cfg = current_config(lua)?;
+        let dirs = mare_plugin_manager::resource_dirs(&cfg, kind.as_deref())
+            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.dirs: {e}")))?;
+        for (name, dir) in dirs {
+            let row = lua.create_table()?;
+            row.set("name", name)?;
+            row.set("dir", dir.to_string_lossy().replace('\\', "/"))?;
+            out.push(row)?;
+        }
+        Ok(out)
+    })?;
     t.set("default_source", mare_plugin_manager::DEFAULT_SOURCE)?;
     // Ensure the read-only bundled runtime directory (plugins, types, skills, NEWS.md) is
     // extracted for this binary's version and asset fingerprint, coordinating on the cross-process
     // runtime lock when a background refresh is in flight.
-    t.set(
-        "ensure_runtime",
-        lua.create_async_function(|lua, ()| async move {
-            let dir = if crate::runtime::is_up_to_date() {
-                crate::runtime::dir()
-            } else {
-                run_blocking(&lua, crate::runtime::ensure)
-                    .await?
-                    .map_err(|e| rt_err(format!("mare.plugins.ensure_runtime: {e:#}")))?
-            };
-            Ok(dir.to_string_lossy().replace('\\', "/"))
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.plugins", "ensure_runtime", |lua, ()| async move {
+        let dir = if crate::runtime::is_up_to_date() {
+            crate::runtime::dir()
+        } else {
+            run_blocking(&lua, crate::runtime::ensure)
+                .await?
+                .map_err(|e| rt_err(format!("mare.plugins.ensure_runtime: {e:#}")))?
+        };
+        Ok(dir.to_string_lossy().replace('\\', "/"))
+    })?;
     // mare's own NEWS.md (the copy in the runtime directory is the same text)
-    t.set("mare_news", lua.create_function(|_, ()| Ok(crate::news_text().into_owned()))?)?;
+    reg::set_sync_fn(lua, &t, "mare.plugins", "mare_news", |_, ()| Ok(crate::news_text().into_owned()))?;
     // Generic read-only resource reader for installed packages (`<pkg>/resources/<path>`) and
     // built-in preset resources (`preset/resources/<path>`), transparently gunzipping `.gz` files.
-    t.set(
-        "read_resource",
-        lua.create_function(|lua, (path, opts): (String, Option<Table>)| {
-            let norm = crate::validate_resource_path(&path)
+    reg::set_sync_fn(lua, &t, "mare.plugins", "read_resource", |lua, (path, opts): (String, Option<Table>)| {
+        let norm = crate::validate_resource_path(&path)
+            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
+        let target_pkg: Option<String> = match opts {
+            Some(ref o) => o.get("package")?,
+            None => None,
+        };
+        let mare: Table = lua.globals().get("mare")?;
+        let no_user_plugins = mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false);
+        if !no_user_plugins {
+            let cfg = current_config(lua)?;
+            let dirs = mare_plugin_manager::resource_dirs(&cfg, None)
                 .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
-            let target_pkg: Option<String> = match opts {
-                Some(ref o) => o.get("package")?,
-                None => None,
-            };
-            let mare: Table = lua.globals().get("mare")?;
-            let no_user_plugins = mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false);
-            if !no_user_plugins {
-                let cfg = current_config(lua)?;
-                let dirs = mare_plugin_manager::resource_dirs(&cfg, None)
-                    .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
-                for (name, dir) in dirs {
-                    if let Some(ref want) = target_pkg
-                        && &name != want
-                    {
-                        continue;
+            for (name, dir) in dirs {
+                if let Some(ref want) = target_pkg
+                    && &name != want
+                {
+                    continue;
+                }
+                let res_root = dir.join("resources");
+                let candidate = res_root.join(&norm);
+                if candidate.is_file() {
+                    let canon_root = mare_shared::paths::resolve_path(&res_root)
+                        .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?
+                        .physical;
+                    let canon_file = mare_shared::paths::resolve_path(&candidate)
+                        .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?
+                        .physical;
+                    if !canon_file.starts_with(&canon_root) {
+                        return Err(mlua::Error::runtime(format!(
+                            "mare.plugins.read_resource: path escapes package resources: {path:?}"
+                        )));
                     }
-                    let res_root = dir.join("resources");
-                    let candidate = res_root.join(&norm);
-                    if candidate.is_file() {
-                        let canon_root = mare_shared::paths::resolve_path(&res_root)
-                            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?
-                            .physical;
-                        let canon_file = mare_shared::paths::resolve_path(&candidate)
-                            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?
-                            .physical;
-                        if !canon_file.starts_with(&canon_root) {
-                            return Err(mlua::Error::runtime(format!(
-                                "mare.plugins.read_resource: path escapes package resources: {path:?}"
-                            )));
-                        }
-                        let bytes = std::fs::read(&canon_file)
-                            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
-                        let text = crate::decode_resource_bytes(&norm, &bytes)
-                            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
-                        return Ok(Some(text));
-                    }
+                    let bytes = std::fs::read(&canon_file)
+                        .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
+                    let text = crate::decode_resource_bytes(&norm, &bytes)
+                        .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
+                    return Ok(Some(text));
                 }
             }
-            if target_pkg.is_some() {
-                return Ok(None);
-            }
-            crate::read_builtin_resource(&norm)
-                .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))
-        })?,
-    )?;
+        }
+        if target_pkg.is_some() {
+            return Ok(None);
+        }
+        crate::read_builtin_resource(&norm)
+            .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))
+    })?;
     t.set("news_version", crate::NEWS_VERSION)?;
     mare.set("plugins", t)
 }

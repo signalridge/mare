@@ -185,7 +185,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let lua = h.lua();
         let tok = std::rc::Rc::new(lua.create_userdata(mare_binding::task::Token(tokio_util::sync::CancellationToken::new())).unwrap());
         let opts = lua.create_table().unwrap();
-        opts.set("cancel", lua.create_function(move |_, ()| Ok(tok.as_ref().clone())).unwrap()).unwrap();
+        opts.set("cancel", mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| Ok(tok.as_ref().clone())).unwrap()).unwrap();
         let req = lua.create_string("http://slow-dns.test/").unwrap();
         let err_dns = call_service_confined(
             &h,
@@ -235,7 +235,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         lua.globals()
             .set(
                 "__on_mid_body_read",
-                lua.create_function(move |_, ()| {
+                mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
                     mid_body_ready_c.notify_one();
                     Ok(())
                 })
@@ -245,7 +245,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         lua.globals()
             .set(
                 "__record_first_chunk",
-                lua.create_function(move |_, s: Option<String>| {
+                mare_shared::lua::reg::test_sync_fn(lua, move |_, s: Option<String>| {
                     *first_chunk_c.lock().unwrap() = s;
                     Ok(())
                 })
@@ -255,7 +255,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         lua.globals()
             .set(
                 "__record_read_call",
-                lua.create_function(move |_, ()| {
+                mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
                     Ok(read_calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
                 })
                 .unwrap(),
@@ -264,7 +264,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         lua.globals()
             .set(
                 "__record_second_read_err",
-                lua.create_function(move |_, s: String| {
+                mare_shared::lua::reg::test_sync_fn(lua, move |_, s: String| {
                     *second_read_err_c.lock().unwrap() = Some(s);
                     Ok(())
                 })
@@ -313,7 +313,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let opts = lua.create_table().unwrap();
         let cancel_tok = tokio_util::sync::CancellationToken::new();
         let cancel_ud = lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap();
-        opts.set("cancel", lua.create_function(move |_, ()| Ok(cancel_ud.clone())).unwrap()).unwrap();
+        opts.set("cancel", mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| Ok(cancel_ud.clone())).unwrap()).unwrap();
         let req = lua.create_string(format!("http://127.0.0.1:{port_cancel}/")).unwrap();
         let call = call_service_confined(
             &h_cancel,

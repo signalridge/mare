@@ -103,7 +103,7 @@ impl ConfigSync {
                 "commands/changed",
             ] {
                 let tx_ev = tx.clone();
-                let cb = host.lua().create_function(move |_, _: mlua::MultiValue| {
+                let cb = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |_, _: mlua::MultiValue| {
                     tx_ev.send_modify(|n| *n = n.wrapping_add(1));
                     Ok(())
                 })?;

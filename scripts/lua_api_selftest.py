@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_api_require_state import _self_test as self_test_require_state
+from lua_api_wrapper_lint import check_repo as check_lua_api_wrapper_lint, self_test as self_test_lua_api_wrapper_lint
 from lua_api_rules import module_violations, self_test_cordis_underscore
 from lua_api_runner import (
     BOUNDARY_DIAGNOSTICS,
@@ -67,6 +68,9 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
     self_test_cordis_underscore(base_dir)
     self_test_third_party_requires(base_dir)
     self_test_require_state()
+    self_test_lua_api_wrapper_lint()
+    if check_lua_api_wrapper_lint(ROOT) != 0:
+        raise RuntimeError("lua_api_wrapper_lint found disallowed direct Lua registrations")
     with isolated_temp_dir("mare-public-api-test-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)

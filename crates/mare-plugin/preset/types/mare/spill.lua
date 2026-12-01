@@ -52,12 +52,12 @@ function mare.spill.read_bytes(spill_id, opts) end
 
 ---@class mare.LocalSpill
 ---@field identity string Stable opaque namespace derived from the fixed resolved root; contains no host path.
----@field save fun(session_id: string, text: string, opts?: mare.SpillSaveOpts): mare.SpillRef
----@field read fun(spill_id: string, opts?: {offset?: integer, limit?: integer, cursor?: integer, session_id?: string}): {content: string, more: boolean, next_byte: integer}
----@field delete fun(spill_id: string, opts?: {session_id?: string})
----@field save_bytes fun(session_id: string, bytes: string, opts?: mare.SpillSaveOpts): mare.SpillRef
----@field read_bytes fun(spill_id: string, opts?: {cursor?: integer, limit?: integer, session_id?: string}): {bytes: string, more: boolean, next_byte: integer, size: integer}
----@field dispose fun(): {removed: integer, warnings: string[]} async; refuses new calls, waits for in-flight I/O and startup cleanup; files survive
+---@field save async fun(session_id: string, text: string, opts?: mare.SpillSaveOpts): mare.SpillRef
+---@field read async fun(spill_id: string, opts?: {offset?: integer, limit?: integer, cursor?: integer, session_id?: string}): {content: string, more: boolean, next_byte: integer}
+---@field delete async fun(spill_id: string, opts?: {session_id?: string})
+---@field save_bytes async fun(session_id: string, bytes: string, opts?: mare.SpillSaveOpts): mare.SpillRef
+---@field read_bytes async fun(spill_id: string, opts?: {cursor?: integer, limit?: integer, session_id?: string}): {bytes: string, more: boolean, next_byte: integer, size: integer}
+---@field dispose async fun(): {removed: integer, warnings: string[]} async; refuses new calls, waits for in-flight I/O and startup cleanup; files survive
 
 --- Construct an owned local backend, using the same text/binary I/O and permissions.
 --- Relative root resolves against the host session cwd, fixed at construction.

@@ -4,7 +4,7 @@ use super::{
     local,
     wire::{self, Capability, HostFrame, Reply, Response},
 };
-use mare_shared::lua::{json_to_lua_lossless, strict_lua_to_json};
+use mare_shared::lua::{json_to_lua_lossless, reg, strict_lua_to_json};
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -43,7 +43,7 @@ fn expose(lua: &Lua, cap: Capability, channel: &Channel, generation: u64) -> mlu
         }
         Capability::Function { id } => {
             let channel = channel.clone();
-            Ok(Value::Function(lua.create_async_function(move |lua, args: MultiValue| {
+            Ok(Value::Function(reg::worker_async_fn(lua, move |lua, args: MultiValue| {
                 let channel = channel.clone();
                 async move {
                     if channel.pending.borrow().len() >= channel.pending_limit.get() {

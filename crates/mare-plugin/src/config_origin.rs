@@ -75,20 +75,17 @@ pub(crate) fn current_layer(lua: &Lua) -> String {
 }
 
 pub(crate) fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
-    mare.set(
-        "config_origin",
-        lua.create_function(|lua, ()| {
-            let origin = lua
-                .app_data_ref::<Origins>()
-                .and_then(|origins| origins.0.get(&(lua.current_thread().to_pointer() as usize)).cloned());
-            let out = lua.create_table()?;
-            out.set("layer", origin.as_ref().map_or("runtime", |origin| origin.layer.as_str()))?;
-            if let Some(origin) = origin {
-                out.set("file", origin.file)?;
-            }
-            Ok(out)
-        })?,
-    )
+    mare_shared::lua::reg::set_sync_fn(lua, mare, "mare", "config_origin", |lua, ()| {
+        let origin = lua
+            .app_data_ref::<Origins>()
+            .and_then(|origins| origins.0.get(&(lua.current_thread().to_pointer() as usize)).cloned());
+        let out = lua.create_table()?;
+        out.set("layer", origin.as_ref().map_or("runtime", |origin| origin.layer.as_str()))?;
+        if let Some(origin) = origin {
+            out.set("file", origin.file)?;
+        }
+        Ok(out)
+    })
 }
 
 #[cfg(test)]

@@ -397,16 +397,23 @@ async fn concurrent_third_party_module_loads_share_luac_cache_safely() {
                             let task = k.lua().create_table().unwrap();
                             task.set(
                                 "token",
-                                k.lua()
-                                    .create_function(|_, ()| {
-                                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                                    })
-                                    .unwrap(),
+                                mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| {
+                                    Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                                })
+                                .unwrap(),
                             )
                             .unwrap();
-                            task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                            task.set(
+                                "clock",
+                                mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(0.0_f64)).unwrap(),
+                            )
+                            .unwrap();
                             mare.set("task", task).unwrap();
-                            mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                            mare.set(
+                                "log",
+                                mare_shared::lua::reg::test_sync_fn(k.lua(), |_, _: mlua::MultiValue| Ok(())).unwrap(),
+                            )
+                            .unwrap();
                             k.lua().globals().set("mare", mare).unwrap();
 
                             let src = mare_kernel::PluginSource {

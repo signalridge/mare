@@ -53,7 +53,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "declared",
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             let st = kernel.st();
             Ok(st.contracts.contains_key(&name)
@@ -63,22 +63,30 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     // base(class): mare.Service's class table, once (service.lua): admission's walk over a
     // provider's class chain stops at it, by identity
-    t.set("base", lua.create_function(|lua, class: Table| lua.set_named_registry_value(SERVICE_BASE, class))?)?;
-    let k = kernel.clone();
     t.set(
-        "admit",
-        lua.create_function(move |lua, (name, value, options): (String, Value, Option<Table>)| {
-            let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
-            let owner = crate::plugins::prims::current_owner()
-                .ok_or_else(|| mlua::Error::runtime("prims.contracts.admit: no owner is running"))?;
-            let admitted = kernel.admit_service(owner, &name, &value, options, false)?;
-            lua.create_userdata(Handle { owner, name, admitted: RefCell::new(Some(admitted)) })
+        "base",
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, class: Table| {
+            lua.set_named_registry_value(SERVICE_BASE, class)
         })?,
     )?;
     let k = kernel.clone();
     t.set(
+        "admit",
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |lua, (name, value, options): (String, Value, Option<Table>)| {
+                let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
+                let owner = crate::plugins::prims::current_owner()
+                    .ok_or_else(|| mlua::Error::runtime("prims.contracts.admit: no owner is running"))?;
+                let admitted = kernel.admit_service(owner, &name, &value, options, false)?;
+                lua.create_userdata(Handle { owner, name, admitted: RefCell::new(Some(admitted)) })
+            },
+        )?,
+    )?;
+    let k = kernel.clone();
+    t.set(
         "export",
-        lua.create_function(move |_, (handle, value): (AnyUserData, Value)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, (handle, value): (AnyUserData, Value)| {
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             let handle = handle.borrow::<Handle>()?;
             let admitted =
@@ -90,7 +98,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     t.set(
         "registrations",
-        lua.create_function(move |lua, handle: AnyUserData| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, handle: AnyUserData| {
             let handle = handle.borrow::<Handle>()?;
             let admitted = handle.admitted.borrow();
             let admitted = admitted
@@ -101,7 +109,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     t.set(
         "methods",
-        lua.create_function(move |lua, handle: AnyUserData| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, handle: AnyUserData| {
             let handle = handle.borrow::<Handle>()?;
             let admitted = handle.admitted.borrow();
             let admitted =
@@ -111,7 +119,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     t.set(
         "host_methods",
-        lua.create_function(move |lua, handle: AnyUserData| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, handle: AnyUserData| {
             let handle = handle.borrow::<Handle>()?;
             let admitted = handle.admitted.borrow();
             let admitted = admitted
@@ -123,7 +131,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "host_method",
-        lua.create_function(move |_, (service, method): (String, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, (service, method): (String, String)| {
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             match kernel.host_method_entry(&service, &method)? {
                 Some((func, is_async)) => Ok((func, is_async)),
@@ -137,30 +145,36 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "register_host_method",
-        lua.create_function(move |_, (service, method, func): (String, String, mlua::Function)| {
-            let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
-            kernel.register_host_method(&service, &method, func)
-        })?,
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |_, (service, method, func): (String, String, mlua::Function)| {
+                let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
+                kernel.register_host_method(&service, &method, func)
+            },
+        )?,
     )?;
     let k = kernel.clone();
     t.set(
         "register_host_method_async",
-        lua.create_function(move |_, (service, method, func): (String, String, mlua::Function)| {
-            let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
-            kernel.register_host_method_async(&service, &method, func)
-        })?,
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |_, (service, method, func): (String, String, mlua::Function)| {
+                let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
+                kernel.register_host_method_async(&service, &method, func)
+            },
+        )?,
     )?;
     let k = kernel.clone();
     t.set(
         "host_only_services",
-        lua.create_function(move |lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, ()| {
             let kernel = Kernel::from_weak(&k).ok_or_else(gone)?;
             lua.create_sequence_from(kernel.host_only_services())
         })?,
     )?;
     t.set(
         "guard_handle",
-        lua.create_function(move |lua, handle: AnyUserData| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, handle: AnyUserData| {
             let handle = handle.borrow::<Handle>()?;
             let admitted = handle.admitted.borrow();
             let admitted = admitted
@@ -171,7 +185,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     t.set(
         "method_guard",
-        lua.create_function(move |lua, (guard_handle, method): (AnyUserData, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (guard_handle, method): (AnyUserData, String)| {
             let guard_handle = guard_handle.borrow::<GuardHandle>()?;
             match &guard_handle.0 {
                 Some(exports) => exports.guard(lua, &method),
@@ -182,7 +196,7 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "withdraw",
-        lua.create_function(move |_, (owner, seq): (u64, u64)| match Kernel::from_weak(&k) {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, (owner, seq): (u64, u64)| match Kernel::from_weak(&k) {
             Some(kernel) => Ok(kernel.withdraw_now(owner, seq)),
             None => Ok(false),
         })?,
@@ -190,33 +204,40 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     let k = kernel.clone();
     t.set(
         "permitted",
-        lua.create_function(move |_, (service, method, caller): (String, String, Option<u64>)| {
-            Ok(Kernel::from_weak(&k).ok_or_else(gone)?.permitted_for_caller(caller, &service, &method))
-        })?,
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |_, (service, method, caller): (String, String, Option<u64>)| {
+                Ok(Kernel::from_weak(&k).ok_or_else(gone)?.permitted_for_caller(caller, &service, &method))
+            },
+        )?,
     )?;
     let k = kernel.clone();
     t.set(
         "is_peer",
-        lua.create_function(move |_, caller: Option<u64>| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, caller: Option<u64>| {
             Ok(Kernel::from_weak(&k).ok_or_else(gone)?.is_peer_caller(caller))
         })?,
     )?;
     let k = kernel.clone();
     t.set(
         "allows_session_path",
-        lua.create_function(move |_, caller: Option<u64>| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, caller: Option<u64>| {
             Ok(Kernel::from_weak(&k).ok_or_else(gone)?.allows_session_path(caller))
         })?,
     )?;
     t.set(
         "validate",
-        lua.create_function(move |_, (service, method, value): (String, String, Value)| {
-            Kernel::from_weak(&kernel)
-                .ok_or_else(gone)?
-                .validate_result(&service, &method, value)
-                .map(|()| true)
-                .map_err(mlua::Error::runtime)
-        })?,
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.contracts.validate",
+            move |_, (service, method, value): (String, String, Value)| {
+                Kernel::from_weak(&kernel)
+                    .ok_or_else(gone)?
+                    .validate_result(&service, &method, value)
+                    .map(|()| true)
+                    .map_err(mlua::Error::runtime)
+            },
+        )?,
     )?;
     Ok(t)
 }

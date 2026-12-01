@@ -1,5 +1,5 @@
 //! Batched session and event search over authorized persisted and live sources.
-use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded, reg, rt_err};
 use mare_store::search::SortOrder;
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
@@ -769,75 +769,70 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
     for (name, events, items) in
         [("search_sessions", false, false), ("search_events", true, false), ("search_items", true, true)]
     {
-        store.set(
-            name,
-            lua.create_async_function(move |lua, (args, opts): (Table, Option<Table>)| {
-                let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-                let guard = cancel.clone().drop_guard();
-                let prepared: mlua::Result<_> = (|| {
-                    let live = parse_live(&lua, &opts)?;
-                    let args: Search = super::parse_args(&lua, mlua::Value::Table(args))?;
-                    if events && args.session_id.is_none() {
-                        return Err(super::coded_err("invalid_arguments", "session_id is required"));
-                    }
-                    if !events && args.session_id.is_some() {
-                        return Err(super::coded_err("invalid_arguments", "use filters for session search"));
-                    }
-                    let source = scope(&lua)?;
-                    if !args.query.trim().is_empty() {
-                        pattern(&args.query)?;
-                    } else if args.title_query.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                        return Err(super::query_err(
-                            "QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters",
-                        ));
-                    }
-                    if let Some(tq) = &args.title_query {
-                        validate_text_query(tq, "title_query")?;
-                    }
-                    parse_sort_order(
-                        args.sort_key.as_deref(),
-                        args.sort_direction.as_deref(),
-                        !args.query.trim().is_empty(),
-                    )?;
-                    if let Some(filters) = &args.filters {
-                        filters.validate()?;
-                    }
-                    if let Some(filters) = &args.event_filters {
-                        filters.validate()?;
-                    }
-                    let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                    Ok((args, source, live, projector))
-                })();
-                async move {
-                    let _guard = guard;
-                    let (args, source, live, projector) = prepared?;
-                    let result = tokio::task::spawn_blocking(move || {
-                        let mut predicate = args.filters.clone().unwrap_or_default();
-                        predicate.archived = None;
-                        predicate.validate()?;
-                        let (eligible, headers, disk_sources, incomplete) =
-                            build_eligible_sources(&source, &cancel, &args, events, &live, &predicate)?;
-                        let mut result = search_sources(
-                            eligible,
-                            &headers,
-                            &disk_sources,
-                            incomplete,
-                            args,
-                            events,
-                            items,
-                            &source.owner,
-                            &cancel,
-                            &projector,
-                        )?;
-                        projector.project_json(&mut result);
-                        Ok::<_, mlua::Error>(result)
-                    })
-                    .await
-                    .map_err(rt_err)??;
-                    json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
+        reg::set_async_fn(lua, store, "mare.store", name, move |lua, (args, opts): (Table, Option<Table>)| {
+            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+            let guard = cancel.clone().drop_guard();
+            let prepared: mlua::Result<_> = (|| {
+                let live = parse_live(&lua, &opts)?;
+                let args: Search = super::parse_args(&lua, mlua::Value::Table(args))?;
+                if events && args.session_id.is_none() {
+                    return Err(super::coded_err("invalid_arguments", "session_id is required"));
                 }
-            })?,
-        )?;
+                if !events && args.session_id.is_some() {
+                    return Err(super::coded_err("invalid_arguments", "use filters for session search"));
+                }
+                let source = scope(&lua)?;
+                if !args.query.trim().is_empty() {
+                    pattern(&args.query)?;
+                } else if args.title_query.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                    return Err(super::query_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
+                }
+                if let Some(tq) = &args.title_query {
+                    validate_text_query(tq, "title_query")?;
+                }
+                parse_sort_order(
+                    args.sort_key.as_deref(),
+                    args.sort_direction.as_deref(),
+                    !args.query.trim().is_empty(),
+                )?;
+                if let Some(filters) = &args.filters {
+                    filters.validate()?;
+                }
+                if let Some(filters) = &args.event_filters {
+                    filters.validate()?;
+                }
+                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                Ok((args, source, live, projector))
+            })();
+            async move {
+                let _guard = guard;
+                let (args, source, live, projector) = prepared?;
+                let result = tokio::task::spawn_blocking(move || {
+                    let mut predicate = args.filters.clone().unwrap_or_default();
+                    predicate.archived = None;
+                    predicate.validate()?;
+                    let (eligible, headers, disk_sources, incomplete) =
+                        build_eligible_sources(&source, &cancel, &args, events, &live, &predicate)?;
+                    let mut result = search_sources(
+                        eligible,
+                        &headers,
+                        &disk_sources,
+                        incomplete,
+                        args,
+                        events,
+                        items,
+                        &source.owner,
+                        &cancel,
+                        &projector,
+                    )?;
+                    projector.project_json(&mut result);
+                    Ok::<_, mlua::Error>(result)
+                })
+                .await
+                .map_err(rt_err)??;
+                json_to_lua_lossless_bounded(&lua, &result, HISTORY_LOSSLESS_MAX_NODES)
+            }
+        })?;
     }
     Ok(())
 }

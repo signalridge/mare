@@ -112,7 +112,7 @@ async fn ws_backpressure_beyond_queue_capacity_delivers_all_in_order() {
             lua.globals()
                 .set(
                     "report_msgs",
-                    lua.create_function(move |_, msgs: Vec<String>| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, msgs: Vec<String>| {
                         if let Some(tx) = got_tx.lock().unwrap().take() {
                             let _ = tx.send(msgs);
                         }
@@ -221,7 +221,7 @@ async fn ws_slow_but_continuously_consuming_drains_all_frames() {
             lua.globals()
                 .set(
                     "sleep_ms",
-                    lua.create_async_function(|_, ms: u64| async move {
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, ms: u64| async move {
                         tokio::time::sleep(Duration::from_millis(ms)).await;
                         Ok(())
                     })
@@ -231,7 +231,7 @@ async fn ws_slow_but_continuously_consuming_drains_all_frames() {
             lua.globals()
                 .set(
                     "report_slow_msgs",
-                    lua.create_function(move |_, (msgs, why): (Vec<String>, String)| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, (msgs, why): (Vec<String>, String)| {
                         if let Some(tx) = got_tx.lock().unwrap().take() {
                             let _ = tx.send((msgs, why));
                         }
@@ -318,7 +318,7 @@ async fn run_last_frame_processing_not_aborted(close_grace_ms: Option<u64>, proc
             lua.globals()
                 .set(
                     "sleep_ms",
-                    lua.create_async_function(|_, ms: u64| async move {
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, ms: u64| async move {
                         tokio::time::sleep(Duration::from_millis(ms)).await;
                         Ok(())
                     })
@@ -328,7 +328,7 @@ async fn run_last_frame_processing_not_aborted(close_grace_ms: Option<u64>, proc
             lua.globals()
                 .set(
                     "report_last_frame_done",
-                    lua.create_function(move |_, (msg, why): (String, String)| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, (msg, why): (String, String)| {
                         if let Some(tx) = done_tx.lock().unwrap().take() {
                             let _ = tx.send((msg, why));
                         }
@@ -409,7 +409,7 @@ async fn ws_close_delivers_queued_frames_with_code_reason() {
             lua.globals()
                 .set(
                     "report_result",
-                    lua.create_function(move |_, (msgs, why): (Vec<String>, String)| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, (msgs, why): (Vec<String>, String)| {
                         if let Some(tx) = got_tx.lock().unwrap().take() {
                             let _ = tx.send((msgs, why));
                         }

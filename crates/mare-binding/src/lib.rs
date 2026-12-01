@@ -78,6 +78,38 @@ pub use winsandbox::enhanced as winsandbox_user;
 
 mod ui_image_resource;
 
+/// Eagerly triggers `UserData::register` for public `mare-binding` `UserData` types so
+/// parity tests can inspect the runtime registration manifest without creating live handles.
+#[doc(hidden)]
+pub fn register_public_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
+    use mare_shared::lua::reg::register_userdata;
+    codec::register_userdata(lua)?;
+    filelock::register_userdata(lua)?;
+    fs::register_userdata(lua)?;
+    http_serve::register_userdata(lua)?;
+    mcp::register_userdata(lua)?;
+    proc::register_userdata(lua)?;
+    projection::register_userdata(lua)?;
+    sandbox::register_userdata(lua)?;
+    store::register_userdata(lua)?;
+    streaming::register_userdata(lua)?;
+    register_userdata::<approval::SnapshotLease>(lua)?;
+    register_userdata::<fileindex::LuaIndex>(lua)?;
+    register_userdata::<http::Response>(lua)?;
+    register_userdata::<job::Job>(lua)?;
+    register_userdata::<net_unix::UnixConn>(lua)?;
+    register_userdata::<net_unix::UnixServer>(lua)?;
+    register_userdata::<peer_client::PeerClient>(lua)?;
+    register_userdata::<pty::Pty>(lua)?;
+    register_userdata::<task::Sender>(lua)?;
+    register_userdata::<task::Receiver>(lua)?;
+    register_userdata::<task::BoundedSender>(lua)?;
+    register_userdata::<text::Regex>(lua)?;
+    register_userdata::<ui_select::SelectHandle>(lua)?;
+    register_userdata::<ws::Ws>(lua)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod test_home {
     pub(crate) fn assert_xdg(root: &std::path::Path) {

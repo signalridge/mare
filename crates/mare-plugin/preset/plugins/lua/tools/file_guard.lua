@@ -32,19 +32,18 @@ return function(D)
 		observed_paths = {}
 	end)
 
-	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err (err ends in
-	--- "(too_large)" when the file is over max_bytes)
+	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err, kind
 	local function version_of(path, data, max_bytes)
 		local st = mare.fs.stat(path)
 		if not st or st.kind ~= "file" then
 			return nil
 		end
-		local err
+		local err, kind
 		if not data then
-			data, err = mare.fs.read(path, max_bytes and { max_bytes = max_bytes } or nil)
+			data, err, kind = mare.fs.read(path, max_bytes and { max_bytes = max_bytes } or nil)
 		end
 		if not data then
-			return nil, nil, err
+			return nil, nil, err, kind
 		end
 		return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
 	end
@@ -88,11 +87,11 @@ return function(D)
 	local function guard(path, verb, tool)
 		-- editing loads the whole file: bounded, and only UTF-8 text (`too_large` / `not_text`); a
 		-- write that replaces the file needn't understand its old bytes
-		local cur, data, rerr = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
+		local cur, data, rerr, rkind = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
 		if cur then
 			hashed[cur] = data
 		end
-		if rerr and string.find(tostring(rerr), "(too_large)", 1, true) then
+		if rkind == "too_large" then
 			return nil,
 				("%s %s: %s"):format(tool, short_path(path), (string.gsub(tostring(rerr), "^cannot read [^:]*: ", "")))
 		end
@@ -177,13 +176,13 @@ return function(D)
 		-- name a new file and leave the other links with the old content
 		local st = cur.version and mare.fs.stat(target)
 		local linked = st and (st.nlink or 1) > 1
-		local ok, err = mare.fs.write(
+		local ok, err, kind = mare.fs.write(
 			target,
 			content,
 			{ atomic = not linked, create_new = cur.version == nil, mode = opts and opts.mode or nil }
 		)
 		if not ok then
-			if not cur.version and mare.fs.exists(path) then
+			if not cur.version and (kind == "already_exists" or mare.fs.exists(path)) then
 				return nil,
 					("%s %s: the file was created by someone else meanwhile — read it first"):format(
 						tool,

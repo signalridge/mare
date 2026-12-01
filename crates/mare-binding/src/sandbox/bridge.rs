@@ -1,6 +1,6 @@
 //! Explicit capability transfer: no parent VM references cross the boundary.
 use super::limits::Limits;
-use mare_shared::lua::{json_to_lua_lossless, strict_lua_to_json};
+use mare_shared::lua::{json_to_lua_lossless, reg, strict_lua_to_json};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 pub(super) fn convert_call_arg(lua: &Lua, value: Value, arg_index: usize) -> mlua::Result<serde_json::Value> {
@@ -23,7 +23,7 @@ pub(super) fn copy(from: &Lua, to: &Lua, value: Value, limits: &Limits) -> mlua:
 fn function(parent: &Lua, child: &Lua, f: Function, limits: Limits) -> mlua::Result<Function> {
     let ectx = mare_shared::exec_ctx::current(parent);
     let parent = parent.clone();
-    child.create_async_function(move |child, args: MultiValue| {
+    reg::worker_async_fn(child, move |child, args: MultiValue| {
         let (f, parent, ectx, limits) = (f.clone(), parent.clone(), ectx.clone(), limits.clone());
         async move {
             limits.check()?;

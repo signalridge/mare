@@ -63,7 +63,7 @@ fn watch_startup_recovery(
     for &event in events {
         let tx = tx.clone();
         let reload = event == "reload/completed";
-        let f = host.lua().create_function(move |_, args: mlua::MultiValue| {
+        let f = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |_, args: mlua::MultiValue| {
             // a reload with notices (a package, plugin or hook failed) leaves the block in place
             let clean = !reload
                 || match args.into_iter().next() {

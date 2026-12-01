@@ -405,7 +405,7 @@ fn guard(
             (service.to_owned(), method.to_owned(), spec.lua_kind_errors, Rc::clone(&errors), meta.clone());
         guard.set(
             "fail",
-            lua.create_function(move |lua, raised: Value| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, raised: Value| {
                 // Lua-only methods that declare `lua_kind_errors = true` pass raised tables
                 // carrying a string `kind` field straight through to in-process Lua callers
                 // instead of settling them into `internal`.
@@ -424,7 +424,7 @@ fn guard(
         let (enter_spec, enter_meta, enter_label) = (std::sync::Arc::clone(spec), meta.clone(), label.clone());
         guard.set(
             "enter",
-            lua.create_function(move |lua, args: mlua::MultiValue| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, args: mlua::MultiValue| {
                 let given = args.clone();
                 let checked = super::contracts::positional_object(lua, &enter_spec, args)
                     .map_err(|e| e.to_string())
@@ -460,7 +460,7 @@ fn guard(
         let (service, method_name) = (service.to_owned(), method.to_owned());
         guard.set(
             "leave",
-            lua.create_function(move |lua, packed: Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, packed: Table| {
                 // what SETTLE does for JSON callers, keeping a raised error value as it is
                 let value = if packed.get::<i64>("n")? == 0 {
                     if nullable {
@@ -780,7 +780,7 @@ impl Kernel {
         let context = mare_shared::exec_ctx::current(self.lua());
         let binding = Rc::new(RefCell::new(None));
         let _binding = CallBinding { lua: self.lua().clone(), binding: binding.clone() };
-        let bind = self.lua().create_function(move |lua, ()| {
+        let bind = mare_shared::lua::reg::internal_sync_fn(self.lua(), move |lua, ()| {
             let current = lua.current_thread();
             let previous = mare_shared::exec_ctx::current(lua);
             mare_shared::exec_ctx::bind(lua, &current, context.clone())?;
@@ -1342,8 +1342,7 @@ impl Kernel {
         let meta = failure_metatable(self.lua())?;
         let spec = Rc::new(spec);
         let (arguments, response) = (Rc::new(arguments), Rc::new(response));
-        self.lua()
-            .create_async_function(move |lua, args: mlua::MultiValue| {
+        mare_shared::lua::reg::internal_async_fn(self.lua(), move |lua, args: mlua::MultiValue| {
                 let (channel, id, name, meta, label) =
                     (channel.clone(), id.clone(), name.clone(), meta.clone(), label.clone());
                 let (spec, arguments, response, update_schema, lifetime) =
@@ -1530,22 +1529,18 @@ mod tests {
                 let caller = k.open_owner("caller", "user").unwrap();
                 let caller_cancel = k.st().ctxs.get(&caller).unwrap().cancel.clone();
                 let provider = k.open_owner("provider", "user").unwrap();
-                let cancel_fn = k
-                    .lua()
-                    .create_function(move |_, ()| {
-                        caller_cancel.cancel();
-                        Ok(())
-                    })
-                    .unwrap();
+                let cancel_fn = mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ()| {
+                    caller_cancel.cancel();
+                    Ok(())
+                })
+                .unwrap();
                 k.lua().globals().set("CANCEL_CALLER", cancel_fn).unwrap();
                 let k_prov = k.clone();
-                let cancel_provider_fn = k
-                    .lua()
-                    .create_function(move |_, ()| {
-                        k_prov.st().services.get("cancel-svc").unwrap().lifetime.cancel();
-                        Ok(())
-                    })
-                    .unwrap();
+                let cancel_provider_fn = mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ()| {
+                    k_prov.st().services.get("cancel-svc").unwrap().lifetime.cancel();
+                    Ok(())
+                })
+                .unwrap();
                 k.lua().globals().set("CANCEL_PROVIDER", cancel_provider_fn).unwrap();
                 let value: Table = k
                     .lua()
@@ -1711,14 +1706,12 @@ mod tests {
                 let work_fn: RefCell<Option<Function>> = RefCell::new(None);
                 let holder = Rc::new(work_fn);
                 let holder_for_reg = holder.clone();
-                let reg_fn = k
-                    .lua()
-                    .create_function(move |lua, (_self, opts): (Value, Table)| {
-                        let cb: Function = opts.get("cb")?;
-                        *holder_for_reg.borrow_mut() = Some(cb);
-                        lua.create_function(|_, ()| Ok(()))
-                    })
-                    .unwrap();
+                let reg_fn = mare_shared::lua::reg::test_sync_fn(k.lua(), move |lua, (_self, opts): (Value, Table)| {
+                    let cb: Function = opts.get("cb")?;
+                    *holder_for_reg.borrow_mut() = Some(cb);
+                    mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(()))
+                })
+                .unwrap();
                 let value = k.lua().create_table().unwrap();
                 value.set("reg", reg_fn).unwrap();
                 let options: Table = k
@@ -1804,13 +1797,11 @@ mod tests {
                 let cb = holder.borrow().clone().unwrap();
                 let seen_updates = Rc::new(RefCell::new(Vec::<String>::new()));
                 let seen_updates_fn = seen_updates.clone();
-                let on_update = k
-                    .lua()
-                    .create_function(move |_, partial: Table| {
-                        seen_updates_fn.borrow_mut().push(partial.get::<String>("chunk")?);
-                        Ok(())
-                    })
-                    .unwrap();
+                let on_update = mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, partial: Table| {
+                    seen_updates_fn.borrow_mut().push(partial.get::<String>("chunk")?);
+                    Ok(())
+                })
+                .unwrap();
                 let token = mare_shared::lua::Token(CancellationToken::new());
                 let res: Table = cb.call_async(("run", on_update.clone(), token.clone())).await.unwrap();
                 assert!(res.get::<bool>("ok").unwrap());
@@ -1999,16 +1990,14 @@ mod tests {
                     .eval()
                     .unwrap();
                 k.install_service_contracts(contracts_tbl).unwrap();
-                let sync_fn = lua
-                    .create_function(|lua, v: i64| {
+                let sync_fn = mare_shared::lua::reg::test_sync_fn(lua, |lua, v: i64| {
                         let t = lua.create_table()?;
                         t.set("kind", "sync")?;
                         t.set("v", v)?;
                         Ok(t)
                     })
                     .unwrap();
-                let async_fn = lua
-                    .create_async_function(|lua, v: i64| async move {
+                let async_fn = mare_shared::lua::reg::test_async_fn(lua, |lua, v: i64| async move {
                         tokio::task::yield_now().await;
                         let t = lua.create_table()?;
                         t.set("kind", "async")?;
@@ -2027,12 +2016,16 @@ mod tests {
                 let task = lua.create_table().unwrap();
                 task.set(
                     "token",
-                    lua.create_function(|_, ()| Ok(mare_shared::lua::Token(CancellationToken::new()))).unwrap(),
+                    mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
+                        Ok(mare_shared::lua::Token(CancellationToken::new()))
+                    })
+                    .unwrap(),
                 )
                 .unwrap();
-                task.set("clock", lua.create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
                 mare.set("task", task).unwrap();
-                mare.set("log", lua.create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(lua, |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
                 lua.globals().set("mare", mare).unwrap();
                 k.start().await.unwrap();
                 let caller = k.open_owner("demo_caller", "user").unwrap();
@@ -2153,7 +2146,7 @@ mod tests {
                 impl_tbl
                     .set(
                         "ping",
-                        lua.create_function(|lua, _self: Value| {
+                        mare_shared::lua::reg::test_sync_fn(lua, |lua, _self: Value| {
                             Ok(mare_shared::exec_ctx::current(lua)
                                 .and_then(|t| t.get::<String>("tool").ok())
                                 .unwrap_or_else(|| "none".to_string()))
@@ -2168,32 +2161,23 @@ mod tests {
                 // Expose `invoke_export()` to Lua so a tool body running inside `exec_ctx::run_in`
                 // can invoke `call_service_export` and verify its own tag survives CallBinding drop.
                 let k_call = k.clone();
-                let invoke_export = lua
-                    .create_async_function(move |_, ()| {
-                        let k_call = k_call.clone();
-                        async move {
-                            let res = k_call
-                                .call_service_export(
-                                    caller,
-                                    None,
-                                    "demo_rpc",
-                                    "ping",
-                                    json!({}),
-                                    CancellationToken::new(),
-                                )
-                                .await
-                                .map_err(|e| mlua::Error::runtime(format!("{e:?}")))?;
-                            Ok(res.as_str().unwrap_or_default().to_string())
-                        }
-                    })
-                    .unwrap();
-                let current_tag = lua
-                    .create_function(|lua, ()| {
-                        Ok(mare_shared::exec_ctx::current(lua)
-                            .and_then(|t| t.get::<String>("tool").ok())
-                            .unwrap_or_else(|| "none".to_string()))
-                    })
-                    .unwrap();
+                let invoke_export = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                    let k_call = k_call.clone();
+                    async move {
+                        let res = k_call
+                            .call_service_export(caller, None, "demo_rpc", "ping", json!({}), CancellationToken::new())
+                            .await
+                            .map_err(|e| mlua::Error::runtime(format!("{e:?}")))?;
+                        Ok(res.as_str().unwrap_or_default().to_string())
+                    }
+                })
+                .unwrap();
+                let current_tag = mare_shared::lua::reg::test_sync_fn(lua, |lua, ()| {
+                    Ok(mare_shared::exec_ctx::current(lua)
+                        .and_then(|t| t.get::<String>("tool").ok())
+                        .unwrap_or_else(|| "none".to_string()))
+                })
+                .unwrap();
 
                 let tool_body: Function = lua
                     .load(
@@ -2271,7 +2255,7 @@ mod tests {
                 impl_tbl
                     .set(
                         "write",
-                        lua.create_async_function(move |_, (_self, commit): (Value, bool)| {
+                        mare_shared::lua::reg::test_async_fn(lua, move |_, (_self, commit): (Value, bool)| {
                             let entered = entered_fn.clone();
                             let release = release_fn.clone();
                             let published = published_fn.clone();

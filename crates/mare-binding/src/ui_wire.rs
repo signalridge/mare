@@ -205,7 +205,7 @@ pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     for (name, mode) in
         [("snapshot_node", Mode::Snapshot), ("node_to_wire", Mode::Encode), ("node_from_wire", Mode::Decode)]
     {
-        ui.set(name, lua.create_function(move |lua, value: Value| convert(lua, value, mode))?)?;
+        mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", name, move |lua, value: Value| convert(lua, value, mode))?;
     }
     Ok(())
 }
@@ -255,7 +255,7 @@ mod tests {
         let cycle = lua.create_table().unwrap();
         cycle.set("child", cycle.clone()).unwrap();
         assert!(convert(&lua, Value::Table(cycle), Mode::Snapshot).is_err());
-        let callback = lua.create_function(|_, ()| Ok(())).unwrap();
+        let callback = mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| Ok(())).unwrap();
         assert!(convert(&lua, Value::Function(callback), Mode::Encode).is_err());
         for data in ["AA", "AB==", "AA==\n", "!"] {
             let image = lua.create_table().unwrap();

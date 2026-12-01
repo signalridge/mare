@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{ActiveTasks, WS_QUEUE_CAPACITY, opt_token, rt_err};
+use mare_shared::lua::reg;
 
 #[derive(Clone)]
 enum InboundTerminal {
@@ -432,31 +433,35 @@ impl Drop for ServerWs {
 
 impl UserData for ServerWs {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("send", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
-            let binary = opts.as_ref().and_then(|o| o.get::<Option<bool>>("binary").ok().flatten()).unwrap_or(false);
-            let msg = if binary {
-                Message::Binary(Bytes::copy_from_slice(&data.as_bytes()))
-            } else {
-                let text = data.to_str().map_err(|_| rt_err("websocket text must be valid UTF-8"))?;
-                Message::Text(text.to_owned().into())
-            };
-            let tx = {
-                let g = this.out_tx.lock().await;
-                g.clone()
-            };
-            let Some(tx) = tx else {
-                return Err(rt_err("transport: websocket is closed"));
-            };
-            let _ = lua;
-            tx.send(msg).await.map_err(|_| rt_err("transport: websocket is closed"))?;
-            Ok(())
-        });
+        reg::async_method(
+            m,
+            "mare.ServerWs",
+            "send",
+            |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
+                let binary =
+                    opts.as_ref().and_then(|o| o.get::<Option<bool>>("binary").ok().flatten()).unwrap_or(false);
+                let msg = if binary {
+                    Message::Binary(Bytes::copy_from_slice(&data.as_bytes()))
+                } else {
+                    let text = data.to_str().map_err(|_| rt_err("websocket text must be valid UTF-8"))?;
+                    Message::Text(text.to_owned().into())
+                };
+                let tx = {
+                    let g = this.out_tx.lock().await;
+                    g.clone()
+                };
+                let Some(tx) = tx else {
+                    return Err(rt_err("transport: websocket is closed"));
+                };
+                let _ = lua;
+                tx.send(msg).await.map_err(|_| rt_err("transport: websocket is closed"))?;
+                Ok(())
+            },
+        );
 
-        m.add_async_method("recv", |lua, this, opts: Option<Table>| async move {
-            let idle = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten())
-                .map(Duration::from_millis);
+        reg::async_method(m, "mare.ServerWs", "recv", |lua, this, opts: Option<Table>| async move {
+            let idle =
+                opts.as_ref().and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten()).map(Duration::from_millis);
             let tok: Option<CancellationToken> = opt_token(&opts);
             let _guard = this.recv_lock.lock().await;
             loop {
@@ -515,7 +520,7 @@ impl UserData for ServerWs {
             }
         });
 
-        m.add_async_method("close", |_, this, opts: Option<Table>| async move {
+        reg::async_method(m, "mare.ServerWs", "close", |_, this, opts: Option<Table>| async move {
             this.closed.store(true, Ordering::SeqCst);
             let tx = this.out_tx.lock().await.take();
             if let Some(tx) = tx {
@@ -528,6 +533,6 @@ impl UserData for ServerWs {
             Ok(())
         });
 
-        m.add_method("is_closed", |_, this, ()| Ok(this.closed.load(Ordering::SeqCst)));
+        reg::sync_method(m, "mare.ServerWs", "is_closed", |_, this, ()| Ok(this.closed.load(Ordering::SeqCst)));
     }
 }

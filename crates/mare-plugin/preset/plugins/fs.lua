@@ -25,7 +25,7 @@ return {
 		local function fail_op(op, path, err, kind)
 			local detail = tostring(err)
 			local msg = ("%s `%s`: %s"):format(op, path, detail)
-			if kind == "denied" or detail:find("sandbox:", 1, true) or detail:find("blocked by policy", 1, true) then
+			if kind == "denied" then
 				lib.fail("denied", msg)
 			elseif kind == "not_found" then
 				lib.fail("fs.not_found", msg)
@@ -37,6 +37,13 @@ return {
 			lib.fail("fs.io_failed", msg)
 		end
 
+		local function fail_raised(op, path, err)
+			if type(err) == "table" and type(err.code) == "string" then
+				lib.fail(err.code, ("%s `%s`: %s"):format(op, path, tostring(err.message or err)))
+			end
+			error(err, 0)
+		end
+
 		function Fs:read(path, opts)
 			opts = opts or {}
 			if opts.max_bytes ~= nil and opts.max_bytes < 0 then
@@ -45,8 +52,11 @@ return {
 			local ok, bytes, err, kind = pcall(fs_read, path, {
 				max_bytes = opts.max_bytes,
 			})
-			if not ok or bytes == nil then
-				fail_op("fs.read", path, ok and err or bytes, ok and kind or nil)
+			if not ok then
+				fail_raised("fs.read", path, bytes)
+			end
+			if bytes == nil then
+				fail_op("fs.read", path, err, kind)
 			end
 			---@cast bytes string
 			return { data_base64 = base64_encode(bytes) }
@@ -66,8 +76,11 @@ return {
 				create_new = opts.create_new == true,
 				capture_snapshot = true,
 			})
-			if not ok or not written then
-				fail_op("fs.write", path, ok and err or written, ok and kind or nil)
+			if not ok then
+				fail_raised("fs.write", path, written)
+			end
+			if not written then
+				fail_op("fs.write", path, err, kind)
 			end
 			return {}
 		end
@@ -77,8 +90,11 @@ return {
 				strict = true,
 				filter_denied = true,
 			})
-			if not ok or entries == nil then
-				fail_op("fs.list", path, ok and err or entries, ok and kind or nil)
+			if not ok then
+				fail_raised("fs.list", path, entries)
+			end
+			if entries == nil then
+				fail_op("fs.list", path, err, kind)
 			end
 			---@cast entries mare.FsListEntries
 			local data = {}
@@ -96,8 +112,11 @@ return {
 			local ok, st, err, kind = pcall(fs_stat, path, {
 				strict = true,
 			})
-			if not ok or st == nil then
-				fail_op("fs.stat", path, ok and err or st, ok and kind or nil)
+			if not ok then
+				fail_raised("fs.stat", path, st)
+			end
+			if st == nil then
+				fail_op("fs.stat", path, err, kind)
 			end
 			---@cast st table
 			return {

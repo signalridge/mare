@@ -793,9 +793,7 @@ async fn discovered_types_follow_trust_and_preserve_owned_overrides() {
         let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).build().await;
         expose(&h);
         let k_emit = h.kernel.clone();
-        let emit_trust = h
-            .lua()
-            .create_async_function(move |_, trusted: bool| {
+        let emit_trust = mare_shared::lua::reg::test_async_fn(h.lua(), move |_, trusted: bool| {
                 let k = k_emit.clone();
                 async move {
                     k.emit_json("trust/changed", json!({ "trusted": trusted })).await;

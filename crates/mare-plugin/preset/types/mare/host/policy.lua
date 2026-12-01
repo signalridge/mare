@@ -63,6 +63,7 @@ function PolicyService:has_voters(point) end
 local Policy = {}
 
 --- The fail-closed fold of `point` (Kernel::policy_with: the service's voters through `attach`).
+---@async
 ---@param point string
 ---@param options? {require_explicit_approval?: boolean}
 ---@param ... any the decision's arguments
@@ -70,6 +71,7 @@ local Policy = {}
 function Policy.decide(point, options, ...) end
 
 --- The strict rewrite chain of `point` (Kernel::rewrite).
+---@async
 ---@param point string
 ---@param call table
 ---@return boolean ok

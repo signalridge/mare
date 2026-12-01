@@ -175,6 +175,7 @@ function mare.text.fuzzy(query, items, limit) end
 ---@param candidates string[]|table<string, any>
 ---@return string|nil
 function mare.text.closest(word, candidates) end
+---@async
 ---@param content string
 ---@param old string
 ---@param new string
@@ -190,10 +191,12 @@ function mare.text.patch_paths(patch, opts) end
 --- Parse and apply a patch (or compute changes in memory with `dry_run = true`).
 --- `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview and
 --- is only valid when `dry_run = true`.
+---@async
 ---@param patch string
 ---@param opts? {dry_run?: boolean, max_bytes?: integer, preview_policies?: table[]}
 ---@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil
 function mare.text.apply_patch(patch, opts) end
+---@async
 ---@param old string
 ---@param new string
 --- Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and
@@ -202,6 +205,7 @@ function mare.text.apply_patch(patch, opts) end
 ---@param opts? {context?: integer, path?: string}
 ---@return string unified, integer added, integer removed, integer lines
 function mare.text.diff(old, new, opts) end
+---@async
 ---@return integer added, integer removed
 function mare.text.diff_stats(old, new) end
 --- Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their

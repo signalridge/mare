@@ -325,7 +325,7 @@ pub(super) fn install(
         let host_cwd = host.cwd.clone();
         let session_cancel = session_cancel.clone();
         let projector = projector.clone();
-        let f = lua.create_async_function(move |lua, args: MultiValue| {
+        let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
             let conn = conn.clone();
             let sid = sid.clone();
             let host_cwd = host_cwd.clone();

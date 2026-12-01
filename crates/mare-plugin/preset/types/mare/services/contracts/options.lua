@@ -26,6 +26,7 @@ return {
 			get = {
 				doc = "Read effective options (or descriptors when opts.describe is true) with live service overrides and shared sensitive-path redaction.",
 				expose = "lua",
+				async = true,
 				poisoned = "allow",
 				params = object({
 					keys = { type = "array", items = string },
@@ -37,6 +38,7 @@ return {
 			set = {
 				doc = "Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.<plugin>.<option>); pre-commit validation or owner refusal attempts full rollback and raises invalid_arguments (reporting any unconfirmed compensation keys in the message), while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true | string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (committed is true for pure-plugin batches or the committed key list in mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive values are omitted).",
 				expose = "lua",
+				async = true,
 				poisoned = "deny",
 				params = object({
 					values = { type = "object", additionalProperties = true },

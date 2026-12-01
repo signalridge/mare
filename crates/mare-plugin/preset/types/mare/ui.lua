@@ -383,6 +383,7 @@ function ui.select(t) end
 
 --- Dedicated trusted human approval prompt: native code renders the title, bound arguments,
 --- and fixed choice/key mapping, returning the chosen decision and a one-time native receipt.
+---@async
 ---@param t {approval_binding: mare.ApprovalBinding, approval_arguments: table, tool: string, choices: ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")[], amendment_description?: string, origin?: table, reason?: string, unconfined?: boolean, protected_arguments?: boolean, scoped?: boolean, preview?: mare.Node, wait_kind?: string, wait_title?: string}
 ---@return ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")|nil decision, string? human_approval
 function ui.approve(t) end
@@ -405,6 +406,10 @@ function SelectHandle:update(t) end
 --- Whether the select is still open.
 ---@return boolean
 function SelectHandle:is_open() end
+--- Dismiss an open RPC select handle from `on_open`, returning `false` if already closed
+--- (absent on local TUI handles, where `update`/`is_open` apply).
+---@return boolean closed
+function SelectHandle:close() end
 ---@async
 --- `background = true` (default `false`) queues the input behind any active modal instead of preempting focus.
 --- Returns `nil, "interrupted"` for Ctrl+C, `nil, "unavailable"` when no UI responder is available,
@@ -560,6 +565,7 @@ ui.completion = {}
 ---@param spec mare.CompletionSource
 ---@return fun() release
 function ui.completion.register(spec) end
+---@async
 ---@param ev mare.CompletionContext
 ---@return mare.CompletionItem[]
 function ui.completion.collect(ev) end
@@ -647,6 +653,7 @@ function ui.reset_style(name, spec) end
 ---@return fun() release
 function ui.override(name, fn) end
 --- Returns true for Yes, false for No, or nil and the dismissal reason (`"cancelled"`, `"interrupted"`, or `"unavailable"`).
+---@async
 ---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
 ---@param default? boolean
 ---@param opts? {cancel?: mare.Token}

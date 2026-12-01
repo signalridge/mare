@@ -85,8 +85,7 @@ fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {
             let store: mlua::Table = lua.globals().get::<mlua::Table>("mare").unwrap().get("store").unwrap();
             let orig_read: mlua::Function = store.get("index_read").unwrap();
             let gate_entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let wrapper = lua
-                .create_async_function(move |lua, args: mlua::MultiValue| {
+            let wrapper = mare_shared::lua::reg::test_async_fn(lua, move |lua, args: mlua::MultiValue| {
                     let orig = orig_read.clone();
                     let entered_tx = entered_tx.clone();
                     let release_rx = release_rx.clone();

@@ -23,10 +23,12 @@ fn page_bytes(path: &Path, cursor: u64, limit: usize) -> Result<BytePage, SpillE
     Ok((bytes, next < size, next, size))
 }
 
-pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store>) -> mlua::Result<()> {
+pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store>, prefix: &str) -> mlua::Result<()> {
     let save_store = store.clone();
-    let save_bytes_raw =
-        lua.create_async_function(move |lua, (owner, value, opts): (String, mlua::LuaString, Option<Table>)| {
+    let save_bytes_raw = mare_shared::lua::reg::async_fn(
+        lua,
+        &format!("{prefix}.save_bytes"),
+        move |lua, (owner, value, opts): (String, mlua::LuaString, Option<Table>)| {
             let store = save_store.clone();
             async move {
                 if value.as_bytes().len() > MAX_BYTES {
@@ -38,65 +40,71 @@ pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store
                 };
                 save_value(&lua, &store, owner, value.as_bytes().to_vec(), save_opts).await
             }
-        })?;
+        },
+    )?;
     api.set("save_bytes", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", save_bytes_raw)?)?;
-    let read_bytes_raw = lua.create_async_function(move |lua, args: mlua::MultiValue| {
-        let store = store.clone();
-        async move {
-            let (spill_id, opts) = match parse_spill_args(args, "mare.spill.read_bytes", true) {
-                Ok(v) => v,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            if let Some(opts) = &opts {
-                for item in opts.clone().pairs::<String, mlua::Value>() {
-                    let (key, _) = item?;
-                    if !matches!(key.as_str(), "cursor" | "limit" | "session_id") {
-                        return coded_result(&lua, "invalid_arguments", &format!("unknown spill byte option: {key}"));
+    let read_bytes_raw =
+        mare_shared::lua::reg::async_fn(lua, &format!("{prefix}.read_bytes"), move |lua, args: mlua::MultiValue| {
+            let store = store.clone();
+            async move {
+                let (spill_id, opts) = match parse_spill_args(args, "mare.spill.read_bytes", true) {
+                    Ok(v) => v,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if let Some(opts) = &opts {
+                    for item in opts.clone().pairs::<String, mlua::Value>() {
+                        let (key, _) = item?;
+                        if !matches!(key.as_str(), "cursor" | "limit" | "session_id") {
+                            return coded_result(
+                                &lua,
+                                "invalid_arguments",
+                                &format!("unknown spill byte option: {key}"),
+                            );
+                        }
                     }
                 }
+                let cursor = match opt_nonneg_u64(opts.as_ref(), "cursor") {
+                    Ok(v) => v.unwrap_or(0),
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                let limit = match opt_nonneg_usize(opts.as_ref(), "limit") {
+                    Ok(v) => v.unwrap_or(1024 * 1024),
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if limit == 0 || limit > MAX_BYTES {
+                    return coded_result(&lua, "invalid_arguments", "spill byte limit must be 1..8388608");
+                }
+                let owner = match resolve_read_or_delete_owner(&lua, opts.as_ref()) {
+                    Ok(owner) => owner,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                let _lease = store.lease().await?;
+                let base = store.config.root.clone();
+                let path = match path_for_spill_id(&base, &owner, &spill_id) {
+                    Ok(p) => p,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if let Err(e) = check(&lua, &path, true) {
+                    return coded_result(&lua, "denied", &e.to_string());
+                }
+                let paged = tokio::task::spawn_blocking(move || {
+                    validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+                    page_bytes(&path, cursor, limit)
+                })
+                .await
+                .map_err(rt_err)?;
+                let (bytes, more, next, size) = match paged {
+                    Ok(v) => v,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                let out = lua.create_table()?;
+                out.set("bytes", lua.create_string(&bytes)?)?;
+                out.set("more", more)?;
+                out.set("next_byte", next)?;
+                out.set("size", size)?;
+                Ok((true, mlua::Value::Table(out)))
             }
-            let cursor = match opt_nonneg_u64(opts.as_ref(), "cursor") {
-                Ok(v) => v.unwrap_or(0),
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            let limit = match opt_nonneg_usize(opts.as_ref(), "limit") {
-                Ok(v) => v.unwrap_or(1024 * 1024),
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            if limit == 0 || limit > MAX_BYTES {
-                return coded_result(&lua, "invalid_arguments", "spill byte limit must be 1..8388608");
-            }
-            let owner = match resolve_read_or_delete_owner(&lua, opts.as_ref()) {
-                Ok(owner) => owner,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            let _lease = store.lease().await?;
-            let base = store.config.root.clone();
-            let path = match path_for_spill_id(&base, &owner, &spill_id) {
-                Ok(p) => p,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            if let Err(e) = check(&lua, &path, true) {
-                return coded_result(&lua, "denied", &e.to_string());
-            }
-            let paged = tokio::task::spawn_blocking(move || {
-                validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
-                page_bytes(&path, cursor, limit)
-            })
-            .await
-            .map_err(rt_err)?;
-            let (bytes, more, next, size) = match paged {
-                Ok(v) => v,
-                Err((code, msg)) => return coded_result(&lua, code, &msg),
-            };
-            let out = lua.create_table()?;
-            out.set("bytes", lua.create_string(&bytes)?)?;
-            out.set("more", more)?;
-            out.set("next_byte", next)?;
-            out.set("size", size)?;
-            Ok((true, mlua::Value::Table(out)))
-        }
-    })?;
+        })?;
     api.set("read_bytes", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", read_bytes_raw)?)?;
     Ok(())
 }

@@ -941,9 +941,9 @@ Defined in `types/mare/fs.lua`.
 |---|---|
 | `mare.fs.resolve(p)` |  |
 | `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
-| `mare.fs.read(p, opts)` |  |
-| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`. |
-| `mare.fs.write(p, data, opts)` | `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
+| `mare.fs.read(p, opts)` | Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure. Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file). Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.write(p, data, opts)` | Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure. Active tool execution context policy refusals and malformed arguments raise a Lua error. `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. |
 | `mare.fs.project_root()` | Current project resource root, or the session working directory when no root is present. |
@@ -952,13 +952,13 @@ Defined in `types/mare/fs.lua`.
 | `mare.fs.exists(p)` |  |
 | `mare.fs.git_dir(p)` | Return the validated Git directory of the worktree at `p` (Git's rules: a `.git` directory or gitfile naming one with a valid HEAD, objects and refs). nil when there is none or the `.git` directory is not valid (discovery goes on upward); nil, "invalid gitfile" for a `.git` file that names no valid Git directory (Git's discovery stops there: not a repository). Inside a tool call, an unreadable metadata path raises like the other fs functions. |
 | `mare.fs.git_branch(p)` | Synchronously read the current Git branch name (or 7-character detached HEAD commit prefix) by walking upward from `p` (default: working directory) to the nearest validated `.git` directory or gitfile and reading `HEAD`. Returns nil outside a Git repository or at an invalid `.git` file. Inside a tool call, an unreadable metadata path raises like the other fs functions. |
-| `mare.fs.stat(p, opts)` |  |
+| `mare.fs.stat(p, opts)` | Inspect `p` metadata. When `strict` is false/omitted, unreadable or policy-denied targets return `nil` (active tool execution context denials still raise unless `strict = true`). When `strict` is true, failures return `nil, err, kind`. Malformed arguments raise a Lua error. |
 | `mare.fs.identity(p)` | Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists. |
 | `mare.fs.sniff(p)` | Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`). |
 | `mare.fs.mkdir(p)` |  |
 | `mare.fs.remove(p, recursive)` |  |
 | `mare.fs.rename(a, b)` |  |
-| `mare.fs.list(p, opts)` |  |
+| `mare.fs.list(p, opts)` | List directory entries sorted by name. When `strict` is false/omitted, errors or policy-filtered entries yield an empty/partial list. When `strict` is true, failures return `nil, err, kind`. Active tool execution context policy refusals (`physical` path check) and malformed arguments raise a Lua error. |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
 | `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. |

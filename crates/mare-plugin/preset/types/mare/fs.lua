@@ -1,6 +1,26 @@
 ---@meta _
 -- LuaLS definitions: files, file index, file locks and the snapshot journal (entry: types/mare.lua)
 
+---@alias mare.FsErrorKind "denied"|"too_large"|"not_found"|"already_exists"|"not_text"|"io_failed"
+
+---@class mare.FsReadWindow
+---@field lines string[]
+---@field total integer
+---@field size integer
+---@field hash string
+
+---@class mare.FsStat
+---@field kind "file"|"dir"|"other"
+---@field size integer
+---@field mtime number
+---@field ctime integer
+---@field mode? integer
+---@field nlink? integer
+
+---@class mare.FsWatchHandle
+---@field truncated boolean
+---@field stop async fun()
+
 ---@class mare.fs
 mare.fs = {}
 ---@type string
@@ -17,22 +37,31 @@ function mare.fs.resolve(p) end
 ---@param p string
 ---@return string
 function mare.fs.relative(p) end
+--- Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure.
+--- Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file).
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
 ---@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string} Reject oversized files before reading and bound concurrent growth
----@return string|nil content, string|nil err
+---@return string|nil content, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read(p, opts) end
---- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`.
+--- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`.
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
----@param opts? {offset?: integer, limit?: integer}
----@return {lines: string[], total: integer, size: integer, hash: string}|nil window, string|nil err
+---@param opts? {offset?: integer, limit?: integer, max_bytes?: integer, policies?: any[], cwd?: string}
+---@return mare.FsReadWindow|nil window, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read_window(p, opts) end
+--- Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure.
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
 ---@param data string
 --- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
 --- fail if the path exists (with atomic: hard-linked into place, never clobbers).
 ---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, capture_snapshot?: boolean}
----@return boolean|nil ok, string|nil err
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.write(p, data, opts) end
 --- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
 ---@param p string
@@ -80,10 +109,13 @@ function mare.fs.git_dir(p) end
 ---@param p? string
 ---@return string|nil branch
 function mare.fs.git_branch(p) end
----@overload fun(p: string): {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil
+--- Inspect `p` metadata. When `strict` is false/omitted, unreadable or policy-denied targets
+--- return `nil` (active tool execution context denials still raise unless `strict = true`).
+--- When `strict` is true, failures return `nil, err, kind`. Malformed arguments raise a Lua error.
+---@overload fun(p: string): mare.FsStat|nil, string|nil, mare.FsErrorKind|nil
 ---@param p string
 ---@param opts? {policies?: any[], cwd?: string, strict?: boolean}
----@return {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil info, string|nil err `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
+---@return mare.FsStat|nil info, string|nil err, mare.FsErrorKind|nil kind `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
 function mare.fs.stat(p, opts) end
 --- Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists.
 ---@param p string
@@ -107,11 +139,14 @@ function mare.fs.rename(a, b) end
 ---@field [integer] {name: string, kind: "file"|"dir"|"other"}
 ---@field truncated? boolean
 
+--- List directory entries sorted by name. When `strict` is false/omitted, errors or policy-filtered
+--- entries yield an empty/partial list. When `strict` is true, failures return `nil, err, kind`.
+--- Active tool execution context policy refusals (`physical` path check) and malformed arguments raise a Lua error.
 ---@async
----@overload fun(p: string): {name: string, kind: "file"|"dir"|"other"}[]
+---@overload fun(p: string): mare.FsListEntries|nil, string|nil, mare.FsErrorKind|nil
 ---@param p string
----@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, filter_denied?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
----@return mare.FsListEntries|nil entries, string|nil err
+---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, filter_denied?: boolean} When `strict` is true, return `nil, err, kind` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
+---@return mare.FsListEntries|nil entries, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.list(p, opts) end
 ---@async
 ---@param dir? string
@@ -139,7 +174,7 @@ function mare.fs.index(dir, opts) end
 ---@async
 ---@param path string
 ---@param on_change fun(ev: { changed_paths: string[], truncated: boolean })
----@return { truncated: boolean, stop: fun() }
+---@return mare.FsWatchHandle
 function mare.fs.watch(path, on_change) end
 
 ---@class mare.FileLockGuard

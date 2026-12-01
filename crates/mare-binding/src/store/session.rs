@@ -6,7 +6,7 @@ use std::sync::{
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
-use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, lua_to_json_lossy_bounded, rt_err};
+use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, lua_to_json_lossy_bounded, reg, rt_err};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use super::attachments::{AttachmentStage, StagingDir, attachment_dir, install_staged_attachments};
@@ -134,7 +134,7 @@ impl UserData for LuaSessionFile {
         // call, before a side-effecting tool, at each step start); otherwise a plain write, made
         // durable by the next sync / flush. `ack = tool_call_id` requires a matching tool_state/started
         // entry, implies sync, and admits the call once fsynced.
-        m.add_method("append", |lua, this, (v, opts): (Value, Option<Table>)| {
+        reg::sync_method(m, "mare.SessionFile", "append", |lua, this, (v, opts): (Value, Option<Table>)| {
             host_only(lua, "append")?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_append_failure(lua) {
@@ -147,7 +147,7 @@ impl UserData for LuaSessionFile {
         });
         // append_batch({entry, ...}, {sync, ack}) -> (true, lossy); same key/value/number rules as append
         // sync); a failed write or fsync truncates the file back to before the batch
-        m.add_method("append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
+        reg::sync_method(m, "mare.SessionFile", "append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
             host_only(lua, "append_batch")?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_append_failure(lua) {
@@ -167,63 +167,69 @@ impl UserData for LuaSessionFile {
             this.write(entries, opts)?;
             Ok((true, lossy))
         });
-        m.add_async_method("append_batch_async", |lua, this, (list, opts): (Table, Option<Table>)| {
-            let prep = (|| -> mlua::Result<_> {
-                host_only(&lua, "append_batch_async")?;
-                #[cfg(debug_assertions)]
-                if crate::exec_gate::take_append_failure(&lua) {
-                    return Err(rt_err("injected journal append failure"));
+        reg::async_method(
+            m,
+            "mare.SessionFile",
+            "append_batch_async",
+            |lua, this, (list, opts): (Table, Option<Table>)| {
+                let prep = (|| -> mlua::Result<_> {
+                    host_only(&lua, "append_batch_async")?;
+                    #[cfg(debug_assertions)]
+                    if crate::exec_gate::take_append_failure(&lua) {
+                        return Err(rt_err("injected journal append failure"));
+                    }
+                    let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+                    let mut lossy = false;
+                    let entries = list
+                        .sequence_values::<Value>()
+                        .map(|v| {
+                            let (mut j, entry_lossy) = lua_to_json_lossy_bounded(&lua, v?, HISTORY_LOSSLESS_MAX_NODES)?;
+                            projector.project_json_checked(&mut j)?;
+                            lossy |= entry_lossy;
+                            Ok(j)
+                        })
+                        .collect::<mlua::Result<Vec<_>>>()?;
+                    let (sync, ack_id) = this.parse_write_opts(&entries, opts)?;
+                    let ack = match ack_id {
+                        Some(id) => Some((this.journal.begin_ack()?, id)),
+                        None => None,
+                    };
+                    #[cfg(debug_assertions)]
+                    if entries.iter().any(|e| {
+                        mare_store::record::core::<mare_store::record::State>(e)
+                            .is_some_and(|record| record.is_closed())
+                    }) && let Some(hook) = BEFORE_CLOSE_MARKER.lock().unwrap().take()
+                    {
+                        hook();
+                    }
+                    Ok((this.file.clone(), entries, sync, ack, lossy))
+                })();
+                async move {
+                    let (file, entries, sync, ack, lossy) = prep?;
+                    crate::blocking::spawn(&lua, move || {
+                        let mut guard = file.lock()?;
+                        // Count attempts too: a failed write can be rolled back to the same length.
+                        file.generation.fetch_add(1, Ordering::AcqRel);
+                        guard
+                            .as_mut()
+                            .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
+                            .append_batch(&entries, sync)
+                    })?
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)?;
+                    if let Some((token, id)) = ack {
+                        token.ack(id)?;
+                    }
+                    Ok((true, lossy))
                 }
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                let mut lossy = false;
-                let entries = list
-                    .sequence_values::<Value>()
-                    .map(|v| {
-                        let (mut j, entry_lossy) = lua_to_json_lossy_bounded(&lua, v?, HISTORY_LOSSLESS_MAX_NODES)?;
-                        projector.project_json_checked(&mut j)?;
-                        lossy |= entry_lossy;
-                        Ok(j)
-                    })
-                    .collect::<mlua::Result<Vec<_>>>()?;
-                let (sync, ack_id) = this.parse_write_opts(&entries, opts)?;
-                let ack = match ack_id {
-                    Some(id) => Some((this.journal.begin_ack()?, id)),
-                    None => None,
-                };
-                #[cfg(debug_assertions)]
-                if entries.iter().any(|e| {
-                    mare_store::record::core::<mare_store::record::State>(e).is_some_and(|record| record.is_closed())
-                }) && let Some(hook) = BEFORE_CLOSE_MARKER.lock().unwrap().take()
-                {
-                    hook();
-                }
-                Ok((this.file.clone(), entries, sync, ack, lossy))
-            })();
-            async move {
-                let (file, entries, sync, ack, lossy) = prep?;
-                crate::blocking::spawn(&lua, move || {
-                    let mut guard = file.lock()?;
-                    // Count attempts too: a failed write can be rolled back to the same length.
-                    file.generation.fetch_add(1, Ordering::AcqRel);
-                    guard
-                        .as_mut()
-                        .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
-                        .append_batch(&entries, sync)
-                })?
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
-                if let Some((token, id)) = ack {
-                    token.ack(id)?;
-                }
-                Ok((true, lossy))
-            }
-        });
-        m.add_method("flush", |lua, this, ()| {
+            },
+        );
+        reg::sync_method(m, "mare.SessionFile", "flush", |lua, this, ()| {
             host_only(lua, "flush")?;
             this.file.lock().map_err(rt_err)?.as_mut().ok_or_else(closed)?.flush().map_err(rt_err)
         });
-        m.add_async_method("flush_async", |lua, this, ()| {
+        reg::async_method(m, "mare.SessionFile", "flush_async", |lua, this, ()| {
             let allowed = host_only(&lua, "flush_async");
             let file = this.file.clone();
             async move {
@@ -237,13 +243,13 @@ impl UserData for LuaSessionFile {
             }
         });
         // Select this writable journal as the session whose tool starts gate execution.
-        m.add_method("activate", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "activate", |lua, this, ()| {
             host_only(lua, "activate")?;
             this.journal.activate()
         });
         // checkpoint(): fsync and record a resume checkpoint in the session index
         // — after a compaction; a clean close records one automatically
-        m.add_async_method("checkpoint", |lua, this, ()| {
+        reg::async_method(m, "mare.SessionFile", "checkpoint", |lua, this, ()| {
             let allowed = host_only(&lua, "checkpoint");
             let file = this.file.clone();
             async move {
@@ -259,7 +265,7 @@ impl UserData for LuaSessionFile {
         });
         // close(): flush, record a checkpoint and release the session (lock + in-process registry)
         // when idle; otherwise defer cleanup until in-flight work completes. Idempotent.
-        m.add_method("close", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "close", |lua, this, ()| {
             host_only(lua, "close")?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_close_failure(lua) {
@@ -270,7 +276,7 @@ impl UserData for LuaSessionFile {
             Ok(())
         });
         // A prepared target never became the active journal; do not write its checkpoint.
-        m.add_method("discard", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "discard", |lua, this, ()| {
             host_only(lua, "close")?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_discard_before_release_failure(lua) {
@@ -285,7 +291,7 @@ impl UserData for LuaSessionFile {
             Ok(())
         });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
-        m.add_method("install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
+        reg::sync_method(m, "mare.SessionFile", "install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
             host_only(lua, "install_staged_attachments")?;
             if !this.created_new {
                 return Err(rt_err("attachments can only be installed for a newly created session"));
@@ -304,7 +310,7 @@ impl UserData for LuaSessionFile {
             Ok(())
         });
         // stats() -> {scanned_from, checkpoint_mismatch, torn_bytes}: how open validated the file
-        m.add_method("stats", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "stats", |lua, this, ()| {
             check_handle_read(lua, this)?;
             let st = this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.stats();
             let t = lua.create_table()?;
@@ -313,11 +319,11 @@ impl UserData for LuaSessionFile {
             t.set("torn_bytes", st.torn_bytes)?;
             Ok(t)
         });
-        m.add_method("path", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "path", |lua, this, ()| {
             check_handle_read(lua, this)?;
             Ok(this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.path().to_string_lossy().into_owned())
         });
-        m.add_method("matches_path", |lua, this, path: String| {
+        reg::sync_method(m, "mare.SessionFile", "matches_path", |lua, this, path: String| {
             host_only(lua, "matches_path")?;
             this.file
                 .lock()
@@ -415,11 +421,14 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // open(path) -> handle: lock (`<path>.lock`, inode re-checked) → validate (from the last
     // checkpoint when it matches) → append (a torn tail is cut first). Unsupported versions
     // are rejected; the file and existing backups are left untouched.
-    t.set(
-        "open",
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.store",
         // open(path, {existing = true}): resuming — a missing file is an error carrying
         // mare_store::NOT_FOUND instead of a new, headerless session (nothing is created)
-        lua.create_function(|lua, (p, opts): (String, Option<Table>)| {
+        "open",
+        |lua, (p, opts): (String, Option<Table>)| {
             host_only(lua, "open")?;
             let existing =
                 opts.as_ref().and_then(|o| o.get::<Option<bool>>("existing").ok().flatten()).unwrap_or(false);
@@ -451,25 +460,25 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 journal: crate::exec_gate::JournalHold::new(lua, auxiliary, defer_activation)?,
                 created_new: create_new,
             })
-        })?,
+        },
     )?;
     // A private, exclusively-created staging directory for a not-yet-published fork.
-    t.set(
-        "reserve_staging_attachments",
-        lua.create_function(|lua, path: String| {
-            host_only(lua, "reserve_staging_attachments")?;
-            let path = attachment_dir(Path::new(&path));
-            mare_shared::private::create_dir_new(&path).map_err(rt_err)?;
-            lua.create_userdata(AttachmentStage {
-                inner: Mutex::new(Some(Arc::new(StagingDir::capture(path).map_err(rt_err)?))),
-            })
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.store", "reserve_staging_attachments", |lua, path: String| {
+        host_only(lua, "reserve_staging_attachments")?;
+        let path = attachment_dir(Path::new(&path));
+        mare_shared::private::create_dir_new(&path).map_err(rt_err)?;
+        lua.create_userdata(AttachmentStage {
+            inner: Mutex::new(Some(Arc::new(StagingDir::capture(path).map_err(rt_err)?))),
+        })
+    })?;
     // Read an attachment for `journal` by directory-handle constraint, refusing symlinked
     // attachment directories/files and verifying content sha256 against the attachment name.
-    t.set(
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.store",
         "read_attachment",
-        lua.create_async_function(|lua, (journal, name, max_bytes): (String, String, Option<u64>)| {
+        |lua, (journal, name, max_bytes): (String, String, Option<u64>)| {
             let allowed = host_only(&lua, "read_attachment");
             let max = max_bytes.unwrap_or(32 * 1024 * 1024);
             async move {
@@ -491,90 +500,71 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     Err(e) => Err(rt_err(e)),
                 }
             }
-        })?,
+        },
     )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
     // files(path) -> every file of a session (session, lock, attachments, snapshots, sub-agents) — for delete
-    t.set(
-        "files",
-        lua.create_function(|lua, p: String| {
-            host_only(lua, "files")?;
-            Ok(mare_store::session_files(Path::new(&p))
-                .into_iter()
-                .map(|f| f.to_string_lossy().into_owned())
-                .collect::<Vec<_>>())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.store", "files", |lua, p: String| {
+        host_only(lua, "files")?;
+        Ok(mare_store::session_files(Path::new(&p))
+            .into_iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect::<Vec<_>>())
+    })?;
     // delete(path) -> true | nil, err: the session and everything that belongs to it (lock,
     // backup, attachments, snapshots, sub-agent sessions), under its lock — refused (LOCKED /
     // OPEN_HERE) while open. The index is the caller's: append a tombstone {session_id, deleted = true}.
-    t.set(
-        "delete",
-        lua.create_async_function(|lua, p: String| {
-            let allowed = host_only(&lua, "delete");
-            async move {
-                allowed?;
-                let r = crate::blocking::spawn(&lua, move || mare_store::delete_session(Path::new(&p)))?
+    reg::set_async_fn(lua, t, "mare.store", "delete", |lua, p: String| {
+        let allowed = host_only(&lua, "delete");
+        async move {
+            allowed?;
+            let r = crate::blocking::spawn(&lua, move || mare_store::delete_session(Path::new(&p)))?
+                .await
+                .map_err(rt_err)?;
+            Ok(match r {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(format!("{e:#}"))),
+            })
+        }
+    })?;
+    // async: reads the header of every session file in the dir
+    reg::set_async_fn(lua, t, "mare.store", "list", |lua, p: String| {
+        let allowed = host_only(&lua, "list");
+        async move {
+            allowed?;
+            let (sessions, unsupported) =
+                crate::blocking::spawn(&lua, move || list_sessions_with_unsupported(Path::new(&p)))?
                     .await
                     .map_err(rt_err)?;
-                Ok(match r {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(format!("{e:#}"))),
-                })
-            }
-        })?,
-    )?;
-    t.set(
-        "list",
-        // async: reads the header of every session file in the dir
-        lua.create_async_function(|lua, p: String| {
-            let allowed = host_only(&lua, "list");
-            async move {
-                allowed?;
-                let (sessions, unsupported) =
-                    crate::blocking::spawn(&lua, move || list_sessions_with_unsupported(Path::new(&p)))?
-                        .await
-                        .map_err(rt_err)?;
-                let out = lua.create_table()?;
-                for (i, s) in sessions.into_iter().enumerate() {
-                    let e = lua.create_table()?;
-                    e.set("path", s.path.to_string_lossy().into_owned())?;
-                    if let Some(h) = &s.header {
-                        e.set("header", json_to_lua(&lua, h)?)?;
-                    }
-                    let ms =
-                        s.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
-                    e.set("mtime", ms)?;
-                    e.set("size", s.size)?;
-                    out.set(i + 1, e)?;
+            let out = lua.create_table()?;
+            for (i, s) in sessions.into_iter().enumerate() {
+                let e = lua.create_table()?;
+                e.set("path", s.path.to_string_lossy().into_owned())?;
+                if let Some(h) = &s.header {
+                    e.set("header", json_to_lua(&lua, h)?)?;
                 }
-                Ok((out, unsupported))
+                let ms = s.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+                e.set("mtime", ms)?;
+                e.set("size", s.size)?;
+                out.set(i + 1, e)?;
             }
-        })?,
-    )?;
+            Ok((out, unsupported))
+        }
+    })?;
     // dir(cwd) -> sessions directory for a working directory
-    t.set(
-        "dir",
-        lua.create_function(|_, cwd: String| {
-            let d: PathBuf = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(Path::new(&cwd)));
-            Ok(d.to_string_lossy().into_owned())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.store", "dir", |_, cwd: String| {
+        let d: PathBuf = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(Path::new(&cwd)));
+        Ok(d.to_string_lossy().into_owned())
+    })?;
     // plain_path(path) -> canonical plain `.jsonl` path (strips `.gz` from `.jsonl.gz`)
-    t.set(
-        "plain_path",
-        lua.create_function(|_, p: String| {
-            Ok(mare_store::compression::plain_path(Path::new(&p)).to_string_lossy().into_owned())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.store", "plain_path", |_, p: String| {
+        Ok(mare_store::compression::plain_path(Path::new(&p)).to_string_lossy().into_owned())
+    })?;
     // resolve_path(path) -> existing on-disk session file path (preferring `.jsonl` over `.jsonl.gz`), or nil
-    t.set(
-        "resolve_path",
-        lua.create_function(|lua, p: String| {
-            host_only(lua, "resolve_path")?;
-            Ok(mare_store::compression::resolve_existing_path(Path::new(&p))
-                .map(|path| path.to_string_lossy().into_owned()))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.store", "resolve_path", |lua, p: String| {
+        host_only(lua, "resolve_path")?;
+        Ok(mare_store::compression::resolve_existing_path(Path::new(&p))
+            .map(|path| path.to_string_lossy().into_owned()))
+    })?;
     Ok(())
 }

@@ -479,13 +479,11 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
             expose(&h);
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "FAIL_METHOD", method);
-            let fail = h
-                .lua()
-                .create_function(|lua, ()| {
-                    mare_binding::exec_gate::fail_session_journal_ops(lua, 0, true, false);
-                    Ok(())
-                })
-                .unwrap();
+            let fail = mare_shared::lua::reg::test_sync_fn(h.lua(), |lua, ()| {
+                mare_binding::exec_gate::fail_session_journal_ops(lua, 0, true, false);
+                Ok(())
+            })
+            .unwrap();
             global(&h, "FAIL_NEXT_APPEND", fail);
             let (ok, error, switching, changed, loaded): (bool, String, bool, i64, i64) = eval(
                 &h,

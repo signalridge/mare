@@ -55,6 +55,276 @@ fn is_protected_host_token_path(path: &Path, include_ancestors: bool) -> bool {
     ProtectedHostMatcher::load().matches_resolved(&resolved_path, include_ancestors)
 }
 
+#[derive(Debug)]
+pub enum ReadCheckError {
+    Denied { denial: Denial, host_protected: bool },
+    Io(std::io::Error),
+}
+
+/// Failure from resolving and checking a path across one or more sandbox read policies.
+#[derive(Debug)]
+pub enum ReadPoliciesError {
+    Denied { policy_index: usize, denial: Denial, host_protected: bool },
+    Io(std::io::Error),
+}
+
+pub(crate) fn resolve_and_check_read_policies(
+    policies: &[&Policy],
+    path: &Path,
+    cwd: &Path,
+) -> Result<mare_shared::paths::ResolvedPath, ReadPoliciesError> {
+    if policies.is_empty() {
+        return mare_shared::paths::resolve_path(path).map_err(ReadPoliciesError::Io);
+    }
+
+    let p = expand(&path.to_string_lossy(), cwd);
+    let deny = |policy_index: usize, denied_path: &Path, host_protected: bool| ReadPoliciesError::Denied {
+        policy_index,
+        denial: Denial { kind: "read", path: Some(denied_path.to_string_lossy().into_owned()), host: None },
+        host_protected,
+    };
+
+    for (idx, pol) in policies.iter().enumerate() {
+        if !pol.deny_read.is_empty()
+            && pol.deny_read.iter().any(|d| d.is_dir.is_none() || super::deny_path::validate(d).is_err())
+        {
+            return Err(deny(idx, &p, false));
+        }
+    }
+
+    let protected = ProtectedHostMatcher::load();
+    let mut policy_denied: Option<(usize, bool)> = None;
+    let mut last_part: Option<PathBuf> = None;
+    let resolved = mare_shared::paths::resolve_path_checked(&p, |part| {
+        let is_host = protected.matches_part(part);
+        for (idx, pol) in policies.iter().enumerate() {
+            if pol.deny_read.iter().any(|d| path_within(part, &d.input) || path_within(part, &d.target)) {
+                policy_denied = Some((idx, false));
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied by sandbox policy"));
+            }
+        }
+        if is_host {
+            policy_denied = Some((0, true));
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied by sandbox policy"));
+        }
+        last_part = Some(part.to_path_buf());
+        Ok(())
+    });
+
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
+        Err(io_err) => {
+            if let Some((idx, host_protected)) = policy_denied {
+                return Err(deny(idx, &p, host_protected));
+            }
+            let probe = last_part.as_deref().unwrap_or(&p);
+            for (idx, pol) in policies.iter().enumerate() {
+                if pol.restrict_read && !pol.path_in_allowed_read_roots(probe) {
+                    return Err(deny(idx, &p, false));
+                }
+            }
+            return Err(ReadPoliciesError::Io(io_err));
+        }
+    };
+
+    for candidate in [&resolved.logical, &resolved.physical] {
+        let is_host = protected.matches_resolved(candidate, false);
+        for (idx, pol) in policies.iter().enumerate() {
+            if pol.deny_read.iter().any(|d| path_within(candidate, &d.target)) {
+                return Err(deny(idx, candidate, false));
+            }
+        }
+        if is_host {
+            return Err(deny(0, candidate, true));
+        }
+    }
+    for (idx, pol) in policies.iter().enumerate() {
+        if pol.restrict_read && !pol.path_in_allowed_read_roots(&resolved.physical) {
+            return Err(deny(idx, &resolved.physical, false));
+        }
+    }
+    Ok(resolved)
+}
+
+/// Evaluate `policies` for a dangling symlink (`link_path` -> `target`) without failing on
+/// `NotFound` of the dangling target itself. Returns `Ok(true)` if allowed, `Ok(false)` if
+/// matched as a host-protected secret path (which directory listings omit silently), or `Err` on
+/// an explicit policy denial or non-`NotFound` ancestor I/O failure.
+pub(crate) fn check_dangling_read_policies(
+    policies: &[Policy],
+    link_path: &Path,
+    target: &Path,
+    cwd: &Path,
+) -> Result<bool, ReadPoliciesError> {
+    if policies.is_empty() {
+        return Ok(true);
+    }
+
+    let refs: Vec<&Policy> = policies.iter().collect();
+    let protected = ProtectedHostMatcher::load();
+    let deny = |policy_index: usize, denied_path: &Path| ReadPoliciesError::Denied {
+        policy_index,
+        denial: Denial { kind: "read", path: Some(denied_path.to_string_lossy().into_owned()), host: None },
+        host_protected: false,
+    };
+
+    for (idx, pol) in policies.iter().enumerate() {
+        if !pol.deny_read.is_empty()
+            && pol.deny_read.iter().any(|d| d.is_dir.is_none() || super::deny_path::validate(d).is_err())
+        {
+            return Err(deny(idx, link_path));
+        }
+    }
+
+    let link_expanded = expand(&link_path.to_string_lossy(), cwd);
+    let link_lexical = mare_shared::paths::lexical(&link_expanded);
+
+    let check_one = |candidate: &Path, is_link_self: bool| -> Result<bool, ReadPoliciesError> {
+        let mut expanded = expand(&candidate.to_string_lossy(), cwd);
+        let mut lexical = mare_shared::paths::lexical(&expanded);
+        // `link_path -> target` already consumed 1 hop when evaluating `target`.
+        let mut hops = usize::from(!is_link_self);
+
+        'hop: loop {
+            if protected.matches_part(&lexical) || protected.matches_resolved(&lexical, false) {
+                return Ok(false);
+            }
+            for (idx, pol) in policies.iter().enumerate() {
+                if pol.deny_read.iter().any(|d| {
+                    path_within(&lexical, &d.input)
+                        || path_within(&lexical, &d.target)
+                        || path_within(&expanded, &d.input)
+                        || path_within(&expanded, &d.target)
+                }) {
+                    return Err(deny(idx, &lexical));
+                }
+            }
+
+            // Walk up to the deepest existing non-self ancestor so we resolve symlinks in real
+            // ancestor directories without failing `NotFound` on dangling symlink targets.
+            let mut anc =
+                if is_link_self { lexical.parent().unwrap_or(&lexical).to_path_buf() } else { lexical.clone() };
+            let mut tail: Vec<std::ffi::OsString> = if is_link_self {
+                lexical.file_name().map(|n| vec![n.to_os_string()]).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let mut anc_resolved = None;
+            loop {
+                let skip_self = !is_link_self && anc == link_lexical;
+                if !skip_self {
+                    match std::fs::symlink_metadata(&anc) {
+                        Ok(m) => match resolve_and_check_read_policies(&refs, &anc, cwd) {
+                            Ok(r) => {
+                                anc_resolved = Some(r);
+                                break;
+                            }
+                            Err(ReadPoliciesError::Denied { host_protected: true, .. }) => return Ok(false),
+                            Err(ReadPoliciesError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                                // `anc` itself (or an intermediate symlink) is another dangling symlink:
+                                // check its resolved parent + link entry first, then hop to its target.
+                                if !is_link_self && m.file_type().is_symlink() {
+                                    hops += 1;
+                                    if hops > 40 {
+                                        return Err(ReadPoliciesError::Io(std::io::Error::new(
+                                            std::io::ErrorKind::InvalidInput,
+                                            "too many symbolic links",
+                                        )));
+                                    }
+                                    let link_base = if let (Some(p), Some(name)) = (anc.parent(), anc.file_name()) {
+                                        match resolve_and_check_read_policies(&refs, p, cwd) {
+                                            Ok(rp) => {
+                                                let entry_path = rp.physical.join(name);
+                                                if protected.matches_part(&entry_path)
+                                                    || protected.matches_resolved(&entry_path, false)
+                                                {
+                                                    return Ok(false);
+                                                }
+                                                for (idx, pol) in policies.iter().enumerate() {
+                                                    if pol.deny_read.iter().any(|d| {
+                                                        path_within(&entry_path, &d.input)
+                                                            || path_within(&entry_path, &d.target)
+                                                    }) {
+                                                        return Err(deny(idx, &entry_path));
+                                                    }
+                                                    if pol.restrict_read && !pol.path_in_allowed_read_roots(&entry_path)
+                                                    {
+                                                        return Err(deny(idx, &entry_path));
+                                                    }
+                                                }
+                                                rp.physical
+                                            }
+                                            Err(ReadPoliciesError::Denied { host_protected: true, .. }) => {
+                                                return Ok(false);
+                                            }
+                                            Err(err) => return Err(err),
+                                        }
+                                    } else {
+                                        anc.clone()
+                                    };
+                                    let raw_next = match std::fs::read_link(&anc) {
+                                        Ok(t) => t,
+                                        Err(re) if re.kind() == std::io::ErrorKind::NotFound => {
+                                            // Race: treat missing link as missing suffix on resolved parent.
+                                            let Some(name) = anc.file_name() else { break };
+                                            tail.push(name.to_os_string());
+                                            let Some(parent) = anc.parent() else { break };
+                                            anc = parent.to_path_buf();
+                                            continue;
+                                        }
+                                        Err(re) => return Err(ReadPoliciesError::Io(re)),
+                                    };
+                                    let mut next =
+                                        if raw_next.is_absolute() { raw_next } else { link_base.join(&raw_next) };
+                                    for comp in tail.into_iter().rev() {
+                                        next.push(comp);
+                                    }
+                                    expanded = expand(&next.to_string_lossy(), cwd);
+                                    lexical = mare_shared::paths::lexical(&expanded);
+                                    continue 'hop;
+                                }
+                            }
+                            Err(err) => return Err(err),
+                        },
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(ReadPoliciesError::Io(e)),
+                    }
+                }
+                let Some(name) = anc.file_name() else {
+                    break;
+                };
+                tail.push(name.to_os_string());
+                let Some(parent) = anc.parent() else {
+                    break;
+                };
+                anc = parent.to_path_buf();
+            }
+
+            let mut full = anc_resolved.map(|r| r.physical).unwrap_or_else(|| anc.clone());
+            for comp in tail.into_iter().rev() {
+                full.push(comp);
+            }
+            if protected.matches_part(&full) || protected.matches_resolved(&full, false) {
+                return Ok(false);
+            }
+            for (idx, pol) in policies.iter().enumerate() {
+                if pol.deny_read.iter().any(|d| path_within(&full, &d.input) || path_within(&full, &d.target)) {
+                    return Err(deny(idx, &full));
+                }
+                if pol.restrict_read && !pol.path_in_allowed_read_roots(&full) {
+                    return Err(deny(idx, &full));
+                }
+            }
+            return Ok(true);
+        }
+    };
+
+    if !check_one(link_path, true)? {
+        return Ok(false);
+    }
+    check_one(target, false)
+}
+
 impl Policy {
     pub fn can_write_deny_read(&self, path: &Path) -> bool {
         if is_protected_host_token_path(path, true) {
@@ -122,6 +392,49 @@ impl Policy {
         let Ok(p) = resolve(path) else { return false };
         self.read_roots().unwrap_or_default().iter().any(|r| p.starts_with(r))
             || SYSTEM_READ_ROOTS.iter().any(|r| p.starts_with(r))
+    }
+
+    fn path_in_allowed_read_roots(&self, candidate: &Path) -> bool {
+        let roots = self.read_roots().unwrap_or_default();
+        if roots.iter().any(|r| candidate.starts_with(r)) || SYSTEM_READ_ROOTS.iter().any(|r| candidate.starts_with(r))
+        {
+            return true;
+        }
+        if let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name())
+            && let Ok(canon_parent) = dunce::canonicalize(parent)
+        {
+            let joined = canon_parent.join(name);
+            return roots.iter().any(|r| joined.starts_with(r))
+                || SYSTEM_READ_ROOTS.iter().any(|r| joined.starts_with(r));
+        }
+        false
+    }
+
+    /// Failure from resolving and checking a path across one or more sandbox read policies.
+    pub fn resolve_and_check_read(
+        &self,
+        path: &Path,
+        cwd: &Path,
+    ) -> Result<mare_shared::paths::ResolvedPath, ReadCheckError> {
+        match resolve_and_check_read_policies(&[self], path, cwd) {
+            Ok(resolved) => Ok(resolved),
+            Err(ReadPoliciesError::Denied { denial, host_protected, .. }) => {
+                Err(ReadCheckError::Denied { denial, host_protected })
+            }
+            Err(ReadPoliciesError::Io(err)) => Err(ReadCheckError::Io(err)),
+        }
+    }
+
+    /// Resolve `path` component-by-component while enforcing protected host paths and `deny_read`
+    /// across `policies` before touching metadata on any component, failing closed for restricted
+    /// reads outside allowed read roots while preserving genuine OS I/O errors (`EACCES`, `ELOOP`,
+    /// `ENOTDIR`, `ENOENT`) on paths allowed by all policies.
+    pub fn resolve_and_check_read_policies(
+        policies: &[&Self],
+        path: &Path,
+        cwd: &Path,
+    ) -> Result<mare_shared::paths::ResolvedPath, ReadPoliciesError> {
+        resolve_and_check_read_policies(policies, path, cwd)
     }
 
     /// The marker used in tool results for a refused file access.

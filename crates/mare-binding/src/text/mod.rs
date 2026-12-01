@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use mare_shared::lua::nil_err;
+use mare_shared::lua::{nil_err, reg};
 
 pub use truncate::{Keep, Truncated, cut, retain, truncate};
 
@@ -20,9 +20,10 @@ pub struct Regex(regex::Regex);
 
 impl UserData for Regex {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("is_match", |_, this, s: String| Ok(this.0.is_match(&s)));
+        use mare_shared::lua::reg;
+        reg::sync_method(m, "mare.Regex", "is_match", |_, this, s: String| Ok(this.0.is_match(&s)));
         // find(s, init?) -> start, end (1-based inclusive) | nil
-        m.add_method("find", |_, this, (s, init): (String, Option<usize>)| {
+        reg::sync_method(m, "mare.Regex", "find", |_, this, (s, init): (String, Option<usize>)| {
             let start = init.unwrap_or(1).saturating_sub(1).min(s.len());
             Ok(match this.0.find_at(&s, start) {
                 Some(m) => (Some(m.start() + 1), Some(m.end())),
@@ -30,7 +31,7 @@ impl UserData for Regex {
             })
         });
         // captures(s) -> {full, groups..., named=...} | nil
-        m.add_method("captures", |lua, this, s: String| {
+        reg::sync_method(m, "mare.Regex", "captures", |lua, this, s: String| {
             let Some(c) = this.0.captures(&s) else { return Ok(None) };
             let t = lua.create_table()?;
             for (i, g) in c.iter().enumerate() {
@@ -45,14 +46,16 @@ impl UserData for Regex {
             }
             Ok(Some(t))
         });
-        m.add_method("replace", |_, this, (s, rep, all): (String, String, Option<bool>)| {
+        reg::sync_method(m, "mare.Regex", "replace", |_, this, (s, rep, all): (String, String, Option<bool>)| {
             Ok(if all.unwrap_or(true) {
                 this.0.replace_all(&s, rep.as_str()).into_owned()
             } else {
                 this.0.replace(&s, rep.as_str()).into_owned()
             })
         });
-        m.add_method("split", |_, this, s: String| Ok(this.0.split(&s).map(str::to_string).collect::<Vec<_>>()));
+        reg::sync_method(m, "mare.Regex", "split", |_, this, s: String| {
+            Ok(this.0.split(&s).map(str::to_string).collect::<Vec<_>>())
+        });
     }
 }
 
@@ -233,144 +236,129 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // is malformed) plus whether the command uses compound syntax outside quotes (`;` `&` `|`
     // `<` `>` newline, `$(…)` or backticks) — callers matching command rules must not treat a
     // compound command as its first word
-    t.set("shell_split", lua.create_function(|_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?)?;
+    reg::set_sync_fn(lua, t, "mare.text", "shell_split", |_, cmd: String| Ok((shlex::split(&cmd), is_compound(&cmd))))?;
     // redact(value) -> value: the unified redactor — strings
     // lose credential-looking parts, tables lose the values of sensitive keys (recursively)
-    t.set(
-        "redact",
-        lua.create_function(|lua, v: mlua::Value| match v {
-            mlua::Value::String(s) => {
-                Ok(mlua::Value::String(lua.create_string(mare_shared::redact::redact_str(&s.to_string_lossy()))?))
-            }
-            mlua::Value::Table(_) => {
-                let j = mare_shared::lua::lua_to_json(lua, v)?;
-                mare_shared::lua::json_to_lua(lua, &mare_shared::redact::redact_json(&j))
-            }
-            other => Ok(other),
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.text", "redact", |lua, v: mlua::Value| match v {
+        mlua::Value::String(s) => {
+            Ok(mlua::Value::String(lua.create_string(mare_shared::redact::redact_str(&s.to_string_lossy()))?))
+        }
+        mlua::Value::Table(_) => {
+            let j = mare_shared::lua::lua_to_json(lua, v)?;
+            mare_shared::lua::json_to_lua(lua, &mare_shared::redact::redact_json(&j))
+        }
+        other => Ok(other),
+    })?;
     // dangerous(cmd, {shell = "bash"|"powershell", cwd = "…", disable = {"…"}}) -> rule name
     // ("forced_rm" | "windows_force_delete" | "windows_shell_execute" | "destructive_git") | nil,
     // literal commands {argv…} — built-in dangerous-command rules; the list of commands lets plugins
     // add their own
-    t.set(
-        "dangerous",
-        lua.create_function(|lua, (cmd, opts): (mlua::Value, Option<mlua::Table>)| {
-            use mlua::FromLua;
-            let ps = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<String>>("shell").ok().flatten())
-                .is_some_and(|s| s == "powershell");
-            let windows = ps || cfg!(windows);
-            let cwd = opts.as_ref().and_then(|o| o.get::<Option<String>>("cwd").ok().flatten());
-            let mut disabled = crate::danger::MatchSet::EMPTY;
-            if let Some(names) = opts.as_ref().and_then(|o| o.get::<Option<Vec<String>>>("disable").ok().flatten()) {
-                for name in names {
-                    if let Some(m) = crate::danger::Match::from_name(&name) {
-                        disabled.insert(m);
-                    }
+    reg::set_sync_fn(lua, t, "mare.text", "dangerous", |lua, (cmd, opts): (mlua::Value, Option<mlua::Table>)| {
+        use mlua::FromLua;
+        let ps = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<String>>("shell").ok().flatten())
+            .is_some_and(|s| s == "powershell");
+        let windows = ps || cfg!(windows);
+        let cwd = opts.as_ref().and_then(|o| o.get::<Option<String>>("cwd").ok().flatten());
+        let mut disabled = crate::danger::MatchSet::EMPTY;
+        if let Some(names) = opts.as_ref().and_then(|o| o.get::<Option<Vec<String>>>("disable").ok().flatten()) {
+            for name in names {
+                if let Some(m) = crate::danger::Match::from_name(&name) {
+                    disabled.insert(m);
                 }
             }
-            let danger_opts =
-                crate::danger::Options { windows, cwd: cwd.as_deref().map(std::path::Path::new), disabled };
-            let (m, cmds) = match cmd {
-                mlua::Value::String(s) => {
-                    let s = s.to_str()?;
-                    let m = crate::danger::dangerous_with_options(&s, ps, danger_opts);
-                    let cmds = if ps { vec![] } else { crate::danger::literal_commands(&s) };
-                    (m, cmds)
-                }
-                mlua::Value::Table(tbl) => {
-                    let argv = Vec::<String>::from_lua(mlua::Value::Table(tbl), lua)?;
-                    let m = crate::danger::dangerous_argv_with_options(&argv, danger_opts);
-                    (m, if argv.is_empty() { vec![] } else { vec![argv] })
-                }
-                other => {
-                    return Err(mlua::Error::FromLuaConversionError {
-                        from: other.type_name(),
-                        to: "string or string[]".to_string(),
-                        message: Some("dangerous expects a command string or argv string list".to_string()),
-                    });
-                }
-            };
-            let list = lua.create_table()?;
-            for c in cmds {
-                list.push(c)?;
+        }
+        let danger_opts = crate::danger::Options { windows, cwd: cwd.as_deref().map(std::path::Path::new), disabled };
+        let (m, cmds) = match cmd {
+            mlua::Value::String(s) => {
+                let s = s.to_str()?;
+                let m = crate::danger::dangerous_with_options(&s, ps, danger_opts);
+                let cmds = if ps { vec![] } else { crate::danger::literal_commands(&s) };
+                (m, cmds)
             }
-            Ok((m.map(|m| m.name()), list))
-        })?,
-    )?;
+            mlua::Value::Table(tbl) => {
+                let argv = Vec::<String>::from_lua(mlua::Value::Table(tbl), lua)?;
+                let m = crate::danger::dangerous_argv_with_options(&argv, danger_opts);
+                (m, if argv.is_empty() { vec![] } else { vec![argv] })
+            }
+            other => {
+                return Err(mlua::Error::FromLuaConversionError {
+                    from: other.type_name(),
+                    to: "string or string[]".to_string(),
+                    message: Some("dangerous expects a command string or argv string list".to_string()),
+                });
+            }
+        };
+        let list = lua.create_table()?;
+        for c in cmds {
+            list.push(c)?;
+        }
+        Ok((m.map(|m| m.name()), list))
+    })?;
     // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?}) ->
     //   {analyzable, reason?, segments = {{argv, op?}}, script?}: plain-word segments joined by
     //   && ||; |; anything dynamic is not analyzable (see shellparse.rs)
-    t.set(
-        "shell_parse",
-        lua.create_function(|lua, (cmd, opts): (Value, Option<mlua::Table>)| {
-            use crate::shellparse::{
-                Budget, Shell, literal_argv_candidates, literal_candidates, parse_argv, parse_with,
-            };
-            use mlua::FromLua;
-            let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
-            let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
-                Some("powershell" | "pwsh") => Shell::PowerShell,
-                _ => Shell::Bash,
-            };
-            let mut budget = Budget::default();
-            if let Some(ms) = get("budget_ms") {
-                budget.time = std::time::Duration::from_millis(ms.max(1.0) as u64);
+    reg::set_sync_fn(lua, t, "mare.text", "shell_parse", |lua, (cmd, opts): (Value, Option<mlua::Table>)| {
+        use crate::shellparse::{Budget, Shell, literal_argv_candidates, literal_candidates, parse_argv, parse_with};
+        use mlua::FromLua;
+        let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
+        let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
+            Some("powershell" | "pwsh") => Shell::PowerShell,
+            _ => Shell::Bash,
+        };
+        let mut budget = Budget::default();
+        if let Some(ms) = get("budget_ms") {
+            budget.time = std::time::Duration::from_millis(ms.max(1.0) as u64);
+        }
+        if let Some(n) = get("max_nodes") {
+            budget.max_nodes = n.max(1.0) as usize;
+        }
+        // extra fixed-sink redirect targets
+        let sinks: Vec<String> =
+            opts.as_ref().and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten()).unwrap_or_default();
+        let (p, mut literals) = match cmd {
+            Value::String(s) => {
+                let src = s.to_str()?;
+                (parse_with(&src, shell, budget, &sinks), literal_candidates(&src, shell, budget))
             }
-            if let Some(n) = get("max_nodes") {
-                budget.max_nodes = n.max(1.0) as usize;
+            Value::Table(tbl) => {
+                let argv = Vec::<String>::from_lua(Value::Table(tbl), lua)?;
+                let literals = literal_argv_candidates(&argv);
+                (parse_argv(argv, shell, budget, &sinks), literals)
             }
-            // extra fixed-sink redirect targets
-            let sinks: Vec<String> = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten())
-                .unwrap_or_default();
-            let (p, mut literals) = match cmd {
-                Value::String(s) => {
-                    let src = s.to_str()?;
-                    (parse_with(&src, shell, budget, &sinks), literal_candidates(&src, shell, budget))
-                }
-                Value::Table(tbl) => {
-                    let argv = Vec::<String>::from_lua(Value::Table(tbl), lua)?;
-                    let literals = literal_argv_candidates(&argv);
-                    (parse_argv(argv, shell, budget, &sinks), literals)
-                }
-                other => {
-                    return Err(mlua::Error::FromLuaConversionError {
-                        from: other.type_name(),
-                        to: "string or string[]".to_string(),
-                        message: Some("shell_parse expects a command string or argv string list".to_string()),
-                    });
-                }
-            };
-            if let Some(script) = p.script.as_deref() {
-                for candidate in literal_candidates(script, shell, budget) {
-                    if !literals.iter().any(|existing| existing == &candidate) {
-                        literals.push(candidate);
-                    }
+            other => {
+                return Err(mlua::Error::FromLuaConversionError {
+                    from: other.type_name(),
+                    to: "string or string[]".to_string(),
+                    message: Some("shell_parse expects a command string or argv string list".to_string()),
+                });
+            }
+        };
+        if let Some(script) = p.script.as_deref() {
+            for candidate in literal_candidates(script, shell, budget) {
+                if !literals.iter().any(|existing| existing == &candidate) {
+                    literals.push(candidate);
                 }
             }
-            literals
-                .retain(|s| !matches!(s.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
-            let out = lua.create_table()?;
-            out.set("analyzable", p.analyzable)?;
-            out.set("reason", p.reason)?;
-            out.set("script", p.script)?;
-            out.set("literal_paths", literals)?;
-            let segs = lua.create_table()?;
-            for s in p.segments {
-                let seg = lua.create_table()?;
-                seg.set("unwrapped", crate::danger::unwrap_argv(&s.argv))?;
-                seg.set("argv", s.argv)?;
-                seg.set("op", s.op)?;
-                segs.push(seg)?;
-            }
-            out.set("segments", segs)?;
-            Ok(out)
-        })?,
-    )?;
+        }
+        literals.retain(|s| !matches!(s.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
+        let out = lua.create_table()?;
+        out.set("analyzable", p.analyzable)?;
+        out.set("reason", p.reason)?;
+        out.set("script", p.script)?;
+        out.set("literal_paths", literals)?;
+        let segs = lua.create_table()?;
+        for s in p.segments {
+            let seg = lua.create_table()?;
+            seg.set("unwrapped", crate::danger::unwrap_argv(&s.argv))?;
+            seg.set("argv", s.argv)?;
+            seg.set("op", s.op)?;
+            segs.push(seg)?;
+        }
+        out.set("segments", segs)?;
+        Ok(out)
+    })?;
     Ok(())
 }
 
@@ -511,72 +499,61 @@ fn register_token_and_style_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // with each inline image counted as IMAGE_ESTIMATE_BYTES instead of its base64 payload,
     // plus any wire-declared estimation hints registered in this VM.
     let reg_for_tokens = Rc::clone(&hints_reg);
-    t.set(
-        "tokens",
-        lua.create_function(move |lua, v: Value| {
-            Ok(match v {
-                Value::String(s) => approx_tokens(s.as_bytes().len()),
-                Value::Nil => 0,
-                v @ Value::Table(_) => {
-                    let json = mare_shared::lua::lua_to_json(lua, v)?;
-                    let reg = reg_for_tokens.borrow();
-                    approx_tokens(estimate_bytes_with_hints(&json, &reg.merged))
-                }
-                other => approx_tokens(other.to_string()?.len()),
-            })
-        })?,
-    )?;
-    let reg_for_register = Rc::clone(&hints_reg);
-    t.set(
-        "register_estimate_hint",
-        lua.create_function(move |lua, (name, spec): (String, Table)| {
-            if !valid_hint_name(&name) {
-                return Err(mlua::Error::runtime(format!(
-                    "register_estimate_hint: name `{name}` must be namespaced (`<namespace>:<id>`, lowercase ASCII segments)"
-                )));
+    reg::set_sync_fn(lua, t, "mare.text", "tokens", move |lua, v: Value| {
+        Ok(match v {
+            Value::String(s) => approx_tokens(s.as_bytes().len()),
+            Value::Nil => 0,
+            v @ Value::Table(_) => {
+                let json = mare_shared::lua::lua_to_json(lua, v)?;
+                let reg = reg_for_tokens.borrow();
+                approx_tokens(estimate_bytes_with_hints(&json, &reg.merged))
             }
-            let hint = parse_estimate_hint(&spec)?;
-            let generation = reg_for_register.borrow_mut().insert(name.clone(), hint);
-            let reg_for_dispose = Rc::clone(&reg_for_register);
-            lua.create_function(move |_, ()| {
-                reg_for_dispose.borrow_mut().remove(&name, generation);
-                Ok(())
-            })
-        })?,
-    )?;
+            other => approx_tokens(other.to_string()?.len()),
+        })
+    })?;
+    let reg_for_register = Rc::clone(&hints_reg);
+    reg::set_sync_fn(lua, t, "mare.text", "register_estimate_hint", move |lua, (name, spec): (String, Table)| {
+        if !valid_hint_name(&name) {
+            return Err(mlua::Error::runtime(format!(
+                "register_estimate_hint: name `{name}` must be namespaced (`<namespace>:<id>`, lowercase ASCII segments)"
+            )));
+        }
+        let hint = parse_estimate_hint(&spec)?;
+        let generation = reg_for_register.borrow_mut().insert(name.clone(), hint);
+        let reg_for_dispose = Rc::clone(&reg_for_register);
+        reg::internal_sync_fn(lua, move |_, ()| {
+            reg_for_dispose.borrow_mut().remove(&name, generation);
+            Ok(())
+        })
+    })?;
     t.set("image_tokens", approx_tokens(IMAGE_ESTIMATE_BYTES))?;
     crate::yaml::install(lua, t)?;
-    t.set("width", lua.create_function(|_, s: String| Ok(mare_shared::style::str_width(&s)))?)?;
-    t.set(
-        "trunc_width",
-        lua.create_function(|_, (s, w): (String, usize)| Ok(mare_shared::style::truncate_str(&s, w, "…")))?,
-    )?;
-    t.set("sanitize", lua.create_function(|_, s: String| Ok(mare_shared::style::sanitize(&s)))?)?;
-    t.set("strip_invisible", lua.create_function(|_, s: String| Ok(mare_shared::ansi::strip_invisible(&s)))?)?;
-    t.set(
-        "fuzzy",
-        lua.create_function(|_, (q, items, limit): (String, Vec<String>, Option<usize>)| {
-            Ok(fuzzy(&q, items, limit.unwrap_or(50)))
-        })?,
-    )?;
-    t.set(
-        "closest",
-        lua.create_function(|_, (word, candidates): (String, Table)| {
-            let mut owned = Vec::new();
-            for pair in candidates.pairs::<Value, Value>() {
-                let (k, v) = pair?;
-                match (k, v) {
-                    (Value::String(s), _) => owned.push(s.to_str()?.to_owned()),
-                    (_, Value::String(s)) => owned.push(s.to_str()?.to_owned()),
-                    _ => {}
-                }
+    reg::set_sync_fn(lua, t, "mare.text", "width", |_, s: String| Ok(mare_shared::style::str_width(&s)))?;
+    reg::set_sync_fn(lua, t, "mare.text", "trunc_width", |_, (s, w): (String, usize)| {
+        Ok(mare_shared::style::truncate_str(&s, w, "…"))
+    })?;
+    reg::set_sync_fn(lua, t, "mare.text", "sanitize", |_, s: String| Ok(mare_shared::style::sanitize(&s)))?;
+    reg::set_sync_fn(lua, t, "mare.text", "strip_invisible", |_, s: String| {
+        Ok(mare_shared::ansi::strip_invisible(&s))
+    })?;
+    reg::set_sync_fn(lua, t, "mare.text", "fuzzy", |_, (q, items, limit): (String, Vec<String>, Option<usize>)| {
+        Ok(fuzzy(&q, items, limit.unwrap_or(50)))
+    })?;
+    reg::set_sync_fn(lua, t, "mare.text", "closest", |_, (word, candidates): (String, Table)| {
+        let mut owned = Vec::new();
+        for pair in candidates.pairs::<Value, Value>() {
+            let (k, v) = pair?;
+            match (k, v) {
+                (Value::String(s), _) => owned.push(s.to_str()?.to_owned()),
+                (_, Value::String(s)) => owned.push(s.to_str()?.to_owned()),
+                _ => {}
             }
-            owned.sort_unstable();
-            owned.dedup();
-            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            Ok(mare_shared::layout::closest_match(&word, &refs).map(str::to_owned))
-        })?,
-    )?;
+        }
+        owned.sort_unstable();
+        owned.dedup();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        Ok(mare_shared::layout::closest_match(&word, &refs).map(str::to_owned))
+    })?;
     Ok(())
 }
 
@@ -585,9 +562,12 @@ fn register_line_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // only lines from..=to (1-based, `to` default the end) become Lua strings — a window of a
     // big file doesn't build one string per line. Bounds act like Lua's `for i = from, to` over
     // the full list (a fractional `from` selects nothing, `to` is floored); `total` counts all.
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "split_lines",
-        lua.create_function(|_, (s, from, to): (mlua::LuaString, Option<f64>, Option<f64>)| {
+        |_, (s, from, to): (mlua::LuaString, Option<f64>, Option<f64>)| {
             let s = s.to_str()?;
             let from = from.unwrap_or(1.0);
             // a NaN `to` is no bound, like Lua's math.min(total, NaN) = total
@@ -602,23 +582,22 @@ fn register_line_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 }
             }
             Ok((lines, total))
-        })?,
+        },
     )?;
     // is_utf8(s) -> whether s is valid UTF-8 (the same strings Lua's strict utf8.len accepts:
     // no overlongs, surrogates or code points past U+10FFFF), validated without a Lua loop
-    t.set("is_utf8", lua.create_function(|_, s: mlua::LuaString| Ok(std::str::from_utf8(&s.as_bytes()).is_ok()))?)?;
+    reg::set_sync_fn(lua, t, "mare.text", "is_utf8", |_, s: mlua::LuaString| {
+        Ok(std::str::from_utf8(&s.as_bytes()).is_ok())
+    })?;
     Ok(())
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set(
-        "regex",
-        lua.create_function(|lua, p: String| match regex::Regex::new(&p) {
-            Ok(r) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Regex(r))?)])),
-            Err(e) => nil_err(lua, e),
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.text", "regex", |lua, p: String| match regex::Regex::new(&p) {
+        Ok(r) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Regex(r))?)])),
+        Err(e) => nil_err(lua, e),
+    })?;
     truncate::register_truncate_ops(lua, &t)?;
     register_shell_ops(lua, &t)?;
     register_token_and_style_ops(lua, &t)?;

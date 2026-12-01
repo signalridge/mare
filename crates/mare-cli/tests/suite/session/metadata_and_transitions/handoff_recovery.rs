@@ -54,12 +54,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         global(
             &h2,
             "SIGNAL_RECOVERED",
-            h2.lua()
-                .create_function(move |_, ()| {
-                    recovered_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h2.lua(), move |_, ()| {
+                recovered_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h2, "TARGET_PATH", target_path_settled.clone());
         exec(
@@ -149,12 +148,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         global(
             &h4,
             "SIGNAL_RECOVERED_B",
-            h4.lua()
-                .create_function(move |_, ()| {
-                    recovered_b_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h4.lua(), move |_, ()| {
+                recovered_b_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h4, "TARGET_PATH_B", target_path_failed.clone());
         exec(
@@ -281,12 +279,11 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         global(
             &h3,
             "SIGNAL_RECOVERY",
-            h3.lua()
-                .create_function(move |_, ()| {
-                    recovered_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h3.lua(), move |_, ()| {
+                recovered_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h3, "RECOVERY_PATH", saved_path);
         exec(

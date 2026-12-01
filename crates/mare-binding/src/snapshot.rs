@@ -747,103 +747,85 @@ fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) ->
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let _ = handle(lua);
     let t = lua.create_table()?;
     // configure{dir, cap_bytes?} — where the journal lives (nil dir: off)
-    t.set(
-        "configure",
-        lua.create_function(|lua, opts: Option<Table>| {
-            crate::exec_ctx::refuse_deny_read(lua, "snapshot.configure")?;
-            let dir = opts.as_ref().and_then(|o| o.get::<Option<String>>("dir").ok().flatten());
-            let cap =
-                opts.as_ref().and_then(|o| o.get::<Option<u64>>("cap_bytes").ok().flatten()).unwrap_or(DEFAULT_CAP);
-            handle(lua).configure(dir.map(PathBuf::from), cap);
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.snapshot", "configure", |lua, opts: Option<Table>| {
+        crate::exec_ctx::refuse_deny_read(lua, "snapshot.configure")?;
+        let dir = opts.as_ref().and_then(|o| o.get::<Option<String>>("dir").ok().flatten());
+        let cap = opts.as_ref().and_then(|o| o.get::<Option<u64>>("cap_bytes").ok().flatten()).unwrap_or(DEFAULT_CAP);
+        handle(lua).configure(dir.map(PathBuf::from), cap);
+        Ok(())
+    })?;
     // begin_turn(id): later captures belong to this turn
-    t.set(
-        "begin_turn",
-        lua.create_function(|lua, id: String| {
-            crate::exec_ctx::refuse_deny_read(lua, "snapshot.begin_turn")?;
-            handle(lua).begin_turn(id).map_err(rt_err)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.snapshot", "begin_turn", |lua, id: String| {
+        crate::exec_ctx::refuse_deny_read(lua, "snapshot.begin_turn")?;
+        handle(lua).begin_turn(id).map_err(rt_err)
+    })?;
     // mark_shell(): record that the active turn ran a shell command
-    t.set(
-        "mark_shell",
-        lua.create_function(|lua, ()| {
-            crate::exec_ctx::refuse_deny_read(lua, "snapshot.mark_shell")?;
-            handle(lua).mark_shell();
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.snapshot", "mark_shell", |lua, ()| {
+        crate::exec_ctx::refuse_deny_read(lua, "snapshot.mark_shell")?;
+        handle(lua).mark_shell();
+        Ok(())
+    })?;
     // turns() -> { {turn, files = {{path, before?, after?, missing?}}} } oldest first
-    t.set(
-        "turns",
-        lua.create_function(|lua, ()| {
-            crate::exec_ctx::refuse_deny_read(lua, "snapshot.turns")?;
-            let Some(dir) = handle(lua).dir() else { return Ok(Value::Nil) };
-            let list: Vec<J> = turns(&dir)
-                .into_iter()
-                .map(|t| {
-                    let files: Vec<J> = t
-                        .files
-                        .into_iter()
-                        .map(|(p, mut e)| {
-                            e["path"] = J::String(p);
-                            e
-                        })
-                        .collect();
-                    json!({ "turn": t.turn, "shell": t.shell, "files": files })
-                })
-                .collect();
-            mare_shared::lua::json_to_lua(lua, &J::Array(list))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.snapshot", "turns", |lua, ()| {
+        crate::exec_ctx::refuse_deny_read(lua, "snapshot.turns")?;
+        let Some(dir) = handle(lua).dir() else { return Ok(Value::Nil) };
+        let list: Vec<J> = turns(&dir)
+            .into_iter()
+            .map(|t| {
+                let files: Vec<J> = t
+                    .files
+                    .into_iter()
+                    .map(|(p, mut e)| {
+                        e["path"] = J::String(p);
+                        e
+                    })
+                    .collect();
+                json!({ "turn": t.turn, "shell": t.shell, "files": files })
+            })
+            .collect();
+        mare_shared::lua::json_to_lua(lua, &J::Array(list))
+    })?;
     // before(hash) -> original content of a backup (nil when trimmed)
-    t.set(
-        "content",
-        lua.create_function(|lua, h: String| {
-            crate::exec_ctx::refuse_deny_read(lua, "snapshot.content")?;
-            let Some(dir) = handle(lua).dir() else { return Ok(None) };
-            if h.contains('/') || h.contains('.') {
-                return Ok(None);
-            }
-            std::fs::read(dir.join("blobs").join(h)).ok().map(|b| lua.create_string(b)).transpose()
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.snapshot", "content", |lua, h: String| {
+        crate::exec_ctx::refuse_deny_read(lua, "snapshot.content")?;
+        let Some(dir) = handle(lua).dir() else { return Ok(None) };
+        if h.contains('/') || h.contains('.') {
+            return Ok(None);
+        }
+        std::fs::read(dir.join("blobs").join(h)).ok().map(|b| lua.create_string(b)).transpose()
+    })?;
     // restore(turn, {force}) -> {restored, conflicts, missing, refused, failed}
-    t.set(
-        "restore",
-        lua.create_async_function(|lua, (turn, opts): (String, Option<Table>)| {
-            let allowed = crate::exec_ctx::refuse_deny_read(&lua, "snapshot.restore");
-            let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
-            let dir = handle(&lua).dir();
-            async move {
-                allowed?;
-                let Some(dir) = dir else {
-                    return Err(mlua::Error::runtime("no snapshot journal for this session"));
-                };
-                let out = tokio::task::spawn_blocking(move || restore(&dir, &turn, force))
-                    .await
-                    .map_err(rt_err)?
-                    .map_err(mlua::Error::runtime)?;
-                let failed: Vec<J> = out.failed.into_iter().map(|(p, e)| json!({ "path": p, "error": e })).collect();
-                mare_shared::lua::json_to_lua(
-                    &lua,
-                    &json!({
-                        "restored": out.restored,
-                        "conflicts": out.conflicts,
-                        "missing": out.missing,
-                        "refused": out.refused,
-                        "interleaved": out.interleaved,
-                        "failed": failed,
-                    }),
-                )
-            }
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.snapshot", "restore", |lua, (turn, opts): (String, Option<Table>)| {
+        let allowed = crate::exec_ctx::refuse_deny_read(&lua, "snapshot.restore");
+        let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
+        let dir = handle(&lua).dir();
+        async move {
+            allowed?;
+            let Some(dir) = dir else {
+                return Err(mlua::Error::runtime("no snapshot journal for this session"));
+            };
+            let out = tokio::task::spawn_blocking(move || restore(&dir, &turn, force))
+                .await
+                .map_err(rt_err)?
+                .map_err(mlua::Error::runtime)?;
+            let failed: Vec<J> = out.failed.into_iter().map(|(p, e)| json!({ "path": p, "error": e })).collect();
+            mare_shared::lua::json_to_lua(
+                &lua,
+                &json!({
+                    "restored": out.restored,
+                    "conflicts": out.conflicts,
+                    "missing": out.missing,
+                    "refused": out.refused,
+                    "interleaved": out.interleaved,
+                    "failed": failed,
+                }),
+            )
+        }
+    })?;
     mare.set("snapshot", t)
 }
 

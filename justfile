@@ -12,6 +12,8 @@ lint:
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
     stylua --check crates/mare-plugin/preset
+    python3 scripts/lua_api_wrapper_lint.py --self-test
+    python3 scripts/lua_api_wrapper_lint.py
     python3 scripts/check_lua_public_api.py --self-test
     python3 scripts/check_lua_public_api.py
     python3 scripts/check_release_gate.py --self-test

@@ -127,20 +127,17 @@ pub(super) fn semantic_items(entries: &[Value]) -> Vec<SemanticItem> {
 }
 
 pub(super) fn install(lua: &mlua::Lua, store: &mlua::Table) -> Result<()> {
-    store.set(
-        "project_items",
-        lua.create_function(|lua, value: mlua::Value| {
-            let entries =
-                mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
-            let entries = entries.as_array().ok_or_else(|| mlua::Error::external("entries must be an array"))?;
-            let items: Vec<Value> = semantic_items(entries).into_iter().map(|item| item.value).collect();
-            mare_shared::lua::json_to_lua_lossless_bounded(
-                lua,
-                &Value::Array(items),
-                mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
-            )
-        })?,
-    )
+    mare_shared::lua::reg::set_sync_fn(lua, store, "mare.store", "project_items", |lua, value: mlua::Value| {
+        let entries =
+            mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+        let entries = entries.as_array().ok_or_else(|| mlua::Error::external("entries must be an array"))?;
+        let items: Vec<Value> = semantic_items(entries).into_iter().map(|item| item.value).collect();
+        mare_shared::lua::json_to_lua_lossless_bounded(
+            lua,
+            &Value::Array(items),
+            mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+        )
+    })
 }
 
 pub fn project(entries: &[Value]) -> Result<Projection> {

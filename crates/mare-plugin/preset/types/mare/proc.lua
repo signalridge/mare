@@ -441,7 +441,7 @@ function Pty:page(opts) end
 ---@param opts? {protected_pgid?: integer} additional group protected against SIGKILL, checked at delivery
 ---@return integer pgid signalled
 function Pty:signal(signal, opts) end
---- Stop the whole owned tree, wait for root and tree disappearance. Idempotent, bounded.
+--- Stop the whole owned tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL), wait for root and tree disappearance. Idempotent, bounded.
 --- The policy-change fence remains held until the owned tree is confirmed gone.
 ---@async
 ---@param opts? {grace_ms?: integer}
@@ -451,11 +451,6 @@ function Pty:stop(opts) end
 ---@param rows integer
 function Pty:resize(cols, rows) end
 function Pty:kill() end
---- Stop the terminal process tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL).
----@async
----@param opts? {grace_ms?: number}
----@return {stopped: boolean, stop_unconfirmed: boolean}
-function Pty:stop(opts) end
 ---@return integer|nil exit code, nil while running
 function Pty:try_wait() end
 --- Actual process outcome; signal remains separate from an exit code.

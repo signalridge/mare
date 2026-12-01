@@ -250,23 +250,24 @@ pub(crate) fn lift(lua: &Lua, call: &J, spec: &J) -> mlua::Result<bool> {
 /// call the child's own vote allowed with a per-call sandbox: asks the parent and lifts the
 /// ceiling for this call when a parent rule allows it.
 pub(crate) fn install(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua::Result<()> {
-    let f = lua.create_async_function(move |lua, (call, info): (Value, Value)| {
-        let tx = tx.clone();
-        async move {
-            let call = lua_to_json(&lua, call)?;
-            let info = lua_to_json(&lua, info)?;
-            let (reply, rx) = oneshot::channel();
-            let check = RuleCheck { call: call.clone(), info, reply };
-            if tx.send(ChildEvent::RuleCheck(Box::new(check))).is_err() {
-                return Ok(false);
-            }
-            match rx.await {
-                Ok(v) if v.get("decision").and_then(|d| d.as_str()) == Some("allow") => {
-                    lift(&lua, &call, v.get("sandbox").unwrap_or(&J::Null))
+    let f =
+        mare_shared::lua::reg::async_fn(lua, "mare.subagent.rule_lift", move |lua, (call, info): (Value, Value)| {
+            let tx = tx.clone();
+            async move {
+                let call = lua_to_json(&lua, call)?;
+                let info = lua_to_json(&lua, info)?;
+                let (reply, rx) = oneshot::channel();
+                let check = RuleCheck { call: call.clone(), info, reply };
+                if tx.send(ChildEvent::RuleCheck(Box::new(check))).is_err() {
+                    return Ok(false);
                 }
-                _ => Ok(false),
+                match rx.await {
+                    Ok(v) if v.get("decision").and_then(|d| d.as_str()) == Some("allow") => {
+                        lift(&lua, &call, v.get("sandbox").unwrap_or(&J::Null))
+                    }
+                    _ => Ok(false),
+                }
             }
-        }
-    })?;
+        })?;
     crate::agent::subagent_table(lua)?.set("rule_lift", f)
 }

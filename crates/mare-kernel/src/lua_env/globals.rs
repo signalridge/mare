@@ -54,20 +54,14 @@ return setmetatable({}, {
         mare.raw_set("g", g)?;
         // mare.loader.reset([path]) / mare.loader.prune()
         let loader = lua.create_table()?;
-        loader.set(
-            "reset",
-            lua.create_function(|lua, path: Option<String>| {
-                mare_shared::exec_ctx::refuse_deny_read(lua, "loader.reset")?;
-                Ok(loader_reset(path.as_deref().map(std::path::Path::new)))
-            })?,
-        )?;
-        loader.set(
-            "prune",
-            lua.create_function(|lua, ()| {
-                mare_shared::exec_ctx::refuse_deny_read(lua, "loader.prune")?;
-                Ok(loader_prune())
-            })?,
-        )?;
+        mare_shared::lua::reg::set_sync_fn(lua, &loader, "mare.loader", "reset", |lua, path: Option<String>| {
+            mare_shared::exec_ctx::refuse_deny_read(lua, "loader.reset")?;
+            Ok(loader_reset(path.as_deref().map(std::path::Path::new)))
+        })?;
+        mare_shared::lua::reg::set_sync_fn(lua, &loader, "mare.loader", "prune", |lua, ()| {
+            mare_shared::exec_ctx::refuse_deny_read(lua, "loader.prune")?;
+            Ok(loader_prune())
+        })?;
         mare.raw_set("loader", loader)?;
         self.install_log_and_profile(&mare)
     }
@@ -79,7 +73,7 @@ return setmetatable({}, {
         let w = self.weak();
         mare.raw_set(
             "log",
-            lua.create_function(move |_, (level, msg): (String, String)| {
+            mare_shared::lua::reg::sync_fn(lua, "mare.log", move |_, (level, msg): (String, String)| {
                 let plugin = crate::plugins::prims::current_owner()
                     .and_then(|id| Self::from_weak(&w).and_then(|k| k.ctx_plugin(id)))
                     .unwrap_or_default();
@@ -93,47 +87,41 @@ return setmetatable({}, {
             })?,
         )?;
         let profile = lua.create_table()?;
-        profile.set(
-            "mark",
-            lua.create_function(|_, label: String| {
-                mare_shared::profile::mark(&label);
-                Ok(())
-            })?,
-        )?;
+        mare_shared::lua::reg::set_sync_fn(lua, &profile, "mare.profile", "mark", |_, label: String| {
+            mare_shared::profile::mark(&label);
+            Ok(())
+        })?;
         // report() -> { {at = ms, took = ms, label}, ... }: startup timeline and plugin load times
-        profile.set(
-            "report",
-            lua.create_function(|lua, ()| {
-                let t = lua.create_table()?;
-                for (i, e) in mare_shared::profile::entries().into_iter().enumerate() {
-                    let r = lua.create_table()?;
-                    r.set("at", e.at.as_secs_f64() * 1000.0)?;
-                    r.set("took", e.took.as_secs_f64() * 1000.0)?;
-                    r.set("label", e.label)?;
-                    t.set(i + 1, r)?;
-                }
-                Ok(t)
-            })?,
-        )?;
-        profile.set(
-            "slow_callbacks",
-            lua.create_function(|lua, ()| {
-                let t = lua.create_table()?;
-                for (i, cb) in mare_shared::profile::slow_callbacks().into_iter().enumerate() {
-                    let r = lua.create_table()?;
-                    r.set("at_ms", cb.at_ms)?;
-                    r.set("ms", cb.ms)?;
-                    r.set("plugin", cb.plugin)?;
-                    r.set("event", cb.event)?;
-                    t.set(i + 1, r)?;
-                }
-                Ok(t)
-            })?,
-        )?;
+        mare_shared::lua::reg::set_sync_fn(lua, &profile, "mare.profile", "report", |lua, ()| {
+            let t = lua.create_table()?;
+            for (i, e) in mare_shared::profile::entries().into_iter().enumerate() {
+                let r = lua.create_table()?;
+                r.set("at", e.at.as_secs_f64() * 1000.0)?;
+                r.set("took", e.took.as_secs_f64() * 1000.0)?;
+                r.set("label", e.label)?;
+                t.set(i + 1, r)?;
+            }
+            Ok(t)
+        })?;
+        mare_shared::lua::reg::set_sync_fn(lua, &profile, "mare.profile", "slow_callbacks", |lua, ()| {
+            let t = lua.create_table()?;
+            for (i, cb) in mare_shared::profile::slow_callbacks().into_iter().enumerate() {
+                let r = lua.create_table()?;
+                r.set("at_ms", cb.at_ms)?;
+                r.set("ms", cb.ms)?;
+                r.set("plugin", cb.plugin)?;
+                r.set("event", cb.event)?;
+                t.set(i + 1, r)?;
+            }
+            Ok(t)
+        })?;
         let w = self.weak();
-        profile.set(
+        mare_shared::lua::reg::set_sync_fn(
+            lua,
+            &profile,
+            "mare.profile",
             "callback_timings",
-            lua.create_function(move |lua, limit: Option<usize>| {
+            move |lua, limit: Option<usize>| {
                 let limit =
                     limit.unwrap_or_else(|| Self::from_weak(&w).map(|k| k.slow_callback_table_rows()).unwrap_or(100));
                 let t = lua.create_table()?;
@@ -147,7 +135,7 @@ return setmetatable({}, {
                     t.set(i + 1, r)?;
                 }
                 Ok(t)
-            })?,
+            },
         )?;
         mare.raw_set("profile", profile)
     }

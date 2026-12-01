@@ -103,6 +103,7 @@ function TestHost:dispose() end
 
 --- Create an isolated real plugin host (Cordis tree, loader, event bus, and contract admission).
 --- Any test host not explicitly disposed is disposed automatically when its test case finishes.
+---@async
 ---@param opts? mare.TestHostOptions
 ---@return mare.TestHost
 function mare.test.host(opts) end

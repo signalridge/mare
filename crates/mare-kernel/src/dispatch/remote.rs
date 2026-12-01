@@ -97,25 +97,30 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     let k = kernel.clone();
     t.set(
         "revoked",
-        lua.create_function(move |_, (conn, event, service, method): (u64, String, String, String)| {
-            Ok(channel(&k, conn).and_then(|c| c.revoked(&service, &method, &event)))
-        })?,
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |_, (conn, event, service, method): (u64, String, String, String)| {
+                Ok(channel(&k, conn).and_then(|c| c.revoked(&service, &method, &event)))
+            },
+        )?,
     )?;
     let k = kernel.clone();
     t.set(
         "callbacks_active",
-        lua.create_function(move |_, conn: u64| Ok(channel(&k, conn).is_some_and(|c| c.callbacks_active())))?,
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, conn: u64| {
+            Ok(channel(&k, conn).is_some_and(|c| c.callbacks_active()))
+        })?,
     )?;
     let k = kernel.clone();
     t.set(
         "may_subscribe",
-        lua.create_function(move |_, (conn, event): (u64, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, (conn, event): (u64, String)| {
             Ok(channel(&k, conn).and_then(|c| c.subscribe_refused(&event)))
         })?,
     )?;
     t.set(
         "project",
-        lua.create_function(|lua, (event, args): (String, MultiValue)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, (event, args): (String, MultiValue)| {
             let projected = crate::project_event_args(lua, &event, args)
                 .map_err(|e| mlua::Error::runtime(format!("`{event}` remote hook: argument conversion failed: {e}")))?;
             let lua_args = mare_shared::lua::json_to_lua_lossless(lua, &Json::Array(projected.json_args.clone()))?;
@@ -125,7 +130,7 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     )?;
     t.set(
         "restore",
-        lua.create_function(|lua, (token, value): (mlua::AnyUserData, Value)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, (token, value): (mlua::AnyUserData, Value)| {
             let token = token.borrow::<ProjectedToken>()?;
             let json = mare_shared::lua::strict_lua_to_json(lua, value)?;
             crate::restore_event_result(lua, &token.0, &json)
@@ -133,21 +138,29 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
     )?;
     t.set(
         "with_timeout",
-        lua.create_async_function(|_, (ms, f, args): (f64, mlua::Function, MultiValue)| async move {
-            if !ms.is_finite() || ms < 1.0 {
-                return Err(mlua::Error::external(ServiceCallError::Arguments(
-                    "timeout_ms must be a positive finite integer".into(),
-                )));
-            }
-            tokio::time::timeout(super::duration_from_positive_ms(ms), f.call_async::<MultiValue>(args)).await.map_err(
-                |_| mlua::Error::external(ServiceCallError::coded("timed_out", format!("hook timed out after {ms}ms"))),
-            )?
-        })?,
+        mare_shared::lua::reg::internal_async_fn(
+            lua,
+            |_, (ms, f, args): (f64, mlua::Function, MultiValue)| async move {
+                if !ms.is_finite() || ms < 1.0 {
+                    return Err(mlua::Error::external(ServiceCallError::Arguments(
+                        "timeout_ms must be a positive finite integer".into(),
+                    )));
+                }
+                tokio::time::timeout(super::duration_from_positive_ms(ms), f.call_async::<MultiValue>(args))
+                    .await
+                    .map_err(|_| {
+                        mlua::Error::external(ServiceCallError::coded(
+                            "timed_out",
+                            format!("hook timed out after {ms}ms"),
+                        ))
+                    })?
+            },
+        )?,
     )?;
     let k = kernel;
     t.set(
         "remote_mode",
-        lua.create_function(move |_, event: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, event: String| {
             Ok(Kernel::from_weak(&k).and_then(|kernel| kernel.declared_remote_hook_mode(&event)).map(str::to_owned))
         })?,
     )?;

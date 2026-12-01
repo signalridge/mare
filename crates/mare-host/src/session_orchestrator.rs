@@ -2451,35 +2451,41 @@ pub(crate) fn register_session_host_methods(
     let lua = kernel.lua().clone();
     for method in ["create", "load", "fork", "close"] {
         let host_slot = Rc::clone(&host_slot);
-        let func = lua.create_async_function(move |lua, raw_args: MultiValue| {
-            let host_slot = Rc::clone(&host_slot);
-            async move {
-                let Some(host) = host_slot.get().and_then(ArcWeak::upgrade) else {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
-                        "unavailable",
-                        "host is shutting down",
-                    )));
-                };
-                let Some(orch) = host.orchestrator() else {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
-                        "unavailable",
-                        "session orchestrator is not attached",
-                    )));
-                };
-                let arguments = decode_host_method_args(&lua, method, raw_args).map_err(orchestrator_error_to_lua)?;
-                let caller = caller_from_host_call(&orch, &host);
-                let out = match method {
-                    "create" => orch.create(&caller, &host, &arguments).await,
-                    "load" => orch.load(&caller, &host, &arguments).await,
-                    "fork" => orch.fork(&caller, &host, &arguments).await,
-                    "close" => orch.close(&caller, &host, &arguments).await,
-                    _ => unreachable!(),
+        let func = mare_shared::lua::reg::service_async_fn(
+            &lua,
+            SESSION_SERVICE,
+            method,
+            move |lua, raw_args: MultiValue| {
+                let host_slot = Rc::clone(&host_slot);
+                async move {
+                    let Some(host) = host_slot.get().and_then(ArcWeak::upgrade) else {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                            "unavailable",
+                            "host is shutting down",
+                        )));
+                    };
+                    let Some(orch) = host.orchestrator() else {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                            "unavailable",
+                            "session orchestrator is not attached",
+                        )));
+                    };
+                    let arguments =
+                        decode_host_method_args(&lua, method, raw_args).map_err(orchestrator_error_to_lua)?;
+                    let caller = caller_from_host_call(&orch, &host);
+                    let out = match method {
+                        "create" => orch.create(&caller, &host, &arguments).await,
+                        "load" => orch.load(&caller, &host, &arguments).await,
+                        "fork" => orch.fork(&caller, &host, &arguments).await,
+                        "close" => orch.close(&caller, &host, &arguments).await,
+                        _ => unreachable!(),
+                    }
+                    .map_err(orchestrator_error_to_lua)?;
+                    mare_shared::lua::json_to_lua_lossless(&lua, &out)
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
                 }
-                .map_err(orchestrator_error_to_lua)?;
-                mare_shared::lua::json_to_lua_lossless(&lua, &out)
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
-            }
-        })?;
+            },
+        )?;
         kernel.register_host_method_async(SESSION_SERVICE, method, func)?;
     }
     Ok(())
@@ -2495,68 +2501,82 @@ pub(crate) fn register_workspace_host_methods(
     let lua = kernel.lua().clone();
 
     let get_slot = Rc::clone(&host_slot);
-    let get_fn = lua.create_function(move |lua, _raw_args: MultiValue| {
-        let Some(host) = get_slot.get().and_then(ArcWeak::upgrade) else {
-            return Err(orchestrator_error_to_lua(OrchestratorError::coded("unavailable", "host is shutting down")));
-        };
-        let dirs =
-            host.workspace_dirs().map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
-        let payload = json!({
-            "root": host.workspace_root().to_string_lossy(),
-            "trusted": host.is_project_trusted(),
-            "dirs": dirs,
-        });
-        mare_shared::lua::json_to_lua_lossless(lua, &payload)
-            .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
-    })?;
-    kernel.register_host_method(mare_shared::WORKSPACE_SERVICE_NAME, "get", get_fn)?;
-
-    let trust_slot = Rc::clone(&host_slot);
-    let set_trust_fn = lua.create_async_function(move |lua, raw_args: MultiValue| {
-        let trust_slot = Rc::clone(&trust_slot);
-        async move {
-            let Some(host) = trust_slot.get().and_then(ArcWeak::upgrade) else {
+    let get_fn = mare_shared::lua::reg::service_sync_fn(
+        &lua,
+        mare_shared::WORKSPACE_SERVICE_NAME,
+        "get",
+        move |lua, _raw_args: MultiValue| {
+            let Some(host) = get_slot.get().and_then(ArcWeak::upgrade) else {
                 return Err(orchestrator_error_to_lua(OrchestratorError::coded(
                     "unavailable",
                     "host is shutting down",
                 )));
             };
-            let mut it = raw_args.into_iter();
-            let trusted = match it.next() {
-                Some(Value::Boolean(b)) => b,
-                _ => {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
-                        "trusted must be a boolean",
+            let dirs = host
+                .workspace_dirs()
+                .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
+            let payload = json!({
+                "root": host.workspace_root().to_string_lossy(),
+                "trusted": host.is_project_trusted(),
+                "dirs": dirs,
+            });
+            mare_shared::lua::json_to_lua_lossless(lua, &payload)
+                .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
+        },
+    )?;
+    kernel.register_host_method(mare_shared::WORKSPACE_SERVICE_NAME, "get", get_fn)?;
+
+    let trust_slot = Rc::clone(&host_slot);
+    let set_trust_fn = mare_shared::lua::reg::service_async_fn(
+        &lua,
+        mare_shared::WORKSPACE_SERVICE_NAME,
+        "set_trust",
+        move |lua, raw_args: MultiValue| {
+            let trust_slot = Rc::clone(&trust_slot);
+            async move {
+                let Some(host) = trust_slot.get().and_then(ArcWeak::upgrade) else {
+                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                        "unavailable",
+                        "host is shutting down",
                     )));
+                };
+                let mut it = raw_args.into_iter();
+                let trusted = match it.next() {
+                    Some(Value::Boolean(b)) => b,
+                    _ => {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
+                            "trusted must be a boolean",
+                        )));
+                    }
+                };
+                let persist = match it.next() {
+                    None | Some(Value::Nil) => true,
+                    Some(Value::Boolean(b)) => b,
+                    _ => {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
+                            "save must be a boolean",
+                        )));
+                    }
+                };
+                let ws_id = host.workspace.id().clone();
+                // Mark the host call past its commit boundary before persisting or iterating over
+                // workspace hosts so mid-flight cancellation cannot leave sessions in split trust state.
+                mare_kernel::mark_host_service_call_committed(host.kernel.id());
+                if let Some(orch) = host.orchestrator()
+                    && orch.workspaces().get(&ws_id).is_some()
+                {
+                    orch.set_workspace_trust(&ws_id, trusted, persist)
+                        .await
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::from_session_error(e)))?;
+                } else {
+                    host.set_workspace_trust(trusted, persist)
+                        .await
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
                 }
-            };
-            let persist = match it.next() {
-                None | Some(Value::Nil) => true,
-                Some(Value::Boolean(b)) => b,
-                _ => {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
-                        "save must be a boolean",
-                    )));
-                }
-            };
-            let ws_id = host.workspace.id().clone();
-            // Mark the host call past its commit boundary before persisting or iterating over
-            // workspace hosts so mid-flight cancellation cannot leave sessions in split trust state.
-            mare_kernel::mark_host_service_call_committed(host.kernel.id());
-            if let Some(orch) = host.orchestrator()
-                && orch.workspaces().get(&ws_id).is_some()
-            {
-                orch.set_workspace_trust(&ws_id, trusted, persist)
-                    .await
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::from_session_error(e)))?;
-            } else {
-                host.set_workspace_trust(trusted, persist)
-                    .await
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
+                Ok(Value::Table(lua.create_table()?))
             }
-            Ok(Value::Table(lua.create_table()?))
-        }
-    })?;
+        },
+    )?;
     kernel.register_host_method_async(mare_shared::WORKSPACE_SERVICE_NAME, "set_trust", set_trust_fn)?;
     Ok(())
 }
@@ -3258,9 +3278,8 @@ mod tests {
             Box::pin(async move {
                 if should_fail {
                     let svc = host.service_table(SESSION_SERVICE).expect("session service table");
-                    let fail_fn = host
-                        .lua()
-                        .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                    let fail_fn =
+                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, _: MultiValue| -> mlua::Result<Value> {
                             Err(mlua::Error::runtime("injected load get failure"))
                         })
                         .unwrap();
@@ -3284,9 +3303,8 @@ mod tests {
                 }
                 if should_fail {
                     let svc = host.service_table(SESSION_SERVICE).expect("session service table");
-                    let fail_fn = host
-                        .lua()
-                        .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                    let fail_fn =
+                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, _: MultiValue| -> mlua::Result<Value> {
                             Err(mlua::Error::runtime("injected create get failure"))
                         })
                         .unwrap();
@@ -3587,13 +3605,13 @@ mod tests {
 
                 let rt = orch.session(sid).expect("loaded session runtime");
                 let svc = rt.host.service_table(SESSION_SERVICE).expect("session service table");
-                let fail_fn = rt
-                    .host
-                    .lua()
-                    .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                let fail_fn = mare_shared::lua::reg::test_sync_fn(
+                    rt.host.lua(),
+                    |_, _: MultiValue| -> mlua::Result<Value> {
                         Err(mlua::Error::runtime("injected reuse get failure"))
-                    })
-                    .unwrap();
+                    },
+                )
+                .unwrap();
                 svc.set("get", fail_fn).unwrap();
 
                 let reuse_by_id = orch

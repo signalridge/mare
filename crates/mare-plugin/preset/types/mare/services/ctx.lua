@@ -151,6 +151,7 @@ function Ctx:get(name) end
 ---@field lua_unchecked? boolean skip JSON-schema guard checks for Lua-only callers
 ---@field history_result? boolean allow the finite history result budget on a Lua-only method
 ---@field lua_kind_errors? boolean pass raised tables with a string `kind` field through to Lua callers without settling into `internal`
+---@field async? boolean mark the generated LuaLS method signature as `---@async`
 ---@class mare.ServiceContract
 ---@field doc? string
 ---@field essential? boolean true on a built-in service whose failure blocks requests

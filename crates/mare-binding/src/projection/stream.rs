@@ -1,6 +1,7 @@
 //! Independent bounded literal projection. Retain max(value UTF-8 length)-1 bytes so no
 //! incomplete known value can start in the emitted prefix. Never operates on encoded JSON.
 use super::{Registry, State, error, snapshot_if_nonempty, state};
+use mare_shared::lua::reg;
 use mlua::{Lua, Table, UserData, UserDataMethods};
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +73,7 @@ impl mare_shared::wire_projection::ByteStreamProjector for ByteStream {
     }
 }
 
-struct Stream {
+pub(super) struct Stream {
     state: State,
     snapshot: Registry,
     pending: String,
@@ -119,9 +120,9 @@ impl Stream {
 }
 impl UserData for Stream {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method_mut("push", |_, this, chunk: String| this.push(chunk));
-        m.add_method_mut("finish", |_, this, ()| this.finish());
-        m.add_method_mut("close", |_, this, ()| {
+        reg::sync_method_mut(m, "mare.ProjectionStream", "push", |_, this, chunk: String| this.push(chunk));
+        reg::sync_method_mut(m, "mare.ProjectionStream", "finish", |_, this, ()| this.finish());
+        reg::sync_method_mut(m, "mare.ProjectionStream", "close", |_, this, ()| {
             this.pending.clear();
             this.finished = true;
             Ok(())
@@ -129,7 +130,7 @@ impl UserData for Stream {
     }
 }
 pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
-    api.set("stream", lua.create_function(|lua, ()| Stream::new(state(lua)))?)
+    reg::set_sync_fn(lua, api, "mare.projection", "stream", |lua, ()| Stream::new(state(lua)))
 }
 
 #[cfg(test)]

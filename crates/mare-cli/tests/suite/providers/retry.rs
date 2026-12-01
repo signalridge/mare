@@ -134,7 +134,7 @@ async fn cancelling_a_stalled_stream_is_never_retried() {
         // cancel once the server has the request (not after a fixed delay: on a loaded machine
         // the request may not even have gone out yet, and then nothing was cancelled mid-stream)
         let seen = server.counter("/anthropic");
-        let seen = h.lua().create_function(move |_, ()| Ok(seen())).unwrap();
+        let seen = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| Ok(seen())).unwrap();
         h.lua().globals().set("SEEN", seen).unwrap();
         let v: mlua::Value = h
             .lua()

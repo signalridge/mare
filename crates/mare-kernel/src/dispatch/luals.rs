@@ -167,6 +167,9 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
         } else {
             let _ = writeln!(out, "---@return {}", luals_type(&spec.result));
         }
+        if spec.lua_async {
+            out.push_str("---@async\n");
+        }
         let _ = writeln!(out, "function M:{method}({}) end", names.join(", "));
     }
     out

@@ -69,6 +69,7 @@ function M:claim_operation(identity, cancel) end
 ---@param session_id string
 ---@param opts? {expected_epoch?: string}
 ---@return table
+---@async
 function M:close(session_id, opts) end
 
 --- Atomically append accepted user messages and the remaining identified inbox.
@@ -89,6 +90,7 @@ function M:commit_step(record, messages, opts) end
 --- Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).
 ---@param opts? {cwd?: string, name?: string, request_id?: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:create(opts) end
 
 --- Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path.
@@ -113,6 +115,7 @@ function M:file_changes() end
 --- Create a new session forked from an active or saved session (optionally before an item).
 ---@param opts {before_item_id?: string, expected_epoch?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:fork(opts) end
 
 --- Fetch one session snapshot by id, unique prefix, or path.
@@ -162,6 +165,7 @@ function M:live_snapshot() end
 --- Load an existing session by session_id, unique prefix, name, or (for primary) path.
 ---@param opts? {path?: string, session_id?: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:load(opts) end
 
 --- Open a session transcript file in the live transcript viewer.

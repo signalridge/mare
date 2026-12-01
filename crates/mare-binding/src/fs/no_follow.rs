@@ -349,10 +349,7 @@ fn open_no_follow_inner(path: &Path, root: Option<&Path>, expect_dir: bool) -> s
                     }
                     cur_path.pop();
                     let actual = opened_path(&dir_handle)?;
-                    if !dunce::simplified(&actual)
-                        .as_os_str()
-                        .eq_ignore_ascii_case(dunce::simplified(&cur_path).as_os_str())
-                    {
+                    if !windows_paths_match(&actual, &cur_path)? {
                         return Err(std::io::Error::other("directory component changed during open"));
                     }
                     continue;
@@ -368,7 +365,7 @@ fn open_no_follow_inner(path: &Path, root: Option<&Path>, expect_dir: bool) -> s
                 return Err(std::io::Error::other("symbolic links and junctions are not allowed"));
             }
             let actual = opened_path(&dir_handle)?;
-            if !dunce::simplified(&actual).as_os_str().eq_ignore_ascii_case(dunce::simplified(&cur_path).as_os_str()) {
+            if !windows_paths_match(&actual, &cur_path)? {
                 return Err(std::io::Error::other("directory component changed during open"));
             }
         }
@@ -390,11 +387,42 @@ fn open_no_follow_inner(path: &Path, root: Option<&Path>, expect_dir: bool) -> s
             return Err(std::io::Error::other("not a regular file"));
         }
         let actual = opened_path(&file)?;
-        if !dunce::simplified(&actual).as_os_str().eq_ignore_ascii_case(dunce::simplified(&cur_path).as_os_str()) {
+        if !windows_paths_match(&actual, &cur_path)? {
             return Err(std::io::Error::other("file target changed during open"));
         }
         Ok(file)
     }
+}
+
+#[cfg(windows)]
+fn windows_long_path(path: &Path) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let needed = unsafe { GetLongPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+    if len == 0 || len >= needed {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+#[cfg(windows)]
+fn windows_paths_match(actual: &Path, expected: &Path) -> std::io::Result<bool> {
+    let actual_s = dunce::simplified(actual).as_os_str();
+    let expected_s = dunce::simplified(expected).as_os_str();
+    if actual_s.eq_ignore_ascii_case(expected_s) {
+        return Ok(true);
+    }
+    // Windows %TEMP% paths may contain 8.3 short components (e.g. `RUNNER~1`) with no reparse point;
+    // expand 8.3 names along `expected` before concluding a path-swap mismatch.
+    let long_expected = windows_long_path(expected)?;
+    Ok(actual_s.eq_ignore_ascii_case(dunce::simplified(&long_expected).as_os_str()))
 }
 
 /// Resolve the kernel path of an already-opened file handle.
@@ -464,5 +492,130 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         let err_abs = open_no_follow_beneath(dir.path(), Path::new("/etc/passwd")).unwrap_err();
         assert_eq!(err_abs.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_no_follow_accepts_windows_short_8_3_path_components() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let windows_short_path = |path: &Path| -> PathBuf {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+            assert!(
+                needed > 0,
+                "GetShortPathNameW size query failed for {path:?}: {}",
+                std::io::Error::last_os_error()
+            );
+            let mut buf = vec![0u16; needed as usize];
+            let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+            assert!(
+                len > 0 && len < needed,
+                "GetShortPathNameW conversion failed for {path:?} (len={len}, needed={needed}): {}",
+                std::io::Error::last_os_error()
+            );
+            PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize]))
+        };
+
+        let exercise_dir = |base: &Path| -> bool {
+            let long_dir = base.join("long_directory_component_for_short_name");
+            std::fs::create_dir_all(&long_dir).unwrap();
+            let file = long_dir.join("long_file_name_for_short_name.txt");
+            std::fs::write(&file, "ok").unwrap();
+
+            let real_target = long_dir.join("real_target_dir");
+            std::fs::create_dir_all(&real_target).unwrap();
+            std::fs::write(real_target.join("nested.txt"), "secret").unwrap();
+            let junction_dir = long_dir.join("junction_link");
+            let mklink = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction_dir)
+                .arg(&real_target)
+                .status()
+                .unwrap();
+            assert!(mklink.success(), "cmd /C mklink /J failed: {mklink}");
+
+            let short_file = windows_short_path(&file);
+            let short_dir = short_file.parent().unwrap();
+            let long_file = windows_long_path(&file).unwrap();
+
+            let junc_dir_err = open_dir_no_follow(&short_dir.join("junction_link"), None).unwrap_err();
+            assert!(
+                junc_dir_err.to_string().contains("symbolic links and junctions are not allowed"),
+                "expected junction dir rejection under short ancestor, got: {junc_dir_err}"
+            );
+            let junc_file_err = open_no_follow(&short_dir.join("junction_link").join("nested.txt"), None).unwrap_err();
+            assert!(
+                junc_file_err.to_string().contains("symbolic links and junctions are not allowed"),
+                "expected junction ancestor rejection under short ancestor, got: {junc_file_err}"
+            );
+
+            let has_distinct_short_name = !dunce::simplified(&short_file)
+                .as_os_str()
+                .eq_ignore_ascii_case(dunce::simplified(&long_file).as_os_str());
+            if !has_distinct_short_name {
+                return false;
+            }
+
+            let opened_dir = open_dir_no_follow(short_dir, None).unwrap();
+            assert!(windows_paths_match(&opened_path(&opened_dir).unwrap(), short_dir).unwrap());
+            drop(opened_dir);
+            let opened_file = open_no_follow(&short_file, None).unwrap();
+            assert!(windows_paths_match(&opened_path(&opened_file).unwrap(), &short_file).unwrap());
+            drop(opened_file);
+            let opened_beneath =
+                open_no_follow_beneath(short_dir, Path::new("long_file_name_for_short_name.txt")).unwrap();
+            drop(opened_beneath);
+            true
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut verified_distinct_8_3 = exercise_dir(dir.path());
+
+        // CI runners often isolate `%TEMP%` onto a secondary volume (`D:\a\_temp`) where 8.3
+        // creation is disabled, while `%LOCALAPPDATA%\Temp` / `%USERPROFILE%` on `C:` retains
+        // existing 8.3 short components (e.g. `RUNNER~1`).
+        if !verified_distinct_8_3 {
+            let candidates = [
+                std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Temp")),
+                std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local").join("Temp")),
+            ];
+            for cand in candidates.into_iter().flatten() {
+                if cand.is_dir() && open_dir_no_follow(&cand, None).is_ok() {
+                    if let Ok(c_temp) = tempfile::tempdir_in(&cand) {
+                        if exercise_dir(c_temp.path()) {
+                            verified_distinct_8_3 = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !verified_distinct_8_3 {
+            if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+                if pf.is_dir() && open_dir_no_follow(&pf, None).is_ok() {
+                    let short_pf = windows_short_path(&pf);
+                    let long_pf = windows_long_path(&pf).unwrap();
+                    if !dunce::simplified(&short_pf)
+                        .as_os_str()
+                        .eq_ignore_ascii_case(dunce::simplified(&long_pf).as_os_str())
+                    {
+                        let opened = open_dir_no_follow(&short_pf, None).unwrap();
+                        assert!(windows_paths_match(&opened_path(&opened).unwrap(), &short_pf).unwrap());
+                        verified_distinct_8_3 = true;
+                    }
+                }
+            }
+        }
+
+        if !verified_distinct_8_3 {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "Windows CI environment must expose an 8.3 short path distinct from long path"
+            );
+            eprintln!("SKIPPED[8.3-disabled]: volume does not expose 8.3 short names");
+        }
     }
 }

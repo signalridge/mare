@@ -408,6 +408,7 @@ return {
 				doc = "Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					cwd = string,
@@ -422,6 +423,7 @@ return {
 				doc = "Load an existing session by session_id, unique prefix, name, or (for primary) path.",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					session_id = string,
@@ -435,6 +437,7 @@ return {
 				doc = "Create a new session forked from an active or saved session (optionally before an item).",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					session_id = string,
@@ -471,6 +474,7 @@ return {
 				doc = "Unload the active session runtime and release its lock without exiting the host.",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({ session_id = string, expected_epoch = string }, { "session_id" }),
 				order = { "session_id", "..." },

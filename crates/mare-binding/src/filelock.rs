@@ -17,7 +17,7 @@ struct Guard(std::sync::Mutex<Option<LockGuard>>);
 
 impl UserData for Guard {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("release", |_, this, ()| {
+        mare_shared::lua::reg::sync_method(m, "mare.FileLockGuard", "release", |_, this, ()| {
             if let Ok(mut g) = this.0.lock()
                 && let Some(mut guard) = g.take()
             {
@@ -26,6 +26,10 @@ impl UserData for Guard {
             Ok(())
         });
     }
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<Guard>(lua)
 }
 
 fn open_anchored_lock_file(root: &Path, path: &Path, create_parent: bool) -> std::io::Result<std::fs::File> {
@@ -257,35 +261,30 @@ async fn acquire(
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
-    t.set(
-        "file",
-        lua.create_async_function(|lua, (path, opts): (String, Option<Table>)| async move {
-            let path = crate::exec_ctx::checked_process_path(&lua, "write", &path)?.to_string_lossy().into_owned();
-            let root = match opts.as_ref().and_then(|o| o.get::<Option<String>>("root").ok().flatten()) {
-                Some(r) => Some(crate::exec_ctx::checked_process_path(&lua, "write", &r)?),
-                None => None,
-            };
-            let timeout = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
-                .map(|ms| Duration::from_millis(ms as u64));
-            let cancel = crate::task::opt_token(&opts);
-            acquire(path, root, timeout, cancel).await
-        })?,
-    )?;
-    t.set(
-        "key",
-        lua.create_async_function(|_lua, (key, opts): (String, Option<Table>)| async move {
-            let (root, path) = key_lock_paths(&key)?;
-            let timeout = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
-                .map(|ms| Duration::from_millis(ms as u64));
-            let cancel = crate::task::opt_token(&opts);
-            acquire(path.to_string_lossy().into_owned(), Some(root), timeout, cancel).await
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.lock", "file", |lua, (path, opts): (String, Option<Table>)| async move {
+        let path = crate::exec_ctx::checked_process_path(&lua, "write", &path)?.to_string_lossy().into_owned();
+        let root = match opts.as_ref().and_then(|o| o.get::<Option<String>>("root").ok().flatten()) {
+            Some(r) => Some(crate::exec_ctx::checked_process_path(&lua, "write", &r)?),
+            None => None,
+        };
+        let timeout = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+            .map(|ms| Duration::from_millis(ms as u64));
+        let cancel = crate::task::opt_token(&opts);
+        acquire(path, root, timeout, cancel).await
+    })?;
+    reg::set_async_fn(lua, &t, "mare.lock", "key", |_lua, (key, opts): (String, Option<Table>)| async move {
+        let (root, path) = key_lock_paths(&key)?;
+        let timeout = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
+            .map(|ms| Duration::from_millis(ms as u64));
+        let cancel = crate::task::opt_token(&opts);
+        acquire(path.to_string_lossy().into_owned(), Some(root), timeout, cancel).await
+    })?;
     mare.set("lock", t)?;
     Ok(())
 }

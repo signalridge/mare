@@ -87,13 +87,11 @@ async fn repro_274_graceful_shutdown_drains_dispatched_oauth_refresh() {
         // so `llm`'s shutdown handler enters `drain_refreshes`).
         let shutdown_seen = Arc::new(tokio::sync::Notify::new());
         let seen_cb = shutdown_seen.clone();
-        let cb = h
-            .lua()
-            .create_function(move |_, ()| {
-                seen_cb.notify_one();
-                Ok(())
-            })
-            .unwrap();
+        let cb = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+            seen_cb.notify_one();
+            Ok(())
+        })
+        .unwrap();
         h.lua().globals().set("SIGNAL_SHUTDOWN", cb).unwrap();
         exec(&h, r#"C.cordis:on("app/shutdown", function() SIGNAL_SHUTDOWN() end, { prepend = true })"#).await;
         let rel = release.clone();

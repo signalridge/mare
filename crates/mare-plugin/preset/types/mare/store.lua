@@ -24,7 +24,6 @@ function mare.crash.finish(fingerprint) end
 ---@return string? quarantined_backup path when a corrupt state file was quarantined and reset
 function mare.crash.release(fingerprint) end
 
----@async
 ---@class mare.store
 mare.store = {}
 ---@type string

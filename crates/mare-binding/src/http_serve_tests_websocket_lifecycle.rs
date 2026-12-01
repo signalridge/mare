@@ -136,7 +136,7 @@ async fn ws_outbound_blocked_send_cancel_releases_permit() {
             lua.globals()
                 .set(
                     "capture_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, tok: mlua::AnyUserData| {
                         let t = tok.borrow::<crate::task::Token>()?.0.clone();
                         *captured_tok_lua.lock().unwrap() = Some(t);
                         Ok(())
@@ -208,7 +208,7 @@ async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             lua.globals()
                 .set(
                     "hang_ws_forever",
-                    lua.create_async_function(|_, ()| async move {
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, ()| async move {
                         std::future::pending::<()>().await;
                         Ok(())
                     })
@@ -339,7 +339,7 @@ async fn failed_upgrade_cancels_tokens_and_releases_permits() {
             lua.globals()
                 .set(
                     "record_cancel_tok",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, tok: mlua::AnyUserData| {
                         tokens_lua.lock().unwrap().push(tok.borrow::<crate::task::Token>()?.0.clone());
                         Ok(())
                     })
@@ -349,7 +349,7 @@ async fn failed_upgrade_cancels_tokens_and_releases_permits() {
             lua.globals()
                 .set(
                     "wait_upgrade_gate",
-                    lua.create_async_function(move |_, ()| {
+                    mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
                         let entered = ws_entered_tx.clone();
                         let proceed = upgrade_proceed_rx.clone();
                         async move {
@@ -447,7 +447,7 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
             lua.globals()
                 .set(
                     "hang_after_frame",
-                    lua.create_async_function(|_, ()| async move {
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, ()| async move {
                         std::future::pending::<()>().await;
                         Ok(())
                     })

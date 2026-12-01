@@ -426,12 +426,11 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                 let ctx = host.kernel.host_ctx().unwrap();
                 let owner = host.kernel.host_owner().unwrap();
                 let started = prompt_started.clone();
-                let start_fn = lua
-                    .create_function(move |_, _: mlua::MultiValue| {
-                        started.store(true, Ordering::SeqCst);
-                        Ok(())
-                    })
-                    .unwrap();
+                let start_fn = mare_shared::lua::reg::test_sync_fn(lua, move |_, _: mlua::MultiValue| {
+                    started.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
                 host.kernel
                     .host_on(&ctx, owner, "turn/started", start_fn, mare_kernel::HostOn { prepend: true })
                     .unwrap();
@@ -461,17 +460,16 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                 let lua = host.lua();
                 let entered = entered_pre_start.clone();
                 let release = release_pre_start.clone();
-                let info_fn = lua
-                    .create_async_function(move |lua, _: mlua::MultiValue| {
-                        let entered = entered.clone();
-                        let release = release.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            lua.create_table()
-                        }
-                    })
-                    .unwrap();
+                let info_fn = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        lua.create_table()
+                    }
+                })
+                .unwrap();
                 if let Some(session_tbl) = host.service_table("session") {
                     session_tbl.set("info", info_fn).unwrap();
                 } else {
@@ -959,19 +957,18 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
                 let entered_c = entered.clone();
                 let release_c = release_cleanup.clone();
                 let done_c = cleanup_done.clone();
-                let on_new = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
-                        let entered = entered_c.clone();
-                        let release = release_c.clone();
-                        let done = done_c.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            done.store(true, Ordering::SeqCst);
-                            Ok(())
-                        }
-                    })
-                    .unwrap();
+                let on_new = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+                    let entered = entered_c.clone();
+                    let release = release_c.clone();
+                    let done = done_c.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        done.store(true, Ordering::SeqCst);
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
             }
 
@@ -1050,20 +1047,19 @@ async fn rpc_session_scoped_request_observes_session_cancellation() {
                 let orig_info: mlua::Function = session_tbl.get("info").unwrap();
                 let entered_c = entered.clone();
                 let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let info_fn = lua
-                    .create_async_function(move |_, args: mlua::MultiValue| {
-                        let orig = orig_info.clone();
-                        let entered = entered_c.clone();
-                        let paused = paused.clone();
-                        async move {
-                            if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                                entered.notify_one();
-                                std::future::pending::<()>().await;
-                            }
-                            orig.call_async::<mlua::MultiValue>(args).await
+                let info_fn = mare_shared::lua::reg::test_async_fn(lua, move |_, args: mlua::MultiValue| {
+                    let orig = orig_info.clone();
+                    let entered = entered_c.clone();
+                    let paused = paused.clone();
+                    async move {
+                        if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            entered.notify_one();
+                            std::future::pending::<()>().await;
                         }
-                    })
-                    .unwrap();
+                        orig.call_async::<mlua::MultiValue>(args).await
+                    }
+                })
+                .unwrap();
                 session_tbl.set("info", info_fn).unwrap();
             }
 
@@ -1129,28 +1125,26 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
                 // so we can cancel the RPC caller while post-commit completion is in progress.
                 let entered = hold_completion_entered.clone();
                 let release = release_completion.clone();
-                let on_new = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
-                        let entered = entered.clone();
-                        let release = release.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap();
+                let on_new = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
 
                 let done = switch_complete.clone();
                 let done_notify = switch_complete_notify.clone();
-                let on_complete = lua
-                    .create_function(move |_, _: mlua::MultiValue| {
-                        done.store(true, Ordering::SeqCst);
-                        done_notify.notify_waiters();
-                        Ok(())
-                    })
-                    .unwrap();
+                let on_complete = mare_shared::lua::reg::test_sync_fn(lua, move |_, _: mlua::MultiValue| {
+                    done.store(true, Ordering::SeqCst);
+                    done_notify.notify_waiters();
+                    Ok(())
+                })
+                .unwrap();
                 host.kernel
                     .host_on(&ctx, owner, "session/switch-completed", on_complete, mare_kernel::HostOn::default())
                     .unwrap();
@@ -1274,37 +1268,35 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let te = turn_entered.clone();
         let tr = turn_release.clone();
         let gated = Arc::new(AtomicBool::new(false));
-        let turn_gate = lua
-            .create_async_function(move |_, _: mlua::MultiValue| {
-                let te = te.clone();
-                let tr = tr.clone();
-                let gated = gated.clone();
-                async move {
-                    if !gated.swap(true, Ordering::SeqCst) {
-                        te.notify_one();
-                        tr.notified().await;
-                    }
-                    Ok(())
+        let turn_gate = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+            let te = te.clone();
+            let tr = tr.clone();
+            let gated = gated.clone();
+            async move {
+                if !gated.swap(true, Ordering::SeqCst) {
+                    te.notify_one();
+                    tr.notified().await;
                 }
-            })
-            .unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
         host.kernel.host_on(&ctx, owner, "turn/started", turn_gate, mare_kernel::HostOn::default()).unwrap();
 
         let entered_c = pre_commit_entered.clone();
         let release_c = pre_commit_release.clone();
-        let commit_gate = lua
-            .create_async_function(move |lua, _: mlua::MultiValue| {
-                let entered = entered_c.clone();
-                let release = release_c.clone();
-                async move {
-                    if block_pre {
-                        entered.notify_one();
-                        release.notified().await;
-                    }
-                    mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+        let commit_gate = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
+            let entered = entered_c.clone();
+            let release = release_c.clone();
+            async move {
+                if block_pre {
+                    entered.notify_one();
+                    release.notified().await;
                 }
-            })
-            .unwrap();
+                mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+            }
+        })
+        .unwrap();
         host.kernel
             .host_voter(
                 &ctx,
@@ -1321,28 +1313,27 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let pd = pub_done.clone();
         let ps = pub_snapshot.clone();
         let pub_gated = Arc::new(AtomicBool::new(false));
-        let on_queue = lua
-            .create_async_function(move |lua, mut args: mlua::MultiValue| {
-                let pe = pe.clone();
-                let pr = pr.clone();
-                let pc = pc.clone();
-                let pd = pd.clone();
-                let ps = ps.clone();
-                let pub_gated = pub_gated.clone();
-                let val = args.pop_front().unwrap_or(mlua::Value::Nil);
-                let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
-                async move {
-                    pc.store(true, Ordering::SeqCst);
-                    *ps.lock().unwrap() = snap;
-                    if block_publication && !pub_gated.swap(true, Ordering::SeqCst) {
-                        pe.notify_one();
-                        pr.notified().await;
-                        pd.store(true, Ordering::SeqCst);
-                    }
-                    Ok(())
+        let on_queue = mare_shared::lua::reg::test_async_fn(lua, move |lua, mut args: mlua::MultiValue| {
+            let pe = pe.clone();
+            let pr = pr.clone();
+            let pc = pc.clone();
+            let pd = pd.clone();
+            let ps = ps.clone();
+            let pub_gated = pub_gated.clone();
+            let val = args.pop_front().unwrap_or(mlua::Value::Nil);
+            let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
+            async move {
+                pc.store(true, Ordering::SeqCst);
+                *ps.lock().unwrap() = snap;
+                if block_publication && !pub_gated.swap(true, Ordering::SeqCst) {
+                    pe.notify_one();
+                    pr.notified().await;
+                    pd.store(true, Ordering::SeqCst);
                 }
-            })
-            .unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
         host.kernel.host_on(&ctx, owner, "queue/changed", on_queue, mare_kernel::HostOn::default()).unwrap();
     }
 
@@ -1624,8 +1615,7 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
                 let entered_c = slow_entered.clone();
                 let cancelled_c = slow_cancelled.clone();
                 let done_c = slow_done.clone();
-                let render_slow = lua
-                    .create_async_function(move |_, req: mlua::Table| {
+                let render_slow = mare_shared::lua::reg::test_async_fn(lua, move |_, req: mlua::Table| {
                         let entered = entered_c.clone();
                         let cancelled = cancelled_c.clone();
                         let done = done_c.clone();
@@ -1648,8 +1638,7 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
                 def.set("render", render_slow).unwrap();
                 register.call_async::<mlua::Value>((ui.clone(), "slowrace", def)).await.unwrap();
 
-                let echo_fn = lua
-                    .create_async_function(|lua, req: mlua::Table| async move {
+                let echo_fn = mare_shared::lua::reg::test_async_fn(lua, |lua, req: mlua::Table| async move {
                         let source: String = req.get("source")?;
                         let mare: mlua::Table = lua.globals().get("mare")?;
                         let ui_tbl: mlua::Table = mare.get("ui")?;
@@ -3336,8 +3325,7 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
                 let pe = pre_entered.clone();
                 let pr = pre_release.clone();
                 let pa = pre_armed.clone();
-                let voter = lua
-                    .create_async_function(move |lua, _: mlua::MultiValue| {
+                let voter = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
                         let pe = pe.clone();
                         let pr = pr.clone();
                         let pa = pa.clone();
@@ -3359,8 +3347,7 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
                 let poe = post_entered.clone();
                 let por = post_release.clone();
                 let poa = post_armed.clone();
-                let on_replaced = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
+                let on_replaced = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
                         let poe = poe.clone();
                         let por = por.clone();
                         let poa = poa.clone();

@@ -169,7 +169,7 @@ async fn stream_normal_completion_does_not_cancel_request_token() {
             lua.globals()
                 .set(
                     "stash_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                    mare_shared::lua::reg::test_sync_fn(&lua, move |_, tok: mlua::AnyUserData| {
                         *stashed_c.lock().unwrap() = Some(tok.borrow::<crate::task::Token>()?.0.clone());
                         Ok(())
                     })

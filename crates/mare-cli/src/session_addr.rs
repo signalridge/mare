@@ -298,9 +298,9 @@ mod tests {
 
                 let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let called_c = called.clone();
-                let spy = host
-                    .lua()
-                    .create_function(move |lua, (_self, opts): (mlua::Value, Option<mlua::Table>)| {
+                let spy = mare_shared::lua::reg::test_sync_fn(
+                    host.lua(),
+                    move |lua, (_self, opts): (mlua::Value, Option<mlua::Table>)| {
                         called_c.store(true, std::sync::atomic::Ordering::SeqCst);
                         let want_archived =
                             opts.and_then(|t| t.get::<Option<bool>>("archived").ok().flatten()).unwrap_or(false);
@@ -317,8 +317,9 @@ mod tests {
                             })
                         };
                         mare_shared::lua::json_to_lua(lua, &rows)
-                    })
-                    .unwrap();
+                    },
+                )
+                .unwrap();
                 host.service_table("session").expect("builtin session service").set("list", spy).unwrap();
 
                 let resolved = resolve_session(&host, "spy-one", false, false).await;

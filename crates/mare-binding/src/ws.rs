@@ -22,7 +22,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 
 use super::task::opt_token;
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 use mare_shared::redact::redact_str;
 
 type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -100,7 +100,7 @@ pub struct Ws {
 impl UserData for Ws {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // send(text): one text frame
-        m.add_async_method("send", |lua, this, text: String| async move {
+        reg::async_method(m, "mare.WebSocket", "send", |lua, this, text: String| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;
             let mut g = this.inner.lock().await;
             let Some(s) = g.as_mut() else { return Err(rt_err("transport: websocket is closed")) };
@@ -114,11 +114,9 @@ impl UserData for Ws {
         // recv({idle_ms?, cancel?}) -> text | nil, reason: the next text frame. Pings are
         // answered; a close frame or EOF returns nil + reason (the connection is gone); the idle
         // watchdog raises a retryable `transport:` error, a cancel raises "aborted".
-        m.add_async_method("recv", |_, this, opts: Option<Table>| async move {
-            let idle = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten())
-                .map(Duration::from_millis);
+        reg::async_method(m, "mare.WebSocket", "recv", |_, this, opts: Option<Table>| async move {
+            let idle =
+                opts.as_ref().and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten()).map(Duration::from_millis);
             let tok: Option<CancellationToken> = opt_token(&opts);
             let mut g = this.inner.lock().await;
             loop {
@@ -165,7 +163,7 @@ impl UserData for Ws {
         // ping({timeout_ms?, cancel?}) -> alive, reason: bounded liveness probe using a
         // payload-correlated WebSocket Ping/Pong. Raises "aborted" on cancel; returns (false, why)
         // and closes the connection on timeout, close, unexpected frame, or I/O error.
-        m.add_async_method("ping", |lua, this, opts: Option<Table>| async move {
+        reg::async_method(m, "mare.WebSocket", "ping", |lua, this, opts: Option<Table>| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;
             let timeout = Duration::from_millis(
                 opts.as_ref()
@@ -258,63 +256,56 @@ impl UserData for Ws {
                 }
             }
         });
-        m.add_async_method("close", |_, this, ()| async move {
+        reg::async_method(m, "mare.WebSocket", "close", |_, this, ()| async move {
             if let Some(mut s) = this.inner.lock().await.take() {
                 let _ = s.close(None).await;
             }
             Ok(())
         });
-        m.add_async_method("is_closed", |_, this, ()| async move { Ok(this.inner.lock().await.is_none()) });
+        reg::async_method(m, "mare.WebSocket", "is_closed", |_, this, ()| async move {
+            Ok(this.inner.lock().await.is_none())
+        });
     }
 }
 
 /// `mare.http.websocket { url, headers?, timeout_ms? }` → connection (raises on failure; the
 /// message carries `HTTP <status>` when the handshake was answered).
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
-    http.set(
-        "websocket",
-        lua.create_async_function(|lua, opts: Table| {
-            let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let entry = (|| -> mlua::Result<String> {
-                let url: String = opts.get("url")?;
-                if let Some(active) = crate::exec_ctx::active(&lua)? {
-                    if !matches!(&active.policy.network, crate::ossandbox::Network::Open) {
-                        let host = url::Url::parse(&url)
-                            .ok()
-                            .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_owned()))
-                            .unwrap_or_else(|| "invalid WebSocket URL".to_string());
-                        return Err(crate::exec_ctx::deny_network(
-                            &lua,
-                            &active,
-                            &host,
-                            "WebSockets need an open network",
-                        ));
-                    }
-                    crate::exec_ctx::check_with(&lua, &active, "network", &url)?;
+    reg::set_async_fn(lua, http, "mare.http", "websocket", |lua, opts: Table| {
+        let barrier = crate::exec_gate::check_unpoisoned(&lua);
+        let entry = (|| -> mlua::Result<String> {
+            let url: String = opts.get("url")?;
+            if let Some(active) = crate::exec_ctx::active(&lua)? {
+                if !matches!(&active.policy.network, crate::ossandbox::Network::Open) {
+                    let host = url::Url::parse(&url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_owned()))
+                        .unwrap_or_else(|| "invalid WebSocket URL".to_string());
+                    return Err(crate::exec_ctx::deny_network(&lua, &active, &host, "WebSockets need an open network"));
                 }
-                Ok(url)
-            })();
-            async move {
-                barrier?;
-                let url = entry?;
-                let timeout = Duration::from_millis(opts.get::<Option<u64>>("timeout_ms")?.unwrap_or(15_000));
-                let mut headers =
-                    vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
-                if let Some(h) = opts.get::<Option<Table>>("headers")? {
-                    for pair in h.pairs::<String, Value>() {
-                        let (k, v) = pair?;
-                        if let Value::String(s) = v {
-                            headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
-                            headers.push((k, s.to_str()?.to_string()));
-                        }
-                    }
-                }
-                crate::exec_gate::check_unpoisoned(&lua)?;
-                let s = connect(&url, headers, timeout).await.map_err(|e| rt_err(redact_str(&e)))?;
-                Ok(Ws { inner: Arc::new(AsyncMutex::new(Some(s))) })
+                crate::exec_ctx::check_with(&lua, &active, "network", &url)?;
             }
-        })?,
-    )
+            Ok(url)
+        })();
+        async move {
+            barrier?;
+            let url = entry?;
+            let timeout = Duration::from_millis(opts.get::<Option<u64>>("timeout_ms")?.unwrap_or(15_000));
+            let mut headers = vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
+            if let Some(h) = opts.get::<Option<Table>>("headers")? {
+                for pair in h.pairs::<String, Value>() {
+                    let (k, v) = pair?;
+                    if let Value::String(s) = v {
+                        headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
+                        headers.push((k, s.to_str()?.to_string()));
+                    }
+                }
+            }
+            crate::exec_gate::check_unpoisoned(&lua)?;
+            let s = connect(&url, headers, timeout).await.map_err(|e| rt_err(redact_str(&e)))?;
+            Ok(Ws { inner: Arc::new(AsyncMutex::new(Some(s))) })
+        }
+    })
 }
 
 #[cfg(test)]

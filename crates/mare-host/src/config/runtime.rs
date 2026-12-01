@@ -19,21 +19,24 @@ impl Host {
         // init.lua's `mare.on` / `mare.policy.voter`: native registrations on the host's fiber
         // and a voter when it comes with its options
         let k = self.kernel.clone();
-        let on_now = lua.create_function(move |_, (event, f, voter): (String, Function, Option<Table>)| {
-            let (ctx, owner) = (k.host_ctx()?, k.host_owner()?);
-            match voter {
-                None => k.host_on(&ctx, owner, &event, f, mare_kernel::HostOn::default()),
-                Some(o) => {
-                    let opts = mare_kernel::HostVoter {
-                        prepend: false,
-                        timeout: o
-                            .get::<Option<f64>>("timeout_ms")?
-                            .map(|ms| std::time::Duration::from_millis(ms.max(0.0).ceil() as u64)),
-                    };
-                    k.host_voter(&ctx, owner, &event, f, opts)
+        let on_now = mare_shared::lua::reg::internal_sync_fn(
+            &lua,
+            move |_, (event, f, voter): (String, Function, Option<Table>)| {
+                let (ctx, owner) = (k.host_ctx()?, k.host_owner()?);
+                match voter {
+                    None => k.host_on(&ctx, owner, &event, f, mare_kernel::HostOn::default()),
+                    Some(o) => {
+                        let opts = mare_kernel::HostVoter {
+                            prepend: false,
+                            timeout: o
+                                .get::<Option<f64>>("timeout_ms")?
+                                .map(|ms| std::time::Duration::from_millis(ms.max(0.0).ceil() as u64)),
+                        };
+                        k.host_voter(&ctx, owner, &event, f, opts)
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
         mare_shared::lua::core::config::set_on_now(&lua, on_now.clone())?;
         // every release made is kept (the next reload withdraws them) even when a later entry fails
         let unsubs = lua.create_table()?;
@@ -62,42 +65,45 @@ impl Host {
         let weak_ws = Arc::downgrade(self);
         mare_shared::lua::core::config::set_option_changed(
             &lua,
-            Value::Function(lua.create_function(move |lua, (name, value): (String, Value)| {
-                // keep the kernel's config copy current so plugins (re)started later see the
-                // runtime value, not the one init.lua produced
-                let mut cfg = k.config();
-                if let Some(o) = cfg.as_object_mut() {
-                    let json_val = mare_shared::lua::lua_to_json(lua, value.clone())?;
-                    o.insert(name.clone(), json_val.clone());
-                    if let Some(h) = weak_ws.upgrade() {
-                        if name == "terminal" {
-                            h.sync_clipboard_backend(&cfg);
-                        } else if name == "terminal.clipboard" {
-                            h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(
-                                json_val.as_str(),
-                            ));
+            Value::Function(mare_shared::lua::reg::internal_sync_fn(
+                &lua,
+                move |lua, (name, value): (String, Value)| {
+                    // keep the kernel's config copy current so plugins (re)started later see the
+                    // runtime value, not the one init.lua produced
+                    let mut cfg = k.config();
+                    if let Some(o) = cfg.as_object_mut() {
+                        let json_val = mare_shared::lua::lua_to_json(lua, value.clone())?;
+                        o.insert(name.clone(), json_val.clone());
+                        if let Some(h) = weak_ws.upgrade() {
+                            if name == "terminal" {
+                                h.sync_clipboard_backend(&cfg);
+                            } else if name == "terminal.clipboard" {
+                                h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(
+                                    json_val.as_str(),
+                                ));
+                            }
+                            super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
+                        } else {
+                            k.set_config(cfg);
                         }
-                        super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
-                    } else {
-                        k.set_config(cfg);
                     }
-                }
-                // announced through the one redactor; the kernel copy above keeps the real value
-                let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
-                let (safe, redacted): (Value, bool) = redact.call((name.as_str(), value))?;
-                let payload = lua.create_table()?;
-                payload.set("name", name)?;
-                payload.set("value", safe)?;
-                if redacted {
-                    payload.set("redacted", true)?;
-                }
-                notifier.announce(payload);
-                Ok(())
-            })?),
+                    // announced through the one redactor; the kernel copy above keeps the real value
+                    let redact: Function = lua.globals().get::<Table>("mare")?.get("config_redact")?;
+                    let (safe, redacted): (Value, bool) = redact.call((name.as_str(), value))?;
+                    let payload = lua.create_table()?;
+                    payload.set("name", name)?;
+                    payload.set("value", safe)?;
+                    if redacted {
+                        payload.set("redacted", true)?;
+                    }
+                    notifier.announce(payload);
+                    Ok(())
+                },
+            )?),
         )?;
         let weak = Arc::downgrade(self);
         let weak_all = Arc::downgrade(self);
-        let reload_fn = lua.create_async_function(move |lua, ()| {
+        let reload_fn = mare_shared::lua::reg::async_fn(&lua, "mare.reload", move |lua, ()| {
             let weak = weak_all.clone();
             async move {
                 let Some(h) = weak.upgrade() else { return Ok((true, Value::Nil)) };
@@ -120,7 +126,7 @@ impl Host {
             }
         })?;
         mare.set("reload", mare_shared::lua_error::wrap_coded(&lua, "@config/reload_wrap", reload_fn)?)?;
-        let reload_config_fn = lua.create_async_function(move |lua, ()| {
+        let reload_config_fn = mare_shared::lua::reg::async_fn(&lua, "mare.reload_config", move |lua, ()| {
             let weak = weak.clone();
             async move {
                 let Some(h) = weak.upgrade() else { return Ok((true, Value::Nil)) };
@@ -273,12 +279,11 @@ mod tests {
                 let lua = host.lua();
                 let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::<serde_json::Value>::new()));
                 let captured_cb = captured.clone();
-                let cb = lua
-                    .create_function(move |lua, data: Value| {
-                        captured_cb.borrow_mut().push(mare_shared::lua::lua_to_json(lua, data)?);
-                        Ok(())
-                    })
-                    .unwrap();
+                let cb = mare_shared::lua::reg::test_sync_fn(lua, move |lua, data: Value| {
+                    captured_cb.borrow_mut().push(mare_shared::lua::lua_to_json(lua, data)?);
+                    Ok(())
+                })
+                .unwrap();
                 let (ctx, owner) = (host.kernel.host_ctx().unwrap(), host.kernel.host_owner().unwrap());
                 host.kernel.host_on(&ctx, owner, "option/changed", cb, mare_kernel::HostOn::default()).unwrap();
 

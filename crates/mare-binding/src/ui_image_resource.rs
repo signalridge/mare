@@ -25,26 +25,24 @@ pub(crate) fn reference(lua: &Lua, namespace: &str, key: String, width: u32, hei
 }
 pub(crate) fn install(lua: &Lua, ui: &Table) -> mlua::Result<()> {
     lua.set_app_data(Resolvers::default());
-    ui.set(
-        "image_cache_info",
-        lua.create_function(|lua, ()| {
-            let (bytes, entries) = mare_shared::image_resource::cache_info();
-            let t = lua.create_table()?;
-            t.set("materialized_bytes", bytes)?;
-            t.set("entries", entries)?;
-            t.set("budget_bytes", mare_shared::image_resource::CACHE_BYTES)?;
-            t.set("max_image_bytes", mare_shared::image_resource::MAX_IMAGE_BYTES)?;
-            t.set("max_pending_per_resolver", mare_shared::image_resource::MAX_PENDING)?;
-            Ok(t)
-        })?,
-    )?;
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "image_cache_info", |lua, ()| {
+        let (bytes, entries) = mare_shared::image_resource::cache_info();
+        let t = lua.create_table()?;
+        t.set("materialized_bytes", bytes)?;
+        t.set("entries", entries)?;
+        t.set("budget_bytes", mare_shared::image_resource::CACHE_BYTES)?;
+        t.set("max_image_bytes", mare_shared::image_resource::MAX_IMAGE_BYTES)?;
+        t.set("max_pending_per_resolver", mare_shared::image_resource::MAX_PENDING)?;
+        Ok(t)
+    })?;
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "image_resource",
-        lua.create_function(|lua, (name, key, width, height): (String, String, u32, u32)| {
-            reference(lua, &name, key, width, height)
-        })?,
+        |lua, (name, key, width, height): (String, String, u32, u32)| reference(lua, &name, key, width, height),
     )?;
-    ui.set("image_resolver", lua.create_function(register)?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "image_resolver", register)?;
     Ok(())
 }
 
@@ -79,7 +77,7 @@ fn register(lua: &Lua, (name, loader): (String, Function)) -> mlua::Result<Funct
         loader,
         run,
     ));
-    lua.create_function(move |lua, ()| {
+    mare_shared::lua::reg::internal_sync_fn(lua, move |lua, ()| {
         mare_shared::exec_ctx::check_mutation(lua, "unregister image resolver")?;
         resolver.close();
         if let Some(registry) = lua.app_data_ref::<Resolvers>() {

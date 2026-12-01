@@ -492,7 +492,9 @@ impl Host {
         }
         let mare: mlua::Table = kernel.lua().globals().get("mare")?;
         let shutdown_cancel = cancel.clone();
-        mare.set("is_shutting_down", kernel.lua().create_function(move |_, ()| Ok(shutdown_cancel.is_cancelled()))?)?;
+        mare_shared::lua::reg::set_sync_fn(kernel.lua(), &mare, "mare", "is_shutting_down", move |_, ()| {
+            Ok(shutdown_cancel.is_cancelled())
+        })?;
         crate::web_registry::install_lua(
             kernel.lua(),
             &mare,
@@ -715,7 +717,7 @@ impl Host {
 
     fn install_session_cancel_hook(self: &Arc<Self>) -> Result<()> {
         let weak = Arc::downgrade(self);
-        let cb = self.lua().create_function(move |_, _: MultiValue| {
+        let cb = mare_shared::lua::reg::internal_sync_fn(self.lua(), move |_, _: MultiValue| {
             if let Some(host) = weak.upgrade() {
                 host.rotate_session_cancel();
             }
@@ -729,7 +731,7 @@ impl Host {
 
     fn install_keymap_option_hook(self: &Arc<Self>) -> Result<()> {
         let ui = self.ui.clone();
-        let cb = self.lua().create_function(move |lua, event: Table| {
+        let cb = mare_shared::lua::reg::internal_sync_fn(self.lua(), move |lua, event: Table| {
             let name = event.get::<Option<String>>("name")?;
             match name.as_deref() {
                 Some("keys") => {

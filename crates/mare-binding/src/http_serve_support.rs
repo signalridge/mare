@@ -1,5 +1,6 @@
 // exec-ctx: not a tool entry (split from http_serve.rs; gated by exec_ctx::check at http_serve.rs:773)
 use super::*;
+use mare_shared::lua::reg;
 
 pub(super) struct ReceiverStreamBody {
     pub(super) rx: mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
@@ -93,9 +94,9 @@ impl Drop for HttpServer {
 
 impl UserData for HttpServer {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("addr", |_, this, ()| Ok(this.addr.to_string()));
-        m.add_method("port", |_, this, ()| Ok(this.addr.port()));
-        m.add_async_method("close", |_, this, ()| async move {
+        reg::sync_method(m, "mare.HttpServer", "addr", |_, this, ()| Ok(this.addr.to_string()));
+        reg::sync_method(m, "mare.HttpServer", "port", |_, this, ()| Ok(this.addr.port()));
+        reg::async_method(m, "mare.HttpServer", "close", |_, this, ()| async move {
             this.close_async().await;
             Ok(())
         });

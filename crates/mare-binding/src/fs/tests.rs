@@ -758,3 +758,724 @@ fn anchored_mkdir_remove_and_rename_refuse_protected_and_symlink_escapes() {
     let err = super::read::open_regular_nonblocking(&fifo, "fifo").unwrap_err();
     assert!(err.to_string().contains("not a regular file"), "{err}");
 }
+
+#[test]
+fn strict_list_preserves_path_resolution_errors_instead_of_masking_as_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("ok.txt"), "ok").unwrap();
+    // Symlink loop triggers realpath resolution failure (InvalidInput: too many symbolic links).
+    std::os::unix::fs::symlink(ws.join("loop_b"), ws.join("loop_a")).unwrap();
+    std::os::unix::fs::symlink(ws.join("loop_a"), ws.join("loop_b")).unwrap();
+
+    // Non-strict omits the broken entry and succeeds.
+    let non_strict = list_dir_entries(&ws, None, false).unwrap();
+    assert_eq!(non_strict, vec![("ok.txt".to_string(), super::dir::EntryKind::File)]);
+
+    // Strict must surface the genuine path-resolution error, NOT PermissionDenied ("read_dir blocked by policy").
+    let strict_err = list_dir_entries(&ws, None, true).unwrap_err();
+    assert_ne!(
+        strict_err.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "symlink-loop resolution error must not be rewritten as PermissionDenied: {strict_err:?}"
+    );
+    assert!(
+        !strict_err.to_string().contains("read_dir blocked by policy"),
+        "symlink-loop error must not claim policy denial: {strict_err}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn typed_fs_failures_distinguish_filenames_os_eacces_policy_growth_and_utf8() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let non_root = unsafe { libc::geteuid() } != 0;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    std::fs::write(ws.join("existing.txt"), "keep").unwrap();
+    std::fs::write(ws.join("big.txt"), vec![b'x'; 32]).unwrap();
+    std::fs::write(ws.join("bad_utf8.bin"), b"ok\n\xff\xfe\n").unwrap();
+    std::fs::write(ws.join("grow.txt"), [b'a'; 8]).unwrap();
+
+    struct RestoreMode(std::path::PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    // Native EACCES inside workspace (including a filename literally containing "sandbox:").
+    let eacces_file = ws.join("sandbox:locked.txt");
+    std::fs::write(&eacces_file, "secret-perms").unwrap();
+    std::fs::set_permissions(&eacces_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _g1 = RestoreMode(eacces_file.clone(), 0o644);
+    let locked_dir = ws.join("locked_dir");
+    std::fs::create_dir_all(&locked_dir).unwrap();
+    std::fs::write(locked_dir.join("sandbox:stat.txt"), "secret-stat").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _g2 = RestoreMode(locked_dir.clone(), 0o755);
+
+    // Path that is BOTH chmod 0o000 AND explicitly in deny_read: policy must win over EACCES.
+    let deny_locked = ws.join("deny_locked");
+    std::fs::create_dir_all(&deny_locked).unwrap();
+    std::fs::write(deny_locked.join("secret.txt"), "deny-and-eacces").unwrap();
+    std::fs::set_permissions(&deny_locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _g3 = RestoreMode(deny_locked.clone(), 0o755);
+
+    // Directories for strict/non-strict x no_follow x filter_denied matrix (separate dirs so
+    // filesystem entry iteration order is deterministic).
+    let matrix_deny_dir = ws.join("matrix_deny_dir");
+    std::fs::create_dir_all(&matrix_deny_dir).unwrap();
+    std::fs::write(matrix_deny_dir.join("visible.txt"), "ok").unwrap();
+    std::fs::write(matrix_deny_dir.join("denied.txt"), "secret").unwrap();
+
+    let matrix_loop_dir = ws.join("matrix_loop_dir");
+    std::fs::create_dir_all(&matrix_loop_dir).unwrap();
+    std::fs::write(matrix_loop_dir.join("visible.txt"), "ok").unwrap();
+    std::os::unix::fs::symlink(matrix_loop_dir.join("b_loop"), matrix_loop_dir.join("a_loop")).unwrap();
+    std::os::unix::fs::symlink(matrix_loop_dir.join("a_loop"), matrix_loop_dir.join("b_loop")).unwrap();
+
+    // FIFO whose filename literally contains "(too_large)" and one containing "sandbox:".
+    let fifo_too_large = ws.join("pipe(too_large).fifo");
+    let c1 = std::ffi::CString::new(fifo_too_large.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c1.as_ptr(), 0o600) }, 0);
+    let fifo_sandbox = ws.join("sandbox:pipe.fifo");
+    let c2 = std::ffi::CString::new(fifo_sandbox.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c2.as_ptr(), 0o600) }, 0);
+
+    // Symlink loop in a subdir for strict list.
+    let loop_dir = ws.join("loop_dir");
+    std::fs::create_dir_all(&loop_dir).unwrap();
+    std::fs::write(loop_dir.join("good.txt"), "hi").unwrap();
+    std::os::unix::fs::symlink(loop_dir.join("b"), loop_dir.join("a")).unwrap();
+    std::os::unix::fs::symlink(loop_dir.join("a"), loop_dir.join("b")).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.globals().set("OUTSIDE", outside.join("secret.txt").to_string_lossy().into_owned()).unwrap();
+
+    // Growth-during-read triggers TooLarge (scoped to this Lua VM, safe across threads).
+    let grow_path = ws.join("grow.txt");
+    super::testing::set_read_capped_after_stat_hook_for_lua(&lua, move || {
+        use std::io::Write;
+        let mut w = std::fs::OpenOptions::new().append(true).open(&grow_path).unwrap();
+        w.write_all(&[b'b'; 32]).unwrap();
+    });
+
+    let res: mlua::Table = lua
+        .load(
+            r#"
+            local out = {}
+            local function rec(tag, ok_v, err, kind)
+                out[tag] = { v = ok_v, err = err, kind = kind }
+            end
+            rec("missing_too_large", mare.fs.read("missing(too_large).txt"))
+            rec("fifo_too_large", mare.fs.read("pipe(too_large).fifo"))
+            rec("fifo_sandbox", mare.fs.read("sandbox:pipe.fifo"))
+            rec("eacces_sandbox", mare.fs.read("sandbox:locked.txt"))
+            rec("read_too_large", mare.fs.read("big.txt", { max_bytes = 8 }))
+            rec("grow_too_large", mare.fs.read("grow.txt", { max_bytes = 16 }))
+            rec("win_too_large", mare.fs.read_window("big.txt", { max_bytes = 8 }))
+            rec("win_not_text", mare.fs.read_window("bad_utf8.bin"))
+            rec("win_eacces", mare.fs.read_window("sandbox:locked.txt"))
+            rec("create_new_plain", mare.fs.write("existing.txt", "x", { create_new = true }))
+            rec("create_new_atomic", mare.fs.write("existing.txt", "x", { create_new = true, atomic = true }))
+            rec("write_ro_policy", mare.fs.write("new.txt", "x", { policies = { { level = "read-only" } } }))
+            rec("stat_missing_strict", mare.fs.stat("missing(too_large).txt", { strict = true }))
+            rec("stat_eacces_strict", mare.fs.stat("locked_dir/sandbox:stat.txt", { strict = true }))
+            rec("stat_policy_strict", mare.fs.stat("big.txt", { strict = true, policies = { { level = "read-only", restrict_read = true, deny_read = { "big.txt" } } } }))
+            rec("list_loop_strict", mare.fs.list("loop_dir", { strict = true }))
+            rec("list_missing_strict", mare.fs.list("missing_dir", { strict = true }))
+            rec("list_loop_nonstrict", mare.fs.list("loop_dir"))
+
+            -- Directory listing matrix (strict/non-strict x no_follow x filter_denied)
+            local deny_pol = { { level = "workspace-write", deny_read = { "matrix_deny_dir/denied.txt" } } }
+            rec("matrix_strict_follow", mare.fs.list("matrix_deny_dir", { strict = true, no_follow = false, filter_denied = false, policies = deny_pol }))
+            rec("matrix_strict_nofollow", mare.fs.list("matrix_deny_dir", { strict = true, no_follow = true, filter_denied = false, policies = deny_pol }))
+            rec("matrix_strict_filter_nofollow", mare.fs.list("matrix_loop_dir", { strict = true, no_follow = true, filter_denied = true, policies = deny_pol }))
+            local filtered_deny_list = mare.fs.list("matrix_deny_dir", { strict = true, no_follow = true, filter_denied = true, policies = deny_pol })
+            out.matrix_filtered_deny_len = #filtered_deny_list
+            local ns_loop = mare.fs.list("matrix_loop_dir", { strict = false, no_follow = true, filter_denied = true, policies = deny_pol })
+            out.matrix_nonstrict_len = #ns_loop
+
+            mare.proc.sandbox.set_current({ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "deny_locked" }, accept_partial = { "fs_deny_read" } })
+            mare.exec.run({ tool = "read" }, function()
+                rec("exec_stat_strict", mare.fs.stat(OUTSIDE, { strict = true }))
+                local ok_pcall, err_pcall = pcall(mare.fs.read, OUTSIDE)
+                out.exec_read_pcall = { ok = ok_pcall, err = tostring(err_pcall) }
+                -- Active exec_ctx: genuine EACCES / ELOOP / ENOTDIR in workspace must return io_failed,
+                -- NOT policy denial; deny_read + 0o000 must still raise denied without leaking EACCES.
+                rec("exec_eacces_read", mare.fs.read("locked_dir/sandbox:stat.txt"))
+                rec("exec_eacces_win", mare.fs.read_window("locked_dir/sandbox:stat.txt"))
+                rec("exec_eacces_stat", mare.fs.stat("locked_dir/sandbox:stat.txt", { strict = true }))
+                rec("exec_eloop_read", mare.fs.read("loop_dir/a"))
+                rec("exec_eloop_stat", mare.fs.stat("loop_dir/a", { strict = true }))
+                rec("exec_enotdir_read", mare.fs.read("existing.txt/child"))
+                local ok_dl, err_dl = pcall(mare.fs.read, "deny_locked/secret.txt")
+                out.exec_deny_locked_pcall = { ok = ok_dl, err = tostring(err_dl) }
+                rec("exec_deny_locked_stat", mare.fs.stat("deny_locked/secret.txt", { strict = true }))
+            end)
+            return out
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    let _ = std::fs::set_permissions(&eacces_file, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755));
+    let _ = std::fs::set_permissions(&deny_locked, std::fs::Permissions::from_mode(0o755));
+
+    let kind_of = |tag: &str| -> String {
+        let entry: mlua::Table = res.get(tag).unwrap();
+        entry.get::<Option<String>>("kind").unwrap().unwrap_or_else(|| {
+            let err: Option<String> = entry.get("err").unwrap();
+            panic!("{tag} missing kind (err={err:?})")
+        })
+    };
+
+    assert_eq!(kind_of("missing_too_large"), "not_found");
+    assert_eq!(kind_of("fifo_too_large"), "io_failed");
+    assert_eq!(kind_of("fifo_sandbox"), "io_failed");
+    if non_root {
+        assert_eq!(kind_of("eacces_sandbox"), "io_failed");
+        assert_eq!(kind_of("win_eacces"), "io_failed");
+        assert_eq!(kind_of("stat_eacces_strict"), "io_failed");
+        assert_eq!(kind_of("exec_eacces_read"), "io_failed");
+        assert_eq!(kind_of("exec_eacces_win"), "io_failed");
+        assert_eq!(kind_of("exec_eacces_stat"), "io_failed");
+    }
+    assert_eq!(kind_of("read_too_large"), "too_large");
+    assert_eq!(kind_of("grow_too_large"), "too_large");
+    assert_eq!(kind_of("win_too_large"), "too_large");
+    assert_eq!(kind_of("win_not_text"), "not_text");
+    assert_eq!(kind_of("create_new_plain"), "already_exists");
+    assert_eq!(kind_of("create_new_atomic"), "already_exists");
+    assert_eq!(kind_of("write_ro_policy"), "denied");
+    assert_eq!(kind_of("stat_missing_strict"), "not_found");
+    assert_eq!(kind_of("stat_policy_strict"), "denied");
+    assert_eq!(kind_of("list_loop_strict"), "io_failed");
+    assert_eq!(kind_of("list_missing_strict"), "not_found");
+    assert_eq!(kind_of("matrix_strict_follow"), "denied");
+    assert_eq!(kind_of("matrix_strict_nofollow"), "denied");
+    assert_eq!(kind_of("matrix_strict_filter_nofollow"), "io_failed");
+    assert_eq!(res.get::<usize>("matrix_filtered_deny_len").unwrap(), 1);
+    assert_eq!(res.get::<usize>("matrix_nonstrict_len").unwrap(), 1);
+    assert_eq!(kind_of("exec_stat_strict"), "denied");
+    assert_eq!(kind_of("exec_eloop_read"), "io_failed");
+    assert_eq!(kind_of("exec_eloop_stat"), "io_failed");
+    assert_eq!(kind_of("exec_enotdir_read"), "io_failed");
+    assert_eq!(kind_of("exec_deny_locked_stat"), "denied");
+
+    let non_strict: mlua::Table = res.get("list_loop_nonstrict").unwrap();
+    let list_v: mlua::Table = non_strict.get("v").unwrap();
+    assert_eq!(list_v.len().unwrap(), 1);
+    let exec_pcall: mlua::Table = res.get("exec_read_pcall").unwrap();
+    assert!(!exec_pcall.get::<bool>("ok").unwrap());
+    let exec_dl: mlua::Table = res.get("exec_deny_locked_pcall").unwrap();
+    assert!(!exec_dl.get::<bool>("ok").unwrap());
+    assert!(
+        exec_dl.get::<String>("err").unwrap().contains("denied"),
+        "deny_read + 0o000 must raise denied: {:?}",
+        exec_dl.get::<String>("err")
+    );
+
+    // Identical messages with different FsErrorKind, and same FsErrorKind with different messages.
+    let same_msg_denied = super::FsFailure::denied("ambiguous detail (too_large) sandbox:");
+    let same_msg_io = super::FsFailure::io_failed("ambiguous detail (too_large) sandbox:");
+    let diff_msg_io = super::FsFailure::io_failed("totally different message");
+    let to_tuple = |f: &super::FsFailure| -> (Option<String>, String, String) {
+        use mlua::FromLua;
+        let mut it = super::lua_api::fs_failure_tuple(&lua, f).unwrap().into_iter();
+        let v = it.next().unwrap();
+        let msg = it.next().unwrap();
+        let kind = it.next().unwrap();
+        let v_opt = if v.is_nil() { None } else { Some(String::from_lua(v, &lua).unwrap()) };
+        (v_opt, String::from_lua(msg, &lua).unwrap(), String::from_lua(kind, &lua).unwrap())
+    };
+    assert_eq!(
+        to_tuple(&same_msg_denied),
+        (None, "ambiguous detail (too_large) sandbox:".to_string(), "denied".to_string())
+    );
+    assert_eq!(
+        to_tuple(&same_msg_io),
+        (None, "ambiguous detail (too_large) sandbox:".to_string(), "io_failed".to_string())
+    );
+    assert_eq!(to_tuple(&diff_msg_io), (None, "totally different message".to_string(), "io_failed".to_string()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn combined_exec_ctx_and_explicit_policies_preserve_denial_vs_eacces() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let non_root = unsafe { libc::geteuid() } != 0;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+
+    let explicit_denied_dir = ws.join("explicit_denied_locked");
+    let exec_denied_dir = ws.join("exec_denied_locked");
+    let open_locked_dir = ws.join("open_locked");
+    for d in [&explicit_denied_dir, &exec_denied_dir, &open_locked_dir] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("secret.txt"), "top-secret").unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.to_path_buf()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let res: mlua::Table = lua
+        .load(
+            r#"
+            local out = {}
+            local function rec(tag, ok, err, kind)
+                out[tag] = { ok = ok ~= nil, err = err, kind = kind }
+            end
+            mare.proc.sandbox.set_current({
+                level = "workspace-write",
+                exclude_slash_tmp = true,
+                exclude_tmpdir_env_var = true,
+                restrict_read = true,
+                deny_read = { "exec_denied_locked" },
+                accept_partial = { "fs_deny_read" },
+            })
+            mare.exec.run({ tool = "read" }, function()
+                local explicit_pol = { { level = "workspace-write", deny_read = { "explicit_denied_locked" } } }
+                local permissive_pol = { { level = "workspace-write" } }
+
+                -- Permissive exec_ctx + restrictive explicit opts.policies on chmod 0o000 -> "denied", NOT "io_failed".
+                rec("exp_read", mare.fs.read("explicit_denied_locked/secret.txt", { policies = explicit_pol }))
+                rec("exp_win", mare.fs.read_window("explicit_denied_locked/secret.txt", { policies = explicit_pol }))
+                rec("exp_stat", mare.fs.stat("explicit_denied_locked/secret.txt", { strict = true, policies = explicit_pol }))
+                rec("exp_list", mare.fs.list("explicit_denied_locked", { strict = true, policies = explicit_pol }))
+
+                -- Restrictive exec_ctx + permissive explicit opts.policies on chmod 0o000 -> raises "denied".
+                local ok_r, err_r = pcall(mare.fs.read, "exec_denied_locked/secret.txt", { policies = permissive_pol })
+                out.exec_read = { ok = ok_r, err = tostring(err_r) }
+                local ok_w, err_w = pcall(mare.fs.read_window, "exec_denied_locked/secret.txt", { policies = permissive_pol })
+                out.exec_win = { ok = ok_w, err = tostring(err_w) }
+                local ok_l, err_l = pcall(mare.fs.list, "exec_denied_locked", { strict = true, policies = permissive_pol })
+                out.exec_list = { ok = ok_l, err = tostring(err_l) }
+                rec("exec_stat", mare.fs.stat("exec_denied_locked/secret.txt", { strict = true, policies = permissive_pol }))
+
+                -- Both permissive on chmod 0o000 -> genuine EACCES -> "io_failed".
+                rec("open_read", mare.fs.read("open_locked/secret.txt", { policies = permissive_pol }))
+                rec("open_win", mare.fs.read_window("open_locked/secret.txt", { policies = permissive_pol }))
+                rec("open_stat", mare.fs.stat("open_locked/secret.txt", { strict = true, policies = permissive_pol }))
+                rec("open_list", mare.fs.list("open_locked", { strict = true, policies = permissive_pol }))
+            end)
+            return out
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    for d in [&explicit_denied_dir, &exec_denied_dir, &open_locked_dir] {
+        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755));
+    }
+
+    for tag in ["exp_read", "exp_win", "exp_stat", "exp_list", "exec_stat"] {
+        let row: mlua::Table = res.get(tag).unwrap();
+        assert!(!row.get::<bool>("ok").unwrap(), "{tag}");
+        assert_eq!(row.get::<String>("kind").unwrap(), "denied", "{tag}");
+    }
+    for tag in ["exec_read", "exec_win", "exec_list"] {
+        let row: mlua::Table = res.get(tag).unwrap();
+        assert!(!row.get::<bool>("ok").unwrap(), "{tag}");
+        assert!(row.get::<String>("err").unwrap().contains("denied"), "{tag}: {:?}", row.get::<String>("err"));
+    }
+    if non_root {
+        for tag in ["open_read", "open_win", "open_stat", "open_list"] {
+            let row: mlua::Table = res.get(tag).unwrap();
+            assert!(!row.get::<bool>("ok").unwrap(), "{tag}");
+            assert_eq!(row.get::<String>("kind").unwrap(), "io_failed", "{tag}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn dangling_symlink_listing_preserves_allowed_and_rejects_denied_under_policies() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+    let sub = ws.join("sub");
+    let denied_dir = ws.join("denied_dir");
+    let outside = ws.join("outside_missing");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&denied_dir).unwrap();
+    std::fs::write(sub.join("ok.txt"), "ok").unwrap();
+
+    // Allowed dangling symlinks pointing within `sub` (direct & chained `a -> b -> missing` &
+    // intermediate dangling dir `c -> missing_dir/leaf`), plus denied dangling symlinks pointing
+    // into `denied_dir` or outside allowed `readable` roots.
+    std::os::unix::fs::symlink("missing_in_sub.txt", sub.join("dangling_ok")).unwrap();
+    std::os::unix::fs::symlink("dangling_ok", sub.join("dangling_chain_ok")).unwrap();
+    std::os::unix::fs::symlink("missing_sub_dir", sub.join("dangling_dir")).unwrap();
+    std::os::unix::fs::symlink("dangling_dir/leaf.txt", sub.join("dangling_via_dir_ok")).unwrap();
+    std::os::unix::fs::symlink(denied_dir.join("missing_secret.txt"), sub.join("dangling_denied")).unwrap();
+    std::os::unix::fs::symlink("dangling_denied", sub.join("dangling_chain_denied")).unwrap();
+    std::os::unix::fs::symlink(&outside, sub.join("dangling_outside")).unwrap();
+    std::os::unix::fs::symlink("dangling_outside", sub.join("dangling_chain_outside")).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let sub_str = sub.to_string_lossy().into_owned();
+    let denied_str = denied_dir.to_string_lossy().into_owned();
+    let res: mlua::Table = lua
+        .load(format!(
+            r#"
+            local out = {{}}
+            local function collect(list)
+                local m = {{}}
+                if list then
+                    for _, e in ipairs(list) do m[e.name] = e.kind end
+                end
+                return m
+            end
+
+            -- 1. `deny_read` alone (restrict_read = false): `dangling_outside` remains allowed,
+            --    while `dangling_denied` and `dangling_chain_denied` are denied.
+            local pol_deny_only = {{ {{ level = "read-only", restrict_read = false, deny_read = {{ {denied_str:?} }} }} }}
+            local d_flt, d_err, d_kind = mare.fs.list("sub", {{ strict = true, filter_denied = true, policies = pol_deny_only }})
+            out.deny_only_ok = d_flt ~= nil
+            out.deny_only_err = d_err
+            out.deny_only_kind = d_kind
+            out.deny_only_names = collect(d_flt)
+            local d_uf, _, d_uf_kind = mare.fs.list("sub", {{ strict = true, filter_denied = false, policies = pol_deny_only }})
+            out.deny_only_uf_ok = d_uf ~= nil
+            out.deny_only_uf_kind = d_uf_kind
+
+            -- 2. `restrict_read` alone (no `deny_read`): both `denied_dir` and `outside` targets
+            --    are rejected because neither falls inside `readable = {{ sub }}`.
+            local pol_restrict_only = {{ {{ level = "read-only", restrict_read = true, readable = {{ {sub_str:?} }} }} }}
+            local r_flt, r_err, r_kind = mare.fs.list("sub", {{ strict = true, filter_denied = true, policies = pol_restrict_only }})
+            out.restrict_only_ok = r_flt ~= nil
+            out.restrict_only_err = r_err
+            out.restrict_only_kind = r_kind
+            out.restrict_only_names = collect(r_flt)
+            local r_uf, _, r_uf_kind = mare.fs.list("sub", {{ strict = true, filter_denied = false, policies = pol_restrict_only }})
+            out.restrict_only_uf_ok = r_uf ~= nil
+            out.restrict_only_uf_kind = r_uf_kind
+
+            -- 3. Combined `restrict_read` + `deny_read`.
+            local pol_allow_sub = {{ {{ level = "read-only", restrict_read = true, readable = {{ {sub_str:?} }}, deny_read = {{ {denied_str:?} }} }} }}
+            local filtered, f_err, f_kind = mare.fs.list("sub", {{ strict = true, filter_denied = true, policies = pol_allow_sub }})
+            out.filtered_ok = filtered ~= nil
+            out.filtered_err = f_err
+            out.filtered_kind = f_kind
+            out.filtered_names = collect(filtered)
+
+            local ns, ns_err = mare.fs.list("sub", {{ strict = false, policies = pol_allow_sub }})
+            out.ns_ok = ns ~= nil
+            out.ns_names = collect(ns)
+
+            local strict_uf, suf_err, suf_kind = mare.fs.list("sub", {{ strict = true, filter_denied = false, policies = pol_allow_sub }})
+            out.strict_uf_ok = strict_uf ~= nil
+            out.strict_uf_kind = suf_kind
+            out.strict_uf_err = suf_err
+            return out
+            "#
+        ))
+        .eval_async()
+        .await
+        .unwrap();
+
+    // 1. `deny_read` alone
+    assert!(
+        res.get::<bool>("deny_only_ok").unwrap(),
+        "deny_read-only must allow non-denied dangling symlinks: err={:?} kind={:?}",
+        res.get::<Option<String>>("deny_only_err").unwrap(),
+        res.get::<Option<String>>("deny_only_kind").unwrap()
+    );
+    let deny_only_names: mlua::Table = res.get("deny_only_names").unwrap();
+    assert_eq!(deny_only_names.get::<Option<String>>("ok.txt").unwrap(), Some("file".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_chain_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_via_dir_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_outside").unwrap(), Some("other".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_chain_outside").unwrap(), Some("other".to_string()));
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_denied").unwrap(), None);
+    assert_eq!(deny_only_names.get::<Option<String>>("dangling_chain_denied").unwrap(), None);
+    assert!(!res.get::<bool>("deny_only_uf_ok").unwrap());
+    assert_eq!(res.get::<Option<String>>("deny_only_uf_kind").unwrap(), Some("denied".to_string()));
+
+    // 2. `restrict_read` alone
+    assert!(
+        res.get::<bool>("restrict_only_ok").unwrap(),
+        "restrict_read-only must allow readable dangling symlinks: err={:?} kind={:?}",
+        res.get::<Option<String>>("restrict_only_err").unwrap(),
+        res.get::<Option<String>>("restrict_only_kind").unwrap()
+    );
+    let restrict_only_names: mlua::Table = res.get("restrict_only_names").unwrap();
+    assert_eq!(restrict_only_names.get::<Option<String>>("ok.txt").unwrap(), Some("file".to_string()));
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_chain_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_via_dir_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_denied").unwrap(), None);
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_chain_denied").unwrap(), None);
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_outside").unwrap(), None);
+    assert_eq!(restrict_only_names.get::<Option<String>>("dangling_chain_outside").unwrap(), None);
+    assert!(!res.get::<bool>("restrict_only_uf_ok").unwrap());
+    assert_eq!(res.get::<Option<String>>("restrict_only_uf_kind").unwrap(), Some("denied".to_string()));
+
+    // 3. Combined policy checks
+    assert!(
+        res.get::<bool>("filtered_ok").unwrap(),
+        "strict+filter_denied must allow valid dangling symlink instead of failing not_found: err={:?} kind={:?}",
+        res.get::<Option<String>>("filtered_err").unwrap(),
+        res.get::<Option<String>>("filtered_kind").unwrap()
+    );
+    let filtered_names: mlua::Table = res.get("filtered_names").unwrap();
+    assert_eq!(filtered_names.get::<Option<String>>("ok.txt").unwrap(), Some("file".to_string()));
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_chain_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_via_dir_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_denied").unwrap(), None);
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_chain_denied").unwrap(), None);
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_outside").unwrap(), None);
+    assert_eq!(filtered_names.get::<Option<String>>("dangling_chain_outside").unwrap(), None);
+
+    assert!(res.get::<bool>("ns_ok").unwrap());
+    let ns_names: mlua::Table = res.get("ns_names").unwrap();
+    assert_eq!(ns_names.get::<Option<String>>("ok.txt").unwrap(), Some("file".to_string()));
+    assert_eq!(ns_names.get::<Option<String>>("dangling_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(ns_names.get::<Option<String>>("dangling_chain_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(ns_names.get::<Option<String>>("dangling_via_dir_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(ns_names.get::<Option<String>>("dangling_denied").unwrap(), None);
+    assert_eq!(ns_names.get::<Option<String>>("dangling_chain_denied").unwrap(), None);
+    assert_eq!(ns_names.get::<Option<String>>("dangling_outside").unwrap(), None);
+    assert_eq!(ns_names.get::<Option<String>>("dangling_chain_outside").unwrap(), None);
+
+    assert!(!res.get::<bool>("strict_uf_ok").unwrap());
+    assert_eq!(res.get::<Option<String>>("strict_uf_kind").unwrap(), Some("denied".to_string()));
+}
+
+#[tokio::test]
+async fn dangling_symlink_chain_respects_exact_40_hop_limit() {
+    use crate::ossandbox::access::{ReadPoliciesError, check_dangling_read_policies};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+    let sub_40 = ws.join("sub_40");
+    let sub_41 = ws.join("sub_41");
+    let denied_dir = ws.join("denied_dir");
+    let sub_40_denied = ws.join("sub_40_denied");
+    std::fs::create_dir_all(&sub_40).unwrap();
+    std::fs::create_dir_all(&sub_41).unwrap();
+    std::fs::create_dir_all(&denied_dir).unwrap();
+    std::fs::create_dir_all(&sub_40_denied).unwrap();
+
+    // 40-hop allowed chain: `hop_40 -> hop_39 -> ... -> hop_1 -> missing_leaf.txt`
+    std::os::unix::fs::symlink("missing_leaf.txt", sub_40.join("hop_1")).unwrap();
+    for i in 2..=40 {
+        std::os::unix::fs::symlink(format!("hop_{}", i - 1), sub_40.join(format!("hop_{i}"))).unwrap();
+    }
+    // 41-hop chain: `hop_41 -> ../sub_40/hop_40` (41 total symlinks)
+    std::os::unix::fs::symlink(sub_40.join("hop_40"), sub_41.join("hop_41")).unwrap();
+
+    // 40-hop denied chain: `dhop_40 -> ... -> dhop_1 -> denied_dir/secret.txt`
+    std::os::unix::fs::symlink(denied_dir.join("secret.txt"), sub_40_denied.join("dhop_1")).unwrap();
+    for i in 2..=40 {
+        std::os::unix::fs::symlink(format!("dhop_{}", i - 1), sub_40_denied.join(format!("dhop_{i}"))).unwrap();
+    }
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let ws_str = ws.to_string_lossy().into_owned();
+    let denied_str = denied_dir.to_string_lossy().into_owned();
+    let res: mlua::Table = lua
+        .load(format!(
+            r#"
+            local out = {{}}
+            local pol = {{ {{ level = "read-only", restrict_read = true, readable = {{ {ws_str:?} }}, deny_read = {{ {denied_str:?} }} }} }}
+            -- Use `no_follow = true` so cross-platform listing uses `lstat` instead of kernel `stat`
+            -- (macOS kernel `MAXSYMLINKS` is 32, below the resolver's 40-hop policy budget).
+            local ok40, err40, kind40 = mare.fs.list("sub_40", {{ strict = true, no_follow = true, filter_denied = false, policies = pol }})
+            out.ok40 = ok40 ~= nil
+            out.err40 = err40
+            out.kind40 = kind40
+            out.has_hop40 = false
+            if ok40 then
+                for _, e in ipairs(ok40) do
+                    if e.name == "hop_40" and e.kind == "other" then
+                        out.has_hop40 = true
+                    end
+                end
+            end
+
+            local d40, derr40, dkind40 = mare.fs.list("sub_40_denied", {{ strict = true, no_follow = true, filter_denied = false, policies = pol }})
+            out.d40_ok = d40 ~= nil
+            out.dkind40 = dkind40
+
+            local list41, err41, kind41 = mare.fs.list("sub_41", {{ strict = true, no_follow = true, filter_denied = true, policies = pol }})
+            out.list41_ok = list41 ~= nil
+            out.err41 = err41
+            out.kind41 = kind41
+            return out
+            "#
+        ))
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert!(
+        res.get::<bool>("ok40").unwrap(),
+        "40-hop dangling chain must succeed: err={:?} kind={:?}",
+        res.get::<Option<String>>("err40").unwrap(),
+        res.get::<Option<String>>("kind40").unwrap()
+    );
+    assert!(res.get::<bool>("has_hop40").unwrap());
+    assert!(!res.get::<bool>("d40_ok").unwrap());
+    assert_eq!(res.get::<Option<String>>("dkind40").unwrap(), Some("denied".to_string()));
+
+    assert!(!res.get::<bool>("list41_ok").unwrap());
+    assert_eq!(res.get::<Option<String>>("kind41").unwrap(), Some("io_failed".to_string()));
+    let err41 = res.get::<Option<String>>("err41").unwrap().unwrap_or_default();
+    assert!(err41.contains("too many symbolic links"), "expected too many symbolic links, got: {err41}");
+
+    // Also verify `check_dangling_read_policies` directly at the exact 40 vs 41 hop boundary.
+    let pol_val = lua
+        .load(format!(
+            r#"{{ level = "read-only", restrict_read = true, readable = {{ {ws_str:?} }}, deny_read = {{ {denied_str:?} }} }}"#
+        ))
+        .eval::<mlua::Value>()
+        .unwrap();
+    let pol_rust = crate::ossandbox::Policy::from_lua(&lua, &pol_val, &ws).unwrap().unwrap();
+    let policies = [pol_rust];
+
+    assert!(check_dangling_read_policies(&policies, &sub_40.join("hop_40"), &sub_40.join("hop_39"), &ws).unwrap());
+    match check_dangling_read_policies(&policies, &sub_40_denied.join("dhop_40"), &sub_40_denied.join("dhop_39"), &ws) {
+        Err(ReadPoliciesError::Denied { .. }) => {}
+        other => panic!("expected 40-hop denied chain to fail Denied, got: {other:?}"),
+    }
+    match check_dangling_read_policies(&policies, &sub_41.join("hop_41"), &sub_40.join("hop_40"), &ws) {
+        Err(ReadPoliciesError::Io(e)) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(e.to_string().contains("too many symbolic links"), "expected 'too many symbolic links', got: {e}");
+        }
+        other => panic!("expected 41-hop chain to fail InvalidInput, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn dangling_symlink_host_protected_targets_are_filtered_silently() {
+    use crate::ossandbox::access::check_dangling_read_policies;
+
+    const CHILD: &str = "MARE_TEST_DANGLING_HOST_PROTECT";
+    let Ok(ws_str) = std::env::var(CHILD) else {
+        let ws = tempfile::tempdir().unwrap();
+        let mare_home = ws.path().join("mare-home");
+        std::fs::create_dir_all(&mare_home).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fs::tests::dangling_symlink_host_protected_targets_are_filtered_silently",
+                "--nocapture",
+            ])
+            .env(CHILD, ws.path())
+            .env("MARE_HOME", &mare_home)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status);
+        assert!(
+            stdout.contains("DANGLING_HOST_PROTECT_VERIFIED"),
+            "missing marker:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    };
+
+    let ws = dunce::canonicalize(std::path::Path::new(&ws_str)).unwrap();
+    let token_file = mare_shared::paths::host_token_file();
+    let host_dir = token_file.parent().unwrap().to_path_buf();
+    mare_shared::private::create_dir_all(&host_dir).unwrap();
+    std::fs::write(&token_file, "secret").unwrap();
+
+    let sub = ws.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("ok.txt"), "ok").unwrap();
+    std::os::unix::fs::symlink("missing_in_sub.txt", sub.join("dangling_ok")).unwrap();
+    let missing_in_host = host_dir.join("missing_backup_token");
+    std::os::unix::fs::symlink(&missing_in_host, sub.join("dangling_host")).unwrap();
+    std::os::unix::fs::symlink("dangling_host", sub.join("dangling_host_chain")).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Even with `strict = true, filter_denied = false` and no `deny_read`/`restrict_read`,
+    // `ProtectedHostMatcher` silently filters host-protected dangling symlinks (`Ok(false)`).
+    let res: mlua::Table = lua
+        .load(
+            r#"
+            local out = {}
+            local pol = { { level = "read-only" } }
+            local list, err, kind = mare.fs.list("sub", { strict = true, filter_denied = false, policies = pol })
+            out.ok = list ~= nil
+            out.err = err
+            out.kind = kind
+            out.names = {}
+            if list then
+                for _, e in ipairs(list) do out.names[e.name] = e.kind end
+            end
+            return out
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert!(
+        res.get::<bool>("ok").unwrap(),
+        "host-protected dangling symlinks must be silently trimmed even with strict+filter_denied=false: err={:?} kind={:?}",
+        res.get::<Option<String>>("err").unwrap(),
+        res.get::<Option<String>>("kind").unwrap()
+    );
+    let names: mlua::Table = res.get("names").unwrap();
+    assert_eq!(names.get::<Option<String>>("ok.txt").unwrap(), Some("file".to_string()));
+    assert_eq!(names.get::<Option<String>>("dangling_ok").unwrap(), Some("other".to_string()));
+    assert_eq!(names.get::<Option<String>>("dangling_host").unwrap(), None);
+    assert_eq!(names.get::<Option<String>>("dangling_host_chain").unwrap(), None);
+
+    let pol_val = lua.load(r#"{ level = "read-only" }"#).eval::<mlua::Value>().unwrap();
+    let policies = [crate::ossandbox::Policy::from_lua(&lua, &pol_val, &ws).unwrap().unwrap()];
+    assert!(!check_dangling_read_policies(&policies, &sub.join("dangling_host"), &missing_in_host, &ws).unwrap());
+    assert!(
+        !check_dangling_read_policies(&policies, &sub.join("dangling_host_chain"), &sub.join("dangling_host"), &ws)
+            .unwrap()
+    );
+    assert!(
+        check_dangling_read_policies(&policies, &sub.join("dangling_ok"), &sub.join("missing_in_sub.txt"), &ws)
+            .unwrap()
+    );
+    println!("DANGLING_HOST_PROTECT_VERIFIED");
+}

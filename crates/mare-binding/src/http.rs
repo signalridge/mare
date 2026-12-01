@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::task::opt_token;
 use crate::sse::{self, Caps as SseCaps};
-use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_shared::lua::{json_to_lua, lua_to_json, reg, rt_err};
 
 #[path = "http_authorized.rs"]
 mod authorized;
@@ -712,52 +712,39 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // inside a tool call with a restricted network, every hop is authorized and pinned by the
     // shared network layer; outside tool calls / with an open network the
     // request goes out as asked. The context is captured before the first await.
-    t.set(
-        "request",
-        lua.create_async_function(|lua, opts: Table| {
-            let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let authz = crate::exec_ctx::active(&lua);
-            async move {
-                barrier?;
-                request(lua, opts, authz?).await
-            }
-        })?,
-    )?;
-    t.set(
-        "listen_once",
-        lua.create_async_function(|lua, opts: Table| {
-            let pre = crate::exec_ctx::check(&lua, "network", "localhost");
-            async move {
-                pre?;
-                listen_once(lua, opts).await
-            }
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.http", "request", |lua, opts: Table| {
+        let barrier = crate::exec_gate::check_unpoisoned(&lua);
+        let authz = crate::exec_ctx::active(&lua);
+        async move {
+            barrier?;
+            request(lua, opts, authz?).await
+        }
+    })?;
+    reg::set_async_fn(lua, &t, "mare.http", "listen_once", |lua, opts: Table| {
+        let pre = crate::exec_ctx::check(&lua, "network", "localhost");
+        async move {
+            pre?;
+            listen_once(lua, opts).await
+        }
+    })?;
     // retry_after(headers) -> ms | nil: `retry-after-ms`, `Retry-After` seconds or HTTP date
-    t.set(
-        "retry_after",
-        lua.create_function(|_, h: Table| {
-            let pairs: Vec<(String, String)> = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
-            Ok(retry_after_ms(&pairs))
-        })?,
-    )?;
-    t.set(
-        "url_encode",
-        lua.create_function(|_, s: String| Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()))?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.http", "retry_after", |_, h: Table| {
+        let pairs: Vec<(String, String)> = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+        Ok(retry_after_ms(&pairs))
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.http", "url_encode", |_, s: String| {
+        Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>())
+    })?;
     // build_url(base, {k=v}) -> string
-    t.set(
-        "build_url",
-        lua.create_function(|_, (base, q): (String, Option<Table>)| {
-            let mut u = url::Url::parse(&base).map_err(rt_err)?;
-            if let Some(q) = q {
-                let mut pairs: Vec<(String, String)> = q.pairs::<String, String>().collect::<mlua::Result<_>>()?;
-                pairs.sort();
-                u.query_pairs_mut().extend_pairs(pairs);
-            }
-            Ok(u.to_string())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.http", "build_url", |_, (base, q): (String, Option<Table>)| {
+        let mut u = url::Url::parse(&base).map_err(rt_err)?;
+        if let Some(q) = q {
+            let mut pairs: Vec<(String, String)> = q.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+            pairs.sort();
+            u.query_pairs_mut().extend_pairs(pairs);
+        }
+        Ok(u.to_string())
+    })?;
     crate::ws::install(lua, &t)?;
     crate::http_serve::install(lua, &t)?;
     mare.set("http", t)?;

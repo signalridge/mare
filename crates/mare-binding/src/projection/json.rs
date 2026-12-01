@@ -1,4 +1,5 @@
 //! JSON projection, key checking, and native-authorized restoration.
+use mare_shared::lua::reg;
 use mlua::{Lua, Table, UserData, Value};
 use std::{
     collections::HashSet,
@@ -142,43 +143,40 @@ pub fn authorize(
 }
 
 pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
-    api.set(
-        "restore",
-        lua.create_function(|lua, (v, revision): (Value, u64)| {
-            let context = mare_shared::exec_ctx::current(lua)
-                .ok_or_else(|| error("PROJECTION_CONTEXT: restoration requires an approved execution context"))?;
-            let authorization = context
-                .get::<Option<mlua::AnyUserData>>("projection_authorization")?
-                .ok_or_else(|| error("PROJECTION_AUTHORIZATION: restoration requires native human authorization"))?;
-            let authorization = authorization
-                .borrow::<RestoreAuthorization>()
-                .map_err(|_| error("PROJECTION_AUTHORIZATION: invalid restoration capability"))?;
-            if context.get::<Option<String>>("approval_snapshot")?.as_deref() != Some(authorization.snapshot.as_str())
-                || context.get::<Option<u64>>("projection_version")? != Some(revision)
-                || authorization.revision != revision
-                || mare_shared::lua::strict_lua_to_json(lua, v.clone())? != authorization.arguments
-            {
-                return Err(error("PROJECTION_AUTHORIZATION: arguments are not bound to this approved execution"));
-            }
+    reg::set_sync_fn(lua, api, "mare.projection", "restore", |lua, (v, revision): (Value, u64)| {
+        let context = mare_shared::exec_ctx::current(lua)
+            .ok_or_else(|| error("PROJECTION_CONTEXT: restoration requires an approved execution context"))?;
+        let authorization = context
+            .get::<Option<mlua::AnyUserData>>("projection_authorization")?
+            .ok_or_else(|| error("PROJECTION_AUTHORIZATION: restoration requires native human authorization"))?;
+        let authorization = authorization
+            .borrow::<RestoreAuthorization>()
+            .map_err(|_| error("PROJECTION_AUTHORIZATION: invalid restoration capability"))?;
+        if context.get::<Option<String>>("approval_snapshot")?.as_deref() != Some(authorization.snapshot.as_str())
+            || context.get::<Option<u64>>("projection_version")? != Some(revision)
+            || authorization.revision != revision
+            || mare_shared::lua::strict_lua_to_json(lua, v.clone())? != authorization.arguments
+        {
+            return Err(error("PROJECTION_AUTHORIZATION: arguments are not bound to this approved execution"));
+        }
 
-            let state = state(lua);
-            let r = state.0.lock().map_err(|_| error("projection registry unavailable"))?.clone();
-            if r.revision != revision {
-                return Err(error("PROJECTION_CHANGED: value registrations changed"));
-            }
-            if authorization.used.swap(true, Ordering::SeqCst) {
-                return Err(error("PROJECTION_AUTHORIZATION: restoration capability was already consumed"));
-            }
-            let mut walk_state = WalkState {
-                seen: HashSet::new(),
-                budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
-                invalid: InvalidUtf8::Reject,
-            };
-            let restored = r.walk(lua, v, true, 0, &mut walk_state)?;
-            if state.0.lock().map_err(|_| error("projection registry unavailable"))?.revision != revision {
-                return Err(error("PROJECTION_CHANGED: value registrations changed during restoration"));
-            }
-            Ok(restored)
-        })?,
-    )
+        let state = state(lua);
+        let r = state.0.lock().map_err(|_| error("projection registry unavailable"))?.clone();
+        if r.revision != revision {
+            return Err(error("PROJECTION_CHANGED: value registrations changed"));
+        }
+        if authorization.used.swap(true, Ordering::SeqCst) {
+            return Err(error("PROJECTION_AUTHORIZATION: restoration capability was already consumed"));
+        }
+        let mut walk_state = WalkState {
+            seen: HashSet::new(),
+            budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+            invalid: InvalidUtf8::Reject,
+        };
+        let restored = r.walk(lua, v, true, 0, &mut walk_state)?;
+        if state.0.lock().map_err(|_| error("projection registry unavailable"))?.revision != revision {
+            return Err(error("PROJECTION_CHANGED: value registrations changed during restoration"));
+        }
+        Ok(restored)
+    })
 }

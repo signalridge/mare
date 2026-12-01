@@ -224,13 +224,13 @@ impl Kernel {
         let w = self.weak();
         let lua = self.lua();
         let result: mlua::Result<()> = (|| {
-            let boot = lua.create_function(move |_, ()| match Self::from_weak(&w) {
+            let boot = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| match Self::from_weak(&w) {
                 Some(k) => k.cordis_boot(),
                 None => Err(mlua::Error::runtime("kernel gone")),
             })?;
             let module = lua.create_table()?;
             module.set("boot", boot)?;
-            let loader = lua.create_function(move |_, ()| Ok(module.clone()))?;
+            let loader = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| Ok(module.clone()))?;
             let package: Table = lua.globals().get("package")?;
             let preload: Table = package.get("preload")?;
             preload.set("mare_kernel.test", loader)
@@ -496,7 +496,7 @@ end"#,
         let lua = self.lua();
         let w = self.weak();
         let owner = owner.to_string();
-        let inner = lua.create_function(move |lua, name: String| {
+        let inner = mare_shared::lua::reg::internal_sync_fn(lua, move |lua, name: String| {
             let err_ret = |msg: String| -> mlua::Result<MultiValue> {
                 Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::String(lua.create_string(&msg)?)]))
             };
@@ -1183,16 +1183,16 @@ mod kernel_bytecode_tests {
                 let task = k.lua().create_table().unwrap();
                 task.set(
                     "token",
-                    k.lua()
-                        .create_function(|_, ()| {
-                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                        })
-                        .unwrap(),
+                    mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
                 )
                 .unwrap();
-                task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
                 mare.set("task", task).unwrap();
-                mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
                 k.lua().globals().set("mare", mare).unwrap();
 
                 let src = crate::PluginSource {

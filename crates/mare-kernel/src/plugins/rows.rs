@@ -217,14 +217,14 @@ impl Kernel {
 
 /// `prims.refused()` for boot.lua: [`Kernel::refused_definitions`].
 pub(crate) fn refused_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
-    lua.create_function(move |_, ()| {
+    mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.refused_definitions()
     })
 }
 
 /// `prims.rows()` for boot.lua: the current rows of this kernel.
 pub(crate) fn rows_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
-    lua.create_function(move |_, ()| {
+    mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.plugin_rows()
     })
 }
@@ -624,7 +624,7 @@ impl Kernel {
 /// `prims.profile_record(label, ms)` for the loader host plugin: one entry of the startup profile
 /// (`/profile`, `--startuptime`), as the old path records `plugin <name> (<origin>)` per apply.
 pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
-    lua.create_function(|_, (label, ms): (String, f64)| {
+    mare_shared::lua::reg::internal_sync_fn(lua, |_, (label, ms): (String, f64)| {
         mare_shared::profile::record(&label, std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0));
         Ok(())
     })
@@ -663,7 +663,7 @@ pub(crate) fn measure_apply_prim(lua: &Lua, kernel: std::sync::Weak<crate::Kerne
             }
         }
     }
-    lua.create_async_function(move |lua, (f, args): (Function, mlua::MultiValue)| {
+    mare_shared::lua::reg::internal_async_fn(lua, move |lua, (f, args): (Function, mlua::MultiValue)| {
         let kernel = kernel.clone();
         async move {
             let context = mare_shared::exec_ctx::current(&lua);
@@ -820,16 +820,16 @@ mod tests {
                 let task = k.lua().create_table().unwrap();
                 task.set(
                     "token",
-                    k.lua()
-                        .create_function(|_, ()| {
-                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                        })
-                        .unwrap(),
+                    mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
                 )
                 .unwrap();
-                task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
                 mare.set("task", task).unwrap();
-                mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
                 k.lua().globals().set("mare", mare).unwrap();
                 load_plugin(&k, "alpha", "return { name = 'alpha', apply = function() end }");
                 load_plugin(&k, "beta", "return { name = 'beta', inject = { 'missing_svc' }, apply = function() end }");
@@ -875,7 +875,7 @@ mod tests {
                 lua.globals()
                     .set(
                         "yield_once",
-                        lua.create_async_function(|_, ()| async move {
+                        mare_shared::lua::reg::test_async_fn(lua, |_, ()| async move {
                             tokio::task::yield_now().await;
                             Ok(())
                         })

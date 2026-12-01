@@ -10,7 +10,7 @@ pub fn install(lua: &Lua, mare: &Table, ui_shared: Arc<mare_shared::ui::UiShared
     let ui_core = mare_shared::lua::core::ui::handle(lua)?;
     ui_core.set(
         "component_changed",
-        lua.create_function(|_, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, ()| {
             mare_shared::style::theme_changed();
             Ok(())
         })?,

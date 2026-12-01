@@ -14,123 +14,99 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         };
     }
 
-    ui.set("image_id", lua.create_function(|_, ()| crate::ui_node::new_image_id())?)?;
-    ui.set("layout_revision", lua.create_function(|_, ()| Ok(mare_shared::style::theme_gen()))?)?;
-    ui.set(
-        "markdown_blocks",
-        lua.create_function(|lua, text: String| {
-            let out = lua.create_table()?;
-            for (index, block) in mare_shared::markdown::fences(&text).into_iter().enumerate() {
-                let value = lua.create_table()?;
-                value.set("start", block.start)?;
-                value.set("end", block.end)?;
-                value.set("source", block.source)?;
-                value.set("language", block.language)?;
-                value.set("info", block.info)?;
-                value.set("closed", block.closed)?;
-                out.set(index + 1, value)?;
-            }
-            Ok(out)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "image_id", |_, ()| crate::ui_node::new_image_id())?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "layout_revision", |_, ()| Ok(mare_shared::style::theme_gen()))?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "markdown_blocks", |lua, text: String| {
+        let out = lua.create_table()?;
+        for (index, block) in mare_shared::markdown::fences(&text).into_iter().enumerate() {
+            let value = lua.create_table()?;
+            value.set("start", block.start)?;
+            value.set("end", block.end)?;
+            value.set("source", block.source)?;
+            value.set("language", block.language)?;
+            value.set("info", block.info)?;
+            value.set("closed", block.closed)?;
+            out.set(index + 1, value)?;
+        }
+        Ok(out)
+    })?;
     let s = sh!();
-    ui.set(
-        "validate_node",
-        lua.create_function(move |lua, value: Value| {
-            let node = node_from(&s.theme.read().unwrap(), value)?;
-            let info = lua.create_table()?;
-            info.set("images", node.contains_images())?;
-            Ok((!matches!(node, Node::Empty), info))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "validate_node", move |lua, value: Value| {
+        let node = node_from(&s.theme.read().unwrap(), value)?;
+        let info = lua.create_table()?;
+        info.set("images", node.contains_images())?;
+        Ok((!matches!(node, Node::Empty), info))
+    })?;
     let s = sh!();
-    ui.set("connected", lua.create_function(move |_, ()| Ok(s.connected()))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "connected", move |_, ()| Ok(s.connected()))?;
     let s = sh!();
-    ui.set("can_respond", lua.create_function(move |_, ()| Ok(s.can_respond()))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "can_respond", move |_, ()| Ok(s.can_respond()))?;
     let s = sh!();
-    ui.set("width", lua.create_function(move |_, ()| Ok(s.width.load(Ordering::Relaxed)))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "width", move |_, ()| Ok(s.width.load(Ordering::Relaxed)))?;
     // display_path(path, max_width?) -> "~/…" with middle elision (mare_shared::style::display_path)
-    ui.set(
-        "display_path",
-        lua.create_function(|_, (path, max): (String, Option<usize>)| {
-            let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            Ok(mare_shared::style::display_path(&path, &home, max.unwrap_or(0)))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "display_path", |_, (path, max): (String, Option<usize>)| {
+        let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(mare_shared::style::display_path(&path, &home, max.unwrap_or(0)))
+    })?;
     let s = sh!();
-    ui.set("height", lua.create_function(move |_, ()| Ok(s.height.load(Ordering::Relaxed)))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "height", move |_, ()| Ok(s.height.load(Ordering::Relaxed)))?;
 
     // push(kind, {node=, markdown=, expanded=}) -> id
     let s = sh!();
-    ui.set(
-        "push",
-        lua.create_function(move |lua, (kind, t): (String, Option<Table>)| {
-            let id = s.next_id.fetch_add(1, Ordering::Relaxed);
-            let patch = match t {
-                Some(t) => patch_from(lua, &s, &t)?,
-                None => BlockPatch::default(),
-            };
-            s.send(UiCmd::BlockPush { id, kind, patch });
-            Ok(id)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "push", move |lua, (kind, t): (String, Option<Table>)| {
+        let id = s.next_id.fetch_add(1, Ordering::Relaxed);
+        let patch = match t {
+            Some(t) => patch_from(lua, &s, &t)?,
+            None => BlockPatch::default(),
+        };
+        s.send(UiCmd::BlockPush { id, kind, patch });
+        Ok(id)
+    })?;
     let s = sh!();
-    ui.set(
-        "update",
-        lua.create_function(move |lua, (id, t): (u64, Table)| {
-            let patch = patch_from(lua, &s, &t)?;
-            s.send(UiCmd::BlockUpdate { id, patch });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "update", move |lua, (id, t): (u64, Table)| {
+        let patch = patch_from(lua, &s, &t)?;
+        s.send(UiCmd::BlockUpdate { id, patch });
+        Ok(())
+    })?;
     // append(id, text): streaming markdown append (fast path)
     let s = sh!();
-    ui.set(
-        "append",
-        lua.create_function(move |_, (id, text): (u64, String)| {
-            s.send(UiCmd::BlockUpdate { id, patch: BlockPatch { append: Some(text), ..Default::default() } });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "append", move |_, (id, text): (u64, String)| {
+        s.send(UiCmd::BlockUpdate { id, patch: BlockPatch { append: Some(text), ..Default::default() } });
+        Ok(())
+    })?;
     let s = sh!();
-    ui.set(
-        "finish",
-        lua.create_function(move |_, id: u64| {
-            s.send(UiCmd::BlockFinish { id });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "finish", move |_, id: u64| {
+        s.send(UiCmd::BlockFinish { id });
+        Ok(())
+    })?;
     let s = sh!();
-    ui.set(
-        "remove",
-        lua.create_function(move |_, id: u64| {
-            s.send(UiCmd::BlockRemove { id });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "remove", move |_, id: u64| {
+        s.send(UiCmd::BlockRemove { id });
+        Ok(())
+    })?;
     // print(node): write directly into scrollback (above the active area)
     let s = sh!();
-    ui.set(
-        "print",
-        lua.create_function(move |_, v: Value| {
-            let theme = s.theme.read().unwrap().clone();
-            let node = node_from(&theme, v)?;
-            if !s.send(UiCmd::Print { node: node.clone() }) {
-                // headless: plain text to stderr
-                let _ = &theme;
-                let lines = s.render(&node, 100);
-                for l in lines {
-                    eprintln!("{}", l.plain());
-                }
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "print", move |_, v: Value| {
+        let theme = s.theme.read().unwrap().clone();
+        let node = node_from(&theme, v)?;
+        if !s.send(UiCmd::Print { node: node.clone() }) {
+            // headless: plain text to stderr
+            let _ = &theme;
+            let lines = s.render(&node, 100);
+            for l in lines {
+                eprintln!("{}", l.plain());
             }
-            Ok(())
-        })?,
-    )?;
+        }
+        Ok(())
+    })?;
     // set_widget(id, slot, node|nil, order)
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "set_widget",
-        lua.create_function(move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+        move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
             let slot = match slot.as_deref() {
                 Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
                 None => "above-editor",
@@ -142,41 +118,43 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             };
             s.send(UiCmd::Widget { id, slot: slot.into(), order: order.unwrap_or(0), node });
             Ok(())
-        })?,
+        },
     )?;
     // set_status(id, align, node|nil, order, keep) — `keep`: stays whole on a narrow terminal
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "set_status",
-        lua.create_function(
-            move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
-                let align = match align.as_deref() {
-                    Some(name) => {
-                        mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?
-                    }
-                    None => "left",
-                };
-                let theme = s.theme.read().unwrap().clone();
-                let node = match v {
-                    Value::Nil => None,
-                    v => Some(node_from(&theme, v)?),
-                };
-                s.send(UiCmd::Status {
-                    id,
-                    align: align.into(),
-                    order: order.unwrap_or(0),
-                    node,
-                    keep: keep.unwrap_or(false),
-                });
-                Ok(())
-            },
-        )?,
+        move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+            let align = match align.as_deref() {
+                Some(name) => mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?,
+                None => "left",
+            };
+            let theme = s.theme.read().unwrap().clone();
+            let node = match v {
+                Value::Nil => None,
+                v => Some(node_from(&theme, v)?),
+            };
+            s.send(UiCmd::Status {
+                id,
+                align: align.into(),
+                order: order.unwrap_or(0),
+                node,
+                keep: keep.unwrap_or(false),
+            });
+            Ok(())
+        },
     )?;
     // set_layout(layout|nil, opts?) — validates, persists to `mare.o.ui` unless `opts.persist == false`, and applies
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "set_layout",
-        lua.create_function(move |lua, (spec, opts): (Value, Option<Table>)| {
+        move |lua, (spec, opts): (Value, Option<Table>)| {
             let persist = match opts {
                 Some(ref t) => match t.get::<Value>("persist")? {
                     Value::Nil => true,
@@ -198,128 +176,124 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             *s.layout.write().unwrap() = cfg.clone();
             s.send(UiCmd::Layout(cfg));
             Ok(())
-        })?,
+        },
     )?;
     // working(label|nil, detail, {background = true}) — `background`: a shell command the
     // background key can move aside
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "working",
-        lua.create_function(move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
+        move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
             let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
             s.send(UiCmd::Working { label, detail, background });
             Ok(())
-        })?,
+        },
     )?;
     // notify_os(text, {only_unfocused = false, protocol = "auto"|"osc9"|"osc777"|"osc99"|"bel"|"native",
     //   bell = false}) -> sent? `only_unfocused` holds back only while the terminal is known to be
     // focused: a terminal that never reported focus counts as unknown, and the notice goes out
     let s = sh!();
-    ui.set(
-        "notify_os",
-        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-            let get_b = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten());
-            let only_unfocused = get_b("only_unfocused").unwrap_or(false);
-            if only_unfocused && s.focus_known.load(Ordering::Relaxed) && s.focused.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
-            let protocol = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<String>>("protocol").ok().flatten())
-                .unwrap_or_else(|| "auto".into());
-            let bell = get_b("bell").unwrap_or(false);
-            Ok(s.send(UiCmd::NotifyOs { text, protocol, bell }))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "notify_os", move |_, (text, opts): (String, Option<Table>)| {
+        let get_b = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten());
+        let only_unfocused = get_b("only_unfocused").unwrap_or(false);
+        if only_unfocused && s.focus_known.load(Ordering::Relaxed) && s.focused.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let protocol = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<String>>("protocol").ok().flatten())
+            .unwrap_or_else(|| "auto".into());
+        let bell = get_b("bell").unwrap_or(false);
+        Ok(s.send(UiCmd::NotifyOs { text, protocol, bell }))
+    })?;
     let s = sh!();
     // set_queued(n): how many messages wait in the agent queue (drives ↑ / Enter on empty input)
-    ui.set(
-        "set_queued",
-        lua.create_function(move |_, n: usize| {
-            if s.queued.swap(n, Ordering::Relaxed) != n {
-                s.send(UiCmd::Redraw);
-            }
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "set_queued", move |_, n: usize| {
+        if s.queued.swap(n, Ordering::Relaxed) != n {
+            s.send(UiCmd::Redraw);
+        }
+        Ok(())
+    })?;
     let s = sh!();
     // set_queue_mode(n): 0 nothing selected, 1 a queued message selected, 2 one being edited
-    ui.set(
-        "set_queue_mode",
-        lua.create_function(move |_, n: u8| {
-            if s.queue_mode.swap(n, Ordering::Relaxed) != n {
-                s.send(UiCmd::Redraw);
-            }
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "set_queue_mode", move |_, n: u8| {
+        if s.queue_mode.swap(n, Ordering::Relaxed) != n {
+            s.send(UiCmd::Redraw);
+        }
+        Ok(())
+    })?;
     let s = sh!();
     // focused() -> true / false, or nil while the terminal hasn't reported focus yet
-    ui.set(
-        "focused",
-        lua.create_function(move |_, ()| {
-            Ok(s.focus_known.load(Ordering::Relaxed).then(|| s.focused.load(Ordering::Relaxed)))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "focused", move |_, ()| {
+        Ok(s.focus_known.load(Ordering::Relaxed).then(|| s.focused.load(Ordering::Relaxed)))
+    })?;
     // caps() -> the terminal capability table (static table + startup probe + `ui/caps`
     // listeners): {sync, scroll_region, truecolor, grapheme, kitty_keyboard, position_known, …}
     let s2 = shared.clone();
-    ui.set("caps", lua.create_function(move |lua, ()| mare_shared::lua::json_to_lua(lua, &s2.caps.read().unwrap()))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "caps", move |lua, ()| {
+        mare_shared::lua::json_to_lua(lua, &s2.caps.read().unwrap())
+    })?;
     // slow_frames() -> { {at_ms, ms, what}, … } frames over 16ms, newest last (128 kept)
-    ui.set(
-        "slow_frames",
-        lua.create_function(|lua, ()| {
-            let v: Vec<serde_json::Value> = mare_shared::profile::slow_frames()
-                .into_iter()
-                .map(|(at, ms, what)| serde_json::json!({ "at_ms": at, "ms": ms, "what": what }))
-                .collect();
-            mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(v))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "slow_frames", |lua, ()| {
+        let v: Vec<serde_json::Value> = mare_shared::profile::slow_frames()
+            .into_iter()
+            .map(|(at, ms, what)| serde_json::json!({ "at_ms": at, "ms": ms, "what": what }))
+            .collect();
+        mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(v))
+    })?;
     let s = sh!();
-    ui.set(
-        "notification_history",
-        lua.create_function(move |lua, ()| {
-            let out = lua.create_table()?;
-            for (index, (text, level)) in s.notification_history().into_iter().enumerate() {
-                let item = lua.create_table()?;
-                item.set("text", text)?;
-                item.set("level", level)?;
-                out.set(index + 1, item)?;
-            }
-            Ok(out)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "notification_history", move |lua, ()| {
+        let out = lua.create_table()?;
+        for (index, (text, level)) in s.notification_history().into_iter().enumerate() {
+            let item = lua.create_table()?;
+            item.set("text", text)?;
+            item.set("level", level)?;
+            out.set(index + 1, item)?;
+        }
+        Ok(out)
+    })?;
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "notify",
-        lua.create_function(move |_, (text, level, opts): (String, Option<String>, Option<mlua::Table>)| {
+        move |_, (text, level, opts): (String, Option<String>, Option<mlua::Table>)| {
             let level = level.unwrap_or_else(|| "info".into());
             let id = opts.map(|table| table.get::<Option<String>>("id")).transpose()?.flatten();
             if !s.send(UiCmd::Notify { text: text.clone(), level: level.clone(), id }) {
                 eprintln!("[{level}] {text}");
             }
             Ok(())
-        })?,
+        },
     )?;
     // overlay(title, node, opts?): read-only or focused custom popup (Esc closes)
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "overlay",
-        lua.create_function(move |_, (title, v, opts): (String, Value, Option<Table>)| {
+        move |_, (title, v, opts): (String, Value, Option<Table>)| {
             let OverlayOpts { context, cursor } = parse_overlay_opts(&s.keymap.read().unwrap(), opts)?;
             let theme = s.theme.read().unwrap().clone();
             s.send(UiCmd::Overlay { title, node: node_from(&theme, v)?, context, cursor });
             Ok(())
-        })?,
+        },
     )?;
     // transcript(title, node, opts?): full-screen transcript view (Ctrl+T style) with this
     // content; calling again with the same id (or title when id is omitted) refreshes it in place
     // (live tailing). opts: { id?, subagent_id?, keys?, header?, footer?, composer? }
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "transcript",
-        lua.create_function(move |_, (title, v, opts): (String, Value, Option<Table>)| {
+        move |_, (title, v, opts): (String, Value, Option<Table>)| {
             let theme = s.theme.read().unwrap().clone();
             let mut keys = vec![];
             let mut id = None;
@@ -379,80 +353,72 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 *s.transcript_view_id.write().unwrap() = Some(resolved_id);
             }
             Ok(())
-        })?,
+        },
     )?;
     // transcript_title() -> title of the plugin transcript view while open, else nil
     let s = sh!();
-    ui.set("transcript_title", lua.create_function(move |_, ()| Ok(s.transcript_title.read().unwrap().clone()))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "transcript_title", move |_, ()| {
+        Ok(s.transcript_title.read().unwrap().clone())
+    })?;
     // transcript_id() -> stable view id of the plugin transcript view while open, else nil
     let s = sh!();
-    ui.set("transcript_id", lua.create_function(move |_, ()| Ok(s.transcript_view_id.read().unwrap().clone()))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "transcript_id", move |_, ()| {
+        Ok(s.transcript_view_id.read().unwrap().clone())
+    })?;
     // transcript_close(title_or_opts?): close the plugin transcript view (only while matching)
     let s = sh!();
-    ui.set(
-        "transcript_close",
-        lua.create_function(move |_, target: Option<Value>| {
-            let (id, title) = match target {
-                None | Some(Value::Nil) => (None, None),
-                Some(Value::String(st)) => (None, Some(st.to_str()?.to_string())),
-                Some(Value::Table(t)) => (
-                    t.get::<Option<String>>("view_id")?.or(t.get::<Option<String>>("id")?),
-                    t.get::<Option<String>>("title")?,
-                ),
-                _ => return Err(mlua::Error::runtime("ui.transcript_close expects nil, string, or {id?, title?}")),
-            };
-            s.send(UiCmd::TranscriptClose { id, title });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "transcript_close", move |_, target: Option<Value>| {
+        let (id, title) = match target {
+            None | Some(Value::Nil) => (None, None),
+            Some(Value::String(st)) => (None, Some(st.to_str()?.to_string())),
+            Some(Value::Table(t)) => (
+                t.get::<Option<String>>("view_id")?.or(t.get::<Option<String>>("id")?),
+                t.get::<Option<String>>("title")?,
+            ),
+            _ => return Err(mlua::Error::runtime("ui.transcript_close expects nil, string, or {id?, title?}")),
+        };
+        s.send(UiCmd::TranscriptClose { id, title });
+        Ok(())
+    })?;
     // transcript_clear_draft(view_id, revision?): clear an open view's composer draft when revision matches
     let s = sh!();
-    ui.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        ui,
+        "ui",
         "transcript_clear_draft",
-        lua.create_function(move |_, (view_id, revision): (String, Option<u64>)| {
+        move |_, (view_id, revision): (String, Option<u64>)| {
             s.send(UiCmd::TranscriptClearDraft { view_id, revision });
             Ok(())
-        })?,
+        },
     )?;
     let s = sh!();
-    ui.set(
-        "clear",
-        lua.create_function(move |_, ()| {
-            s.send(UiCmd::Clear);
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "clear", move |_, ()| {
+        s.send(UiCmd::Clear);
+        Ok(())
+    })?;
     let s = sh!();
     // exit({force?}): leave; without force an exit guard (exit_guard) gets to ask first
-    ui.set(
-        "exit",
-        lua.create_function(move |_, opts: Option<Table>| {
-            let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
-            s.send(if force { UiCmd::ExitForce } else { UiCmd::Exit });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "exit", move |_, opts: Option<Table>| {
+        let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
+        s.send(if force { UiCmd::ExitForce } else { UiCmd::Exit });
+        Ok(())
+    })?;
     // exit_guard(on): route user-initiated exits through the `app/exit-requested` event
     let s = sh!();
-    ui.set(
-        "exit_guard",
-        lua.create_function(move |_, on: bool| {
-            s.send(UiCmd::ExitGuard { on });
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "exit_guard", move |_, on: bool| {
+        s.send(UiCmd::ExitGuard { on });
+        Ok(())
+    })?;
     // render(node, width) -> plain text lines (handy for headless/export)
     let s = sh!();
-    ui.set(
-        "render_text",
-        lua.create_function(move |_, (v, w): (Value, Option<usize>)| {
-            let theme = s.theme.read().unwrap().clone();
-            let node = node_from(&theme, v)?;
-            let _ = &theme;
-            let lines = s.render(&node, w.unwrap_or(80));
-            Ok(lines.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "render_text", move |_, (v, w): (Value, Option<usize>)| {
+        let theme = s.theme.read().unwrap().clone();
+        let node = node_from(&theme, v)?;
+        let _ = &theme;
+        let lines = s.render(&node, w.unwrap_or(80));
+        Ok(lines.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"))
+    })?;
     Ok(())
 }
 

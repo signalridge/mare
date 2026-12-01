@@ -912,7 +912,7 @@ pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<Notifie
         let (running, worker_rx, notifier, host) = (running.clone(), worker_rx, notifier.clone(), Arc::downgrade(host));
         mare_shared::lua::core::config::set_config_submit(
             lua,
-            lua.create_async_function(move |lua, job: Value| {
+            mare_shared::lua::reg::internal_async_fn(lua, move |lua, job: Value| {
                 let (running, worker_rx, notifier, host, jobs_tx, pending) = (
                     running.clone(),
                     worker_rx.clone(),
@@ -1116,7 +1116,7 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<()> {
     let k = kernel.clone();
     mare_shared::lua::core::config::set_option_current(
         lua,
-        lua.create_async_function(move |lua, path: String| {
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, path: String| {
             let k = k.clone();
             async move { Ok(k.bail("option/current", payload(&lua, &path, Value::Nil)?).await) }
         })?,
@@ -1125,43 +1125,51 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<()> {
     let k = kernel.clone();
     mare_shared::lua::core::config::set_option_apply(
         lua,
-        lua.create_async_function(move |lua, (path, value, restore): (String, Value, Option<bool>)| {
-            let k = k.clone();
-            async move {
-                let p = payload(&lua, &path, value)?;
-                if let (Some(true), Some(Value::Table(t))) = (restore, p.iter().next()) {
-                    t.set("restore", true)?;
+        mare_shared::lua::reg::internal_async_fn(
+            lua,
+            move |lua, (path, value, restore): (String, Value, Option<bool>)| {
+                let k = k.clone();
+                async move {
+                    let p = payload(&lua, &path, value)?;
+                    if let (Some(true), Some(Value::Table(t))) = (restore, p.iter().next()) {
+                        t.set("restore", true)?;
+                    }
+                    k.emit_checked("option/apply", p).await
                 }
-                k.emit_checked("option/apply", p).await
-            }
-        })?,
+            },
+        )?,
     )?;
     // can `value` go into the kernel's config copy? (checked while staging, so publishing cannot fail)
     mare_shared::lua::core::config::set_config_convertible(
         lua,
-        lua.create_function(|lua, value: Value| match mare_shared::lua::config_to_json(lua, value) {
-            Ok(_) => Ok((true, Value::Nil)),
-            Err(e) => Ok((false, Value::String(lua.create_string(e.to_string())?))),
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, value: Value| {
+            match mare_shared::lua::config_to_json(lua, value) {
+                Ok(_) => Ok((true, Value::Nil)),
+                Err(e) => Ok((false, Value::String(lua.create_string(e.to_string())?))),
+            }
         })?,
     )?;
     // the running plugin's own `cfg` table, nil if not running
     let k = kernel.clone();
     mare_shared::lua::core::config::set_plugin_running(
         lua,
-        lua.create_function(move |_, name: String| Ok(k.plugin_cfg(&name)))?,
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| Ok(k.plugin_cfg(&name)))?,
     )?;
     // the value `name` runs with for option `key` when its committed value is `value` (`present`
     // false: absent): the declared default with it merged in, as at startup
     let k = kernel.clone();
     mare_shared::lua::core::config::set_plugin_effective(
         lua,
-        lua.create_function(move |lua, (name, key, present, value): (String, String, bool, Value)| {
-            let committed = if present { Some(mare_shared::lua::config_to_json(lua, value)?) } else { None };
-            match k.plugin_option_effective(&name, &key, committed)? {
-                Some(v) => mare_shared::lua::config_to_lua(lua, &v),
-                None => Ok(Value::Nil),
-            }
-        })?,
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |lua, (name, key, present, value): (String, String, bool, Value)| {
+                let committed = if present { Some(mare_shared::lua::config_to_json(lua, value)?) } else { None };
+                match k.plugin_option_effective(&name, &key, committed)? {
+                    Some(v) => mare_shared::lua::config_to_lua(lua, &v),
+                    None => Ok(Value::Nil),
+                }
+            },
+        )?,
     )?;
     // the kernel's config copy of `plugins.<name>.<key>` (absent: removed); `json` is converted in
     // the staging step, so this never fails at the publish point
@@ -1169,7 +1177,7 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<()> {
     let weak_host = Arc::downgrade(host);
     mare_shared::lua::core::config::set_plugin_kernel_sync(
         lua,
-        lua.create_function(move |lua, (name, key, value): (String, String, Value)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (name, key, value): (String, String, Value)| {
             let json = match value {
                 Value::Nil => None,
                 v => Some(mare_shared::lua::config_to_json(lua, v)?),
@@ -1872,18 +1880,17 @@ mare.config_sensitive('plugins.secret_alias.cred')
                 let lua = host.lua().clone();
                 let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
                 let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_fn = lua
-                    .create_async_function(move |_, ()| {
-                        let entered_tx = entered_tx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            std::future::pending::<()>().await;
-                            Ok(())
+                let pause_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
+                    let entered_tx = entered_tx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.borrow_mut().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 lua.globals().set("_test_pause_option_changed", pause_fn).unwrap();
 
                 let pending = host.pending_option_reloads.clone();
@@ -1998,18 +2005,17 @@ mare.config_sensitive('plugins.secret_alias.cred')
                 let lua = host.lua().clone();
                 let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
                 let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_b = lua
-                    .create_async_function(move |_, ()| {
-                        let entered_tx = entered_tx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            std::future::pending::<()>().await;
-                            Ok(())
+                let pause_b = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
+                    let entered_tx = entered_tx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.borrow_mut().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 lua.globals().set("_test_pause_plug_b", pause_b).unwrap();
 
                 // Commit `plug_b` = "pause" in kernel config so plug_b's reload suspends in apply().
@@ -2139,18 +2145,17 @@ mare.config_sensitive('plugins.secret_alias.cred')
                 let lua = host.lua().clone();
                 let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
                 let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_fn = lua
-                    .create_async_function(move |_, ()| {
-                        let entered_tx = entered_tx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            std::future::pending::<()>().await;
-                            Ok(())
+                let pause_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
+                    let entered_tx = entered_tx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.borrow_mut().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 lua.globals().set("_test_worker_pause", pause_fn).unwrap();
 
                 // Wire real production `start_worker` with an observable notifier channel so we test

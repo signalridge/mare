@@ -534,7 +534,7 @@ pub(super) async fn rpc_send_editor(
         let id = host.shell.record_pending_draft(saved_text.clone(), saved_markers.clone(), saved_atts.clone());
         let wh_discard = Arc::downgrade(host);
         let discard_id = id.clone();
-        if let Ok(discard_fn) = lua.create_function(move |_, ()| {
+        if let Ok(discard_fn) = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             if let Some(h) = wh_discard.upgrade() {
                 h.shell.discard_pending_draft(&discard_id);
             }
@@ -546,7 +546,7 @@ pub(super) async fn rpc_send_editor(
         let wr_restore = caller_conn.as_ref().map(|c| std::rc::Rc::downgrade(&c.rpc));
         let restore_id = id.clone();
         let sid_owned = session_id.to_owned();
-        if let Ok(restore_fn) = lua.create_function(move |_, ()| {
+        if let Ok(restore_fn) = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             if let Some(h) = wh_restore.upgrade()
                 && let Some((text, markers, atts)) = h.shell.take_pending_draft(&restore_id)
             {

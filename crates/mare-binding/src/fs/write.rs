@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::error::{FsFailure, FsResult};
+
 #[path = "write_anchored.rs"]
 mod anchored;
 
@@ -9,6 +11,8 @@ mod anchored;
 pub(crate) use anchored::open_beneath_fd;
 #[cfg(unix)]
 pub(crate) use anchored::open_parent_dir_from_root;
+#[cfg(unix)]
+use anchored::open_parent_dir_from_root_typed;
 use anchored::write_anchored;
 #[cfg(windows)]
 use anchored::write_anchored_windows;
@@ -208,8 +212,16 @@ pub(crate) fn capture_directory_sync_plan(
     boundary: &Path,
     beneath: &Beneath,
 ) -> std::io::Result<DirectorySyncPlan> {
+    capture_directory_sync_plan_typed(path, boundary, beneath).map_err(FsFailure::into_io_error)
+}
+
+pub(super) fn capture_directory_sync_plan_typed(
+    path: &Path,
+    boundary: &Path,
+    beneath: &Beneath,
+) -> FsResult<DirectorySyncPlan> {
     if !path.parent().is_some_and(|parent| parent.starts_with(boundary)) {
-        return Err(std::io::Error::other("sync boundary must be a parent directory"));
+        return Err(FsFailure::io_failed("sync boundary must be a parent directory"));
     }
     #[cfg(unix)]
     {
@@ -220,12 +232,7 @@ pub(crate) fn capture_directory_sync_plan(
                     .iter()
                     .filter(|root| path.starts_with(root) && boundary.starts_with(root))
                     .max_by_key(|root| root.components().count())
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "sync boundary is outside controlled roots",
-                        )
-                    })?
+                    .ok_or_else(|| FsFailure::denied("sync boundary is outside controlled roots"))?
                     .as_path(),
             ),
             None => None,
@@ -234,7 +241,7 @@ pub(crate) fn capture_directory_sync_plan(
             if !directory.as_os_str().is_empty() {
                 let handle = open_sync_directory(directory, root)?;
                 if !handle.metadata()?.is_dir() {
-                    return Err(std::io::Error::other("sync parent is not a directory"));
+                    return Err(FsFailure::io_failed("sync parent is not a directory"));
                 }
                 directories.push((directory.to_path_buf(), handle));
             }
@@ -252,10 +259,7 @@ pub(crate) fn capture_directory_sync_plan(
         if let Some(roots) = beneath
             && !roots.iter().any(|root| path.starts_with(root) && boundary.starts_with(root))
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "sync boundary is outside controlled roots",
-            ));
+            return Err(FsFailure::denied("sync boundary is outside controlled roots"));
         }
         let mut directories = Vec::new();
         for directory in path.ancestors().skip(1) {
@@ -277,8 +281,8 @@ pub(crate) fn capture_directory_sync_plan(
     }
 }
 
-pub(super) fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
-    capture_directory_sync_plan(path, boundary, beneath)?.sync()
+pub(super) fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> FsResult<()> {
+    capture_directory_sync_plan_typed(path, boundary, beneath)?.sync().map_err(FsFailure::from)
 }
 
 #[derive(Default)]
@@ -299,14 +303,15 @@ pub struct WriteOptions<'a> {
     pub policy: Option<&'a crate::ossandbox::Policy>,
 }
 
-pub(super) fn deny_write(path: &Path, policy: &crate::ossandbox::Policy) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        format!("sandbox: write {} denied {}", path.display(), policy.denied_marker()),
-    )
+pub(super) fn deny_write(path: &Path, policy: &crate::ossandbox::Policy) -> FsFailure {
+    FsFailure::denied(format!("sandbox: write {} denied {}", path.display(), policy.denied_marker()))
 }
 
 pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> std::io::Result<()> {
+    write_file_typed(path, data, options, beneath).map_err(FsFailure::into_io_error)
+}
+
+pub(super) fn write_file_typed(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> FsResult<()> {
     let WriteOptions { append, atomic, create_new, mode, sync_boundary, anchored_root, policy } = options;
     if let Some(root) = anchored_root {
         let sync_plan = if atomic && !append {
@@ -316,13 +321,10 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
                 Some(b) => {
                     let b = normalize_lexical(b);
                     if !norm_path.parent().is_some_and(|parent| parent.starts_with(&b)) {
-                        return Err(std::io::Error::other("sync boundary must be a parent directory"));
+                        return Err(FsFailure::io_failed("sync boundary must be a parent directory"));
                     }
                     if !b.starts_with(&norm_root) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "sync boundary is outside the write target's anchored root",
-                        ));
+                        return Err(FsFailure::denied("sync boundary is outside the write target's anchored root"));
                     }
                     b
                 }
@@ -361,15 +363,12 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
         Some(boundary) => {
             let boundary = crate::ossandbox::resolve(boundary)?;
             if !physical.parent().is_some_and(|parent| parent.starts_with(&boundary)) {
-                return Err(std::io::Error::other("sync boundary must be a parent directory"));
+                return Err(FsFailure::io_failed("sync boundary must be a parent directory"));
             }
             if let Some(roots) = effective_beneath.as_ref()
                 && !roots.iter().any(|root| physical.starts_with(root) && boundary.starts_with(root))
             {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "sync boundary is outside the write target's controlled root",
-                ));
+                return Err(FsFailure::denied("sync boundary is outside the write target's controlled root"));
             }
             boundary
         }
@@ -394,7 +393,7 @@ fn write_atomic_unanchored(
     create_new: bool,
     mode: Option<u32>,
     private: bool,
-) -> std::io::Result<()> {
+) -> FsResult<()> {
     use std::io::Write;
     let _ = private;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -417,15 +416,15 @@ fn write_atomic_unanchored(
             #[cfg(not(windows))]
             let is_reparse = false;
             if m.file_type().is_symlink() || is_reparse {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("refusing to overwrite symlink or reparse point: {}", path.display()),
-                ));
+                return Err(FsFailure::denied(format!(
+                    "refusing to overwrite symlink or reparse point: {}",
+                    path.display()
+                )));
             }
             Some(m)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
+        Err(e) => return Err(FsFailure::from(e)),
     };
     let final_perms = match mode {
         #[cfg(unix)]
@@ -454,17 +453,19 @@ fn write_atomic_unanchored(
     drop(f);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+        return Err(FsFailure::from(e));
     }
     if create_new {
         // link fails if the target exists: no window where another creator's file is lost
         let r = std::fs::hard_link(&tmp, path);
         let _ = std::fs::remove_file(&tmp);
-        return r;
+        return r.map_err(FsFailure::from);
     }
-    mare_shared::paths::rename_retry(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    mare_shared::paths::rename_retry(&tmp, path)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .map_err(FsFailure::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -477,7 +478,7 @@ fn write_file_inner(
     mode: Option<u32>,
     beneath: &Beneath,
     policy: Option<&crate::ossandbox::Policy>,
-) -> std::io::Result<PathBuf> {
+) -> FsResult<PathBuf> {
     use std::io::Write;
     // test-only fault injection (debug builds only; release ignores it):
     // MARE_TEST_FS_FAULT=write-then-eio:<file name> writes half of the data to the target, then
@@ -488,7 +489,7 @@ fn write_file_inner(
         && path.file_name().is_some_and(|n| n == name)
     {
         std::fs::write(path, &data[..data.len() / 2])?;
-        return Err(std::io::Error::other("injected I/O error (MARE_TEST_FS_FAULT)"));
+        return Err(FsFailure::io_failed("injected I/O error (MARE_TEST_FS_FAULT)"));
     }
     // act on the physical path the policy checked (symlinks resolved per component, `..` after
     // them, as the kernel does:148-175): `ws/link/..` can't be checked
@@ -506,18 +507,15 @@ fn write_file_inner(
         #[cfg(all(test, unix))]
         fire_write_seam(WriteSeamPoint::BeforeAnchor)?;
         let Some((root, rel)) = anchor(roots, &physical) else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "sandbox: {} changed after the policy check (now outside the writable roots)",
-                    physical.display()
-                ),
-            ));
+            return Err(FsFailure::denied(format!(
+                "sandbox: {} changed after the policy check (now outside the writable roots)",
+                physical.display()
+            )));
         };
         #[cfg(unix)]
         {
             use std::os::fd::AsFd;
-            let (dir_fd, final_parent, name) = open_parent_dir_from_root(&root, &rel, mode, policy)?;
+            let (dir_fd, final_parent, name) = open_parent_dir_from_root_typed(&root, &rel, mode, policy)?;
             let final_target = final_parent.join(&name);
             if let Some(pol) = policy
                 && !pol.can_write(&final_target)

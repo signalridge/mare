@@ -465,16 +465,15 @@ async fn rpc_multi_session_events_and_peer_message_route_by_session_id() {
             let own2 = rt2.host.kernel.host_owner().unwrap();
             let seen_s2 = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
             let seen_s2_c = seen_s2.clone();
-            let bail_fn = lua2
-                .create_function(move |_, args: MultiValue| {
-                    if let Some(Value::Table(t)) = args.front()
-                        && let Ok(text) = t.get::<String>("text")
-                    {
-                        seen_s2_c.borrow_mut().push(text);
-                    }
-                    Ok(true)
-                })
-                .unwrap();
+            let bail_fn = mare_shared::lua::reg::test_sync_fn(lua2, move |_, args: MultiValue| {
+                if let Some(Value::Table(t)) = args.front()
+                    && let Ok(text) = t.get::<String>("text")
+                {
+                    seen_s2_c.borrow_mut().push(text);
+                }
+                Ok(true)
+            })
+            .unwrap();
             let _rel = rt2.host.kernel.host_on(&ctx2, own2, "peer/inbound", bail_fn, mare_kernel::HostOn::default()).unwrap();
 
             rpc_send(
@@ -6352,10 +6351,7 @@ async fn workspace_set_trust_ignores_cancel_after_commit_and_updates_all_session
             for (idx, rt) in [(1u8, &rt1), (2u8, &rt2)] {
                 let ptx = paused_tx.clone();
                 let rrx = resume_rx.clone();
-                let on_trust = rt
-                    .host
-                    .lua()
-                    .create_async_function(move |_, ev: mlua::Table| {
+                let on_trust = mare_shared::lua::reg::test_async_fn(rt.host.lua(), move |_, ev: mlua::Table| {
                         let ptx = ptx.clone();
                         let mut rrx = rrx.clone();
                         async move {
@@ -7646,14 +7642,11 @@ async fn session_scoped_callback_rejects_epoch_change_during_state_read() {
 
             // Hook `agent.get` (called by `host.state()`) so the host rotates `session_epoch` mid-await.
             let host_for_hook = rt1.host.clone();
-            let rotate_fn = rt1
-                .host
-                .lua()
-                .create_function(move |_, ()| {
-                    host_for_hook.kernel.set_session_identity(Some("s1-rotated-mid-state".to_string()));
-                    Ok(())
-                })
-                .unwrap();
+            let rotate_fn = mare_shared::lua::reg::test_sync_fn(rt1.host.lua(), move |_, ()| {
+                host_for_hook.kernel.set_session_identity(Some("s1-rotated-mid-state".to_string()));
+                Ok(())
+            })
+            .unwrap();
             rt1.host.lua().globals().set("_TEST_ROTATE_EPOCH", rotate_fn).unwrap();
             let agent_tbl = rt1.host.service_table("agent").unwrap();
             let orig_get: mlua::Function = agent_tbl.get("get").unwrap();

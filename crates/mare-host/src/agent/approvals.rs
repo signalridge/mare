@@ -47,7 +47,7 @@ pub(super) fn bridge_approvals(
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
-    let f = lua.create_async_function(move |lua, args: MultiValue| {
+    let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
         let tx = tx.clone();
         let origin = origin.clone();
         let permission_grants = permission_grants.clone();

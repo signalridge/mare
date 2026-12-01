@@ -73,3 +73,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     mare.set("store", t)?;
     Ok(())
 }
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<LuaSessionFile>(lua)?;
+    mare_shared::lua::reg::register_userdata::<attachments::AttachmentStage>(lua)
+}

@@ -572,40 +572,32 @@ async fn begin_async(scope: crate::blocking::Scope, p: PathBuf, fp: String) -> m
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
     // begin(fingerprint) -> crashes so far (durable before the request is sent), plus optional
     // quarantine backup path if a corrupt state file was reset
-    t.set(
-        "begin",
-        lua.create_async_function(|lua, fp: String| async move {
-            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.begin")?;
-            begin_async(crate::blocking::scope(&lua), path(), fp).await
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.crash", "begin", |lua, fp: String| async move {
+        crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.begin")?;
+        begin_async(crate::blocking::scope(&lua), path(), fp).await
+    })?;
     // finish(fingerprint) -> optional quarantine backup path if a corrupt state file was reset
-    t.set(
-        "finish",
-        lua.create_async_function(|lua, fp: String| async move {
-            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.finish")?;
-            let quarantined = crate::blocking::spawn(&lua, move || finish_with_report(&path(), &fp))?
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
-            Ok(quarantined.map(|q| q.to_string_lossy().into_owned()))
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.crash", "finish", |lua, fp: String| async move {
+        crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.finish")?;
+        let quarantined = crate::blocking::spawn(&lua, move || finish_with_report(&path(), &fp))?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+        Ok(quarantined.map(|q| q.to_string_lossy().into_owned()))
+    })?;
     // release(fingerprint) -> optional quarantine backup path if a corrupt state file was reset
-    t.set(
-        "release",
-        lua.create_async_function(|lua, fp: String| async move {
-            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.release")?;
-            let quarantined = crate::blocking::spawn(&lua, move || release_with_report(&path(), &fp))?
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
-            Ok(quarantined.map(|q| q.to_string_lossy().into_owned()))
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.crash", "release", |lua, fp: String| async move {
+        crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.release")?;
+        let quarantined = crate::blocking::spawn(&lua, move || release_with_report(&path(), &fp))?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+        Ok(quarantined.map(|q| q.to_string_lossy().into_owned()))
+    })?;
     mare.set("crash", t)?;
     Ok(())
 }

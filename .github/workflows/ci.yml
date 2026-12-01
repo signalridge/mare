@@ -272,6 +272,10 @@ jobs:
         run: cargo fmt --check
       - if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: needs.changes.outputs.rust == 'true'
+        run: |
+          python3 scripts/lua_api_wrapper_lint.py --self-test
+          python3 scripts/lua_api_wrapper_lint.py
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
       - run: python3 scripts/check_release_policy.py --self-test

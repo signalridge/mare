@@ -1822,52 +1822,46 @@ pub(crate) fn install_lua(
     let tbl = lua.create_table()?;
 
     let reg_get = registry.clone();
-    tbl.set(
-        "get",
-        lua.create_function(move |lua, ()| {
-            let info = reg_get.listener();
-            let mut val = serde_json::json!({ "running": info.running });
-            if info.running {
-                if let Some(u) = &info.url {
-                    val["url"] = u.clone().into();
-                }
-                if let Some(u) = &info.ws_url {
-                    val["ws_url"] = u.clone().into();
-                }
-                if let Some(h) = &info.host {
-                    val["host"] = h.clone().into();
-                }
-                if let Some(p) = info.port {
-                    val["port"] = p.into();
-                }
-                val["tls"] = info.tls.into();
-                val["trusted_hosts"] = serde_json::json!(info.trusted_hosts);
+    mare_shared::lua::reg::set_sync_fn(lua, &tbl, "mare.webserver", "get", move |lua, ()| {
+        let info = reg_get.listener();
+        let mut val = serde_json::json!({ "running": info.running });
+        if info.running {
+            if let Some(u) = &info.url {
+                val["url"] = u.clone().into();
             }
-            mare_shared::lua::json_to_lua(lua, &val)
-        })?,
-    )?;
+            if let Some(u) = &info.ws_url {
+                val["ws_url"] = u.clone().into();
+            }
+            if let Some(h) = &info.host {
+                val["host"] = h.clone().into();
+            }
+            if let Some(p) = info.port {
+                val["port"] = p.into();
+            }
+            val["tls"] = info.tls.into();
+            val["trusted_hosts"] = serde_json::json!(info.trusted_hosts);
+        }
+        mare_shared::lua::json_to_lua(lua, &val)
+    })?;
 
     let reg_routes = registry.clone();
-    tbl.set(
-        "list_routes",
-        lua.create_function(move |lua, ()| {
-            mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(reg_routes.list_routes()))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &tbl, "mare.webserver", "list_routes", move |lua, ()| {
+        mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(reg_routes.list_routes()))
+    })?;
 
     let reg_assets = registry.clone();
-    tbl.set(
-        "list_assets",
-        lua.create_function(move |lua, ()| {
-            mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(reg_assets.list_assets()))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &tbl, "mare.webserver", "list_assets", move |lua, ()| {
+        mare_shared::lua::json_to_lua(lua, &serde_json::Value::Array(reg_assets.list_assets()))
+    })?;
 
     let reg_r = registry.clone();
     let sid_r = session_id_cell.clone();
-    tbl.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &tbl,
+        "mare.webserver",
         "register_route",
-        lua.create_function(move |lua, (owner_name, path, opts): (Option<String>, String, Option<Table>)| {
+        move |lua, (owner_name, path, opts): (Option<String>, String, Option<Table>)| {
             let method = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<String>>("method").ok().flatten())
@@ -1904,7 +1898,7 @@ pub(crate) fn install_lua(
                 .map_err(mlua::Error::external)?;
             let reg_drop = Rc::downgrade(&reg_r);
             let weak_lua_drop = lua.weak();
-            lua.create_function(move |_, ()| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
                 if let Some(key) = reg_key.borrow_mut().take()
                     && let Some(l) = weak_lua_drop.try_upgrade()
                 {
@@ -1913,14 +1907,17 @@ pub(crate) fn install_lua(
                 let removed = reg_drop.upgrade().is_some_and(|r| r.unregister_route(&route_id));
                 Ok(removed)
             })
-        })?,
+        },
     )?;
 
     let reg_a = registry;
     let sid_a = session_id_cell;
-    tbl.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &tbl,
+        "mare.webserver",
         "register_assets",
-        lua.create_function(move |lua, (owner_name, dir, opts): (Option<String>, String, Option<Table>)| {
+        move |lua, (owner_name, dir, opts): (Option<String>, String, Option<Table>)| {
             let prefix = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<String>>("prefix").ok().flatten())
@@ -1943,11 +1940,11 @@ pub(crate) fn install_lua(
                 })
                 .map_err(mlua::Error::external)?;
             let reg_drop = Rc::downgrade(&reg_a);
-            lua.create_function(move |_, ()| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
                 let removed = reg_drop.upgrade().is_some_and(|r| r.unregister_asset(&asset_id));
                 Ok(removed)
             })
-        })?,
+        },
     )?;
 
     mare.set(mare_plugin::WEBSERVER_GLOBAL_NAME, tbl)?;

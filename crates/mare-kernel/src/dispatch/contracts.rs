@@ -145,6 +145,8 @@ pub struct MethodSpec {
     pub history_result: bool,
     /// Lua-only methods that raise structured tables carrying a string `kind` field pass those tables through to in-process Lua callers instead of settling them into `internal`.
     pub lua_kind_errors: bool,
+    /// Whether the Lua method is async and should be annotated with `---@async`.
+    pub lua_async: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -567,6 +569,7 @@ fn parse_method_json_owned(
                 | "lua_unchecked"
                 | "history_result"
                 | "lua_kind_errors"
+                | "async"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -674,6 +677,7 @@ fn parse_method_json_owned(
     let lua_unchecked = bool_attr(service, method, &table, "lua_unchecked")?;
     let history_result = bool_attr(service, method, &table, "history_result")?;
     let lua_kind_errors = bool_attr(service, method, &table, "lua_kind_errors")?;
+    let lua_async = bool_attr(service, method, &table, "async")?;
     if provider == MethodProvider::Host {
         if registration {
             return Err(error(service, format!("`{method}`: `provider = \"host\"` cannot be a registration")));
@@ -693,6 +697,9 @@ fn parse_method_json_owned(
     }
     if baseline && optional {
         return Err(error(service, format!("`{method}`: `baseline = true` cannot be `optional`")));
+    }
+    if lua_async && baseline {
+        return Err(error(service, format!("`{method}`: `async = true` cannot be `baseline`")));
     }
     let remote_flag = expose == Expose::Both;
     if host_local && !(remote_flag && registration && scope == Scope::Host) {
@@ -955,6 +962,7 @@ fn parse_method_json_owned(
         lua_unchecked,
         history_result,
         lua_kind_errors,
+        lua_async,
     })
 }
 

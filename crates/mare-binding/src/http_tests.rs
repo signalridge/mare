@@ -969,14 +969,13 @@ async fn listen_once_enforces_loopback_host_header_port_zero_and_concurrent_acce
             // don't block the valid callback.
             let (port_tx, port_rx) = tokio::sync::oneshot::channel::<u16>();
             let port_tx = std::sync::Mutex::new(Some(port_tx));
-            let on_bound = lua
-                .create_function(move |_, p: u16| {
-                    if let Some(tx) = port_tx.lock().unwrap().take() {
-                        let _ = tx.send(p);
-                    }
-                    Ok(())
-                })
-                .unwrap();
+            let on_bound = mare_shared::lua::reg::test_sync_fn(&lua, move |_, p: u16| {
+                if let Some(tx) = port_tx.lock().unwrap().take() {
+                    let _ = tx.send(p);
+                }
+                Ok(())
+            })
+            .unwrap();
             lua.globals().set("on_bound_cb", on_bound).unwrap();
 
             let lua_srv = lua.clone();

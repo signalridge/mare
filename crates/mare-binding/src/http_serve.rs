@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::task::opt_token;
-use mare_shared::lua::{nil_err, rt_err};
+use mare_shared::lua::{nil_err, reg, rt_err};
 
 #[path = "http_serve_host.rs"]
 mod host;
@@ -777,20 +777,23 @@ pub fn next_listener_cookie_name(port: u16) -> String {
     format!("mare_session_{port}_{listener_id}_{:08x}", rand::random::<u32>())
 }
 
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<HttpServer>(lua)?;
+    mare_shared::lua::reg::register_userdata::<HttpRequest>(lua)?;
+    mare_shared::lua::reg::register_userdata::<ServerWs>(lua)
+}
+
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
-    http.set(
-        "serve",
-        lua.create_async_function(|lua, opts: Table| {
-            let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let host = opts.get::<Option<String>>("host").ok().flatten().unwrap_or_else(|| "127.0.0.1".into());
-            let pre = crate::exec_ctx::check(&lua, "network", &host);
-            async move {
-                barrier?;
-                pre?;
-                serve(lua, opts).await
-            }
-        })?,
-    )
+    reg::set_async_fn(lua, http, "mare.http", "serve", |lua, opts: Table| {
+        let barrier = crate::exec_gate::check_unpoisoned(&lua);
+        let host = opts.get::<Option<String>>("host").ok().flatten().unwrap_or_else(|| "127.0.0.1".into());
+        let pre = crate::exec_ctx::check(&lua, "network", &host);
+        async move {
+            barrier?;
+            pre?;
+            serve(lua, opts).await
+        }
+    })
 }
 
 #[cfg(test)]

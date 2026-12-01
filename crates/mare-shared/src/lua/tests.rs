@@ -10,36 +10,35 @@ impl Drop for DropFlag {
 }
 
 fn install_pending(lua: &mlua::Lua, name: &str, dropped: std::rc::Rc<std::cell::Cell<bool>>) {
-    let f = lua
-        .create_async_function(move |_, ()| {
-            let flag = DropFlag(dropped.clone());
-            async move {
-                let _flag = flag;
-                std::future::pending::<()>().await;
-                Ok(())
-            }
-        })
-        .unwrap();
+    let f = super::reg::test_async_fn(lua, move |_, ()| {
+        let flag = DropFlag(dropped.clone());
+        async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    })
+    .unwrap();
     lua.globals().set(name, f).unwrap();
 }
 
 fn install_yield_once<T: mlua::IntoLuaMulti + Clone + Send + 'static>(lua: &mlua::Lua, value: T) {
-    let f = lua
-        .create_async_function(move |_, ()| {
-            let value = value.clone();
-            async move {
-                tokio::task::yield_now().await;
-                Ok(value)
-            }
-        })
-        .unwrap();
+    let f = super::reg::test_async_fn(lua, move |_, ()| {
+        let value = value.clone();
+        async move {
+            tokio::task::yield_now().await;
+            Ok(value)
+        }
+    })
+    .unwrap();
     lua.globals().set("yield_once", f).unwrap();
 }
 
 fn install_spawn_fn(lua: &mlua::Lua) {
-    let f = lua
-        .create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
-        .unwrap();
+    let f = super::reg::test_sync_fn(lua, |lua, f: mlua::Function| {
+        super::TaskHandle::spawn(lua, f, mlua::MultiValue::new())
+    })
+    .unwrap();
     lua.globals().set("spawn_fn", f).unwrap();
 }
 
@@ -57,7 +56,10 @@ fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
         globals.set("CLOSED", false).unwrap();
         globals.set("STARTED", false).unwrap();
         globals
-            .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+            .set(
+                "pending",
+                super::reg::test_async_fn(&lua, |_, ()| std::future::pending::<mlua::Result<()>>()).unwrap(),
+            )
             .unwrap();
         let g: mlua::Function = lua
             .load(
@@ -72,7 +74,7 @@ fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
         globals
             .set(
                 "nested",
-                lua.create_async_function(move |lua, ()| {
+                super::reg::test_async_fn(&lua, move |lua, ()| {
                     let g = g.clone();
                     async move { super::call_async::<()>(&lua, &g, ()).await }
                 })
@@ -90,13 +92,12 @@ fn cancelled_nested_call_closes_scopes_with_and_without_coverage() {
 }
 
 fn nested_pending(lua: &mlua::Lua) -> mlua::Function {
-    let close = lua
-        .create_function(|lua, ()| {
-            let ctx = crate::exec_ctx::current(lua);
-            lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
-            lua.globals().set("CLOSED", true)
-        })
-        .unwrap();
+    let close = super::reg::test_sync_fn(lua, |lua, ()| {
+        let ctx = crate::exec_ctx::current(lua);
+        lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
+        lua.globals().set("CLOSED", true)
+    })
+    .unwrap();
     crate::lua::test_support::nested_pending(lua, close)
 }
 
@@ -226,12 +227,12 @@ async fn user_coroutine_yield_and_nested_wrap_cancel() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<bool>();
             let rx = std::rc::Rc::new(tokio::sync::Mutex::new(rx));
             lua.globals()
-                .set("send_ready", lua.create_function(move |_, v: bool| Ok(tx.send(v).is_ok())).unwrap())
+                .set("send_ready", super::reg::test_sync_fn(&lua, move |_, v: bool| Ok(tx.send(v).is_ok())).unwrap())
                 .unwrap();
             lua.globals()
                 .set(
                     "recv_ready",
-                    lua.create_async_function(move |_, ()| {
+                    super::reg::test_async_fn(&lua, move |_, ()| {
                         let rx = rx.clone();
                         async move { Ok(rx.lock().await.recv().await) }
                     })
@@ -244,7 +245,7 @@ async fn user_coroutine_yield_and_nested_wrap_cancel() {
             lua.globals()
                 .set(
                     "run_ctx",
-                    lua.create_async_function(|lua, f: mlua::Function| async move {
+                    super::reg::test_async_fn(&lua, |lua, f: mlua::Function| async move {
                         let ctx = context(&lua);
                         crate::exec_ctx::run_in(&lua, ctx, f, mlua::MultiValue::new()).await
                     })
@@ -327,7 +328,7 @@ async fn concurrent_coroutine_close_wakes_awaiting_resume() {
             lua.globals()
                 .set(
                     "signal_started",
-                    lua.create_function(move |_, ()| {
+                    super::reg::test_sync_fn(&lua, move |_, ()| {
                         if let Some(sender) = tx.borrow_mut().take() {
                             let _ = sender.send(());
                         }
@@ -340,7 +341,7 @@ async fn concurrent_coroutine_close_wakes_awaiting_resume() {
             lua.globals()
                 .set(
                     "wait_started",
-                    lua.create_async_function(move |_, ()| {
+                    super::reg::test_async_fn(&lua, move |_, ()| {
                         let rx = rx.clone();
                         async move {
                             if let Some(r) = rx.lock().await.take() {
@@ -452,7 +453,7 @@ async fn user_coroutine_sync_yield_loop_does_not_starve_localset() {
             lua.globals()
                 .set(
                     "sync_wake_yield",
-                    lua.create_async_function(|_, ()| {
+                    super::reg::test_async_fn(&lua, |_, ()| {
                         let mut polled = false;
                         std::future::poll_fn(move |cx| {
                             if polled {
@@ -509,9 +510,10 @@ async fn cancelled_inherited_spawn_closes_nested_scope() {
         .run_until(async {
             let lua = mlua::Lua::new();
             let f = nested_pending(&lua);
-            let launch = lua
-                .create_function(|lua, f: mlua::Function| super::TaskHandle::spawn(lua, f, mlua::MultiValue::new()))
-                .unwrap();
+            let launch = super::reg::test_sync_fn(&lua, |lua, f: mlua::Function| {
+                super::TaskHandle::spawn(lua, f, mlua::MultiValue::new())
+            })
+            .unwrap();
             let owner = lua.create_thread(launch).unwrap();
             crate::exec_ctx::bind(&lua, &owner, Some(context(&lua))).unwrap();
             let task: mlua::AnyUserData = owner.resume(f).unwrap();
@@ -533,9 +535,10 @@ async fn scoped_call_fast_path_and_explicit_none_clears_active_exec_ctx() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let lua = mlua::Lua::new();
-            let check = lua
-                .create_function(|lua, ()| Ok(crate::exec_ctx::current(lua).and_then(|t| t.get::<String>("tool").ok())))
-                .unwrap();
+            let check = super::reg::test_sync_fn(&lua, |lua, ()| {
+                Ok(crate::exec_ctx::current(lua).and_then(|t| t.get::<String>("tool").ok()))
+            })
+            .unwrap();
 
             // 1. Before any `bind(_, Some(_))`: fast path runs cleanly and reports `None`.
             let before = crate::exec_ctx::scoped_call(&lua, None, check.clone(), mlua::MultiValue::new())
@@ -547,21 +550,20 @@ async fn scoped_call_fast_path_and_explicit_none_clears_active_exec_ctx() {
             // 2. Inside a bound tool context, `scoped_call(lua, None, ...)` MUST take the slow
             //    path and explicitly shed the caller's tool context rather than inheriting it.
             let check_inner = check.clone();
-            let call_none_from_bound = lua
-                .create_async_function(move |lua, ()| {
-                    let check_inner = check_inner.clone();
-                    async move {
-                        let outer = crate::exec_ctx::current(&lua).and_then(|t| t.get::<String>("tool").ok());
-                        let inner_vals =
-                            crate::exec_ctx::scoped_call(&lua, None, check_inner, mlua::MultiValue::new())?.await?;
-                        let inner = match inner_vals.into_iter().next() {
-                            Some(mlua::Value::String(s)) => Some(s.to_str()?.to_string()),
-                            _ => None,
-                        };
-                        Ok((outer, inner))
-                    }
-                })
-                .unwrap();
+            let call_none_from_bound = super::reg::test_async_fn(&lua, move |lua, ()| {
+                let check_inner = check_inner.clone();
+                async move {
+                    let outer = crate::exec_ctx::current(&lua).and_then(|t| t.get::<String>("tool").ok());
+                    let inner_vals =
+                        crate::exec_ctx::scoped_call(&lua, None, check_inner, mlua::MultiValue::new())?.await?;
+                    let inner = match inner_vals.into_iter().next() {
+                        Some(mlua::Value::String(s)) => Some(s.to_str()?.to_string()),
+                        _ => None,
+                    };
+                    Ok((outer, inner))
+                }
+            })
+            .unwrap();
             let res = crate::exec_ctx::run_in(&lua, context(&lua), call_none_from_bound, mlua::MultiValue::new())
                 .await
                 .unwrap();
@@ -683,54 +685,50 @@ async fn untagged_scoped_call_spawned_from_listener_inside_tool_survives_listene
             let weak_refs_for_listener = weak_refs.clone();
             let listener_owner_ptr_clone = listener_owner_ptr.clone();
 
-            let delayed_fn = lua
-                .create_async_function(move |lua, ()| {
-                    let rx_go_slot = rx_go_slot.clone();
-                    let tx_ready_slot = tx_ready_slot.clone();
-                    let tx_done_slot = tx_done_slot.clone();
-                    async move {
-                        if let Some(tx) = tx_ready_slot.borrow_mut().take() {
-                            let _ = tx.send(());
-                        }
-                        let rx = rx_go_slot.borrow_mut().take().expect("rx_go");
-                        let _ = rx.await;
-                        let ptr = lua.current_thread().to_pointer() as usize;
-                        let tag = crate::exec_ctx::current(&lua).and_then(|t| t.get::<String>("tool").ok());
-                        if let Some(tx) = tx_done_slot.borrow_mut().take() {
-                            let _ = tx.send((ptr, tag));
-                        }
-                        Ok(())
+            let delayed_fn = super::reg::test_async_fn(&lua, move |lua, ()| {
+                let rx_go_slot = rx_go_slot.clone();
+                let tx_ready_slot = tx_ready_slot.clone();
+                let tx_done_slot = tx_done_slot.clone();
+                async move {
+                    if let Some(tx) = tx_ready_slot.borrow_mut().take() {
+                        let _ = tx.send(());
                     }
-                })
-                .unwrap();
+                    let rx = rx_go_slot.borrow_mut().take().expect("rx_go");
+                    let _ = rx.await;
+                    let ptr = lua.current_thread().to_pointer() as usize;
+                    let tag = crate::exec_ctx::current(&lua).and_then(|t| t.get::<String>("tool").ok());
+                    if let Some(tx) = tx_done_slot.borrow_mut().take() {
+                        let _ = tx.send((ptr, tag));
+                    }
+                    Ok(())
+                }
+            })
+            .unwrap();
 
             // Simulate a plugin listener (captured with exec = None) invoked from inside a tool call:
             // it spawns a detached delayed task (like `Scope::spawn`) and returns immediately.
-            let listener_fn = lua
-                .create_function(move |lua, ()| {
-                    let owner = lua.current_thread();
-                    listener_owner_ptr_clone.set(owner.to_pointer() as usize);
-                    weak_refs_for_listener.set(1, owner)?;
-                    let detached =
-                        crate::exec_ctx::scoped_call(lua, None, delayed_fn.clone(), mlua::MultiValue::new())?;
-                    tokio::task::spawn_local(async move {
-                        let _ = detached.await;
-                    });
-                    Ok(())
-                })
-                .unwrap();
+            let listener_fn = super::reg::test_sync_fn(&lua, move |lua, ()| {
+                let owner = lua.current_thread();
+                listener_owner_ptr_clone.set(owner.to_pointer() as usize);
+                weak_refs_for_listener.set(1, owner)?;
+                let detached = crate::exec_ctx::scoped_call(lua, None, delayed_fn.clone(), mlua::MultiValue::new())?;
+                tokio::task::spawn_local(async move {
+                    let _ = detached.await;
+                });
+                Ok(())
+            })
+            .unwrap();
 
             // Tool body runs in a tagged context, invokes the untagged listener, then completes.
-            let tool_fn = lua
-                .create_async_function(move |lua, ()| {
-                    let listener_fn = listener_fn.clone();
-                    async move {
-                        assert!(crate::exec_ctx::current(&lua).is_some(), "tool body must have exec_ctx");
-                        crate::exec_ctx::scoped_call(&lua, None, listener_fn, mlua::MultiValue::new())?.await?;
-                        Ok(())
-                    }
-                })
-                .unwrap();
+            let tool_fn = super::reg::test_async_fn(&lua, move |lua, ()| {
+                let listener_fn = listener_fn.clone();
+                async move {
+                    assert!(crate::exec_ctx::current(&lua).is_some(), "tool body must have exec_ctx");
+                    crate::exec_ctx::scoped_call(&lua, None, listener_fn, mlua::MultiValue::new())?.await?;
+                    Ok(())
+                }
+            })
+            .unwrap();
 
             crate::exec_ctx::scoped_call(&lua, Some(context(&lua)), tool_fn, mlua::MultiValue::new())
                 .unwrap()
@@ -751,7 +749,7 @@ async fn untagged_scoped_call_spawned_from_listener_inside_tool_survives_listene
             // Allocate fresh tagged threads to encourage allocator reuse of the freed lua_State slot.
             let mut decoy_threads = Vec::new();
             for _ in 0..32 {
-                let f = lua.create_function(|_, ()| Ok(())).unwrap();
+                let f = super::reg::test_sync_fn(&lua, |_, ()| Ok(())).unwrap();
                 let th = lua.create_thread(f).unwrap();
                 crate::exec_ctx::bind(&lua, &th, Some(context(&lua))).unwrap();
                 decoy_threads.push(th);
@@ -779,15 +777,14 @@ fn spawn_aborts_its_task_when_the_handle_allocation_fails() {
         let lua = mlua::Lua::new();
         let ran = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = ran.clone();
-        let f = lua
-            .create_async_function(move |_, ()| {
-                let flag = flag.clone();
-                async move {
-                    flag.set(true);
-                    Ok(())
-                }
-            })
-            .unwrap();
+        let f = super::reg::test_async_fn(&lua, move |_, ()| {
+            let flag = flag.clone();
+            async move {
+                flag.set(true);
+                Ok(())
+            }
+        })
+        .unwrap();
         super::fail_next_task_wrap(&lua);
         let err = super::TaskHandle::spawn(&lua, f, mlua::MultiValue::new()).unwrap_err();
         assert!(err.to_string().contains("injected task handle allocation failure"), "{err}");

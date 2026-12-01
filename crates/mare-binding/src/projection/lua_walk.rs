@@ -1,4 +1,5 @@
 //! Lua value walking for projection, bounded lossy/preserving copies, and marker inspection.
+use mare_shared::lua::reg;
 use mlua::{Lua, Table, Value};
 use std::collections::HashSet;
 
@@ -160,25 +161,21 @@ pub(super) fn contains_marker(lua: &Lua, v: Value) -> mlua::Result<bool> {
 }
 
 pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
-    api.set(
-        "project",
-        lua.create_function(|lua, (value, opts): (Value, Option<Table>)| {
-            let flag =
-                |name: &str| opts.as_ref().and_then(|t| t.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
-            let (lossy, preserve) = (flag("lossy"), flag("preserve_invalid"));
-            if lossy && preserve {
-                return Err(error("PROJECTION_INVALID: lossy and preserve_invalid are exclusive"));
-            }
-            if preserve {
-                let projected = project_preserving_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
-                Ok(mlua::MultiValue::from_vec(vec![projected]))
-            } else if lossy {
-                let (projected, was_lossy) =
-                    project_lossy_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
-                Ok(mlua::MultiValue::from_vec(vec![projected, Value::Boolean(was_lossy)]))
-            } else {
-                Ok(mlua::MultiValue::from_vec(vec![project(lua, value)?]))
-            }
-        })?,
-    )
+    reg::set_sync_fn(lua, api, "mare.projection", "project", |lua, (value, opts): (Value, Option<Table>)| {
+        let flag = |name: &str| opts.as_ref().and_then(|t| t.get::<Option<bool>>(name).ok().flatten()).unwrap_or(false);
+        let (lossy, preserve) = (flag("lossy"), flag("preserve_invalid"));
+        if lossy && preserve {
+            return Err(error("PROJECTION_INVALID: lossy and preserve_invalid are exclusive"));
+        }
+        if preserve {
+            let projected = project_preserving_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+            Ok(mlua::MultiValue::from_vec(vec![projected]))
+        } else if lossy {
+            let (projected, was_lossy) =
+                project_lossy_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+            Ok(mlua::MultiValue::from_vec(vec![projected, Value::Boolean(was_lossy)]))
+        } else {
+            Ok(mlua::MultiValue::from_vec(vec![project(lua, value)?]))
+        }
+    })
 }

@@ -514,78 +514,67 @@ fn clipboard_values(lua: &Lua, result: anyhow::Result<Option<Encoded>>) -> mlua:
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
     // load(path, {max_dim=2000}) -> {type="image", data, mime, width, height} | nil, err  (async)
-    t.set(
-        "load",
-        lua.create_async_function(move |lua, (path, opts): (String, Option<Table>)| {
-            let p = if Path::new(&path).is_absolute() { path.into() } else { cwd.join(&path) };
-            // Capture the tool's policy before entering the asynchronous blocking operation.
-            let checked = crate::exec_ctx::check(&lua, "read", &p.to_string_lossy());
-            async move {
-                checked?;
-                let max = opts.and_then(|o| o.get::<Option<u32>>("max_dim").ok().flatten()).unwrap_or(2000);
-                match tokio::task::spawn_blocking(move || load_path(&p, max)).await {
-                    Ok(Ok(e)) => Ok(MultiValue::from_vec(vec![Value::Table(to_table(&lua, e)?)])),
-                    Ok(Err(e)) => nil_err(&lua, e),
-                    Err(e) => nil_err(&lua, e),
-                }
-            }
-        })?,
-    )?;
-    // clipboard({max_dim}) -> image | nil  (async)
-    t.set(
-        "clipboard",
-        lua.create_async_function(|lua, opts: Option<Table>| async move {
+    reg::set_async_fn(lua, &t, "mare.image", "load", move |lua, (path, opts): (String, Option<Table>)| {
+        let p = if Path::new(&path).is_absolute() { path.into() } else { cwd.join(&path) };
+        // Capture the tool's policy before entering the asynchronous blocking operation.
+        let checked = crate::exec_ctx::check(&lua, "read", &p.to_string_lossy());
+        async move {
+            checked?;
             let max = opts.and_then(|o| o.get::<Option<u32>>("max_dim").ok().flatten()).unwrap_or(2000);
-            clipboard_values(
-                &lua,
-                tokio::task::spawn_blocking(move || from_clipboard(max)).await.unwrap_or_else(|e| Err(e.into())),
-            )
-        })?,
-    )?;
-    t.set("is_image", lua.create_function(|_, p: String| Ok(is_image_path(Path::new(&p))))?)?;
+            match tokio::task::spawn_blocking(move || load_path(&p, max)).await {
+                Ok(Ok(e)) => Ok(MultiValue::from_vec(vec![Value::Table(to_table(&lua, e)?)])),
+                Ok(Err(e)) => nil_err(&lua, e),
+                Err(e) => nil_err(&lua, e),
+            }
+        }
+    })?;
+    // clipboard({max_dim}) -> image | nil  (async)
+    reg::set_async_fn(lua, &t, "mare.image", "clipboard", |lua, opts: Option<Table>| async move {
+        let max = opts.and_then(|o| o.get::<Option<u32>>("max_dim").ok().flatten()).unwrap_or(2000);
+        clipboard_values(
+            &lua,
+            tokio::task::spawn_blocking(move || from_clipboard(max)).await.unwrap_or_else(|e| Err(e.into())),
+        )
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.image", "is_image", |_, p: String| Ok(is_image_path(Path::new(&p))))?;
     // to_png(base64_data) -> { mime = "image/png" | "image/jpeg", data = base64 } | nil, err  (async)
-    t.set(
-        "to_png",
-        lua.create_async_function(|lua, data_b64: String| async move {
-            let trimmed_len = data_b64.trim().len();
-            // Reject obviously oversized base64 strings before decoding (~4/3 expansion).
-            if trimmed_len > MAX_INPUT_BYTES.div_ceil(3) * 4 + 4 {
-                return nil_err(&lua, format!("image payload exceeds {MAX_INPUT_BYTES} byte limit"));
+    reg::set_async_fn(lua, &t, "mare.image", "to_png", |lua, data_b64: String| async move {
+        let trimmed_len = data_b64.trim().len();
+        // Reject obviously oversized base64 strings before decoding (~4/3 expansion).
+        if trimmed_len > MAX_INPUT_BYTES.div_ceil(3) * 4 + 4 {
+            return nil_err(&lua, format!("image payload exceeds {MAX_INPUT_BYTES} byte limit"));
+        }
+        let bytes = match STANDARD.decode(data_b64.trim()) {
+            Ok(b) => b,
+            Err(e) => return nil_err(&lua, e),
+        };
+        match tokio::task::spawn_blocking(move || load_bytes(&bytes, DEFAULT_MAX_DIM)).await {
+            Ok(Ok(enc)) => {
+                let out = lua.create_table()?;
+                out.set("mime", enc.mime)?;
+                out.set("data", enc.data)?;
+                Ok(MultiValue::from_vec(vec![Value::Table(out)]))
             }
-            let bytes = match STANDARD.decode(data_b64.trim()) {
-                Ok(b) => b,
-                Err(e) => return nil_err(&lua, e),
-            };
-            match tokio::task::spawn_blocking(move || load_bytes(&bytes, DEFAULT_MAX_DIM)).await {
-                Ok(Ok(enc)) => {
-                    let out = lua.create_table()?;
-                    out.set("mime", enc.mime)?;
-                    out.set("data", enc.data)?;
-                    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
-                }
-                Ok(Err(e)) => nil_err(&lua, e),
-                Err(e) => nil_err(&lua, e),
-            }
-        })?,
-    )?;
+            Ok(Err(e)) => nil_err(&lua, e),
+            Err(e) => nil_err(&lua, e),
+        }
+    })?;
     // validate(base64_data) -> { mime, data } | nil, err (async)
-    t.set(
-        "validate",
-        lua.create_async_function(|lua, data_b64: String| async move {
-            match tokio::task::spawn_blocking(move || validate_base64(&data_b64)).await {
-                Ok(Ok(img)) => {
-                    let out = lua.create_table()?;
-                    out.set("mime", img.mime)?;
-                    out.set("data", img.data)?;
-                    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
-                }
-                Ok(Err(e)) => nil_err(&lua, e),
-                Err(e) => nil_err(&lua, e),
+    reg::set_async_fn(lua, &t, "mare.image", "validate", |lua, data_b64: String| async move {
+        match tokio::task::spawn_blocking(move || validate_base64(&data_b64)).await {
+            Ok(Ok(img)) => {
+                let out = lua.create_table()?;
+                out.set("mime", img.mime)?;
+                out.set("data", img.data)?;
+                Ok(MultiValue::from_vec(vec![Value::Table(out)]))
             }
-        })?,
-    )?;
+            Ok(Err(e)) => nil_err(&lua, e),
+            Err(e) => nil_err(&lua, e),
+        }
+    })?;
     mare.set("image", t)?;
     Ok(())
 }

@@ -251,19 +251,20 @@ pub async fn compare_exchange(lua: &Lua, request: Json, options: Option<Table>) 
 }
 
 pub fn install(lua: &Lua, state: &Table) -> mlua::Result<()> {
-    state.set(
-        "snapshot",
-        lua.create_async_function(|lua, request: Value| async move {
-            let result = match strict_lua_to_json(&lua, request) {
-                Ok(request) => snapshot(&lua, request).await,
-                Err(error) => StateSnapshotResult::Rejected { error: failure(StateErrorCode::InvalidRequest, error) },
-            };
-            json_to_lua_lossless(&lua, &serde_json::to_value(result).map_err(mlua::Error::external)?)
-        })?,
-    )?;
-    state.set(
+    use mare_shared::lua::reg;
+    reg::set_async_fn(lua, state, "mare.state", "snapshot", |lua, request: Value| async move {
+        let result = match strict_lua_to_json(&lua, request) {
+            Ok(request) => snapshot(&lua, request).await,
+            Err(error) => StateSnapshotResult::Rejected { error: failure(StateErrorCode::InvalidRequest, error) },
+        };
+        json_to_lua_lossless(&lua, &serde_json::to_value(result).map_err(mlua::Error::external)?)
+    })?;
+    reg::set_async_fn(
+        lua,
+        state,
+        "mare.state",
         "compare_exchange",
-        lua.create_async_function(|lua, (request, options): (Value, Option<Table>)| async move {
+        |lua, (request, options): (Value, Option<Table>)| async move {
             let result = match strict_lua_to_json(&lua, request) {
                 Ok(request) => compare_exchange(&lua, request, options).await,
                 Err(error) => {
@@ -271,7 +272,7 @@ pub fn install(lua: &Lua, state: &Table) -> mlua::Result<()> {
                 }
             };
             json_to_lua_lossless(&lua, &serde_json::to_value(result).map_err(mlua::Error::external)?)
-        })?,
+        },
     )?;
     Ok(())
 }

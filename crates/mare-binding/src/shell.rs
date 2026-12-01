@@ -16,6 +16,7 @@
 //! the script in environment variables (read and unset by a short argv runner) when the line is
 //! too long, so the script still runs with stdin, cwd and the sandbox of the call untouched.
 
+use mare_shared::lua::reg;
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, MultiValue, Table, Value};
@@ -604,71 +605,60 @@ fn effective_mechanism(lua: &Lua) -> mlua::Result<Option<&'static str>> {
 pub fn install(lua: &Lua, proc_t: &Table) -> mlua::Result<()> {
     // one one-shot script → arguments, stdin script, and the environment transport for a script
     // too long for the shell's command line (see [`script_command`])
-    proc_t.set(
-        "shell_script",
-        lua.create_function(|lua, (cfg, script): (Table, String)| {
-            let path: String = cfg.get("path")?;
-            let kind: String = cfg.get("kind")?;
-            let args: Vec<String> = cfg.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
-            let transport = match cfg.get::<Option<String>>("transport")?.as_deref() {
-                Some("stdin") => Transport::Stdin,
-                _ => Transport::Argv,
+    reg::set_sync_fn(lua, proc_t, "mare.proc", "shell_script", |lua, (cfg, script): (Table, String)| {
+        let path: String = cfg.get("path")?;
+        let kind: String = cfg.get("kind")?;
+        let args: Vec<String> = cfg.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
+        let transport = match cfg.get::<Option<String>>("transport")?.as_deref() {
+            Some("stdin") => Transport::Stdin,
+            _ => Transport::Argv,
+        };
+        let argv_limit: Option<usize> = cfg.get("argv_limit")?;
+        let c =
+            script_command(&path, &kind, &args, transport, argv_limit, &script).map_err(mlua::Error::RuntimeError)?;
+        let env = if c.env.is_empty() {
+            None
+        } else {
+            let env = lua.create_table()?;
+            for (name, chunk) in &c.env {
+                env.set(name.as_str(), chunk.as_str())?;
+            }
+            Some(env)
+        };
+        Ok((c.args, c.input, env))
+    })?;
+    reg::set_sync_fn(lua, proc_t, "mare.proc", "shell", |lua, opts: Option<Table>| {
+        let sp: Option<String> = opts.as_ref().map(|t| t.get("shell_path")).transpose()?.flatten();
+        let login: bool = opts.as_ref().map(|t| t.get::<Option<bool>>("login")).transpose()?.flatten().unwrap_or(true);
+        let model: bool = opts.as_ref().map(|t| t.get::<Option<bool>>("model")).transpose()?.flatten() == Some(true);
+        let powershell: bool =
+            opts.as_ref().map(|t| t.get::<Option<bool>>("powershell")).transpose()?.flatten() == Some(true);
+        if !model {
+            return ret(lua, find_shell_with_login(sp.as_deref(), &Env::system(), login));
+        }
+        let mechanism = effective_mechanism(lua)?;
+        if powershell {
+            // only the Windows default tier needs the restricted-token selection: `nil` (no
+            // error) means "this call is not confined, use the configured PowerShell"
+            if mechanism != Some("windows-acl") {
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+            }
+            let mut checked = vec![];
+            return match find_confined_powershell(&Env::system(), &mut checked) {
+                Some(ps) => ret(lua, Ok(ps)),
+                None => ret(lua, Err(confined_powershell_missing(&checked))),
             };
-            let argv_limit: Option<usize> = cfg.get("argv_limit")?;
-            let c = script_command(&path, &kind, &args, transport, argv_limit, &script)
-                .map_err(mlua::Error::RuntimeError)?;
-            let env = if c.env.is_empty() {
-                None
-            } else {
-                let env = lua.create_table()?;
-                for (name, chunk) in &c.env {
-                    env.set(name.as_str(), chunk.as_str())?;
-                }
-                Some(env)
-            };
-            Ok((c.args, c.input, env))
-        })?,
-    )?;
-    proc_t.set(
-        "shell",
-        lua.create_function(|lua, opts: Option<Table>| {
-            let sp: Option<String> = opts.as_ref().map(|t| t.get("shell_path")).transpose()?.flatten();
-            let login: bool =
-                opts.as_ref().map(|t| t.get::<Option<bool>>("login")).transpose()?.flatten().unwrap_or(true);
-            let model: bool =
-                opts.as_ref().map(|t| t.get::<Option<bool>>("model")).transpose()?.flatten() == Some(true);
-            let powershell: bool =
-                opts.as_ref().map(|t| t.get::<Option<bool>>("powershell")).transpose()?.flatten() == Some(true);
-            if !model {
-                return ret(lua, find_shell_with_login(sp.as_deref(), &Env::system(), login));
-            }
-            let mechanism = effective_mechanism(lua)?;
-            if powershell {
-                // only the Windows default tier needs the restricted-token selection: `nil` (no
-                // error) means "this call is not confined, use the configured PowerShell"
-                if mechanism != Some("windows-acl") {
-                    return Ok(MultiValue::from_vec(vec![Value::Nil]));
-                }
-                let mut checked = vec![];
-                return match find_confined_powershell(&Env::system(), &mut checked) {
-                    Some(ps) => ret(lua, Ok(ps)),
-                    None => ret(lua, Err(confined_powershell_missing(&checked))),
-                };
-            }
-            ret(lua, model_shell_with_login(sp.as_deref(), &Env::system(), mechanism, login))
-        })?,
-    )?;
-    proc_t.set(
-        "powershell",
-        lua.create_function(|lua, ()| {
-            if !cfg!(windows) {
-                return ret(lua, Err("the powershell tool is only available on Windows".into()));
-            }
-            ret(lua, find_powershell(&Env::system()))
-        })?,
-    )?;
-    proc_t.set("wsl_path", lua.create_function(|_, p: String| Ok(to_wsl_path(&p)))?)?;
-    proc_t.set("windows_path", lua.create_function(|_, p: String| Ok(from_wsl_path(&p)))?)?;
+        }
+        ret(lua, model_shell_with_login(sp.as_deref(), &Env::system(), mechanism, login))
+    })?;
+    reg::set_sync_fn(lua, proc_t, "mare.proc", "powershell", |lua, ()| {
+        if !cfg!(windows) {
+            return ret(lua, Err("the powershell tool is only available on Windows".into()));
+        }
+        ret(lua, find_powershell(&Env::system()))
+    })?;
+    reg::set_sync_fn(lua, proc_t, "mare.proc", "wsl_path", |_, p: String| Ok(to_wsl_path(&p)))?;
+    reg::set_sync_fn(lua, proc_t, "mare.proc", "windows_path", |_, p: String| Ok(from_wsl_path(&p)))?;
     Ok(())
 }
 

@@ -1,4 +1,5 @@
 //! Explicit, VM-local sensitive value projection. No environment discovery or persistence.
+use mare_shared::lua::reg;
 use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods, Value};
 use std::sync::{
     Arc, Mutex,
@@ -53,28 +54,35 @@ struct Changes {
 
 impl UserData for Changes {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("close", |_, this, ()| {
+        reg::sync_method(m, "mare.ProjectionChanges", "close", |_, this, ()| {
             this.closed.cancel();
             Ok(())
         });
-        m.add_async_method("recv", |_, this, cancel: Option<mlua::AnyUserData>| async move {
-            let cancel =
-                cancel.map(|u| u.borrow::<crate::task::Token>().map(|t| t.0.clone())).transpose()?.unwrap_or_default();
-            let mut receiver = tokio::select! {
-                biased;
-                _ = this.closed.cancelled() => return Ok(None),
-                _ = cancel.cancelled() => return Ok(None),
-                receiver = this.receiver.lock() => receiver,
-            };
-            tokio::select! {
-                biased;
-                _ = this.closed.cancelled() => Ok(None),
-                _ = cancel.cancelled() => Ok(None),
-                changed = receiver.changed() => {
-                    if changed.is_err() { Ok(None) } else { Ok(Some(*receiver.borrow_and_update())) }
+        reg::async_method(
+            m,
+            "mare.ProjectionChanges",
+            "recv",
+            |_, this, cancel: Option<mlua::AnyUserData>| async move {
+                let cancel = cancel
+                    .map(|u| u.borrow::<crate::task::Token>().map(|t| t.0.clone()))
+                    .transpose()?
+                    .unwrap_or_default();
+                let mut receiver = tokio::select! {
+                    biased;
+                    _ = this.closed.cancelled() => return Ok(None),
+                    _ = cancel.cancelled() => return Ok(None),
+                    receiver = this.receiver.lock() => receiver,
+                };
+                tokio::select! {
+                    biased;
+                    _ = this.closed.cancelled() => Ok(None),
+                    _ = cancel.cancelled() => Ok(None),
+                    changed = receiver.changed() => {
+                        if changed.is_err() { Ok(None) } else { Ok(Some(*receiver.borrow_and_update())) }
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 
@@ -117,7 +125,7 @@ impl UserData for Lease {
         f.add_field_method_get("reference", |_, this| Ok(this.reference.clone()));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("close", |_, this, ()| {
+        reg::sync_method(m, "mare.ProjectionLease", "close", |_, this, ()| {
             this.close();
             Ok(())
         });
@@ -247,66 +255,58 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     }));
     mare_shared::wire_projection::install(lua, projector);
     let api = lua.create_table()?;
-    api.set(
-        "register",
-        lua.create_function(|lua, value: String| {
-            if value.is_empty() || value.contains(PREFIX) || PREFIX.contains(&value) {
-                return Err(error(
-                    "PROJECTION_INVALID: value must be nonempty UTF-8 without reserved-reference overlap",
-                ));
-            }
-            let state = state(lua);
-            let reference;
-            {
-                let mut r = state.0.lock().map_err(|_| error("projection registry unavailable"))?;
+    reg::set_sync_fn(lua, &api, "mare.projection", "register", |lua, value: String| {
+        if value.is_empty() || value.contains(PREFIX) || PREFIX.contains(&value) {
+            return Err(error("PROJECTION_INVALID: value must be nonempty UTF-8 without reserved-reference overlap"));
+        }
+        let state = state(lua);
+        let reference;
+        {
+            let mut r = state.0.lock().map_err(|_| error("projection registry unavailable"))?;
 
-                if r.entries.iter().any(|e| e.reference.contains(&value)) {
-                    return Err(error("PROJECTION_INVALID: value overlaps an existing reference"));
-                }
-                if r.entries.iter().any(|e| e.active && e.value == value) {
-                    return Err(error("PROJECTION_INVALID: value already registered"));
-                }
-                reference = (0..16)
-                    .find_map(|_| {
-                        let candidate = format!("{PREFIX}{}]]", uuid::Uuid::new_v4());
-                        (!candidate.contains(&value)
-                            && !r.entries.iter().any(|e| e.reference == candidate || candidate.contains(&e.value)))
-                        .then_some(candidate)
-                    })
-                    .ok_or_else(|| error("PROJECTION_COLLISION: could not allocate a safe reference"))?;
-                r.entries.push(Entry { value, reference: reference.clone(), active: true });
-                r.revision += 1;
-                state.2.store(true, Ordering::Release);
-                state.1.send_replace(r.revision);
+            if r.entries.iter().any(|e| e.reference.contains(&value)) {
+                return Err(error("PROJECTION_INVALID: value overlaps an existing reference"));
             }
-            Ok(Lease { state, reference })
-        })?,
-    )?;
+            if r.entries.iter().any(|e| e.active && e.value == value) {
+                return Err(error("PROJECTION_INVALID: value already registered"));
+            }
+            reference = (0..16)
+                .find_map(|_| {
+                    let candidate = format!("{PREFIX}{}]]", uuid::Uuid::new_v4());
+                    (!candidate.contains(&value)
+                        && !r.entries.iter().any(|e| e.reference == candidate || candidate.contains(&e.value)))
+                    .then_some(candidate)
+                })
+                .ok_or_else(|| error("PROJECTION_COLLISION: could not allocate a safe reference"))?;
+            r.entries.push(Entry { value, reference: reference.clone(), active: true });
+            r.revision += 1;
+            state.2.store(true, Ordering::Release);
+            state.1.send_replace(r.revision);
+        }
+        Ok(Lease { state, reference })
+    })?;
     lua_walk::install(lua, &api)?;
     json::install(lua, &api)?;
-    api.set(
-        "revision",
-        lua.create_function(|lua, ()| {
-            Ok(state(lua).0.lock().map_err(|_| error("projection registry unavailable"))?.revision)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &api, "mare.projection", "revision", |lua, ()| {
+        Ok(state(lua).0.lock().map_err(|_| error("projection registry unavailable"))?.revision)
+    })?;
     // Includes revoked tombstones: output from a cancelled task can still arrive afterwards.
-    api.set(
-        "active",
-        lua.create_function(|lua, ()| {
-            Ok(!state(lua).0.lock().map_err(|_| error("projection registry unavailable"))?.entries.is_empty())
-        })?,
-    )?;
-    api.set("contains", lua.create_function(|lua, v: Value| lua_walk::contains_marker(lua, v))?)?;
-    api.set(
-        "subscribe",
-        lua.create_function(|lua, ()| {
-            Ok(Changes {
-                receiver: tokio::sync::Mutex::new(state(lua).1.subscribe()),
-                closed: tokio_util::sync::CancellationToken::new(),
-            })
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &api, "mare.projection", "active", |lua, ()| {
+        Ok(!state(lua).0.lock().map_err(|_| error("projection registry unavailable"))?.entries.is_empty())
+    })?;
+    reg::set_sync_fn(lua, &api, "mare.projection", "contains", |lua, v: Value| lua_walk::contains_marker(lua, v))?;
+    reg::set_sync_fn(lua, &api, "mare.projection", "subscribe", |lua, ()| {
+        Ok(Changes {
+            receiver: tokio::sync::Mutex::new(state(lua).1.subscribe()),
+            closed: tokio_util::sync::CancellationToken::new(),
+        })
+    })?;
     stream::install(lua, &api)?;
     mare.set("projection", api)
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    reg::register_userdata::<Changes>(lua)?;
+    reg::register_userdata::<Lease>(lua)?;
+    reg::register_userdata::<stream::Stream>(lua)
 }

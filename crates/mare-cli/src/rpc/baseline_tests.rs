@@ -402,8 +402,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                 let lua = host.kernel.lua();
                 let sent = Arc::clone(&half_stream_sent);
                 let rel = Arc::clone(&release_stream);
-                let gate = lua
-                    .create_async_function(move |_, ()| {
+                let gate = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let sent = Arc::clone(&sent);
                         let rel = Arc::clone(&rel);
                         async move {
@@ -1250,8 +1249,7 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
                 let lua = host.kernel.lua();
                 let tm = Arc::clone(&tool_mid);
                 let rt = Arc::clone(&release_tool);
-                let gate = lua
-                    .create_async_function(move |_, ()| {
+                let gate = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let tm = Arc::clone(&tm);
                         let rt = Arc::clone(&rt);
                         async move {

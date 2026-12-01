@@ -321,7 +321,7 @@ pub struct LuaIndex(Arc<Index>);
 impl UserData for LuaIndex {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // refresh{min_interval_ms = 1000} -> generation
-        m.add_async_method("refresh", |lua, this, opts: Option<Table>| {
+        mare_shared::lua::reg::async_method(m, "mare.FileIndex", "refresh", |lua, this, opts: Option<Table>| {
             let allowed = crate::exec_ctx::check(&lua, "read", &this.0.root.to_string_lossy())
                 .and_then(|()| crate::exec_ctx::refuse_deny_read(&lua, "file index refresh"));
             let policy = crate::exec_ctx::active(&lua);
@@ -336,7 +336,7 @@ impl UserData for LuaIndex {
             }
         });
         // files() -> relative paths (directories end in "/" with `dirs`)
-        m.add_method("files", |lua, this, ()| {
+        mare_shared::lua::reg::sync_method(m, "mare.FileIndex", "files", |lua, this, ()| {
             crate::exec_ctx::check(lua, "read", &this.0.root.to_string_lossy())?;
             crate::exec_ctx::refuse_deny_read(lua, "file index files")?;
             Ok(this.0.files())

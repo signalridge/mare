@@ -906,31 +906,39 @@ pub(crate) fn install_service(kernel: &Kernel) -> Result<()> {
     let lua = kernel.lua();
 
     let k_get = kernel.clone();
-    let get_fn = lua.create_async_function(move |lua, (keys_val, opts_val): (Value, Option<Table>)| {
-        let kernel = k_get.clone();
-        async move {
-            let keys: Option<Vec<String>> = match keys_val {
-                Value::Nil => None,
-                Value::Table(tbl) => {
-                    let mut out = Vec::new();
-                    for item in tbl.sequence_values::<String>() {
-                        out.push(item?);
+    let get_fn = mare_shared::lua::reg::service_async_fn(
+        lua,
+        OPTIONS_SERVICE_NAME,
+        "get",
+        move |lua, (keys_val, opts_val): (Value, Option<Table>)| {
+            let kernel = k_get.clone();
+            async move {
+                let keys: Option<Vec<String>> = match keys_val {
+                    Value::Nil => None,
+                    Value::Table(tbl) => {
+                        let mut out = Vec::new();
+                        for item in tbl.sequence_values::<String>() {
+                            out.push(item?);
+                        }
+                        Some(out)
                     }
-                    Some(out)
-                }
-                _ => return Err(mlua::Error::runtime("options:get: keys must be a list of strings or nil")),
-            };
-            let describe = match opts_val {
-                Some(opts) => opts.get::<Option<bool>>("describe")?.unwrap_or(false),
-                None => false,
-            };
-            let json = get(&kernel, keys, describe).await.map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
-            json_to_lua(&lua, &json)
-        }
-    })?;
+                    _ => return Err(mlua::Error::runtime("options:get: keys must be a list of strings or nil")),
+                };
+                let describe = match opts_val {
+                    Some(opts) => opts.get::<Option<bool>>("describe")?.unwrap_or(false),
+                    None => false,
+                };
+                let json = get(&kernel, keys, describe).await.map_err(|e| mlua::Error::runtime(format!("{e:#}")))?;
+                json_to_lua(&lua, &json)
+            }
+        },
+    )?;
 
     let k_set = kernel.clone();
-    let set_fn = lua.create_async_function(
+    let set_fn = mare_shared::lua::reg::service_async_fn(
+        lua,
+        OPTIONS_SERVICE_NAME,
+        "set",
         move |lua, (caller_ctx, values_val, opts_val): (Option<Table>, Value, Option<Table>)| {
             let kernel = k_set.clone();
             async move {
@@ -1271,7 +1279,12 @@ mod tests {
 
                 // 3. Uncompensated prior model (`old_model == None`) surfaced on pre-commit refusal.
                 let llm_tbl = crate::ui_wait::service_table_for_kernel(&host.kernel, LLM_SERVICE_NAME).unwrap();
-                llm_tbl.set("current", host.lua().create_function(|_, ()| Ok(mlua::Value::Nil)).unwrap()).unwrap();
+                llm_tbl
+                    .set(
+                        "current",
+                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, ()| Ok(mlua::Value::Nil)).unwrap(),
+                    )
+                    .unwrap();
                 let mut no_model_cfg = host.kernel.config();
                 if let Some(obj) = no_model_cfg.as_object_mut() {
                     obj.remove("model");

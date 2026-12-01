@@ -11,7 +11,7 @@ fn oneshot_notifier(lua: &Lua, name: &str) -> oneshot::Receiver<()> {
     lua.globals()
         .set(
             name,
-            lua.create_function(move |_, ()| {
+            mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
                 if let Some(tx) = tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -29,7 +29,7 @@ fn watch_cancel_global(lua: &Lua, name: &str) -> oneshot::Receiver<()> {
     lua.globals()
         .set(
             name,
-            lua.create_function(move |_, tok: mlua::AnyUserData| {
+            mare_shared::lua::reg::test_sync_fn(lua, move |_, tok: mlua::AnyUserData| {
                 let t = tok.borrow::<crate::task::Token>()?.0.clone();
                 let tx_arc = cancelled_tx.clone();
                 tokio::task::spawn_local(async move {
@@ -52,7 +52,7 @@ fn oneshot_gate(lua: &Lua, name: &str) -> oneshot::Sender<()> {
     lua.globals()
         .set(
             name,
-            lua.create_async_function(move |_, ()| {
+            mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                 let rx = release_rx.clone();
                 async move {
                     if let Some(rx) = rx.lock().await.take() {
