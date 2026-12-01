@@ -611,7 +611,7 @@
 
 --- A committed runtime option value changed.
 --- `option/changed` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.option__changed
+---@class (exact) mare.event.option__changed
 ---@field name string
 ---@field redacted? boolean
 ---@field value? any

@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `panel_spec_v1`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.PanelSpecV1
+---@class (exact) mare.PanelSpecV1
 ---@field panel_id string
 ---@field title string
 ---@field slot string

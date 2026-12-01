@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `web_asset_info`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.WebAssetInfo
+---@class (exact) mare.WebAssetInfo
 ---@field asset_id string
 ---@field asset_epoch string
 ---@field prefix string
