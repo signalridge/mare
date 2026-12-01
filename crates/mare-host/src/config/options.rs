@@ -284,19 +284,25 @@ async fn snapshot_model_effort_storage(kernel: &Kernel, model_ref: &str) -> Resu
                 and type(sel.params[canonical]) == "table"
                 and sel.params[canonical].effort
                 or nil
-            local mem_res = type(llm.resolve_params) == "function"
-                and llm:resolve_params(m or canonical, { only = { effort = true }, remembered_only = true })
+            local mem_res = type(m) == "table"
+                and type(llm.resolve_params) == "function"
+                and llm:resolve_params(m, { only = { effort = true }, remembered_only = true })
                 or nil
             local mem_rem = type(mem_res) == "table"
                 and type(mem_res.wanted) == "table"
                 and mem_res.wanted.effort
                 or nil
-            local st = mare.state and type(mare.state.read) == "function" and mare.state.read() or nil
-            local disk_rem = type(st) == "table"
-                and type(st.model_params) == "table"
-                and type(st.model_params[canonical]) == "table"
-                and st.model_params[canonical].effort
-                or nil
+            local disk_rem = nil
+            if mare.state and type(mare.state.read) == "function" then
+                local st, st_err = mare.state.read()
+                if type(st) ~= "table" then
+                    error("state.read failed: " .. tostring(st_err or ("expected table, got " .. type(st))))
+                end
+                disk_rem = type(st.model_params) == "table"
+                    and type(st.model_params[canonical]) == "table"
+                    and st.model_params[canonical].effort
+                    or nil
+            end
             return canonical, sess, mem_rem, disk_rem
             "#,
         )
@@ -393,6 +399,22 @@ async fn reset_unset_effort(kernel: &Kernel, model_ref: Option<&str>) -> Result<
         .into_function()?;
     reset_fn.call_async::<()>((Value::Table(llm_tbl), model_ref.map(|s| s.to_owned()))).await?;
     Ok(())
+}
+
+fn append_compensation_notes(
+    mut msg: String,
+    unconfirmed: &BTreeSet<String>,
+    uncompensated: &BTreeSet<String>,
+) -> String {
+    if !unconfirmed.is_empty() {
+        let list: Vec<&str> = unconfirmed.iter().map(String::as_str).collect();
+        msg = format!("{msg}; rollback unconfirmed: {}", list.join(", "));
+    }
+    if !uncompensated.is_empty() {
+        let list: Vec<&str> = uncompensated.iter().map(String::as_str).collect();
+        msg = format!("{msg}; uncompensated: {}", list.join(", "));
+    }
+    msg
 }
 
 /// Validate (and, unless `validate_only`, transactionally commit with full rollback) a batch of
@@ -688,10 +710,11 @@ where
                     settle_unconfirmed.sort();
                     settle_unconfirmed.dedup();
                     let unconfirmed = (!settle_unconfirmed.is_empty()).then_some(settle_unconfirmed);
+                    let summary_plugin = (plugins.len() == 1).then(|| plugins[0].as_str());
                     let message = super::txn::sanitize_config_error(
                         lua,
                         kernel,
-                        None,
+                        summary_plugin,
                         Some(&candidate_lua),
                         &err.unwrap_or_else(|| "plugin reload failed".into()),
                     );
@@ -811,12 +834,10 @@ where
                 data.rolled_back = (!rolled_back.is_empty()).then(|| rolled_back.into_iter().collect());
                 data.unconfirmed = (!unconfirmed.is_empty()).then(|| unconfirmed.into_iter().collect());
             }
-            SetError::InvalidArguments(ref mut msg) if !unconfirmed.is_empty() => {
-                let list: Vec<String> = unconfirmed.into_iter().collect();
-                *msg = format!("{msg}; rollback unconfirmed: {}", list.join(", "));
+            SetError::InvalidArguments(ref mut msg) if !unconfirmed.is_empty() || !uncompensated_keys.is_empty() => {
+                *msg = append_compensation_notes(std::mem::take(msg), &unconfirmed, &uncompensated_keys);
             }
-            SetError::Service(ref svc_err) if !unconfirmed.is_empty() => {
-                let list: Vec<String> = unconfirmed.into_iter().collect();
+            SetError::Service(ref svc_err) if !unconfirmed.is_empty() || !uncompensated_keys.is_empty() => {
                 let safe_reason = super::txn::sanitize_config_error(
                     lua,
                     kernel,
@@ -824,7 +845,11 @@ where
                     Some(&candidate_lua),
                     &format_service_error(svc_err),
                 );
-                e = SetError::InvalidArguments(format!("{safe_reason}; rollback unconfirmed: {}", list.join(", ")));
+                e = SetError::InvalidArguments(append_compensation_notes(
+                    safe_reason,
+                    &unconfirmed,
+                    &uncompensated_keys,
+                ));
             }
             _ => {}
         }
@@ -1119,15 +1144,36 @@ mod tests {
                 }
                 let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-precommit-test-{}", std::process::id())));
                 let _ = std::fs::remove_dir_all(&dir.0);
-                std::fs::create_dir_all(dir.0.join("config")).unwrap();
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
+                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                        },
+                        apply = function(ctx)
+                            ctx:on("option/apply", function(ev)
+                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
+                                    error("coldplug owner refused")
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(cfg_dir.join("init.lua"), "mare.setup { model = 'faux/echo', border = 'rounded' }\n")
+                    .unwrap();
                 let prev_home = std::env::var_os("MARE_HOME");
                 unsafe { std::env::set_var("MARE_HOME", &dir.0) };
 
                 let host = Host::new(HostOptions {
                     cwd: dir.0.clone(),
                     mode: mare_plugin::Mode::Print,
-                    config: json!({ "model": "faux/echo", "border": "rounded" }),
-                    load_init: false,
+                    config: json!({}),
+                    load_init: true,
                     project_trusted: false,
                     args: json!({ "no_session": true }),
                     no_user_plugins: false,
@@ -1135,15 +1181,18 @@ mod tests {
                 .await
                 .unwrap();
 
+                // 1. Service refusal with sensitive candidate secret + Host model rollback failure.
+                let svc_secret = "precommit-svc-sentinel-91";
                 let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
                 let calls_ref = calls.clone();
                 let values: Map<String, J> = serde_json::from_value(json!({
                     "model": "faux/echo2",
                     "effort": "high",
+                    "plugins.coldplug.opaque_handle": svc_secret,
                 }))
                 .unwrap();
 
-                let err = set_with_service_caller(
+                let svc_err = set_with_service_caller(
                     &host.kernel,
                     &values,
                     false,
@@ -1153,7 +1202,7 @@ mod tests {
                         async move {
                             match n {
                                 1 => Ok(()),
-                                2 => Err(anyhow::anyhow!("effort rejected")),
+                                2 => Err(anyhow::anyhow!("effort rejected for {svc_secret}")),
                                 _ => Err(anyhow::anyhow!("rollback refused")),
                             }
                         }
@@ -1162,11 +1211,12 @@ mod tests {
                 )
                 .await
                 .err()
-                .expect("pre-commit refusal with rollback failure must return Err");
+                .expect("service refusal with rollback failure must return Err");
 
-                match err {
+                match svc_err {
                     SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("effort rejected"), "expected original refusal reason: {msg}");
+                        assert!(!msg.contains(svc_secret), "sensitive candidate secret must not leak: {msg}");
+                        assert!(msg.contains("effort rejected for [REDACTED]"), "expected sanitized reason: {msg}");
                         assert!(
                             msg.contains("rollback unconfirmed: model"),
                             "expected unconfirmed rollback key: {msg}"
@@ -1179,6 +1229,82 @@ mod tests {
                         panic!("expected InvalidArguments with rollback unconfirmed details, got: {e:#}")
                     }
                 }
+
+                // 2. Owner `InvalidArguments` refusal (`plugins.coldplug.live_flag`) + Host model rollback failure.
+                let calls2 = std::rc::Rc::new(std::cell::Cell::new(0usize));
+                let calls2_ref = calls2.clone();
+                let owner_values: Map<String, J> = serde_json::from_value(json!({
+                    "model": "faux/echo2",
+                    "plugins.coldplug.live_flag": false,
+                }))
+                .unwrap();
+                let owner_err = set_with_service_caller(
+                    &host.kernel,
+                    &owner_values,
+                    false,
+                    move |_service, _method, _value| {
+                        let n = calls2_ref.get() + 1;
+                        calls2_ref.set(n);
+                        async move { if n == 1 { Ok(()) } else { Err(anyhow::anyhow!("rollback refused")) } }
+                    },
+                    |e: &anyhow::Error| e.to_string(),
+                )
+                .await
+                .err()
+                .expect("owner refusal with rollback failure must return Err");
+                match owner_err {
+                    SetError::InvalidArguments(msg) => {
+                        assert!(msg.contains("coldplug owner refused"), "expected owner refusal reason: {msg}");
+                        assert!(msg.contains("rollback unconfirmed: model"), "expected unconfirmed key: {msg}");
+                    }
+                    SetError::ReloadFailed { message, .. } => {
+                        panic!("expected InvalidArguments, got ReloadFailed: {message}")
+                    }
+                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                }
+
+                // 3. Uncompensated prior model (`old_model == None`) surfaced on pre-commit refusal.
+                let llm_tbl = crate::ui_wait::service_table_for_kernel(&host.kernel, LLM_SERVICE_NAME).unwrap();
+                llm_tbl.set("current", host.lua().create_function(|_, ()| Ok(mlua::Value::Nil)).unwrap()).unwrap();
+                let mut no_model_cfg = host.kernel.config();
+                if let Some(obj) = no_model_cfg.as_object_mut() {
+                    obj.remove("model");
+                }
+                host.kernel.set_config(no_model_cfg);
+                host.lua().load("mare.config.model = nil").exec().unwrap();
+                let uncomp_values: Map<String, J> = serde_json::from_value(json!({
+                    "model": "faux/echo2",
+                    "plugins.coldplug.live_flag": false,
+                }))
+                .unwrap();
+                let uncomp_err = set_with_service_caller(
+                    &host.kernel,
+                    &uncomp_values,
+                    false,
+                    |_service, _method, _value| async { Ok(()) },
+                    |e: &anyhow::Error| e.to_string(),
+                )
+                .await
+                .err()
+                .expect("owner refusal after uncompensated model set must return Err");
+                match uncomp_err {
+                    SetError::InvalidArguments(msg) => {
+                        assert!(msg.contains("coldplug owner refused"), "{msg}");
+                        assert!(msg.contains("uncompensated: model"), "expected uncompensated key: {msg}");
+                    }
+                    SetError::ReloadFailed { message, .. } => {
+                        panic!("expected InvalidArguments, got ReloadFailed: {message}")
+                    }
+                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                }
+
+                // 4. `snapshot_model_effort_storage` fails closed when `mare.state.read()` returns `(nil, err)`.
+                host.lua().load(r#"mare.state.read = function() return nil, "corrupt state.json" end"#).exec().unwrap();
+                let snap_err = snapshot_model_effort_storage(&host.kernel, "faux/echo")
+                    .await
+                    .err()
+                    .expect("corrupt state.read must fail closed");
+                assert!(snap_err.to_string().contains("state.read failed"), "{snap_err:#}");
 
                 host.shutdown().await;
                 match prev_home {

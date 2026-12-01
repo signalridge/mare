@@ -62,7 +62,8 @@ impl Host {
             let slot_out = sync.await.map_err(|e| anyhow::anyhow!("slot sync: {e}"))?;
             changed.push("plugins (slots)".into());
             failures.extend(slot_out.notices);
-            reloaded.extend(slot_out.added);
+            reloaded.extend(slot_out.started_ok.iter().cloned());
+            reloaded.extend(slot_out.replaced_ok.iter().cloned());
             started = slot_out.started_ok;
             slot_replaced_ok = slot_out.replaced_ok;
             slot_failed = slot_out.failed;
@@ -135,9 +136,9 @@ impl Host {
                     }
                     let mut pending_reloads = self.pending_option_reloads.borrow_mut();
                     let pf = self.plugin_failures.borrow();
-                    for (name, &rev) in &opt_pending {
-                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == *name);
-                        let settled = !failed_prep.contains(name)
+                    let is_settled = |name: &str| {
+                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
+                        !failed_prep.contains(name)
                             && !has_def_failure
                             && !report.failed_plugins.iter().any(|p| p == name)
                             && !report.restored.iter().any(|r| r == name)
@@ -146,15 +147,19 @@ impl Host {
                                 || report.started.iter().any(|s| s == name)
                                 || started.contains(name)
                                 || slot_replaced_ok.contains(name)
-                                || (!definitions.contains(name) && !has_def_failure)
-                                || (is_disabled(&new, name) && !self.kernel.plugin_active(name)));
-                        if settled {
+                                || (!definitions.iter().any(|d| d == name) && !has_def_failure)
+                                || (is_disabled(&new, name) && !self.kernel.plugin_active(name)))
+                    };
+                    for (name, &rev) in &opt_pending {
+                        if is_settled(name) {
                             pending_reloads.mark_succeeded(name, rev);
                         } else {
                             self.reload_retry.borrow_mut().insert(name.clone());
                         }
                     }
-                    reloaded.extend(pending);
+                    reloaded.extend(report.applied.iter().cloned());
+                    reloaded.extend(report.started.iter().cloned());
+                    reloaded.extend(pending.into_iter().filter(|name| is_settled(name)));
                     failures.extend(report.failures);
                 }
                 Err(e) => {
@@ -327,6 +332,7 @@ impl Host {
                     && !report.restored.iter().any(|r| r == name)
                     && !report.kept.iter().any(|k| k == name)
                     && (reloaded.iter().any(|a| a == name)
+                        || report.started.iter().any(|s| s == name)
                         || !defs.contains(name)
                         || (is_disabled(name) && !self.kernel.plugin_active(name)));
                 if settled {
@@ -507,7 +513,6 @@ fn slot_state(config: &serde_json::Value) -> (Option<String>, std::collections::
 }
 
 struct SlotSyncOutcome {
-    added: Vec<String>,
     started_ok: std::collections::BTreeSet<String>,
     replaced_ok: std::collections::BTreeSet<String>,
     failed: std::collections::BTreeSet<String>,
@@ -550,15 +555,32 @@ impl Host {
         match self.kernel.start_with_tree().await {
             Ok(tree) => {
                 for n in &sync.added {
+                    let row = tree.iter().find(|row| row.id == *n);
                     let active = !failed.contains(n)
-                        && tree
-                            .iter()
-                            .any(|row| row.id == *n && !row.disabled && row.state.as_deref() == Some("ACTIVE"));
+                        && row.is_some_and(|row| !row.disabled && row.state.as_deref() == Some("ACTIVE"));
                     if active {
                         started_ok.insert(n.clone());
                     } else {
+                        let already_failed = failed.contains(n);
                         failed.insert(n.clone());
                         self.reload_retry.borrow_mut().insert(n.clone());
+                        if !already_failed {
+                            let notice = match row {
+                                Some(r) if r.state.as_deref() == Some("PENDING") => {
+                                    let missing = if r.missing.is_empty() {
+                                        "missing service".to_string()
+                                    } else {
+                                        r.missing.join(", ")
+                                    };
+                                    format!("plugin {n} pending (waiting for: {missing})")
+                                }
+                                Some(r) if r.state.as_deref() == Some("FAILED") => {
+                                    format!("plugin {n} failed to start")
+                                }
+                                _ => format!("plugin {n} did not start"),
+                            };
+                            notices.push(notice);
+                        }
                     }
                 }
             }
@@ -571,7 +593,7 @@ impl Host {
             }
         }
         self.plugin_failures.borrow_mut().extend(sync.failures);
-        SlotSyncOutcome { added: sync.added, started_ok, replaced_ok, failed, notices }
+        SlotSyncOutcome { started_ok, replaced_ok, failed, notices }
     }
 }
 
@@ -647,6 +669,15 @@ mod tests {
                 )
                 .unwrap();
                 let report = host.reload_config().await.unwrap();
+                let reloaded_list = report["reloaded"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    !reloaded_list.contains(&json!("coldplug")),
+                    "failed added slot start must NOT appear in reloaded: {report:?}"
+                );
+                assert!(
+                    !report["failures"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                    "failed added slot start must surface failure notice: {report:?}"
+                );
                 let pending_after_fail = host.pending_option_reloads.borrow().snapshot_revs();
                 assert!(
                     pending_after_fail.contains_key("coldplug"),
@@ -735,6 +766,83 @@ mod tests {
                 assert!(
                     host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
                     "kept row in apply_rows_report must NOT clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_all_clears_pending_when_failed_plugin_recovers_into_started() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-all-started-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function(_, cfg)
+                            if cfg.mode == "boom" then error("initial start boom") end
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'boom' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+
+                // Recovery puts `coldplug` into `report.started` (`FAILED -> ACTIVE` first apply), NOT `applied`.
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'ok' } } }\n",
+                )
+                .unwrap();
+                let full_report = host.reload_all().await.unwrap();
+                assert_eq!(full_report["notices"], json!([]), "{full_report:?}");
+                assert!(
+                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "full reload recovering FAILED -> ACTIVE via report.started must clear PendingReloads"
                 );
 
                 host.shutdown().await;

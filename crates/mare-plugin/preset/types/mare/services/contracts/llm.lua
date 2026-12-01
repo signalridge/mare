@@ -561,6 +561,7 @@ return {
 				}),
 				order = { "..." },
 				result = { type = { "string", "object", "null" } },
+				errors = { "unknown_model" },
 			},
 			effort = {
 				doc = "Return the effective effort clamped to the current model (including active_scope override if set).",
@@ -732,7 +733,8 @@ return {
 					ref = string,
 					name = string,
 					value = {},
-					opts = object({ strict = boolean, memory_only = boolean }),
+					strict = boolean,
+					memory_only = boolean,
 				}, { "ref", "name" }),
 				order = { "ref", "name", "value", "..." },
 				result = object({}),

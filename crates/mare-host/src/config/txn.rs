@@ -246,22 +246,18 @@ fn fail_closed_summary(plugin: Option<&str>) -> String {
     }
 }
 
-/// Fail-closed sanitization across pattern-matched credentials, `wire_projection`, and ALL
-/// `sensitive = true` values (materialized config, schema defaults, and uncommitted candidates).
-pub(crate) fn sanitize_config_error(
+type SensitiveSnapshot = std::result::Result<(Vec<String>, bool), ()>;
+
+fn collect_sensitive_snapshot(
     lua: &mlua::Lua,
     k: &mare_kernel::Kernel,
-    plugin: Option<&str>,
     candidate: Option<&Value>,
-    msg: &str,
-) -> String {
-    let mut out = mare_shared::redact::redact_str(msg);
-    out = mare_shared::wire_projection::project_str(lua, &out);
+) -> SensitiveSnapshot {
     let Ok(kcfg_lua) = mare_shared::lua::json_to_lua(lua, &k.config()) else {
-        return fail_closed_summary(plugin);
+        return Err(());
     };
     let Ok(plugin_schemas_opt) = mare_shared::lua::core::config::plugin_schemas(lua) else {
-        return fail_closed_summary(plugin);
+        return Err(());
     };
     let plugin_schemas_val = plugin_schemas_opt.map(Value::Table).unwrap_or(Value::Nil);
     let candidate_val = candidate.cloned().unwrap_or(Value::Nil);
@@ -422,15 +418,28 @@ pub(crate) fn sanitize_config_error(
         .into_function();
 
     let Ok(func) = collect_fn else {
-        return fail_closed_summary(plugin);
+        return Err(());
     };
-    let Ok((mut secrets, unsafe_any)) = func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val))
-    else {
-        return fail_closed_summary(plugin);
-    };
+    func.call::<(Vec<String>, bool)>((kcfg_lua, plugin_schemas_val, candidate_val)).map_err(|_| ())
+}
 
-    if unsafe_any {
-        return safe_sensitive_summary(plugin);
+fn sanitize_with_snapshots(
+    lua: &mlua::Lua,
+    plugin: Option<&str>,
+    snapshots: &[&SensitiveSnapshot],
+    msg: &str,
+) -> String {
+    let mut out = mare_shared::redact::redact_str(msg);
+    out = mare_shared::wire_projection::project_str(lua, &out);
+    let mut secrets = Vec::new();
+    for snap in snapshots {
+        let Ok((items, unsafe_any)) = snap else {
+            return fail_closed_summary(plugin);
+        };
+        if *unsafe_any {
+            return safe_sensitive_summary(plugin);
+        }
+        secrets.extend(items.iter().cloned());
     }
 
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -443,10 +452,24 @@ pub(crate) fn sanitize_config_error(
     out
 }
 
+/// Fail-closed sanitization across pattern-matched credentials, `wire_projection`, and ALL
+/// `sensitive = true` values (materialized config, schema defaults, and uncommitted candidates).
+pub(crate) fn sanitize_config_error(
+    lua: &mlua::Lua,
+    k: &mare_kernel::Kernel,
+    plugin: Option<&str>,
+    candidate: Option<&Value>,
+    msg: &str,
+) -> String {
+    let snap = collect_sensitive_snapshot(lua, k, candidate);
+    sanitize_with_snapshots(lua, plugin, &[&snap], msg)
+}
+
 /// Announcements of one finished write (or of a direct core option write), then its answer.
 struct Notice {
     notices: Vec<Table>,
     reload: Vec<ReloadItem>,
+    pre_sensitive: Option<SensitiveSnapshot>,
     guard: Option<PendingBatchGuard>,
     reply: Option<(Reply, Vec<Value>)>,
 }
@@ -465,7 +488,13 @@ pub(super) struct Notifier(mpsc::UnboundedSender<Notice>);
 impl Notifier {
     /// Announce `{ name, value }` (already redacted by the caller) without an answer.
     pub(super) fn announce(&self, notice: Table) {
-        let _ = self.0.send(Notice { notices: vec![notice], reload: vec![], guard: None, reply: None });
+        let _ = self.0.send(Notice {
+            notices: vec![notice],
+            reload: vec![],
+            pre_sensitive: None,
+            guard: None,
+            reply: None,
+        });
     }
 }
 
@@ -533,23 +562,53 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                         .and_then(|v| v.as_bool())
                         != Some(false);
                     if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
-                        let err = match k.reload_report(Some(name)).await {
-                            Ok(report) => {
-                                if !report.failures.is_empty() {
-                                    Some(report.failures.join("; "))
-                                } else if report.failed_plugins.iter().any(|p| p == name)
-                                    || report.restored.iter().any(|r| r == name)
-                                    || report.kept.iter().any(|k| k == name)
-                                {
-                                    Some(format!("plugin {name} did not reload"))
-                                } else {
-                                    None
+                        // Snapshot sensitive config BEFORE reload_report().await so concurrent writes
+                        // during async suspension cannot strip secrets that were active at reload time.
+                        let pre_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                        let err =
+                            match k.reload_report(Some(name)).await {
+                                Ok(report) => {
+                                    if !report.failures.is_empty() {
+                                        Some(report.failures.join("; "))
+                                    } else if report.failed_plugins.iter().any(|p| p == name)
+                                        || report.restored.iter().any(|r| r == name)
+                                        || report.kept.iter().any(|k| k == name)
+                                    {
+                                        Some(format!("plugin {name} did not reload"))
+                                    } else {
+                                        let post_enabled = k
+                                            .config()
+                                            .get(mare_shared::PLUGINS_KEY)
+                                            .and_then(|p| p.get(name))
+                                            .and_then(|p| p.get("enabled"))
+                                            .and_then(|v| v.as_bool())
+                                            != Some(false);
+                                        let post_known = k.def_names().iter().any(|d| d == name);
+                                        let settled = report.applied.iter().any(|a| a == name)
+                                            || report.started.iter().any(|s| s == name)
+                                            || ((!post_enabled || !post_known) && !k.plugin_active(name));
+                                        if settled {
+                                            None
+                                        } else if let Some(pending_note) = report.pending.iter().find(|entry| {
+                                            entry.as_str() == name || entry.starts_with(&format!("{name} "))
+                                        }) {
+                                            Some(format!("plugin {name} is still pending: {pending_note}"))
+                                        } else {
+                                            Some(format!("plugin {name} did not apply"))
+                                        }
+                                    }
                                 }
-                            }
-                            Err(e) => Some(e.to_string()),
-                        };
+                                Err(e) => Some(e.to_string()),
+                            };
                         if let Some(err) = err {
-                            let redacted = sanitize_config_error(&lua, &k, Some(name), None, &err);
+                            let post_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                            let mut snaps = Vec::with_capacity(3);
+                            if let Some(ref pre_commit) = n.pre_sensitive {
+                                snaps.push(pre_commit);
+                            }
+                            snaps.push(&pre_reload_sensitive);
+                            snaps.push(&post_reload_sensitive);
+                            let redacted = sanitize_with_snapshots(&lua, Some(name), &snaps, &err);
                             pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
                             failed_plugins.push(name.clone());
                             let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
@@ -712,11 +771,14 @@ fn start_worker(
             if outcome.notices.is_empty() && reload_items.is_empty() {
                 let _ = reply.send(outcome.values);
             } else {
+                let pre_sensitive =
+                    (!reload_items.is_empty()).then(|| collect_sensitive_snapshot(&lua, &k, Some(&job_snapshot)));
                 let guard =
                     (!reload_items.is_empty()).then(|| PendingBatchGuard::new(pending.clone(), reload_items.clone()));
                 let _ = notifier.0.send(Notice {
                     notices: outcome.notices,
                     reload: reload_items,
+                    pre_sensitive,
                     guard,
                     reply: Some((reply, outcome.values)),
                 });
@@ -1005,38 +1067,130 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_batch_guard_aborted_pre_lock_wakes_stale_waiters() {
+    async fn sanitize_with_snapshots_protects_pre_reload_secret_after_overwrite() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-snap-test-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
+                        },
+                        apply = function() end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { opaque_handle = 'pre-reload-secret-99' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let lua = host.lua().clone();
+                let pre_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                // Overwrite live config with a different value (simulating concurrent write during async reload).
+                let mut next_cfg = host.kernel.config();
+                next_cfg["plugins"]["coldplug"]["opaque_handle"] = serde_json::json!("post-reload-new-safe-val");
+                host.kernel.set_config(next_cfg);
+                let post_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+
+                let sanitized = sanitize_with_snapshots(
+                    &lua,
+                    Some("coldplug"),
+                    &[&pre_snap, &post_snap],
+                    "coldplug rejected pre-reload-secret-99",
+                );
+                assert!(
+                    !sanitized.contains("pre-reload-secret-99"),
+                    "pre-reload secret overwritten during await must still be redacted: {sanitized}"
+                );
+                assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
+
+                // Short pre-reload secret overwritten to a long value must still trigger safe summary.
+                let mut short_cfg = host.kernel.config();
+                short_cfg["plugins"]["coldplug"]["opaque_handle"] = serde_json::json!("x9");
+                host.kernel.set_config(short_cfg);
+                let pre_short = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let mut long_cfg = host.kernel.config();
+                long_cfg["plugins"]["coldplug"]["opaque_handle"] = serde_json::json!("replaced-long-value");
+                host.kernel.set_config(long_cfg);
+                let post_long = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let short_sanitized =
+                    sanitize_with_snapshots(&lua, Some("coldplug"), &[&pre_short, &post_long], "raw leak x9");
+                assert!(!short_sanitized.contains("x9"), "{short_sanitized}");
+                assert!(short_sanitized.contains("sensitive configuration is set"), "{short_sanitized}");
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_batch_guard_panic_unwinding_wakes_stale_waiter_deterministically() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let pending = Rc::new(RefCell::new(PendingReloads::default()));
                 let r1 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let _r2_items = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let r2_guard = PendingBatchGuard::new(pending.clone(), _r2_items);
+                let r2 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let guard = PendingBatchGuard::new(pending.clone(), r2);
 
                 let waiter = match pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt) {
                     ExecutionPlan::Wait(w) => w,
-                    _ => panic!("stale r1 must wait while r2 is pending before lock"),
+                    _ => panic!("stale r1 must wait while r2 is pending"),
                 };
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
                 let stale_task = tokio::task::spawn_local({
                     let pending = pending.clone();
                     async move {
-                        waiter.notified().await;
+                        let notified = waiter.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let _ = ready_tx.send(());
+                        notified.await;
                         pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
                     }
                 });
+                ready_rx.await.unwrap();
 
-                // Simulate successor abort/drop while still Pending before lock/reload ever runs.
-                let successor_task = tokio::task::spawn_local(async move {
-                    let _guard = r2_guard;
-                    std::future::pending::<()>().await;
+                let panic_task = tokio::task::spawn_local(async move {
+                    let _guard = guard;
+                    panic!("simulated unwind with PendingBatchGuard held");
                 });
-                tokio::task::yield_now().await;
-                successor_task.abort();
-                let _ = successor_task.await;
+                let join_err = panic_task.await.unwrap_err();
+                assert!(join_err.is_panic(), "expected panic unwind JoinError");
 
                 let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_task)
                     .await
-                    .expect("stale waiter must wake when successor drops pre-lock")
+                    .expect("stale waiter must wake deterministically after guard unwind")
                     .unwrap();
                 assert!(
                     matches!(woke, ExecutionPlan::Failed(ref msg) if msg.contains("aborted")),
@@ -1047,46 +1201,255 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_batch_guard_mid_batch_drop_settles_remaining_items() {
+    async fn announce_aborted_during_option_changed_settles_pending_and_wakes_stale_waiter() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let pending = Rc::new(RefCell::new(PendingReloads::default()));
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-abort-ev-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
+                std::fs::write(
+                    dir.0.join("config/plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = { mode = { type = "string", default = "ok" } },
+                        apply = function(ctx)
+                            ctx:on("option/changed", function()
+                                if type(_test_pause_option_changed) == "function" then
+                                    _test_pause_option_changed()
+                                end
+                            end)
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({ "model": "faux/echo" }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let lua = host.lua().clone();
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
+                let pause_fn = lua
+                    .create_async_function(move |_, ()| {
+                        let entered_tx = entered_tx.clone();
+                        async move {
+                            if let Some(tx) = entered_tx.borrow_mut().take() {
+                                let _ = tx.send(());
+                            }
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                lua.globals().set("_test_pause_option_changed", pause_fn).unwrap();
+
+                let pending = host.pending_option_reloads.clone();
+                let r1 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let r2 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
+                let waiter = match pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt) {
+                    ExecutionPlan::Wait(w) => w,
+                    _ => panic!("r1 must wait on r2"),
+                };
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+                let stale_task = tokio::task::spawn_local({
+                    let pending = pending.clone();
+                    async move {
+                        let notified = waiter.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let _ = ready_tx.send(());
+                        notified.await;
+                        pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
+                    }
+                });
+                ready_rx.await.unwrap();
+
+                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                let ev_tbl = lua.create_table().unwrap();
+                ev_tbl.set("name", "plugins.coldplug.mode").unwrap();
+                ev_tbl.set("value", "next").unwrap();
+                let guard = PendingBatchGuard::new(pending.clone(), r2.clone());
+                let pre_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let notice = Notice {
+                    notices: vec![ev_tbl],
+                    reload: r2,
+                    pre_sensitive: Some(pre_snap),
+                    guard: Some(guard),
+                    reply: Some((reply_tx, vec![Value::Boolean(true)])),
+                };
+                let announce_task =
+                    tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice));
+                entered_rx.await.unwrap();
+                announce_task.abort();
+                let err = announce_task.await.unwrap_err();
+                assert!(err.is_cancelled());
+                assert!(reply_rx.await.is_err(), "aborted announce must drop reply sender");
+
+                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_task)
+                    .await
+                    .expect("stale waiter must wake deterministically on listener abort")
+                    .unwrap();
+                assert!(matches!(woke, ExecutionPlan::Failed(ref msg) if msg.contains("aborted")));
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn announce_aborted_mid_batch_settles_remaining_plugin_and_wakes_stale_waiter() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-abort-mid-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
+                std::fs::write(
+                    dir.0.join("config/plugins/plug_a.lua"),
+                    r#"return { name = "plug_a", config_schema = { mode = { type = "string", default = "ok" } }, apply = function() mare._plug_a_ran = (mare._plug_a_ran or 0) + 1 end }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    dir.0.join("config/plugins/plug_b.lua"),
+                    r#"return {
+                        name = "plug_b",
+                        config_schema = { mode = { type = "string", default = "ok" } },
+                        apply = function(_, cfg)
+                            if cfg.mode == "pause" then
+                                _test_pause_plug_b()
+                            end
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({ "model": "faux/echo" }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let lua = host.lua().clone();
+                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
+                let pause_b = lua
+                    .create_async_function(move |_, ()| {
+                        let entered_tx = entered_tx.clone();
+                        async move {
+                            if let Some(tx) = entered_tx.borrow_mut().take() {
+                                let _ = tx.send(());
+                            }
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                lua.globals().set("_test_pause_plug_b", pause_b).unwrap();
+
+                // Commit `plug_b` = "pause" in kernel config so plug_b's reload suspends in apply().
+                let mut cfg = host.kernel.config();
+                cfg["plugins"]["plug_b"]["mode"] = serde_json::json!("pause");
+                host.kernel.set_config(cfg);
+
+                let pending = host.pending_option_reloads.clone();
                 let prior_b = pending.borrow_mut().record_commit(&["plug_b".into()], &[], &["plug_b".into()]);
-                let items = pending.borrow_mut().record_commit(
+                let batch = pending.borrow_mut().record_commit(
                     &["plug_a".into(), "plug_b".into()],
                     &[],
                     &["plug_a".into(), "plug_b".into()],
                 );
-                let guard = PendingBatchGuard::new(pending.clone(), items.clone());
-
                 let waiter_b =
                     match pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt) {
                         ExecutionPlan::Wait(w) => w,
-                        _ => panic!("prior plug_b must wait on multi-plugin batch"),
+                        _ => panic!("prior_b must wait on multi-plugin batch"),
                     };
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
                 let stale_b = tokio::task::spawn_local({
                     let pending = pending.clone();
                     async move {
-                        waiter_b.notified().await;
+                        let notified = waiter_b.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        let _ = ready_tx.send(());
+                        notified.await;
                         pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt)
                     }
                 });
+                ready_rx.await.unwrap();
 
-                tokio::task::yield_now().await;
-                // First item succeeds, then batch drops/panics before second item `plug_b` even runs.
-                pending.borrow_mut().mark_succeeded(&items[0].name, items[0].committed_rev);
-                drop(guard);
+                let applies_before: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
+                let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+                let guard = PendingBatchGuard::new(pending.clone(), batch.clone());
+                let pre_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let notice = Notice {
+                    notices: vec![],
+                    reload: batch,
+                    pre_sensitive: Some(pre_snap),
+                    guard: Some(guard),
+                    reply: Some((reply_tx, vec![Value::Boolean(true)])),
+                };
+                let announce_task =
+                    tokio::task::spawn_local(announce(lua.clone(), host.kernel.clone(), pending.clone(), notice));
+                entered_rx.await.unwrap();
 
-                assert!(!pending.borrow().plugins.contains_key("plug_a"), "already settled plug_a must stay cleared");
-                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_b)
-                    .await
-                    .expect("plug_b waiter must wake on mid-batch guard drop")
-                    .unwrap();
-                assert!(matches!(woke, ExecutionPlan::Failed(_)));
+                // Verify `plug_a` already ran and cleared `PendingReloads` BEFORE aborting mid-`plug_b`.
+                let applies_after: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
+                assert_eq!(applies_after, applies_before + 1, "plug_a must have reloaded before plug_b paused");
+                assert!(!pending.borrow().plugins.contains_key("plug_a"), "settled plug_a must be cleared");
+
+                announce_task.abort();
+                let _ = announce_task.await;
+
+                assert!(!pending.borrow().plugins.contains_key("plug_a"), "settled plug_a must stay cleared");
                 assert!(matches!(
                     pending.borrow().plugins.get("plug_b").map(|e| &e.status),
-                    Some(AttemptStatus::Failed(_))
+                    Some(AttemptStatus::Failed(m)) if m.contains("aborted")
                 ));
+                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_b)
+                    .await
+                    .expect("plug_b waiter must wake deterministically on mid-batch abort")
+                    .unwrap();
+                assert!(matches!(woke, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
             })
             .await;
     }

@@ -400,7 +400,7 @@ function M:register_wire(spec_or_name, spec) end
 ---@param ref string
 ---@param name string
 ---@param value? any
----@param opts? {opts?: {memory_only?: boolean, strict?: boolean}}
+---@param opts? {memory_only?: boolean, strict?: boolean}
 ---@return table
 function M:remember_param(ref, name, value, opts) end
 

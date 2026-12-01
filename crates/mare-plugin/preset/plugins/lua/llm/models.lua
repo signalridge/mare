@@ -933,7 +933,15 @@ return function(D)
 	-- Drop only the transient choice; remembered/configured defaults stay intact.
 	function llm.reset_session_effort(self, caller, opts)
 		local target = type(opts) == "table" and opts.model or nil
-		local m = target and self:resolve(caller, target) or self:current(caller)
+		local m
+		if target ~= nil then
+			m = self:resolve(caller, target)
+			if not m then
+				lib.fail("llm.unknown_model", ("unknown model: %s"):format(tostring(target)))
+			end
+		else
+			m = self:current(caller)
+		end
 		if m and state.params[m.ref] then
 			state.params[m.ref].effort = nil
 		end
@@ -1013,7 +1021,15 @@ return function(D)
 	local function select_effort(self, caller, e, opts)
 		local save = resolve_save(opts, "target", "effort target")
 		local cur = self:current(caller)
-		local m = (opts and opts.target_model and self:resolve(caller, opts.target_model)) or cur
+		local m
+		if opts and opts.target_model ~= nil then
+			m = self:resolve(caller, opts.target_model)
+			if not m then
+				lib.fail("llm.unknown_model", ("unknown model: %s"):format(tostring(opts.target_model)))
+			end
+		else
+			m = cur
+		end
 		if not m then
 			lib.fail("llm.no_effort", "no model selected")
 		end

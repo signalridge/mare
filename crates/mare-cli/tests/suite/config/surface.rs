@@ -95,6 +95,7 @@ return {
       },
     },
     secret_pin = { type = "string", sensitive = true, apply = "live", desc = "a secret" },
+    cross_badge = { type = "string", sensitive = true, apply = "live", desc = "cross-plugin opaque badge" },
   },
   apply = function(ctx, cfg)
     local refuse_num = false
@@ -798,9 +799,10 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
               config_schema = {
                 mode = { type = "string", default = "ok", desc = "reloads plugin" },
                 live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
+                tokens = { type = "number", default = 42, desc = "non-sensitive token count" },
                 opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
                 enum_secret = { type = "enum", choices = { "a", "b" }, sensitive = true, desc = "sensitive enum" },
-                num_secret = { type = "number", sensitive = true, desc = "sensitive num" },
+                numeric_badge = { type = "number", sensitive = true, desc = "sensitive num without keyword" },
                 default_badge = {
                   type = "string",
                   sensitive = true,
@@ -814,8 +816,10 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
                   error(
                     "coldplug rejected boom (opaque="
                       .. tostring(cfg.opaque_handle)
-                      .. ", num="
-                      .. tostring(cfg.num_secret)
+                      .. ", nbadge="
+                      .. tostring(cfg.numeric_badge)
+                      .. ", tokens="
+                      .. tostring(cfg.tokens)
                       .. ", badge="
                       .. tostring(cfg.default_badge)
                       .. ", core="
@@ -966,6 +970,11 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert!(!pure_str.contains(secret), "secret must not leak in error: {pure_str}");
         assert!(!pure_str.contains("schema-default-badge-99"), "schema default must not leak: {pure_str}");
         assert!(!pure_str.contains("sk-proj-"), "provider key pattern must be redacted: {pure_str}");
+        let pure_msg = pure_err["message"].as_str().unwrap_or_default();
+        assert!(
+            pure_msg.contains("coldplug rejected boom") && pure_msg.contains("tokens=42"),
+            "normal diagnostics and non-sensitive numeric `tokens` field must be preserved: {pure_msg}"
+        );
 
         // 3. Same-value retry exercises non-empty `option/current` reconciliation drift while emitting ZERO duplicate `option/changed`.
         assert_eq!(
@@ -1062,7 +1071,8 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(h.kernel.config().pointer("/plugins/allow_insecure"), Some(&json!(false)));
         assert_eq!(h.kernel.config().pointer("/plugins/concurrency"), None);
 
-        // 6. Short (< 4 byte) AND non-string sensitive values omit arbitrary plugin reload messages deterministically.
+        // 6. Isolate short (< 4 byte), cross-plugin short sensitive, normal diagnostic recovery,
+        //    and non-string non-keyword sensitive checks so none masks another.
         let short_secret = "x9";
         let short_err = opt_set(json!({
             "values": {
@@ -1074,11 +1084,57 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(short_err["ok"], false, "{short_err}");
         assert_eq!(short_err["code"], "options.reload_failed", "{short_err}");
         assert!(!short_err["message"].as_str().unwrap_or_default().contains(short_secret), "{short_err}");
+        assert!(
+            short_err["message"].as_str().unwrap_or_default().contains("sensitive configuration is set"),
+            "{short_err}"
+        );
 
+        // Clear short secret before testing cross-plugin masking.
+        assert_eq!(
+            opt_set(json!({
+                "values": {
+                    "plugins.coldplug.mode": "ok",
+                    "plugins.coldplug.opaque_handle": "cleared-long-opaque-00",
+                }
+            }))
+            .await["ok"],
+            true
+        );
+        assert_eq!(
+            opt_set(json!({ "values": { "plugins.own.cross_badge": "z3" } })).await["ok"],
+            true
+        );
+        let cross_err = opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })).await;
+        assert_eq!(cross_err["ok"], false, "{cross_err}");
+        assert_eq!(cross_err["code"], "options.reload_failed", "{cross_err}");
+        assert!(
+            cross_err["message"].as_str().unwrap_or_default().contains("sensitive configuration is set"),
+            "cross-plugin short sensitive value must trigger safe summary: {cross_err}"
+        );
+        assert!(
+            !cross_err["message"].as_str().unwrap_or_default().contains("coldplug rejected boom"),
+            "cross-plugin short sensitive value must omit raw reload text: {cross_err}"
+        );
+
+        // Clear cross-plugin short value and prove normal diagnostic text (`coldplug rejected boom`) returns.
+        assert_eq!(
+            opt_set(json!({ "values": { "plugins.own.cross_badge": "cleared-cross-badge-00" } })).await["ok"],
+            true
+        );
+        let unmasked_err =
+            opt_set(json!({ "values": { "plugins.coldplug.mode": "boom", "plugins.coldplug.tokens": 77 } })).await;
+        assert_eq!(unmasked_err["code"], "options.reload_failed", "{unmasked_err}");
+        let unmasked_msg = unmasked_err["message"].as_str().unwrap_or_default();
+        assert!(
+            unmasked_msg.contains("coldplug rejected boom") && unmasked_msg.contains("tokens=77"),
+            "clearing short/non-string sensitive values must restore normal diagnostic text: {unmasked_msg}"
+        );
+
+        // Now test non-keyword non-string `numeric_badge` in isolation after normal diagnostics were confirmed.
         let num_err = opt_set(json!({
             "values": {
                 "plugins.coldplug.mode": "boom",
-                "plugins.coldplug.num_secret": 987654,
+                "plugins.coldplug.numeric_badge": 987654,
             }
         }))
         .await;
@@ -1175,17 +1231,26 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
             }
         };
 
-        // Give BOTH models DISTINCT remembered vs session efforts, plus active transient scope and cleared scope:
-        // - `faux/echo`: remembered = "high", session = "medium"
-        // - `alt/one`: remembered = "low", session = "medium", cleared_sc = cleared (over saved "low"),
-        //   transient_sc = "high" (save = false), active_scope = "transient_sc"
+        // Give BOTH models THREE DISTINCT effort layers (disk_rem != mem_rem != session),
+        // plus active transient scope and cleared scope:
+        // - `faux/echo`: disk_rem = "high", mem_rem = "low", session = "medium"
+        // - `alt/one`: disk_rem = "low", mem_rem = "high", session = "medium",
+        //   cleared_sc = cleared (over saved "low"), transient_sc = "high" (save = false), active_scope = "transient_sc"
         assert_eq!(opt_set(json!({ "values": { "model": "faux/echo", "effort": "high" } })).await["ok"], true);
         global(&h, "LLM", h.service_table("llm").unwrap());
-        exec(&h, "LLM:set_effort('medium', { save = false })").await;
+        exec(
+            &h,
+            r#"
+            LLM:remember_param("faux/echo", "effort", "low", { memory_only = true })
+            LLM:set_effort("medium", { save = false })
+            "#,
+        )
+        .await;
         assert_eq!(opt_set(json!({ "values": { "model": "alt/one", "effort": "low" } })).await["ok"], true);
         exec(
             &h,
             r#"
+            LLM:remember_param("alt/one", "effort", "high", { memory_only = true })
             LLM:set_effort("medium", { save = false })
             LLM:set_effort("low", { scope_name = "cleared_sc" })
             LLM:clear_scope("cleared_sc", "alt/one", { save = false })
@@ -1195,10 +1260,34 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
         )
         .await;
         assert_eq!(eval::<String>(&h, "return LLM:global_effort('alt/one')").await, "medium");
+        assert_eq!(
+            eval::<String>(
+                &h,
+                "return LLM:resolve_params(LLM:resolve('alt/one'), { only = { effort = true }, remembered_only = true }).wanted.effort"
+            )
+            .await,
+            "high"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return mare.state.read().model_params['alt/one'].effort").await,
+            "low"
+        );
         assert_eq!(eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await, "high");
         assert_eq!(eval::<Option<String>>(&h, "return LLM:scoped_effort('cleared_sc', 'alt/one')").await, None);
         assert_eq!(eval::<String>(&h, "return LLM:active_scope()").await, "transient_sc");
         assert_eq!(eval::<String>(&h, "return LLM:global_effort('faux/echo')").await, "medium");
+        assert_eq!(
+            eval::<String>(
+                &h,
+                "return LLM:resolve_params(LLM:resolve('faux/echo'), { only = { effort = true }, remembered_only = true }).wanted.effort"
+            )
+            .await,
+            "low"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return mare.state.read().model_params['faux/echo'].effort").await,
+            "high"
+        );
 
         let mixed = opt_set(json!({
             "values": {
@@ -1228,6 +1317,20 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
             "prior model session effort must remain 'medium'"
         );
         assert_eq!(
+            eval::<String>(
+                &h,
+                "return LLM:resolve_params(LLM:resolve('alt/one'), { only = { effort = true }, remembered_only = true }).wanted.effort"
+            )
+            .await,
+            "high",
+            "prior model in-memory remembered effort must remain 'high'"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return mare.state.read().model_params['alt/one'].effort").await,
+            "low",
+            "prior model disk state.json effort must remain 'low'"
+        );
+        assert_eq!(
             eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
             "high",
             "transient scoped effort must not be wiped during rollback"
@@ -1240,27 +1343,60 @@ async fn options_service_mixed_model_effort_rollback_preserves_target_model_effo
         exec(&h, "LLM:reset_session_effort({ model = 'alt/one', keep_scopes = true })").await;
         assert_eq!(
             eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
-            "low",
-            "prior model remembered effort 'low' must remain intact on disk/memory after rollback"
+            "high",
+            "prior model must fall back to its restored in-memory remembered effort 'high'"
         );
         assert_eq!(
             eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
             "high",
         );
 
-        // Switching to `faux/echo` afterwards must preserve its own session `"medium"` AND remembered `"high"`,
-        // NOT `alt/one`'s values or the rolled-back `"low"`.
+        // Switching to `faux/echo` afterwards must preserve ALL THREE of its own layers
+        // (`session = medium`, `mem_rem = low`, `disk_rem = high`), NOT `alt/one`'s or the rolled-back `"low"`.
         assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
         assert_eq!(
             eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
             "medium",
             "target model's own session effort 'medium' must remain intact after rollback"
         );
+        assert_eq!(
+            eval::<String>(
+                &h,
+                "return LLM:resolve_params(LLM:resolve('faux/echo'), { only = { effort = true }, remembered_only = true }).wanted.effort"
+            )
+            .await,
+            "low",
+            "target model's own in-memory remembered effort 'low' must remain intact"
+        );
+        assert_eq!(
+            eval::<String>(&h, "return mare.state.read().model_params['faux/echo'].effort").await,
+            "high",
+            "target model's own disk remembered effort 'high' must remain intact"
+        );
         exec(&h, "LLM:reset_session_effort({ model = 'faux/echo', keep_scopes = true })").await;
         assert_eq!(
             eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
-            "high",
-            "target model's own remembered effort 'high' must remain intact after rollback"
+            "low",
+            "target model must fall back to its own in-memory remembered effort 'low'"
+        );
+
+        // Explicit unknown target model must fail loudly rather than mutating the active current model.
+        let bad_reset = eval::<(bool, String)>(
+            &h,
+            "local ok, err = pcall(function() LLM:reset_session_effort({ model = 'missing/model', keep_scopes = true }) end); return ok, tostring(err or '')",
+        )
+        .await;
+        assert!(!bad_reset.0 && bad_reset.1.contains("unknown_model"), "bad_reset={bad_reset:?}");
+        let bad_restore = eval::<(bool, String)>(
+            &h,
+            "local ok, err = pcall(function() LLM:restore_selection({ effort = 'high', target_model = 'missing/model' }) end); return ok, tostring(err or '')",
+        )
+        .await;
+        assert!(!bad_restore.0 && bad_restore.1.contains("unknown_model"), "bad_restore={bad_restore:?}");
+        assert_eq!(
+            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
+            "low",
+            "failed unknown-target calls must not mutate active model effort"
         );
 
         h.shutdown().await;
@@ -1627,6 +1763,78 @@ async fn reentrant_config_write_during_reload_fails_fast_without_deadlock() {
         let recover = opt_set(json!({ "values": { "plugins.reentplug.mode": "nested" } })).await;
         assert_eq!(recover["ok"], true, "{recover}");
         assert_eq!(eval::<String>(&h, "return mare._reent_mode").await, "nested");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn pending_waiting_plugin_surfaces_reload_failed_and_retains_pending() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/waitplug.lua"),
+            r#"return {
+              name = "waitplug",
+              inject = { "missing_service_xyz" },
+              config_schema = {
+                mode = { type = "string", default = "a", desc = "mode" },
+              },
+              apply = function()
+                mare._waitplug_applied = true
+              end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build_unchecked_exposed().await;
+
+        let opt_set = |req: Value| {
+            let h = h.clone();
+            async move {
+                let s: String = eval(
+                    &h,
+                    &format!(
+                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
+                        req.to_string()
+                    ),
+                )
+                .await;
+                serde_json::from_str::<Value>(&s).unwrap()
+            }
+        };
+
+        // `waitplug` stays Cordis PENDING (`report.failures == []`, `applied == []`, `started == []`):
+        // must NOT report success!
+        let err1 = opt_set(json!({ "values": { "plugins.waitplug.mode": "b" } })).await;
+        assert_eq!(err1["ok"], false, "PENDING plugin must not silently succeed: {err1}");
+        assert_eq!(err1["code"], "options.reload_failed", "{err1}");
+        assert_eq!(
+            err1["data"],
+            json!({
+                "kind": "reload_failed",
+                "committed": true,
+                "plugins": ["waitplug"]
+            }),
+            "{err1}"
+        );
+        assert!(
+            err1["message"].as_str().unwrap_or_default().contains("pending")
+                || err1["message"].as_str().unwrap_or_default().contains("did not apply"),
+            "{err1}"
+        );
+
+        // Same-value retry continues surfacing `options.reload_failed`.
+        let retry = opt_set(json!({ "values": { "plugins.waitplug.mode": "b" } })).await;
+        assert_eq!(retry["ok"], false, "{retry}");
+        assert_eq!(retry["code"], "options.reload_failed", "{retry}");
+
+        // Genuine disablement settles cleanly when the plugin is no longer enabled or active.
+        let disabled = opt_set(json!({ "values": { "plugins.waitplug.enabled": false } })).await;
+        assert_eq!(disabled["ok"], true, "disabling pending plugin must settle cleanly: {disabled}");
 
         h.shutdown().await;
     })
