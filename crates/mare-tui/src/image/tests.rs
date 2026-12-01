@@ -1673,6 +1673,46 @@ fn blocking_replay_marks_replay_pending_and_recovers_after_transient_and_dropped
     assert_eq!(ok4.len(), 2);
     assert!(ok4[1].raw.is_some());
 
+    // 5. Resource Poll::Dropped during blocking() replay marks REPLAY_PENDING and recovers.
+    let (resolver, mut requests) = mare_shared::image_resource::Resolver::register();
+    let reference = mare_shared::image_resource::Reference::new(resolver.id(), "dropped-res".into(), 4, 4).unwrap();
+    let src_res = Source::Resource(reference);
+    QUEUE.fail_next_spawn();
+    {
+        let _b = blocking();
+        let before = waited();
+        let lines = render(&src_res, 10, 40, 40, &theme);
+        assert_eq!(waited(), before + 1);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.raw.is_none()));
+    }
+    assert!(take_replay_pending(), "blocking() Resource Poll::Dropped must set REPLAY_PENDING");
+    reset_delayed_wake_for_test();
+    {
+        let _b = blocking();
+        let _ = render(&src_res, 10, 40, 40, &theme);
+        assert!(take_replay_pending());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let req = rt
+        .block_on(async { tokio::time::timeout(timeout, requests.recv()).await })
+        .expect("resource request timed out")
+        .expect("resource channel closed");
+    req.complete(Ok(tiny()));
+    let key_res = (src_res.clone(), 40, 10, Protocol::Kitty, (2, 2));
+    while !matches!(cached(&key_res, false), CacheLookup::Hit(_)) {
+        rt.block_on(async { tokio::time::timeout(timeout, super::ready()).await })
+            .expect("resource worker did not settle");
+    }
+    let ok_res = {
+        let _b = blocking();
+        render(&src_res, 10, 40, 40, &theme)
+    };
+    assert!(!take_replay_pending());
+    assert_eq!(ok_res.len(), 2);
+    assert!(ok_res[1].raw.is_some());
+    resolver.close();
+
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }

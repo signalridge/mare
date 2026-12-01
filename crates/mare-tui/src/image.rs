@@ -1205,9 +1205,17 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
     match job.poll() {
         super::image_queue::Poll::Ready(p) => match p.result {
             PreparedResult::Ready(done) => Some(done),
-            PreparedResult::Transient => None,
+            PreparedResult::Transient => {
+                if blocking_mode {
+                    mark_replay_pending();
+                }
+                None
+            }
         },
         super::image_queue::Poll::Dropped => {
+            if blocking_mode {
+                mark_replay_pending();
+            }
             schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
             None
         }
