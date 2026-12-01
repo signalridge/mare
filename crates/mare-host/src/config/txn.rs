@@ -512,12 +512,18 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
     })
 }
 
+const MAX_TRAVERSAL_DEPTH: usize = 64;
+
 fn walk_candidate_table(
     prefix: &str,
     tbl: &Table,
+    depth: usize,
     seen: &mut BTreeSet<usize>,
     paths: &mut Vec<String>,
 ) -> std::result::Result<(), ()> {
+    if depth > MAX_TRAVERSAL_DEPTH {
+        return Err(());
+    }
     let ptr = tbl.to_pointer() as usize;
     if !seen.insert(ptr) {
         return Err(());
@@ -543,7 +549,7 @@ fn walk_candidate_table(
                 let key = ks.to_str().map_err(|_| ())?;
                 let next = if prefix.is_empty() { key.to_string() } else { format!("{prefix}.{key}") };
                 match v {
-                    Value::Table(sub) => walk_candidate_table(&next, &sub, seen, paths)?,
+                    Value::Table(sub) => walk_candidate_table(&next, &sub, depth + 1, seen, paths)?,
                     _ => paths.push(next),
                 }
             }
@@ -588,7 +594,7 @@ fn candidate_paths(candidate: SensitiveCandidate<'_>) -> Option<Vec<String>> {
                 let op_path = op.get::<String>("path").ok()?;
                 match op.get::<Option<Value>>("patch").ok().flatten() {
                     Some(Value::Table(patch_tbl)) => {
-                        walk_candidate_table(&op_path, &patch_tbl, &mut seen, &mut paths).ok()?;
+                        walk_candidate_table(&op_path, &patch_tbl, 1, &mut seen, &mut paths).ok()?;
                     }
                     _ => paths.push(op_path),
                 }
@@ -598,7 +604,7 @@ fn candidate_paths(candidate: SensitiveCandidate<'_>) -> Option<Vec<String>> {
             let Value::Table(tbl) = val else {
                 return None;
             };
-            walk_candidate_table("", tbl, &mut seen, &mut paths).ok()?;
+            walk_candidate_table("", tbl, 1, &mut seen, &mut paths).ok()?;
         }
     }
     Some(paths)
@@ -607,6 +613,9 @@ fn candidate_paths(candidate: SensitiveCandidate<'_>) -> Option<Vec<String>> {
 fn unsafe_leaves_affect_candidate(unsafe_leaves: &[UnsafeLeaf], candidate: Option<SensitiveCandidate<'_>>) -> bool {
     if unsafe_leaves.is_empty() {
         return false;
+    }
+    if unsafe_leaves.iter().any(|leaf| leaf.path.is_empty() || (!leaf.is_string && leaf.literal.is_empty())) {
+        return true;
     }
     let Some(candidate_val) = candidate else {
         return true;
@@ -624,9 +633,6 @@ fn unsafe_leaves_affect_candidate(unsafe_leaves: &[UnsafeLeaf], candidate: Optio
         }
     }
     unsafe_leaves.iter().any(|leaf| {
-        if leaf.path.is_empty() {
-            return true;
-        }
         if let Some(pname) = plugin_option_owner(&leaf.path) {
             cpaths.iter().any(|cp| path_overlaps(&leaf.path, cp)) || touched_plugins.contains(pname)
         } else {
@@ -654,6 +660,10 @@ fn sanitize_with_snapshots(
         unsafe_leaves.extend(snap_unsafe.iter().cloned());
     }
 
+    if unsafe_leaves.iter().any(|leaf| leaf.path.is_empty() || (!leaf.is_string && leaf.literal.is_empty())) {
+        return safe_sensitive_summary(plugin);
+    }
+
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     for secret in secrets {
@@ -670,7 +680,7 @@ fn sanitize_with_snapshots(
                 if leaf.is_string {
                     !leaf.literal.is_empty() && out.contains(&leaf.literal)
                 } else {
-                    leaf.literal.is_empty() || contains_token(&out, &leaf.literal)
+                    contains_token(&out, &leaf.literal)
                 }
             })
     };
@@ -1605,6 +1615,158 @@ mare.config_sensitive('plugins.secret_alias.cred')
                     safe_summary
                 );
                 assert_eq!(sanitize_config_error(&lua, &host.kernel, None, None, "generic error"), safe_summary);
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn collect_sensitive_snapshot_handles_shared_lua_table_aliases_cycles_and_depth_limit() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-alias-cycle-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                std::fs::create_dir_all(dir.0.join("config")).unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({ "model": "faux/echo" }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                // Reset Kernel JSON snapshot so only Lua table pointers (`mare.config` / `mare.options`)
+                // back the sensitive inventory in this test.
+                host.kernel.set_config(serde_json::json!({}));
+                let lua = host.lua().clone();
+
+                // 1. True Lua pointer alias (`rawequal` == true): `mare.config.non_sens_alias` is visited
+                //    in non-sensitive `walk()` BEFORE `mare.options.sens_alias_opt` in `walk_schema()`.
+                let same_ptr: bool = lua
+                    .load(
+                        r#"
+                        local shared = { pin = 73, tok = "aliased-long-secret-99" }
+                        mare.config.non_sens_alias = shared
+                        mare.options.sens_alias_opt = { type = "table", sensitive = true, default = shared }
+                        return rawequal(mare.config.non_sens_alias, mare.options.sens_alias_opt.default)
+                    "#,
+                    )
+                    .eval()
+                    .unwrap();
+                assert!(same_ptr, "expected true shared Lua table pointer identity");
+
+                let snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let job_cand = mare_shared::lua::json_to_lua(
+                    &lua,
+                    &serde_json::json!({
+                        "ops": [{ "path": "plugins.veto.mode", "kind": "set", "patch": "no" }]
+                    }),
+                )
+                .unwrap();
+                let scrubbed = sanitize_with_snapshots(
+                    &lua,
+                    None,
+                    Some(SensitiveCandidate::Job(&job_cand)),
+                    &[&snap],
+                    "leaked aliased-long-secret-99",
+                );
+                assert!(!scrubbed.contains("aliased-long-secret-99"), "{scrubbed}");
+                assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+
+                let pin_leaked = sanitize_with_snapshots(
+                    &lua,
+                    None,
+                    Some(SensitiveCandidate::Job(&job_cand)),
+                    &[&snap],
+                    "leaked pin=73",
+                );
+                assert_eq!(pin_leaked, "configuration error (details omitted: sensitive configuration is set)");
+
+                // 2. Cyclic Lua table under sensitive path terminates cleanly and captures non-string leaf.
+                lua.load(
+                    r#"
+                    local cyc = { code = 88 }
+                    cyc.self = cyc
+                    mare.options.sens_alias_opt = nil
+                    mare.config.non_sens_alias = nil
+                    mare.config.plugins = { cyc_plug = cyc }
+                    mare.config_sensitive("plugins.cyc_plug")
+                "#,
+                )
+                .exec()
+                .unwrap();
+                let cyc_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                let cyc_msg = sanitize_with_snapshots(
+                    &lua,
+                    None,
+                    Some(SensitiveCandidate::Job(&job_cand)),
+                    &[&cyc_snap],
+                    "got code 88",
+                );
+                assert_eq!(cyc_msg, "configuration error (details omitted: sensitive configuration is set)");
+
+                // 3. Rust `walk_candidate_table()` depth > 64 fails closed when an unsafe leaf exists.
+                let deep_cand: mlua::Value = lua
+                    .load(
+                        r#"
+                        local t = { leaf = 1 }
+                        for i = 1, 66 do t = { ["k" .. i] = t } end
+                        return { plugins = { veto = t } }
+                    "#,
+                    )
+                    .eval()
+                    .unwrap();
+                assert_eq!(
+                    sanitize_with_snapshots(
+                        &lua,
+                        None,
+                        Some(SensitiveCandidate::Options(&deep_cand)),
+                        &[&cyc_snap],
+                        "veto refuses",
+                    ),
+                    "configuration error (details omitted: sensitive configuration is set)"
+                );
+
+                // 4. Lua traversal depth > 64 records an empty-literal unsafe leaf and fails closed up front
+                //    even when the candidate is clean and unrelated.
+                lua.load(
+                    r#"
+                    local d = { v = 1 }
+                    for i = 1, 66 do d = { ["n" .. i] = d } end
+                    mare.config.plugins = { deep_plug = d }
+                "#,
+                )
+                .exec()
+                .unwrap();
+                let deep_lua_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
+                assert_eq!(
+                    sanitize_with_snapshots(
+                        &lua,
+                        None,
+                        Some(SensitiveCandidate::Job(&job_cand)),
+                        &[&deep_lua_snap],
+                        "veto refuses",
+                    ),
+                    "configuration error (details omitted: sensitive configuration is set)"
+                );
 
                 host.shutdown().await;
                 match prev_home {
