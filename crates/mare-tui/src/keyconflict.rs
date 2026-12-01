@@ -87,18 +87,19 @@ pub fn append_config_entries(table: &mut Vec<Entry>, config: &serde_json::Value)
 
 /// The terminals (and multiplexers) mare is running inside, from the environment.
 pub fn terminal_id(var: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    let prog = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    let non_empty = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+    let prog = var("TERM_PROGRAM").filter(|v| !v.is_empty()).unwrap_or_default().to_ascii_lowercase();
     let mut out = vec![];
-    if prog == "ghostty" || var("GHOSTTY_RESOURCES_DIR").is_some() {
+    if prog == "ghostty" || non_empty("GHOSTTY_RESOURCES_DIR") {
         out.push("ghostty");
     }
-    if var("WT_SESSION").is_some() {
+    if non_empty("WT_SESSION") {
         out.push("windows-terminal");
     }
     if prog == "vscode" {
         out.push("vscode");
     }
-    if var("KITTY_WINDOW_ID").is_some() {
+    if non_empty("KITTY_WINDOW_ID") {
         out.push("kitty");
     }
     if mare_shared::ansi::is_tmux_env(var) {

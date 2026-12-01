@@ -58,7 +58,7 @@ impl App {
             height: h as usize,
             quit_armed: None,
             interrupted: None,
-            in_tmux: std::env::var_os("TMUX").is_some(),
+            in_tmux: mare_shared::ansi::is_tmux_env(|k| std::env::var(k).ok()),
             quit: false,
             exit_guard: false,
             suspend_requested: false,

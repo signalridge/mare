@@ -417,22 +417,21 @@ pub fn is_screen_term(var: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// True when running inside tmux (`TMUX` or `TMUX_PANE` non-empty, or `TERM` starts with `tmux`
-/// when no active `STY` screen session marker overrides it).
+/// when no active `ZELLIJ`/`STY` session marker overrides it).
 pub fn is_tmux_env(var: impl Fn(&str) -> Option<String>) -> bool {
-    has_tmux_session(&var) || (!has_screen_session(&var) && is_tmux_term(&var))
+    has_tmux_session(&var) || (!has_zellij_session(&var) && !has_screen_session(&var) && is_tmux_term(&var))
 }
 
 /// True when running inside GNU `screen` (`STY` non-empty, or `TERM` starts with `screen` when no
-/// active `TMUX`/`TMUX_PANE` session marker overrides it).
+/// active `ZELLIJ`/`TMUX`/`TMUX_PANE` session marker overrides it).
 pub fn is_screen_env(var: impl Fn(&str) -> Option<String>) -> bool {
-    has_screen_session(&var) || (!has_tmux_session(&var) && is_screen_term(&var))
+    has_screen_session(&var) || (!has_zellij_session(&var) && !has_tmux_session(&var) && is_screen_term(&var))
 }
 
 /// Active or terminal-declared multiplexer name (`"zellij"`, `"tmux"`, or `"screen"`), if any.
 ///
-/// Checks non-empty session markers (`ZELLIJ`, `TMUX`/`TMUX_PANE`, `STY`) before `TERM` prefixes
-/// (`tmux*`, `screen*`) so an active session marker takes precedence over an inherited
-/// multiplexer `TERM` and empty values are treated as unset.
+/// Session-marker precedence matches innermost/strictest layer (`ZELLIJ` > `TMUX`/`TMUX_PANE` >
+/// `STY`) before `TERM` prefixes (`tmux*`, `screen*`), treating empty values as unset.
 pub fn detect_multiplexer_name(var: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
     if has_zellij_session(&var) {
         Some("zellij")
@@ -692,5 +691,21 @@ mod tests {
         assert!(is_tmux_env(lookup(&[("TMUX", "/tmp/tmux,1,0"), ("TERM", "screen-256color")])));
         assert!(!is_screen_env(lookup(&[("TMUX", "/tmp/tmux,1,0"), ("TERM", "screen-256color")])));
         assert_eq!(detect_multiplexer_name(lookup(&[("ZELLIJ", "0")])), Some("zellij"));
+        assert!(!is_tmux_env(lookup(&[("ZELLIJ", "0"), ("TERM", "tmux-256color")])));
+        assert!(!is_screen_env(lookup(&[("ZELLIJ", "0"), ("TERM", "screen-256color")])));
+
+        // Conflicting / nested session markers: active mux reports highest-precedence layer while
+        // individual layer predicates stay true for each active session layer.
+        let tmux_and_sty = lookup(&[("TMUX", "/tmp/tmux,1,0"), ("STY", "123.pts-0")]);
+        assert_eq!(detect_multiplexer_name(tmux_and_sty), Some("tmux"));
+        assert!(is_tmux_env(tmux_and_sty) && is_screen_env(tmux_and_sty));
+
+        let zellij_and_tmux = lookup(&[("ZELLIJ", "0"), ("TMUX_PANE", "%0")]);
+        assert_eq!(detect_multiplexer_name(zellij_and_tmux), Some("zellij"));
+        assert!(has_zellij_session(zellij_and_tmux) && is_tmux_env(zellij_and_tmux));
+
+        let zellij_and_sty = lookup(&[("ZELLIJ", "0"), ("STY", "123.pts-0")]);
+        assert_eq!(detect_multiplexer_name(zellij_and_sty), Some("zellij"));
+        assert!(has_zellij_session(zellij_and_sty) && is_screen_env(zellij_and_sty));
     }
 }

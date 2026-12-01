@@ -2621,19 +2621,17 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
     assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
 }
 
-/// Real-binary PTY verification for #620, #621, #622:
-/// - #620: inherited `KITTY_WINDOW_ID`/`ITERM_SESSION_ID` do not override `TERM_PROGRAM=vscode` or
-///   live `XTVERSION` (`libvterm`), while explicit `mare.o.images_protocol = "kitty"` wins.
-/// - #621: `mare.ui.image{ path = fifo }` renders placeholder cleanly without blocking the UI thread.
-/// - #622: `TMUX=""` is treated as unset, while `TMUX_PANE` alone enables `tmux` mux restrictions
-///   for `images`, `hyperlinks`, `multiplexer`, and `/terminal-setup`.
+/// Real-binary PTY verification for #620:
+/// - Inherited `KITTY_WINDOW_ID`/`ITERM_SESSION_ID` do not override `TERM_PROGRAM=vscode`.
+/// - Inherited `KITTY_WINDOW_ID` without `TERM_PROGRAM` is overridden by live `XTVERSION` (`libvterm`).
+/// - Explicit `images_protocol = "kitty"` and `ui/caps` waterfall overrides still take precedence.
 #[cfg(unix)]
 #[test]
-fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
+fn issue620_pty_inherited_markers_reconcile_with_term_program_probe_and_overrides() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    // 1. #620: inherited KITTY_WINDOW_ID + TERM_PROGRAM=vscode => images="none", hyperlinks=true.
+    // 1. Inherited KITTY_WINDOW_ID + TERM_PROGRAM=vscode => images="none", hyperlinks=true.
     {
         let cmd = MareCmd::new()
             .arg("--no-session")
@@ -2657,14 +2655,23 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
         assert!(p.wait_exit(15));
     }
 
-    // 2. #620 + #621: inherited KITTY_WINDOW_ID without TERM_PROGRAM, live XTVERSION=libvterm => images="none",
-    //    and with explicit `images_protocol = "kitty"` => images="kitty", plus FIFO ui.image does not block.
+    // 2. Inherited KITTY_WINDOW_ID without TERM_PROGRAM + live XTVERSION=libvterm => images="none",
+    //    while `ui/caps` waterfall override can still explicitly override `images`.
     {
         let answered = Arc::new(AtomicBool::new(false));
         let answered_cb = Arc::clone(&answered);
         let cmd = MareCmd::new()
             .arg("--no-session")
             .faux(json!([]))
+            .init_tail(
+                "mare.on('ui/caps', function(c)\n\
+                   if c.xtversion == 'libvterm 0.3.3' and c.images == 'none' then\n\
+                     c._saw_auto_none = true\n\
+                     c.images = 'iterm2'\n\
+                   end\n\
+                   return c\n\
+                 end)\n",
+            )
             .env("TERM", "xterm-256color")
             .env("KITTY_WINDOW_ID", "1")
             .env_remove("TERM_PROGRAM")
@@ -2674,7 +2681,6 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
             .env_remove("ZELLIJ")
             .respond(move |buf| {
                 if !answered_cb.load(Ordering::Relaxed)
-                    && buf.windows(2).any(|w| w == b"\x1b[")
                     && buf.windows(4).any(|w| w == b"\x1b[>q")
                     && buf.windows(3).any(|w| w == b"\x1b[c")
                 {
@@ -2684,15 +2690,17 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
                     None
                 }
             });
-        let (cmd, caps_report) = cmd.report("ui/caps");
+        let (cmd, changed_report) = cmd.report("ui/caps-changed");
         let mut p = cmd.pty(100, 24);
-        let caps = p.wait_file(&caps_report);
+        let caps = p.wait_file(&changed_report);
         assert!(answered.load(Ordering::Relaxed), "probe must have been answered");
-        assert_eq!(caps["images"], "none", "XTVERSION libvterm must override inherited KITTY_WINDOW_ID: {caps}");
+        assert_eq!(caps["_saw_auto_none"], true, "auto-detection must resolve none before ui/caps override: {caps}");
+        assert_eq!(caps["images"], "iterm2", "ui/caps waterfall override must win over auto-detection: {caps}");
         p.send(b"\x04");
         assert!(p.wait_exit(15));
     }
 
+    // 3. Explicit `images_protocol = 'kitty'` wins even when probe answers XTVERSION=libvterm.
     {
         let answered = Arc::new(AtomicBool::new(false));
         let answered_cb = Arc::clone(&answered);
@@ -2718,30 +2726,53 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
                     None
                 }
             });
-        let fifo = cmd.work_path().join("pipe.png");
-        let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
         let (cmd, caps_report) = cmd.report("ui/caps");
         let mut p = cmd.pty(100, 24);
         let caps = p.wait_file(&caps_report);
+        assert!(answered.load(Ordering::Relaxed), "probe must have been answered before checking override");
         assert_eq!(caps["images"], "kitty", "explicit images_protocol override must win: {caps}");
-        p.wait_screen("startup", |s| s.contains(INPUT_BOX));
-        let lua_cmd =
-            format!("/lua mare.ui.overlay('FifoCheck', mare.ui.image({{ path = {:?} }}))", fifo.to_string_lossy());
-        p.prompt(&lua_cmd, "FIFO ui.image overlay opened", |s| {
-            s.contains("FifoCheck") && s.contains("[image: pipe.png]")
-        });
-        p.wait_screen("FIFO ui.image placeholder without blocking", |s| {
-            s.contains("FifoCheck") && s.contains("[image: pipe.png]")
-        });
-        p.send(b"\x1b");
-        p.wait_screen("overlay closed", |s| !s.contains("[image: pipe.png]") && s.contains(INPUT_BOX));
         p.send(b"\x04");
         assert!(p.wait_exit(15));
     }
+}
 
-    // 3. #622: TMUX="" + TMUX_PANE="%0" + Ghostty env => tmux caps & /terminal-setup diagnostics;
-    //    and empty TMUX="", ZELLIJ="", STY="" => no multiplexer.
+/// Real-binary PTY verification for #621: `mare.ui.image{ path = fifo }` renders placeholder
+/// cleanly without blocking the TUI render thread.
+#[cfg(unix)]
+#[test]
+fn issue621_pty_non_regular_fifo_image_renders_without_blocking() {
+    let cmd = MareCmd::new()
+        .arg("--no-session")
+        .no_term_probe()
+        .faux(json!([]))
+        .setup("images_protocol = 'kitty'")
+        .env("TERM", "xterm-256color")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .env_remove("ZELLIJ");
+    let fifo = cmd.work_path().join("pipe.png");
+    let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let mut p = cmd.pty(100, 24);
+    p.wait_screen("startup", |s| s.contains(INPUT_BOX));
+    let lua_cmd =
+        format!("/lua mare.ui.overlay('FifoCheck', mare.ui.image({{ path = {:?} }}))", fifo.to_string_lossy());
+    p.prompt(&lua_cmd, "FIFO ui.image overlay opened", |s| s.contains("FifoCheck") && s.contains("[image: pipe.png]"));
+    p.wait_screen("FIFO ui.image placeholder without blocking", |s| {
+        s.contains("FifoCheck") && s.contains("[image: pipe.png]")
+    });
+    p.send(b"\x1b");
+    p.wait_screen("overlay closed", |s| !s.contains("[image: pipe.png]") && s.contains(INPUT_BOX));
+    p.send(b"\x04");
+    assert!(p.wait_exit(15));
+}
+
+/// Real-binary PTY verification for #622: `TMUX=""` / `ZELLIJ=""` / `STY=""` are treated as unset
+/// (including `scroll_region`), while `TMUX_PANE` alone enables `tmux` restrictions and `/terminal-setup`.
+#[cfg(unix)]
+#[test]
+fn issue622_pty_consistent_tmux_screen_and_zellij_caps() {
     {
         let cmd = MareCmd::new()
             .arg("--no-session")
@@ -2760,6 +2791,7 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
         assert_eq!(caps["multiplexer"], "tmux", "TMUX_PANE alone must report tmux: {caps}");
         assert_eq!(caps["images"], "none", "tmux must disable images: {caps}");
         assert_eq!(caps["hyperlinks"], false, "tmux must disable hyperlinks: {caps}");
+        assert_eq!(caps["scroll_region"], true, "empty ZELLIJ must keep scroll_region enabled: {caps}");
         p.wait_screen("startup", |s| s.contains(INPUT_BOX));
         p.send(b"/terminal-setup");
         p.wait_screen("terminal-setup completion", |s| s.contains("/terminal-setup") && s.contains("1/1"));
@@ -2793,6 +2825,7 @@ fn issue620_621_622_pty_caps_mux_and_non_regular_image() {
         assert_eq!(caps["multiplexer"], "", "empty mux vars must report no mux: {caps}");
         assert_eq!(caps["images"], "kitty", "ghostty with empty mux vars must report kitty: {caps}");
         assert_eq!(caps["hyperlinks"], true, "ghostty with empty mux vars must report hyperlinks: {caps}");
+        assert_eq!(caps["scroll_region"], true, "empty ZELLIJ must keep scroll_region enabled: {caps}");
         p.send(b"\x04");
         assert!(p.wait_exit(15));
     }

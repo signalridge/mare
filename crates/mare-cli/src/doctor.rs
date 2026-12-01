@@ -266,7 +266,7 @@ fn check_tmux_values(r: &mut Report, clipboard: Option<&str>, extended_keys: Opt
 }
 
 fn check_tmux(r: &mut Report) {
-    if std::env::var_os("TMUX").is_none() {
+    if !mare_shared::ansi::has_tmux_session(|k| std::env::var(k).ok()) {
         return;
     }
     let v = std::process::Command::new("tmux")

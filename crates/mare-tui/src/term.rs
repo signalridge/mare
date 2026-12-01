@@ -33,7 +33,7 @@ pub struct RenderCaps {
 
 impl Default for RenderCaps {
     fn default() -> Self {
-        Self { sync: true, scroll_region: std::env::var_os("ZELLIJ").is_none() }
+        Self { sync: true, scroll_region: !mare_shared::ansi::has_zellij_session(|k| std::env::var(k).ok()) }
     }
 }
 
@@ -1338,5 +1338,11 @@ mod tests {
         let (replay_erase, dropped_trigger) = tr.erase_inner();
         assert_eq!(dropped_trigger, Some(crate::reflow::RebuildTrigger::Force));
         assert!(replay_erase.contains("\x1b[1A\r\x1b[0m\x1b[J"), "{replay_erase:?}");
+    }
+
+    #[test]
+    fn render_caps_scroll_region_follows_non_empty_zellij_marker() {
+        assert!(!mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(String::new)));
+        assert!(mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(|| "0".into())));
     }
 }

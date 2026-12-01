@@ -128,21 +128,27 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>) -> Option<TermCaps> {
             }
         }
     };
-    // multiplexers sit in between: their own width tables and escape filtering
-    if is_tmux(orig_var) {
+    // multiplexers sit in between: their own width tables and escape filtering (when nested,
+    // combine restrictions and report the active multiplexer's quirk).
+    let in_tmux = is_tmux(orig_var);
+    let in_screen = is_screen(orig_var);
+    if in_tmux {
         c.kitty_keyboard = false;
         c.graphemes = false;
         c.bce = false;
         c.ech = false;
         c.quirk = Some("tmux: own width table and escape filtering (truecolor needs terminal-features RGB)");
-    } else if is_screen(orig_var) {
+    }
+    if in_screen {
         c.truecolor = false;
         c.emoji_wide = false;
         c.kitty_keyboard = false;
         c.graphemes = false;
         c.bce = false;
         c.ech = false;
-        c.quirk = Some("screen: no truecolor, outdated width tables");
+        if !in_tmux || mare_shared::ansi::detect_multiplexer_name(orig_var) == Some("screen") {
+            c.quirk = Some("screen: no truecolor, outdated width tables");
+        }
     }
     Some(c)
 }
@@ -270,6 +276,12 @@ mod tests {
         let sty_over_term =
             detect(&env(&[("TERM_PROGRAM", "ghostty"), ("STY", "123.pts-0"), ("TERM", "tmux-256color")])).unwrap();
         assert!(!sty_over_term.truecolor && sty_over_term.quirk.unwrap().starts_with("screen"));
+        // Nested TMUX + STY combines screen's truecolor/emoji restriction with tmux's active quirk.
+        let tmux_and_sty =
+            detect(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "/tmp/x"), ("STY", "123.pts-0")])).unwrap();
+        assert!(
+            !tmux_and_sty.truecolor && !tmux_and_sty.kitty_keyboard && tmux_and_sty.quirk.unwrap().starts_with("tmux")
+        );
         assert_eq!(detect(&env(&[("TERM", "xterm")])), None);
     }
 

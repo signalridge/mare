@@ -166,14 +166,18 @@ pub fn detect_env(var: &dyn Fn(&str) -> Option<String>) -> Option<Protocol> {
     if term == "linux" || term == "dumb" {
         return Some(Protocol::None);
     }
-    if !prog.is_empty() {
-        return protocol_for_term_program(&prog);
+    if matches!(prog.as_str(), "herdr" | "rex") {
+        return Some(Protocol::Kitty);
     }
+    // Terminal-specific TERM values (e.g. Kitty started inside another terminal inheriting TERM_PROGRAM).
     if term.contains("kitty") || term.contains("ghostty") {
         return Some(Protocol::Kitty);
     }
     if term == "alacritty" || term.starts_with("alacritty-") {
         return Some(Protocol::None);
+    }
+    if !prog.is_empty() {
+        return protocol_for_term_program(&prog);
     }
     if env_non_empty(var, "KITTY_WINDOW_ID").is_some()
         || env_non_empty(var, "GHOSTTY_RESOURCES_DIR").is_some()
@@ -188,9 +192,10 @@ pub fn detect_env(var: &dyn Fn(&str) -> Option<String>) -> Option<Protocol> {
     None
 }
 
-/// Environment reconciled with the startup probe: multiplexers and explicit non-graphics terminals
-/// stay off, `herdr`/`rex` keep Kitty graphics, live XTVERSION / DA1 replies override stale
-/// inherited outer markers, and DA1 attribute 4 selects sixel.
+/// Environment reconciled with the startup probe: multiplexers and non-graphics `TERM` (`linux`/`dumb`)
+/// stay off, `herdr`/`rex` keep Kitty graphics, live `XTVERSION` / `DA1` replies override stale
+/// inherited `TERM_PROGRAM` or outer markers, and active `TERM`/`TERM_PROGRAM` checks run when
+/// `XTVERSION` is absent.
 pub fn detect(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>, da1: &[u32]) -> Protocol {
     if mare_shared::ansi::detect_multiplexer_name(var).is_some() {
         return Protocol::None;
@@ -199,28 +204,28 @@ pub fn detect(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>, da1
     if term == "linux" || term == "dumb" {
         return Protocol::None;
     }
-    if matches!(prog.as_str(), "apple_terminal" | "vscode" | "zed" | "alacritty")
-        || (prog.is_empty() && (term == "alacritty" || term.starts_with("alacritty-")))
-    {
-        return Protocol::None;
-    }
     if matches!(prog.as_str(), "herdr" | "rex") {
         return Protocol::Kitty;
     }
     if let Some(probed) = protocol_for_xtversion(xtversion, da1) {
         return probed;
     }
-    if !prog.is_empty() {
-        return protocol_for_term_program(&prog)
-            .unwrap_or_else(|| if da1.contains(&4) { Protocol::Sixel } else { Protocol::None });
-    }
-    if term.contains("kitty") || term.contains("ghostty") {
-        return Protocol::Kitty;
+    if let Some(env_proto) = detect_env(var) {
+        // When only inherited outer markers (neither active TERM_PROGRAM nor specific TERM)
+        // suggested Kitty/Ghostty and DA1 reports sixel (attr 4) without XTVERSION, trust DA1.
+        if prog.is_empty()
+            && !(term.contains("kitty") || term.contains("ghostty"))
+            && env_proto != Protocol::Iterm2
+            && da1.contains(&4)
+        {
+            return Protocol::Sixel;
+        }
+        return env_proto;
     }
     if da1.contains(&4) {
         return Protocol::Sixel;
     }
-    detect_env(var).unwrap_or(Protocol::None)
+    Protocol::None
 }
 
 // ---- layout -------------------------------------------------------------------------------------
@@ -492,32 +497,59 @@ fn cached(key: &CacheKey) -> Option<Done> {
     let entry = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(key).cloned())?;
     if entry.done.is_err()
         && let Source::Path(p) = &key.0
-        && entry.err_sample != path_sample_hash(p)
     {
-        return None;
+        if is_blocking() {
+            if entry.err_sample != path_sample_hash(p) {
+                if let Some(cache) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    cache.pop(key);
+                }
+                return None;
+            }
+        } else {
+            let _ = SAMPLE_QUEUE.submit((key.clone(), entry.err_sample));
+        }
     }
     Some(entry.done)
 }
 
 // ---- preprocessing --
 //
-// The draw path never decodes: a picture that isn't in the cache is queued and keeps its final
-// rows blank until a worker has prepared it; the worker stores it and wakes the UI loop
-// ([`ready`]), whose next frame draws it. Every key carries the cell size and the size limits, so
-// a resize that changes them queues the new size instead of reusing an old encoding.
+// The draw path never decodes or opens files synchronously: a picture that isn't in the cache is
+// queued and keeps its final rows blank until a worker has prepared it; the worker stores it and
+// wakes the UI loop ([`ready`]), whose next frame draws it. Every key carries the cell size and
+// the size limits, so a resize that changes them queues the new size instead of reusing an old
+// encoding.
 
 /// Pictures prepared at once.
 const WORKERS: usize = 2;
 
-static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Done>> = LazyLock::new(|| {
+#[derive(Clone)]
+struct Prepared {
+    done: Done,
+    err_sample: Option<u64>,
+    stale_path: bool,
+}
+
+static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock::new(|| {
     super::image_queue::Queue::new(
         WORKERS,
-        |key| std::panic::catch_unwind(|| prepare(key)).unwrap_or_else(|_| Err("decode failed".into())),
+        |key| {
+            let done = std::panic::catch_unwind(|| prepare(key)).unwrap_or_else(|_| Err("decode failed".into()));
+            if done.is_err()
+                && let Source::Path(p) = &key.0
+            {
+                if source_stamp(&key.0) != key.1 {
+                    return Prepared { done, err_sample: None, stale_path: true };
+                }
+                return Prepared { done, err_sample: path_sample_hash(p), stale_path: false };
+            }
+            Prepared { done, err_sample: None, stale_path: false }
+        },
         |key, res| {
             // If a local file already changed while we failed to decode a partial write, skip
             // caching the stale Err so the next frame immediately re-queues the updated file.
-            if res.is_err() && matches!(key.0, Source::Path(_)) && source_stamp(&key.0) != key.1 {
-                ready_notify().notify_one();
+            if res.stale_path {
+                notify_ready();
                 return;
             }
             // least recently used out (a picture on screen is hit every frame and stays)
@@ -535,17 +567,29 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Done>> = LazyLock::ne
                     cache.pop(&old);
                 }
             }
-            let err_sample = if res.is_err() {
-                match &key.0 {
-                    Source::Path(p) => path_sample_hash(p),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            cache.put(key.clone(), CacheEntry { done: res.clone(), err_sample });
+            cache.put(key.clone(), CacheEntry { done: res.done.clone(), err_sample: res.err_sample });
             drop(guard);
-            ready_notify().notify_one();
+            notify_ready();
+        },
+    )
+});
+
+static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<(CacheKey, Option<u64>), bool>> = LazyLock::new(|| {
+    super::image_queue::Queue::new(
+        1,
+        |(key, expected): &(CacheKey, Option<u64>)| match &key.0 {
+            Source::Path(p) => path_sample_hash(p) != *expected,
+            _ => false,
+        },
+        |(key, _expected): &(CacheKey, Option<u64>), &changed| {
+            if changed {
+                let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(cache) = guard.as_mut() {
+                    cache.pop(key);
+                }
+                drop(guard);
+                notify_ready();
+            }
         },
     )
 });
@@ -559,6 +603,14 @@ static READY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::ne
 
 fn ready_notify() -> &'static tokio::sync::Notify {
     READY.get_or_init(tokio::sync::Notify::new)
+}
+
+pub(crate) fn notify_ready() {
+    ready_notify().notify_one();
+}
+
+pub(crate) fn is_blocking() -> bool {
+    BLOCKING.with(|b| b.get())
 }
 
 /// Resolves when a queued picture has been prepared: the UI loop draws a frame (a wake-up that
@@ -674,10 +726,10 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
     }
     let job = QUEUE.submit(key);
     if BLOCKING.with(|b| b.get()) && !matches!(src, Source::Resource(_)) {
-        return Some(job.wait());
+        return Some(job.wait().done);
     }
     // Resource loaders need the Lua event loop; never block that thread during replay.
-    let result = job.get();
+    let result = job.get().map(|p| p.done);
     if result.is_none() && BLOCKING.with(|b| b.get()) && matches!(src, Source::Resource(_)) {
         REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -760,7 +812,11 @@ pub fn placeholder_with_label(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line> {
-    placeholder_inner(src, path_hint, note, width, theme, super::image_header::dimensions(src))
+    let dims = match super::image_header::lookup_nonblocking(src) {
+        super::image_header::Lookup::Ready(d) => d,
+        super::image_header::Lookup::Pending => None,
+    };
+    placeholder_inner(src, path_hint, note, width, theme, dims)
 }
 
 fn placeholder_inner(
@@ -828,15 +884,40 @@ fn render_inner(
 ) -> Vec<Line> {
     let proto = protocol();
     if matches!(src,Source::Resource(reference) if reference.resolver.closed()) {
-        return placeholder_with_label(src, path_hint, Some("image resolver closed"), width, theme);
+        return placeholder_inner(src, path_hint, Some("image resolver closed"), width, theme, None);
     }
     let (max_cols, max_rows) = (max_cols.min(width).max(1), max_rows.max(1));
     if proto == Protocol::None || max_cols < MIN_COLS {
-        return placeholder_with_label(src, path_hint, None, width, theme);
+        return match super::image_header::lookup_nonblocking(src) {
+            super::image_header::Lookup::Ready(dims) => placeholder_inner(src, path_hint, None, width, theme, dims),
+            super::image_header::Lookup::Pending => {
+                if DEGRADE.with(|d| d.get()) {
+                    DEGRADED.with(|d| d.set(d.get() + 1));
+                } else if !MEASURE_ONLY.with(|v| v.get()) {
+                    WAITED.with(|w| w.set(w.get() + 1));
+                }
+                placeholder_inner(src, path_hint, None, width, theme, None)
+            }
+        };
     }
-    // the size from the header (no decode): unreadable means it can't be drawn
-    let Some((w, h)) = super::image_header::dimensions(src) else {
-        return placeholder_inner(src, path_hint, None, width, theme, None);
+    // the size from the header (non-blocking cache lookup + background probe): unreadable means it can't be drawn
+    let (w, h) = match super::image_header::lookup_nonblocking(src) {
+        super::image_header::Lookup::Ready(Some(dims)) => dims,
+        super::image_header::Lookup::Ready(None) => {
+            return placeholder_inner(src, path_hint, None, width, theme, None);
+        }
+        super::image_header::Lookup::Pending => {
+            if MEASURE_ONLY.with(|v| v.get()) {
+                SUPPRESSED.with(|v| v.set(v.get() + 1));
+                return vec![Line::empty()];
+            }
+            if DEGRADE.with(|d| d.get()) {
+                DEGRADED.with(|d| d.set(d.get() + 1));
+                return placeholder_inner(src, path_hint, None, width, theme, None);
+            }
+            WAITED.with(|w| w.set(w.get() + 1));
+            return vec![Line::empty()];
+        }
     };
     if w as u64 * h as u64 > MAX_PIXELS * 4 {
         return placeholder_inner(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme, Some((w, h)));
@@ -919,4 +1000,4 @@ fn finish_encoded(enc: &Encoded, proto: Protocol, occurrence: Option<u32>) -> Ve
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

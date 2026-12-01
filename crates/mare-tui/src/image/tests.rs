@@ -61,7 +61,7 @@ fn placeholder_without_protocol_and_rows_with_one() {
     std::fs::write(&p, tiny()).unwrap();
     let src = Source::Path(p.to_string_lossy().to_string());
     set_protocol(Protocol::None);
-    let ph = render(&src, 10, 40, 40, &t);
+    let ph = render_when_ready(&src, 10, 40);
     assert_eq!(ph.len(), 1);
     assert_eq!(ph[0].plain(), "[image: t.png 4×4]");
     let bytes_ph = render(&Source::Bytes(tiny().into()), 10, 40, 40, &t);
@@ -139,6 +139,9 @@ fn render_when_ready(src: &Source, max_rows: usize, max_cols: usize) -> Vec<Line
 static GATE: Mutex<bool> = Mutex::new(false);
 static GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 
+static HEADER_GATE: Mutex<bool> = Mutex::new(false);
+static HEADER_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
 /// Called by `prepare` after decoding (tests only).
 pub(super) fn gate(src: &Source) {
     if matches!(src, Source::Bytes(b) if b.ends_with(b"gated"))
@@ -146,6 +149,14 @@ pub(super) fn gate(src: &Source) {
     {
         let g = GATE.lock().unwrap_or_else(|e| e.into_inner());
         drop(GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+/// Called by `image_header::probe_path_dimensions` (tests only).
+pub(crate) fn gate_header(path: &str) {
+    if path.ends_with("-hdrgated.png") {
+        let g = HEADER_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        drop(HEADER_GATE_CV.wait_while(g, |closed| *closed).unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -159,6 +170,18 @@ impl Drop for Closed {
     fn drop(&mut self) {
         *GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
         GATE_CV.notify_all();
+    }
+}
+
+struct HeaderClosed;
+fn close_header_gate() -> HeaderClosed {
+    *HEADER_GATE.lock().unwrap() = true;
+    HeaderClosed
+}
+impl Drop for HeaderClosed {
+    fn drop(&mut self) {
+        *HEADER_GATE.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        HEADER_GATE_CV.notify_all();
     }
 }
 
@@ -731,15 +754,96 @@ fn inherited_outer_markers_reconcile_with_active_term_program_probe_and_mux() {
         Protocol::None
     );
 
+    // Positive arbitration matrix: real graphics terminals with probes or conflicting inherited TERM_PROGRAM (#620).
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-kitty")]), Some("kitty(0.35.0)"), &[62, 22]),
+        Protocol::Kitty
+    );
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "vscode"), ("TERM", "xterm-kitty")]), Some("kitty(0.35.0)"), &[62, 22]),
+        Protocol::Kitty
+    );
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-kitty")]), None, &[]),
+        Protocol::Kitty
+    );
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "custom-term"), ("TERM", "xterm-kitty")]), None, &[]), Protocol::Kitty);
+    assert_eq!(
+        detect(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-ghostty")]), None, &[]),
+        Protocol::Kitty
+    );
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "ghostty")]), Some("ghostty 1.0.0"), &[62, 22]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "WezTerm")]), Some("WezTerm 20240203"), &[65, 4, 22]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "iTerm.app")]), Some("iTerm2 3.5.0"), &[1, 2]), Protocol::Iterm2);
+    assert_eq!(detect(&env(&[("ITERM_SESSION_ID", "w0")]), Some("iTerm2 3.5.0"), &[1, 2, 4]), Protocol::Iterm2);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "WarpTerminal")]), None, &[62, 22]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("WARP_SESSION_ID", "1")]), Some("WarpTerminal 1.0"), &[62, 22]), Protocol::Kitty);
+    // Missing DA1 sixel attribute never disables Kitty/iTerm2.
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "kitty")]), Some("kitty(0.35.0)"), &[62, 22]), Protocol::Kitty);
+    assert_eq!(detect(&env(&[("TERM_PROGRAM", "iTerm.app")]), None, &[1, 2]), Protocol::Iterm2);
+
     // Multiplexer and empty-env consistency (#622).
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "")]), None, &[]), Protocol::None);
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("TMUX", "")]), None, &[]), Protocol::Kitty);
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("ZELLIJ", "")]), None, &[]), Protocol::Kitty);
     assert_eq!(detect(&env(&[("KITTY_WINDOW_ID", "1"), ("TMUX_PANE", "%0")]), None, &[]), Protocol::None);
     assert_eq!(
+        detect(&env(&[("TERM", "xterm-kitty"), ("TMUX_PANE", "%0")]), Some("kitty(0.35.0)"), &[]),
+        Protocol::None
+    );
+    assert_eq!(
         detect(&env(&[("KITTY_WINDOW_ID", "1"), ("STY", "123.pts-0"), ("TERM", "xterm-256color")]), None, &[]),
         Protocol::None
     );
+}
+
+#[test]
+fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
+    use std::time::{Duration, Instant};
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pic_path = dir.path().join("slow-hdrgated.png");
+    std::fs::write(&pic_path, tiny()).unwrap();
+    let src = Source::Path(pic_path.to_string_lossy().into_owned());
+    let t = Theme::default();
+
+    // 1. Under Protocol::Kitty, render() must return immediately while header worker is stalled.
+    set_cell_px(2, 2);
+    set_protocol(Protocol::Kitty);
+    {
+        let _closed = close_header_gate();
+        let before = waited();
+        let started = Instant::now();
+        let lines = render(&src, 10, 40, 40, &t);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "render blocked on stalled header read: {elapsed:?}");
+        assert_eq!(waited(), before + 1, "pending header must increment waited()");
+        assert!(lines.iter().all(|l| l.raw.is_none() && l.plain().is_empty()));
+    }
+    let ready = render_when_ready(&src, 10, 40);
+    assert_eq!(ready.len(), 2);
+    assert!(ready[1].raw.is_some());
+
+    // 2. Under Protocol::None, render() must also return immediately when header probe is stalled.
+    let pic_none = dir.path().join("none-hdrgated.png");
+    std::fs::write(&pic_none, tiny()).unwrap();
+    let src_none = Source::Path(pic_none.to_string_lossy().into_owned());
+    set_protocol(Protocol::None);
+    {
+        let _closed = close_header_gate();
+        let before = waited();
+        let started = Instant::now();
+        let ph = render(&src_none, 10, 40, 40, &t);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "placeholder render blocked on header read: {elapsed:?}");
+        assert_eq!(waited(), before + 1, "pending placeholder header must increment waited()");
+        assert_eq!(ph[0].plain(), "[image: none-hdrgated.png]");
+    }
+    let ph_ready = render_when_ready(&src_none, 10, 40);
+    assert_eq!(ph_ready[0].plain(), "[image: none-hdrgated.png 4×4]");
+
+    set_cell_px(9, 18);
 }
 
 #[cfg(unix)]
