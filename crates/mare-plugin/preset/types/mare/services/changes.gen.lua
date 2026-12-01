@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/changes.lua (service `changes`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class ChangesService
+---@class (exact) ChangesService
 local M = {}
 
 --- Each turn's before/after file contents and diff stats, oldest first.

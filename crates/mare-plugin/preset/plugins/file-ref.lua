@@ -134,6 +134,7 @@ return {
 		end
 
 		local function check_read_policy(target)
+			---@param spec mare.SandboxSpec
 			local function sandbox_allows(spec)
 				local okc, allowed_sb, reason = pcall(mare.proc.sandbox.check, "read", target, spec, mare.cwd)
 				if not okc then
@@ -167,6 +168,7 @@ return {
 			local policies = {}
 			local cur_spec, cur_snapshot = mare.proc.sandbox.snapshot_current()
 			local cur = (cur_snapshot and cur_snapshot ~= false) and cur_snapshot or nil
+			---@type mare.SandboxSpec?
 			local policy = verdict.sandbox_grant or cur
 			if policy ~= nil then
 				local okp_sb, err = sandbox_allows(policy)
@@ -188,6 +190,7 @@ return {
 				policies[#policies + 1] = cur
 			end
 			for _, sb in ipairs(verdict.sandboxes or {}) do
+				---@cast sb mare.SandboxSpec
 				local oksb, err = sandbox_allows(sb)
 				if not oksb then
 					return false, err

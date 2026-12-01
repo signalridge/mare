@@ -984,7 +984,8 @@ fn provider_contract_has_single_wire_describe_generated_model_and_single_modalit
                 stack.push(p);
             } else if p.extension().is_some_and(|e| e == "lua") {
                 let text = std::fs::read_to_string(&p).unwrap();
-                if text.contains("---@class mare.WireDescribe") {
+                if text.contains("---@class mare.WireDescribe") || text.contains("---@class (exact) mare.WireDescribe")
+                {
                     wire_describe_files.push(p);
                 }
             }
@@ -1404,7 +1405,7 @@ fn fs_contract_is_full_and_derived() {
     }
     let generated =
         std::fs::read_to_string(preset().join("types/mare/services/fs.gen.lua")).expect("fs.gen.lua missing");
-    assert!(generated.contains("---@class mare.FsService"), "{generated}");
+    assert!(generated.contains("---@class (exact) mare.FsService"), "{generated}");
 }
 
 #[test]
@@ -2490,7 +2491,7 @@ fn kernel_contract_is_host_provided_and_lua_only() {
 
     let generated =
         std::fs::read_to_string(preset().join("types/mare/services/kernel.gen.lua")).expect("kernel.gen.lua missing");
-    assert!(generated.contains("---@class mare.host.KernelService"), "{generated}");
+    assert!(generated.contains("---@class (exact) mare.host.KernelService"), "{generated}");
 }
 
 #[test]
@@ -2677,7 +2678,7 @@ fn workspace_contract_is_host_provided_and_workspace_scoped() {
 
     let generated = std::fs::read_to_string(preset().join("types/mare/services/workspace.gen.lua"))
         .expect("workspace.gen.lua missing");
-    assert!(generated.contains("---@class mare.WorkspaceService"), "{generated}");
+    assert!(generated.contains("---@class (exact) mare.WorkspaceService"), "{generated}");
 }
 
 /// Every JSON-RPC request example in `docs/{en,ja,zh}/integrate/rpc.md` must validate against the
@@ -2875,7 +2876,7 @@ fn handwritten_lua_types_satisfy_unified_vocabulary() {
 
     let approvals = std::fs::read_to_string(types_dir.join("approvals.lua")).unwrap();
     assert!(
-        approvals.contains("---@class mare.ApprovalAuditCall\n---@field tool_call_id string"),
+        approvals.contains("---@class (exact) mare.ApprovalAuditCall\n---@field tool_call_id string"),
         "ApprovalAuditCall must use tool_call_id"
     );
 
@@ -2889,14 +2890,17 @@ fn handwritten_lua_types_satisfy_unified_vocabulary() {
     assert!(!store.contains("migration backup"), "types/mare/store.lua must not mention migration backup");
 
     let models = std::fs::read_to_string(types_dir.join("services/models.lua")).unwrap();
-    assert!(models.contains("---@class mare.JobInfo\n---@field job_id string"), "JobInfo must use job_id");
+    assert!(models.contains("---@class (exact) mare.JobInfo\n---@field job_id string"), "JobInfo must use job_id");
     assert!(models.contains("---@field started_at_ms integer"), "JobInfo must use started_at_ms");
     assert!(models.contains("---@field ended_at_ms integer|nil"), "JobInfo must use ended_at_ms");
     assert!(models.contains("---@field exit_code integer|nil"), "JobInfo must use exit_code");
     assert!(!models.contains("\"killed\""), "JobInfo status must use cancelled, not killed");
-    assert!(models.contains("---@class mare.QueuedInput\n---@field input_id string"), "QueuedInput must use input_id");
     assert!(
-        models.contains("---@class mare.ConversationInfo\n---@field conversation_id string"),
+        models.contains("---@class (exact) mare.QueuedInput\n---@field input_id string"),
+        "QueuedInput must use input_id"
+    );
+    assert!(
+        models.contains("---@class (exact) mare.ConversationInfo\n---@field conversation_id string"),
         "ConversationInfo must use conversation_id"
     );
 

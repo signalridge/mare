@@ -5,7 +5,7 @@
 -- answers from a snapshot while a full /reload runs.
 
 --- One plugin's state.
----@class mare.PluginStatus
+---@class (exact) mare.PluginStatus
 ---@field name string
 ---@field defined boolean a definition with this name is registered (false: unknown, turned off, or its file could not be read)
 ---@field active boolean it is running (applied)
@@ -21,7 +21,7 @@
 ---@field failure? mare.PluginFailure its latest startup or reload failure, until a full /reload succeeds
 
 --- A non-fatal declaration warning attached to a plugin, keyed by `(plugin, reporter, key)`.
----@class mare.PluginProblem
+---@class (exact) mare.PluginProblem
 ---@field plugin string the target plugin name
 ---@field reporter string the plugin (or `"host"`) that reported the problem
 ---@field key string stable per-problem key under that reporter
@@ -29,7 +29,7 @@
 ---@field message string
 
 --- One definition read under a plugin name.
----@class mare.PluginSource
+---@class (exact) mare.PluginSource
 ---@field origin "builtin"|"package"|"user"|"project"
 ---@field path? string its file or directory (none for a built-in compiled into mare)
 ---@field tags string[]
@@ -40,7 +40,7 @@
 
 --- A plugin or config file that failed at startup or in the latest full /reload (kept until a
 --- full /reload succeeds).
----@class mare.PluginFailure
+---@class (exact) mare.PluginFailure
 ---@field plugin string the plugin's name, or the config file (`init.lua`, `.mare/init.lua`)
 ---@field kind "plugin"|"config"
 ---@field phase "definition"|"setup"|"start"|"override"|"config" `start`: a dependency is missing; `override`: refused for colliding without `override = true`
@@ -91,7 +91,7 @@ function mare.plugins.clear_problem(plugin, key) end
 
 -- LuaLS definitions: the package manager (entry: types/mare.lua)
 
----@class mare.PluginManifest
+---@class (exact) mare.PluginManifest
 ---@field name? string
 ---@field description? string
 ---@field requires? string

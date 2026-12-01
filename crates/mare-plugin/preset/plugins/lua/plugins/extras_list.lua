@@ -147,6 +147,7 @@ function M.runner(ctx)
 		local what = action .. (name and (" " .. name) or "")
 		local r = call("plugins " .. what, function(opts)
 			if action == "check" then
+				---@cast opts {cancel?: mare.Token}?
 				local rows = mare.plugins.check(name and { name } or nil, opts)
 				local log = {}
 				for _, row in ipairs(rows) do
@@ -154,6 +155,7 @@ function M.runner(ctx)
 				end
 				return { ok = true, log = log }
 			end
+			---@cast opts {on_line?: fun(line: string), cancel?: mare.Token, stash?: boolean, force?: boolean, dry_run?: boolean}?
 			return mare.plugins.run(action, name, opts)
 		end)
 		ctx.bus:emit("plugins/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })

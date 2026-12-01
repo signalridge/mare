@@ -360,7 +360,9 @@ return {
 			if not resolved_model then
 				return nil, "No model available"
 			end
-			resolved_model = lib.copy_deep(resolved_model)
+			---@type mare.Model
+			local model_copy = lib.copy_deep(resolved_model)
+			resolved_model = model_copy
 			local effort = (opts and opts.effort) or (snap_ctx and snap_ctx.effort) or nil
 			local resolved_params = ctx.llm:resolve_params(resolved_model, effort and { effort = effort } or nil).params
 			local act = ctx.agent.activity and ctx.agent:activity() or {}

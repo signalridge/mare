@@ -137,6 +137,7 @@ function M.visible(side)
 	return table.concat(parts, "\n\n")
 end
 
+---@return {id: string, name: string, arguments: table}[]
 local function tool_calls_of(msg)
 	local out = {}
 	for _, b in ipairs((type(msg) == "table" and msg.content) or {}) do
@@ -147,6 +148,8 @@ local function tool_calls_of(msg)
 	return out
 end
 
+---@param ctx mare.Ctx
+---@param side {model: mare.Model, params?: table, system?: string, messages: table[], tool_names?: string[], owner?: string, cancel: mare.Token, partial?: string, calls?: table<string, boolean>}
 function M.run(ctx, side, text, images, draw, turn_cancel)
 	local lib = require("mare_lib")
 	local llm = ctx.llm
@@ -167,6 +170,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		local base_defs = tools
 				and tools:definitions(side.model, side.tool_names, { include_deferred_candidates = true })
 			or {}
+		---@type mare.LlmRequest
 		local req = {
 			model = side.model,
 			params = side.params,
@@ -187,6 +191,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		end
 		local bound = base_bound
 		req.tools = wire
+		---@type mare.LlmStreamControl
 		local control = {
 			tools_selected = function(names)
 				local kept = {}
@@ -272,6 +277,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			}
 		end
 		for _, call in ipairs(calls) do
+			---@cast call {id: string, name: string, arguments: table}
 			if cancel:is_cancelled() or side.cancel:is_cancelled() then
 				return {
 					text = answer,

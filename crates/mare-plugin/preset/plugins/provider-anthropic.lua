@@ -298,6 +298,7 @@ return {
 				)
 			)
 		do
+			---@cast rule mare.LlmParamRule
 			llm:define_params(rule)
 		end
 

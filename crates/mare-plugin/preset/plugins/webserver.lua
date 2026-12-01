@@ -26,6 +26,7 @@ return {
 			return { data = mare.webserver.list_panels(session_id, remote_admin, caller) }
 		end
 
+		---@param opts? { method?: string, handle?: fun(req: table): table }
 		function service.register_route(_, caller, path, opts)
 			local owner_name = lib.caller_name(caller)
 			return lib.owned(
@@ -35,6 +36,7 @@ return {
 			)
 		end
 
+		---@param opts? { prefix?: string, index?: string, fallback?: string }
 		function service.register_assets(_, caller, dir, opts)
 			local owner_name = lib.caller_name(caller)
 			return lib.owned(

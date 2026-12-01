@@ -108,6 +108,7 @@ return function(D)
 		end
 		return mare.paths.auth .. ".lock"
 	end
+	---@param opts? mare.LockOpts
 	local function lock_auth(opts)
 		return mare.lock.file(auth_lock_path(), opts)
 	end

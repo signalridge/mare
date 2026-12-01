@@ -319,6 +319,7 @@ return function(D)
 	--- fork at `e` (a message of yours): a new session holding what came before it, the message
 	--- back in the input to send again or edit
 	local function fork_at(e)
+		---@type string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 		local text, opts = D.rewind.build_editor_prompt(e)
 		session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
 		ui.set_editor(text, opts)

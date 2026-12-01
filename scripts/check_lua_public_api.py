@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlparse
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lua_api_boundary import boundary_violations
 from lua_api_legacy import legacy_api_files, legacy_api_violations, rust_lua_string
 from lua_api_require_state import cross_plugin_state_warnings
 from lua_api_rules import (
@@ -89,7 +90,8 @@ def audit(name: str, base_dir: Path | None = None) -> int:
             shutil.copy2(single_module, workspace / "lua" / f"{name}.lua")
         imports = module_violations(workspace, name)
         reports = diagnose(workspace)
-        count = len(imports)
+        boundary = boundary_violations(workspace)
+        count = len(imports) + len(boundary)
         files = [entry]
         if modules.is_dir():
             files += sorted(modules.rglob("*.lua"))
@@ -101,6 +103,15 @@ def audit(name: str, base_dir: Path | None = None) -> int:
         for error in builtin_apply_no_yield_violations([entry]):
             print(error)
             count += 1
+        for error in boundary:
+            relative = Path(error["file"]).relative_to(workspace)
+            line = error["line"] - int(
+                relative == Path(entry.name) and error["line"] > annotation_line
+            )
+            source = PRESET / "plugins" / relative
+            print(
+                f"{source.relative_to(ROOT)}:{line}:{error['column']}: {error['code']}: {error['message']}"
+            )
         for error in imports:
             relative = error["file"]
             line = error["line"] - int(
@@ -151,7 +162,15 @@ def audit_specs(base_dir: Path | None = None) -> int:
             name_map[flat] = spec
         imports = module_violations(workspace, "__specs__")
         reports = diagnose(workspace)
-        count = len(imports)
+        boundary = boundary_violations(workspace)
+        count = len(imports) + len(boundary)
+        for error in boundary:
+            relative = Path(error["file"]).relative_to(workspace).as_posix()
+            source = name_map.get(relative, PRESET / "tests" / relative)
+            print(
+                f"{source.relative_to(ROOT)}:{error['line']}:{error['column']}: "
+                f"{error['code']}: {error['message']}"
+            )
         for error in imports:
             source = name_map.get(str(error["file"]), PRESET / "tests" / error["file"])
             print(

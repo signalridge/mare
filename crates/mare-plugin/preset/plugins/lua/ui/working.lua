@@ -205,6 +205,7 @@ end
 
 --- install the look for `o` on mare.ui.Working (read-only view) and configure tool_call/stopping spinners
 local active_proxy = nil
+---@type { frames: table, sweeps: table }?
 local active_views = nil
 
 local function install_working_views(glyph_map)

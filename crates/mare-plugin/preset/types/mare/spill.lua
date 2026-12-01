@@ -50,7 +50,7 @@ function mare.spill.save_bytes(session_id, bytes, opts) end
 ---@return {bytes: string, more: boolean, next_byte: integer, size: integer}
 function mare.spill.read_bytes(spill_id, opts) end
 
----@class mare.LocalSpill
+---@class (exact) mare.LocalSpill
 ---@field identity string Stable opaque namespace derived from the fixed resolved root; contains no host path.
 ---@field save async fun(session_id: string, text: string, opts?: mare.SpillSaveOpts): mare.SpillRef
 ---@field read async fun(spill_id: string, opts?: {offset?: integer, limit?: integer, cursor?: integer, session_id?: string}): {content: string, more: boolean, next_byte: integer}

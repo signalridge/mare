@@ -173,8 +173,10 @@ return {
 			local msgs = agent:list_messages().data
 			local seen = 0
 			for i = #msgs, 1, -1 do
-				if msgs[i].role == "assistant" then
-					local t = ctx.llm:text_of(msgs[i])
+				---@type mare.Message
+				local msg = msgs[i]
+				if msg.role == "assistant" then
+					local t = ctx.llm:text_of(msg)
 					if t ~= "" then
 						seen = seen + 1
 						if seen == n then

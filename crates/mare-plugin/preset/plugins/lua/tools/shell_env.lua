@@ -6,6 +6,7 @@ return function(D)
 
 	-- resolved lazily: a missing Git Bash on Windows only matters once a command runs
 	local shell_cfg, shell_err
+	---@return mare.ShellConfig|nil, string|nil
 	local function shell_config()
 		if not shell_cfg and not shell_err then
 			shell_cfg, shell_err = mare.proc.shell({ shell_path = cfg.shell, login = cfg.shell_login })
@@ -15,6 +16,7 @@ return function(D)
 
 	--- script_command(sh, cmd) -> program, args, input?, env? : the spawn form of one script
 	--- through `sh` (argv, stdin, or environment transport for a long Windows script).
+	---@param sh mare.ShellConfig
 	local function script_command(sh, cmd)
 		local args, input, env = mare.proc.shell_script(sh, cmd)
 		return sh.path, args, input, env
@@ -59,6 +61,7 @@ return function(D)
 		if not sh then
 			error(err, 0)
 		end
+		---@cast sh mare.ShellConfig
 		return script_command(sh, with_prelude(cmd))
 	end
 

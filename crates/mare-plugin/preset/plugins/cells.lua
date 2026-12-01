@@ -121,6 +121,7 @@ return {
 			args.on_notify = runtime_options.on_notify
 			args.on_yield = runtime_options.on_yield
 			if not args.on_notify then
+				---@type {close: fun()}?
 				local channel = runtime_options.output_channel or options.output_channel
 				if not channel and lib.callable(ctx.tools.output_channel) then
 					channel = ctx.tools:output_channel()
@@ -129,6 +130,7 @@ return {
 					if not channel then
 						error("notify has no active output channel", 0)
 					end
+					---@cast channel {close: fun()}
 					local receipt = ctx.tools:send_output(channel, mare.json.array({ block }), { cancel = token })
 					if receipt.status ~= "accepted" then
 						error("notify rejected: " .. tostring(receipt.error), 0)
@@ -231,6 +233,7 @@ return {
 				end,
 			})
 			local sess_owner = svc.session and svc.session.identity and svc.session:identity() or nil
+			---@type {id: string, name: string, arguments: table}
 			local call = {
 				id = "sandbox/" .. key,
 				name = "_sandbox_script",

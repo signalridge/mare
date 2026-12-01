@@ -82,15 +82,46 @@ return {
 			return "{ " .. table.concat(parts, ", ") .. " }"
 		end
 
-		-- the console's globals: the plugin's own env (so `mare` and everything else resolve),
-		-- plus `svc.<name>` for services
-		local env = setmetatable({
+		-- the console's globals: explicit restricted sandbox environment (no _ENV / _G / debug /
+		-- package / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe stdlib
+		-- helpers, and `svc.<name>` for services
+		local env = {
+			mare = mare,
+			ui = ui,
 			svc = setmetatable({}, {
 				__index = function(_, name)
 					return ctx:get(name)
 				end,
 			}),
-		}, { __index = _ENV })
+			assert = assert,
+			coroutine = coroutine,
+			error = error,
+			getmetatable = getmetatable,
+			ipairs = ipairs,
+			math = math,
+			next = next,
+			os = {
+				clock = os.clock,
+				date = os.date,
+				difftime = os.difftime,
+				time = os.time,
+			},
+			pairs = pairs,
+			pcall = pcall,
+			print = print,
+			rawequal = rawequal,
+			rawlen = rawlen,
+			require = require,
+			select = select,
+			setmetatable = setmetatable,
+			string = string,
+			table = table,
+			tonumber = tonumber,
+			tostring = tostring,
+			type = type,
+			utf8 = utf8,
+			xpcall = xpcall,
+		}
 
 		local function print_lines(prefix, text, hl)
 			local lines = {}

@@ -2,7 +2,7 @@
 --- Bounded Lua capability VM in a dedicated worker process, fresh or owner-retained.
 --- No io/os/require/debug/mare or code loaders. Bounded scope-owned timers are available.
 --- Host callbacks bind the current run execution context; retained old capabilities expire.
----@class mare.SandboxOptions
+---@class (exact) mare.SandboxOptions
 ---@field persistent? boolean retain Lua globals/functions in the same owner VM (default false)
 ---@field worker_executable? string trusted mare executable path (default current executable)
 ---@field expose? table<string,any> explicit capabilities, no metatables/cycles; reserved globals rejected
@@ -19,7 +19,7 @@
 ---@field preamble? string trusted host Lua run in the sandbox environment before user code (not charged to max_bytes)
 ---@field cancel? mare.Token cooperative cancellation, sticky even when Lua catches errors
 
----@class mare.LuaSandbox
+---@class (exact) mare.LuaSandbox
 local Sandbox = {}
 --- Fresh VMs run once; persistent VMs accept sequential runs. All bridge/return values must be lossless JSON; use json.null and json.array().
 --- Cancellation/timeouts terminate and reap the worker process (including native C work).
@@ -39,9 +39,10 @@ function Sandbox:stop() end
 ---@return boolean confirmed
 function Sandbox:close() end
 
----@class mare.SandboxCompletion
+---@class (exact) mare.SandboxCompletion
 --- Opaque trusted-host callback control. Returning it ends only the current run successfully.
 --- It is not a JSON value; script code cannot construct it. Cancel/limits still take precedence.
+
 ---@class mare.sandbox
 mare.sandbox = {}
 --- Return the opaque host-callback sentinel that ends the current sandbox run successfully.
@@ -56,7 +57,7 @@ function mare.sandbox.new(opts) end
 --- array brackets/commas/escaping/UTF8 charged. Finalization charges the return
 --- value or error string. Overflow retains a fitting text prefix and bounded
 --- diagnostic; entries already streamed to observers cannot be recalled.
----@class mare.OutputLedger
+---@class (exact) mare.OutputLedger
 local OutputLedger = {}
 --- Admit a lossless JSON entry if it fits within the remaining byte budget.
 ---@param value any lossless JSON entry

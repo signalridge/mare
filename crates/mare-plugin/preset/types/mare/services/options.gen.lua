@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/options.lua (service `options`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.OptionsService
+---@class (exact) mare.OptionsService
 local M = {}
 
 --- Read effective options (or descriptors when opts.describe is true) with live service overrides and shared sensitive-path redaction.

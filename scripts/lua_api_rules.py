@@ -101,6 +101,91 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
 
     calls = parsed("require $ARG")
     direct = {(match["file"], match["range"]["byteOffset"]["start"]) for match in calls}
+    explicit_env_loads: set[tuple[str, int]] = set()
+    load_env_vars_by_file: dict[str, dict[str, list[tuple[int, int]]]] = {}
+    inline_load_env_spans: dict[str, list[tuple[int, int]]] = {}
+    for match in parsed("load($CHUNK, $CHUNKNAME, $MODE, $ENV)"):
+        rel = match["file"]
+        env_var = match["metaVariables"]["single"].get("ENV", {})
+        env_text = _unwrap_parens(env_var.get("text", ""))
+        if not env_text or env_text == "nil":
+            continue
+        explicit_env_loads.add((rel, match["range"]["byteOffset"]["start"]))
+        env_offset = env_var.get("range", {}).get("byteOffset")
+        if env_offset is not None:
+            if env_text.startswith("{"):
+                inline_load_env_spans.setdefault(rel, []).append(
+                    (env_offset["start"], env_offset["end"])
+                )
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_text):
+                load_env_vars_by_file.setdefault(rel, {}).setdefault(env_text, []).append(
+                    (env_offset["start"], env_offset["end"])
+                )
+
+    safe_load_env_requires: set[tuple[str, int]] = set()
+    req_field_matches = parsed("{ require = $VALUE }", "field")
+    for rel, env_spans in inline_load_env_spans.items():
+        for match in req_field_matches:
+            if match["file"] != rel:
+                continue
+            val = match["metaVariables"]["single"].get("VALUE", {})
+            val_offset = val.get("range", {}).get("byteOffset")
+            if val.get("text", "").strip() == "require" and val_offset is not None:
+                if any(s <= val_offset["start"] and val_offset["end"] <= e for s, e in env_spans):
+                    safe_load_env_requires.add((rel, val_offset["start"]))
+
+    for rel, var_uses in load_env_vars_by_file.items():
+        for var_name, load_arg_spans in var_uses.items():
+            decls = [
+                m
+                for m in parsed(f"local {var_name} = $INIT")
+                if m["file"] == rel
+            ]
+            if len(decls) != 1:
+                continue
+            decl = decls[0]
+            decl_start = decl["range"]["byteOffset"]["start"]
+            decl_end = decl["range"]["byteOffset"]["end"]
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= decl_start and decl_end <= b_end
+            ]
+            scope_end = min(enclosing, key=lambda span: span[1] - span[0])[1] if enclosing else (workspace / rel).stat().st_size
+            if not all(decl_end <= us and ue <= scope_end for us, ue in load_arg_spans):
+                continue
+            # Ensure `var_name` is never indexed/passed/returned outside its decl and load(..., env) calls.
+            decl_name_start = decl_start + decl["text"].find(var_name)
+            all_refs = [
+                (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
+                for m in parsed(var_name, "identifier")
+                if m["file"] == rel and decl_start <= m["range"]["byteOffset"]["start"] <= scope_end
+            ]
+            allowed_refs = set(load_arg_spans)
+            escaped = False
+            for rs, re_ in all_refs:
+                if rs == decl_name_start and re_ == decl_name_start + len(var_name):
+                    continue
+                if decl_start <= rs and re_ <= decl_end:
+                    escaped = True
+                    break
+                if (rs, re_) not in allowed_refs:
+                    escaped = True
+                    break
+            if escaped:
+                continue
+            init_node = decl["metaVariables"]["single"].get("INIT", {})
+            init_offset = init_node.get("range", {}).get("byteOffset")
+            if init_offset is None:
+                continue
+            for match in req_field_matches:
+                if match["file"] != rel:
+                    continue
+                val = match["metaVariables"]["single"].get("VALUE", {})
+                val_offset = val.get("range", {}).get("byteOffset")
+                if val.get("text", "").strip() == "require" and val_offset is not None:
+                    if init_offset["start"] <= val_offset["start"] and val_offset["end"] <= init_offset["end"]:
+                        safe_load_env_requires.add((rel, val_offset["start"]))
     errors: list[dict] = []
     reported_positions: set[tuple[str, int, int]] = set()
 
@@ -173,7 +258,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             if (rel, byte_start) in fields:
                 continue
             if name == "require":
-                if (rel, byte_start) in direct:
+                if (rel, byte_start) in direct or (rel, byte_start) in safe_load_env_requires:
                     continue
                 add_error(
                     rel,
@@ -188,7 +273,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                 )
             elif name in {"load", "loadstring"}:
                 if name == "load" and (
-                    owner == "lua-console"
+                    (rel, byte_start) in explicit_env_loads
                     or any(
                         s <= byte_start <= e for s, e in local_load_scopes.get(rel, ())
                     )
@@ -200,8 +285,6 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                     "dynamic code loading via load/loadstring is forbidden",
                 )
             elif name in {"_G", "_ENV"}:
-                if owner == "lua-console" and name == "_ENV":
-                    continue
                 add_error(
                     rel,
                     match["range"]["start"],

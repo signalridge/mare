@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/mcp.lua (service `mcp`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.McpService
+---@class (exact) mare.McpService
 local M = {}
 
 --- Prepare/discover one exposure tier using lazy connection and tool registration (default `codemode`).

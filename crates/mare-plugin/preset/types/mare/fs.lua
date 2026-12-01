@@ -37,12 +37,18 @@ function mare.fs.resolve(p) end
 ---@param p string
 ---@return string
 function mare.fs.relative(p) end
+---@class (exact) mare.FsReadOpts
+---@field max_bytes? integer
+---@field no_follow? boolean
+---@field policies? any[]
+---@field cwd? string
+
 --- Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure.
 --- Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file).
 --- Active tool execution context policy refusals and malformed arguments raise a Lua error.
 ---@async
 ---@param p string
----@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string} Reject oversized files before reading and bound concurrent growth
+---@param opts? mare.FsReadOpts Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read(p, opts) end
 --- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`.
@@ -76,7 +82,7 @@ function mare.fs.resolve_path(path, base) end
 ---Current project resource root, or the session working directory when no root is present.
 ---@return string
 function mare.fs.project_root() end
----@class mare.PathGlob
+---@class (exact) mare.PathGlob
 ---@field matches fun(self: mare.PathGlob, path: string, conservative?: boolean): boolean
 ---@field overlaps fun(self: mare.PathGlob, directory: string): boolean
 ---@field covers_recursive fun(self: mare.PathGlob, directory: string, conservative?: boolean): boolean
@@ -136,7 +142,7 @@ function mare.fs.remove(p, recursive) end
 ---@param a string
 ---@param b string
 function mare.fs.rename(a, b) end
----@class mare.FsListEntries
+---@class (exact) mare.FsListEntries
 ---@field [integer] {name: string, kind: "file"|"dir"|"other"}
 ---@field truncated? boolean
 
@@ -184,10 +190,15 @@ function FileLockGuard:release() end
 --- Cross-process locks (e.g. credential refreshes shared by sub-agents).
 ---@class mare.lock
 mare.lock = {}
+---@class (exact) mare.LockOpts
+---@field timeout_ms? number
+---@field cancel? mare.Token
+---@field root? string
+
 --- Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait.
 ---@async
 ---@param path string
----@param opts? {timeout_ms?: number, cancel?: mare.Token, root?: string}
+---@param opts? mare.LockOpts
 ---@return mare.FileLockGuard
 function mare.lock.file(path, opts) end
 --- Exclusive cross-runtime lock keyed by an opaque string in a per-user, profile-independent lock directory.
@@ -216,8 +227,10 @@ function mare.snapshot.content(hash) end
 --- mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed
 --- backups are `missing`; files whose changes interleave with another turn are `interleaved`
 --- and are never restored (even with `force`).
+---@class (exact) mare.SnapshotRestoreOpts
+---@field force? boolean
 ---@async
 ---@param turn string
----@param opts? {force?: boolean}
+---@param opts? mare.SnapshotRestoreOpts
 ---@return {restored: string[], conflicts: string[], missing: string[], refused: string[], interleaved: string[], failed: {path: string, error: string}[]}
 function mare.snapshot.restore(turn, opts) end

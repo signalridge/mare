@@ -8,7 +8,9 @@ return function(ctx, args)
 			list[#list + 1] = p
 		end
 	end
-	local p, login_opts
+	local p
+	---@type {key?: string, method?: "oauth"|"device"|"api_key"|"auto", ask?: (fun(title: string, opts?: table): string|nil), cancel?: (fun(): mare.Token|nil), choose?: (fun(title: string, items: table[]): integer|nil), say?: fun(text: string)}?
+	local login_opts
 	if args ~= "" then
 		for _, x in ipairs(list) do
 			if x.name == args then

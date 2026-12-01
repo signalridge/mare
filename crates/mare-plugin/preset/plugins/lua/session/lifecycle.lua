@@ -67,6 +67,7 @@ return function(D)
 	-- Sandbox level per session: a switch is written to the session log, applies
 	-- from the next call and comes back on resume; a session without one uses the policy that
 	-- was current before any session switched (the permissions plugin's default).
+	---@type mare.SandboxSpec?
 	local sandbox_base -- false = unconfined; nil = not captured yet
 	local sandbox_base_snapshot
 	local function capture_sandbox_base()
@@ -220,8 +221,10 @@ return function(D)
 		if sb_ceiling == nil and mare.args and type(mare.args.restore_sandbox_ceiling) == "table" then
 			sb_ceiling = mare.args.restore_sandbox_ceiling
 		end
+		---@type mare.SandboxSpec?
 		local target = preview and preview.sandbox or sandbox_base or nil
 		if type(sb_ceiling) == "table" then
+			---@cast sb_ceiling mare.SandboxSpec
 			if
 				target == nil
 				or target == false
@@ -234,6 +237,7 @@ return function(D)
 			end
 		end
 		if target ~= nil or sandbox_base ~= nil or type(sb_ceiling) == "table" then
+			---@cast target mare.SandboxSpec?
 			local ok_sb, err_sb = pcall(mare.proc.sandbox.check_set, target or nil)
 			if not ok_sb and tostring(err_sb):find("PTY_POLICY_BUSY", 1, true) then
 				require("mare_lib").fail("busy", tostring(err_sb))
@@ -247,10 +251,12 @@ return function(D)
 		if sb_ceiling == nil and mare.args and type(mare.args.restore_sandbox_ceiling) == "table" then
 			sb_ceiling = mare.args.restore_sandbox_ceiling
 		end
+		---@param spec mare.SandboxSpec?
 		local function cap_sandbox_spec(spec)
 			if type(sb_ceiling) ~= "table" then
 				return spec
 			end
+			---@cast sb_ceiling mare.SandboxSpec
 			if spec == nil or spec == false or (type(spec) == "table" and spec.level == "danger-full-access") then
 				return sb_ceiling
 			end
@@ -276,7 +282,9 @@ return function(D)
 					pre_drop[path] = true
 				end
 			end
-			sandbox_apply(cap_sandbox_spec(settings.sandbox), pre_drop, true)
+			---@type mare.SandboxSpec?
+			local saved_sb = settings.sandbox
+			sandbox_apply(cap_sandbox_spec(saved_sb), pre_drop, true)
 		end
 		local kept_dirs, dropped_roots, seen_dirs, canon_to_raw = {}, {}, {}, {}
 		if type(settings.workspace_dirs) == "table" then
@@ -360,7 +368,9 @@ return function(D)
 		if settings.sandbox or sandbox_base ~= nil or type(sb_ceiling) == "table" then
 			local target_sb
 			if settings.sandbox ~= nil then
-				target_sb = cap_sandbox_spec(settings.sandbox)
+				---@type mare.SandboxSpec?
+				local saved_sb = settings.sandbox
+				target_sb = cap_sandbox_spec(saved_sb)
 			elseif type(sb_ceiling) == "table" then
 				target_sb = cap_sandbox_spec(sandbox_base)
 			end
@@ -776,6 +786,7 @@ return function(D)
 		-- without entering post-publish `critical = true` and poisoning the VM.
 		capture_sandbox_base()
 		if sandbox_base ~= nil then
+			---@cast sandbox_base mare.SandboxSpec?
 			local ok_sb, err_sb = pcall(mare.proc.sandbox.check_set, sandbox_base or nil)
 			if not ok_sb and tostring(err_sb):find("PTY_POLICY_BUSY", 1, true) then
 				require("mare_lib").fail("busy", tostring(err_sb))
@@ -888,6 +899,7 @@ return function(D)
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
 	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root) or persist failure.
+	---@param spec mare.SandboxSpec?
 	function session.set_sandbox_mode(_, _, spec)
 		capture_sandbox_base()
 		if mare.exec.current() then
@@ -1032,7 +1044,9 @@ return function(D)
 				end
 			end
 			local cur_pol = mare.proc.sandbox.current()
-			local candidate_spec, candidate_pol
+			---@type mare.SandboxSpec?
+			local candidate_spec
+			local candidate_pol
 			if cur_pol and cur_pol.level == "workspace-write" then
 				candidate_spec = build_extended_sandbox_spec(cur_pol, added)
 				local snap_pol = mare.proc.sandbox.snapshot_policy(candidate_spec)
@@ -1108,6 +1122,7 @@ return function(D)
 	end
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
 	-- applying its initial preset, even when the session service was loaded first with no policy.
+	---@param spec mare.SandboxSpec?
 	function session.set_default_sandbox_mode(_, _, spec)
 		local policy, snapshot, omitted = mare.proc.sandbox.snapshot_policy(spec)
 		sandbox_base = policy or false

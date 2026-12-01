@@ -158,6 +158,7 @@ return function(D)
 		if disabled or not S.path or S.readonly then
 			return
 		end
+		---@type {path?: string, cwd?: string, session_id?: string, deleted?: boolean}
 		local e = { session_id = S.id, path = S.path, cwd = S.cwd or mare.cwd }
 		ctx:spawn(function()
 			local ok, err = pcall(mare.store.index_append, e)

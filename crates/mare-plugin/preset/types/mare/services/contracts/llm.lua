@@ -602,7 +602,7 @@ return {
 				params = object({
 					layer = { type = "string", enum = { "provider", "user" } },
 				}),
-				lua = { rule = "mare.ParamRule|{when?: (fun(model: mare.Model): boolean), where?: string}" },
+				lua = { rule = "mare.LlmParamRule" },
 				order = { "rule", "layer" },
 				result = object({}),
 			},

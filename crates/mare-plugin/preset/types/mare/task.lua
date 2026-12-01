@@ -5,7 +5,7 @@
 -- primitives
 -- ---------------------------------------------------------------------------
 
----@class mare.Token
+---@class (exact) mare.Token
 local Token = {}
 function Token:cancel() end
 ---@return boolean
@@ -15,7 +15,7 @@ function Token:child() end
 ---@async
 function Token:wait() end
 
----@class mare.Task
+---@class (exact) mare.Task
 local Task = {}
 ---@async
 ---@return any ...
@@ -38,7 +38,7 @@ function mare.task.spawn(fn, ...) end
 ---@param cancel? mare.Token
 ---@return boolean elapsed false when cancelled
 function mare.task.sleep(ms, cancel) end
----@class mare.Sender
+---@class (exact) mare.Sender
 local Sender = {}
 ---@param v any
 ---@return boolean
@@ -46,7 +46,7 @@ function Sender:send(v) end
 ---@return boolean
 function Sender:is_closed() end
 
----@class mare.BoundedSender
+---@class (exact) mare.BoundedSender
 local BoundedSender = {}
 ---@async
 ---@param v any
@@ -58,7 +58,7 @@ function BoundedSender:try_send(v) end
 ---@return boolean
 function BoundedSender:is_closed() end
 
----@class mare.Receiver
+---@class (exact) mare.Receiver
 local Receiver = {}
 ---@async
 ---@return any

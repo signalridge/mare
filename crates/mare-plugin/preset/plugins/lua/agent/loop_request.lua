@@ -138,6 +138,7 @@ return function(D)
 		local tool_defs = resolve_tool_defs(tool_cache, model, frozen_model, active_tools, explicit_declarations)
 		local auto_system = (not opts.system and context) and context:system_prompt(model, agent, { tools = tool_defs })
 			or nil
+		---@type mare.LlmRequest
 		local req = {
 			model = model,
 			system = opts.system or auto_system or "",
@@ -195,6 +196,7 @@ return function(D)
 				ctx.llm:apply_params(prepared, overlay, { prepare = true })
 			prepared.params_overlay = overlay
 		end
+		---@param prepared mare.LlmRequest
 		local function prepare(prepared, original)
 			prepare_parameters(prepared)
 			local compact = D.follow.compact()

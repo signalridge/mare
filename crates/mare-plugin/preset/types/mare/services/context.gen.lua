@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/context.lua (service `context`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.ContextService
+---@class (exact) mare.ContextService
 local M = {}
 
 --- Fill a template body with shell-style split arguments ($1, $@, ${1:-default}...).

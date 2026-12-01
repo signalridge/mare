@@ -62,6 +62,7 @@ return {
 				name = "apply_patch",
 				order = 150,
 				text = DESCRIPTION,
+				---@param model mare.Model
 				when = function(model)
 					return tools:edit_mode(model) == "apply_patch"
 				end,
@@ -89,12 +90,14 @@ return {
 					"- Wrap commands, paths and identifiers in backticks; reference files as `path:line`.",
 					"- Don't dump large files you wrote; summarize what changed and suggest next steps (tests, build) when relevant.",
 				}, "\n"),
+				---@param model mare.Model?
 				when = function(model)
 					if not model then
 						return false
 					end
-					if model.gpt_rules ~= nil then
-						return model.gpt_rules == true
+					local raw = model --[[@as table]]
+					if raw.gpt_rules ~= nil then
+						return raw.gpt_rules == true
 					end
 					local llm = root_ctx:get("llm")
 					return llm ~= nil and llm:model_default(model, "gpt_rules") == true

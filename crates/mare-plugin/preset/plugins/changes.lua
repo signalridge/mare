@@ -364,6 +364,7 @@ return {
 		end
 
 		--- rewind(turn, {force}) -> result table (restored, conflicts, missing, refused, failed)
+		---@param opts? mare.SnapshotRestoreOpts
 		function changes.rewind(_, _, turn, opts)
 			opts = opts or {}
 			local r = mare.snapshot.restore(turn, opts)

@@ -28,6 +28,7 @@ BOUNDARY_DIAGNOSTICS = {
     "missing-parameter",
     "redundant-parameter",
     "luadoc-miss-symbol",
+    "inject-field",
 }
 
 

@@ -229,6 +229,7 @@ return function(D)
 	--- load_transcript(path, title?, opts?): show any session file — including one still being
 	--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open;
 	--- `opts.keys` go to `ui.transcript` (the view's own keys in its header)
+	---@param opts? {keys?: {action: string|string[], label: string}[]}
 	function session.load_transcript(_, _, path, title, opts)
 		title = title or (path:match("([^/]+)%.jsonl%.gz$") or path:match("([^/]+)%.jsonl$") or path)
 		cancel_transcript_poller()

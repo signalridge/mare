@@ -117,6 +117,7 @@ return function(ctx, args)
 			-- the current model's effective parameters: value ← source layer, the exact wire fields
 			-- and the options (* increases cost) — llm:explain_params
 			if is_cur and llm.explain_lines then
+				---@cast m mare.Model
 				local ok, lines = pcall(llm.explain_lines, llm, m)
 				if ok and #lines > 0 then
 					pv[#pv + 1] = ui.Gap(1)
@@ -219,6 +220,7 @@ return function(ctx, args)
 		if not m then
 			return
 		end
+		---@cast m mare.Model
 		local levels = E.levels(m, ctx:get("llm"))
 		if not levels then
 			ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")

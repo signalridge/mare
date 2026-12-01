@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.WebserverService
+---@class (exact) mare.WebserverService
 local M = {}
 
 --- Status and bound endpoints of the host webserver listener.

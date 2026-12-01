@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/query.lua (service `query`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.QueryService
+---@class (exact) mare.QueryService
 local M = {}
 
 --- Run an in-process query operation inside an ephemeral-read-only sandbox rooted at the active execution context's cwd, or at `mare.cwd` when called directly from Lua without an active `mare.exec.current()`. Lua callers may pass `cancel`, a function returning their cancel token or nil.

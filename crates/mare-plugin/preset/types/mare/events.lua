@@ -175,7 +175,7 @@
 --   plugin shows it as a notice; /plugins tree and `mare plugin tree --json` list it too).
 
 --- The unified agent state (status builtin).
----@class mare.Status
+---@class (exact) mare.Status
 ---@field state "idle"|"working"|"blocked"
 ---@field message string what it is doing ("bash: cargo test") or waiting for ("waiting: …")
 ---@field session {path?:string,resume?:string[],session_id?:string} resume = {"mare", "-r", id}

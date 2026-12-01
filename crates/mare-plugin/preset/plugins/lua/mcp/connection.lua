@@ -26,6 +26,7 @@ return function(D)
 
 	-- ---- connecting ---------------------------------------------------------------
 
+	---@return mare.McpSpec
 	local function spec_of(e)
 		local srv = e.srv
 		local oauth = nil

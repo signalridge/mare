@@ -95,6 +95,7 @@ return function(D)
 		if st.kind ~= "file" then
 			return nil
 		end
+		---@type mare.FsReadOpts
 		local read_opts = {
 			max_bytes = max_bytes,
 			policies = policies,

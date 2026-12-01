@@ -5,7 +5,7 @@
 mare.subagent = {}
 ---@alias mare.SubagentFork "none"|"all"|integer
 
----@class mare.SubagentStartOptions
+---@class (exact) mare.SubagentStartOptions
 ---@field prompt string
 ---@field name? string
 ---@field run_id? string
@@ -34,6 +34,7 @@ mare.subagent = {}
 ---@field required_services? string[]
 ---@field no_session? boolean
 ---@field agent_label? string
+---@field agent_type? string
 ---@field tool_explicit_declarations? string[]
 ---@field tool_discovery_sources? string[]
 ---@field tool_discovery_names? string[]
@@ -62,6 +63,10 @@ mare.subagent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
+---@class (exact) mare.SubagentWaitOpts
+---@field timeout_ms? integer
+---@field cancel? mare.Token
+
 ---@async
 ---@param opts mare.SubagentStartOptions
 ---@return mare.SubagentHandle
@@ -79,14 +84,14 @@ function mare.subagent.tool_allowed(name, source) end
 ---@param source? string
 ---@return boolean
 function mare.subagent.tool_discovered_allowed(name, source) end
----@class mare.SubagentHandle
+---@class (exact) mare.SubagentHandle
 ---@field subagent_id fun(self: mare.SubagentHandle): string
 ---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo
 ---@field next_event async fun(self: mare.SubagentHandle): {name: string, payload: any}|nil
 ---@field wait async fun(self: mare.SubagentHandle): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}
 ---@field cancel fun(self: mare.SubagentHandle)
 ---@field steer fun(self: mare.SubagentHandle, text: string): boolean
----@class mare.SubagentInfo
+---@class (exact) mare.SubagentInfo
 ---@field subagent_id string
 ---@field type? string
 ---@field name? string
@@ -100,7 +105,7 @@ function mare.subagent.tool_discovered_allowed(name, source) end
 ---@field ended_at_ms? integer
 ---@field error? string
 
----@class mare.SubagentWaitResult
+---@class (exact) mare.SubagentWaitResult
 ---@field subagent_id string
 ---@field status "running"|"completed"|"failed"|"cancelled"|"interrupted"
 ---@field timed_out boolean
@@ -122,7 +127,7 @@ function mare.subagent.get(id) end
 --- Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child).
 ---@async
 ---@param id string
----@param opts? {timeout_ms?: integer, cancel?: mare.Token}
+---@param opts? mare.SubagentWaitOpts
 ---@return mare.SubagentWaitResult
 function mare.subagent.wait(id, opts) end
 --- Steer a running subagent.

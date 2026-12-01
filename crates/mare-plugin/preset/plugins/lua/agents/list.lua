@@ -190,6 +190,7 @@ return function(ctx, cfg, store, peers, svc)
 	end
 
 	--- the select spec for a snapshot, plus the row actions of each tab
+	---@return mare.UiSelectOpts, table
 	local function build(snap, peer_list, st)
 		local a_items, a_map = agent_items(snap)
 		local p_items, p_map = peers.items(peer_list)

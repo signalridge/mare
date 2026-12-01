@@ -6,7 +6,7 @@
 -- ---------------------------------------------------------------------------
 
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
----@class mare.SetupOpts
+---@class (exact) mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
@@ -54,7 +54,7 @@
 ---@field webserver? mare.WebserverOpts Host HTTP/WebSocket RPC listener: { enabled, auto_install?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }
 -- END GENERATED SetupOpts
 
----@class mare.WebserverOpts
+---@class (exact) mare.WebserverOpts
 ---@field enabled? boolean
 ---@field auto_install? boolean
 ---@field host? string
@@ -74,7 +74,7 @@
 ---@field ws_pong_timeout_ms? integer
 ---@field accept_partial? string[]
 
----@class mare.AgentLimits
+---@class (exact) mare.AgentLimits
 ---@field max_active? integer maximum live descendant threads, including startup and shutdown (default 16; zero disables delegation)
 ---@field max_depth? integer maximum edges from the root (default 4; zero disables delegation)
 
@@ -121,7 +121,7 @@ function mare.config_is_sensitive(path) end
 ---@return any redacted, boolean was_redacted
 function mare.config_redact(path, value) end
 
----@class mare.OptionInfo
+---@class (exact) mare.OptionInfo
 ---@field type string|string[]
 ---@field luals_type? string
 ---@field default any
@@ -173,7 +173,7 @@ function mare.command.alias(short, target) end
 --- A package declared more than once is merged: the last write wins for single values and
 --- `opts` (deep merge); `dependencies` and `only` are merged; any `enabled = false` disables it
 --- (and the dependencies only it needs); a package only declared `optional = true` is dropped.
----@class mare.PackageSpec
+---@class (exact) mare.PackageSpec
 ---@field [1]? string "owner/repo", "owner/repo:subdir" or a git URL
 ---@field name? string the shown name next to [1] (lazy.nvim); the source itself when there is no [1]
 ---@field url? string clone URL (default https://github.com/<owner/repo>.git)
@@ -200,12 +200,12 @@ function mare.plugins.add(list) end
 
 ---@class mare.tool
 mare.tool = {}
----@class mare.CommandToolParam
+---@class (exact) mare.CommandToolParam
 ---@field type? "string"|"integer"|"number"|"boolean"
 ---@field required? boolean
 ---@field default? any
 ---@field description? string
----@class mare.CommandTool
+---@class (exact) mare.CommandTool
 ---@field name string
 ---@field description string
 ---@field command string[] argv template; "{param}" placeholders are filled from arguments
@@ -248,7 +248,7 @@ function mare.tools.disable(names) end
 function mare.model(def) end
 
 --- One option of an enum parameter.
----@class mare.ParamOption
+---@class (exact) mare.ParamOption
 ---@field value string
 ---@field name? string shown name
 ---@field tooltip? string
@@ -259,7 +259,7 @@ function mare.model(def) end
 
 --- A model parameter. Without `type` it only changes a
 --- parameter another layer defines.
----@class mare.ParamDef
+---@class (exact) mare.ParamDef
 ---@field type? "enum"|"bool"
 ---@field name? string
 ---@field tooltip? string
@@ -275,15 +275,15 @@ function mare.model(def) end
 --- value through; a bool parameter's is keyed by true / false)
 ---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|function>
 
----@class mare.ParamRuleSource
+---@class (exact) mare.ParamRuleSource
 ---@field layer "user"|"project"
 ---@field where? string
 
----@class mare.ConfiguredParamRule<R>
+---@class (exact) mare.ConfiguredParamRule<R>
 ---@field rule R
 ---@field source mare.ParamRuleSource
 
----@class mare.ParamRule
+---@class (exact) mare.ParamRule
 ---@field match? string provider/id glob ("opencode-go/glm-*"; without "/" the model id)
 ---@field provider? string
 ---@field family? string
@@ -348,11 +348,11 @@ function mare.provider(name, opts) end
 ---@return {layer: "user"|"project"|"runtime", file?: string}
 function mare.config_origin() end
 
----@class mare.OptionSource
+---@class (exact) mare.OptionSource
 ---@field layer string
 ---@field where? string
 
----@class mare.OptionDescriptor
+---@class (exact) mare.OptionDescriptor
 ---@field effective any redacted effective value (`nil` when unset)
 ---@field default? any redacted default value, when registered
 ---@field source? mare.OptionSource

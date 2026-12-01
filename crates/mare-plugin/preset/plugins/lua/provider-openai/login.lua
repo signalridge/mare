@@ -105,6 +105,7 @@ return function(D)
 		local function device_fallback_err(msg)
 			return { message = msg, _device_fallback = true }
 		end
+		---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer, block_private?: boolean}
 		local function fallback_request(opts)
 			check_not_cancelled(lio)
 			local ok, res = pcall(mare.http.request, opts)

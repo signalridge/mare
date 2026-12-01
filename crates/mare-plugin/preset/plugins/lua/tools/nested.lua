@@ -137,11 +137,14 @@ return function(D)
 					end
 				end)
 				local audience = options.audience or "program"
+				---@type mare.SandboxSpec?
 				local forwarded_sandbox = parent_opts and parent_opts.sandbox or nil
 				if options.sandbox ~= nil then
+					---@type mare.SandboxSpec
+					local child_sandbox = options.sandbox
 					forwarded_sandbox = forwarded_sandbox ~= nil
-							and (mare.proc.sandbox.intersect(forwarded_sandbox, options.sandbox) or forwarded_sandbox)
-						or options.sandbox
+							and (mare.proc.sandbox.intersect(forwarded_sandbox, child_sandbox) or forwarded_sandbox)
+						or child_sandbox
 				end
 				local forwarded_on_output = nil
 				if audience == "model" then

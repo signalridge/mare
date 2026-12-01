@@ -40,6 +40,7 @@ function M.remembered()
 end
 
 --- the names of `model`'s parameters, for "it has no effort parameter" notes
+---@param m mare.Model
 local function param_names(ctx, m)
 	local out = {}
 	for _, d in ipairs(ctx:get("llm").param_list and ctx:get("llm"):param_list(m) or {}) do
@@ -69,6 +70,7 @@ function M.set(ctx, level, opts)
 		return nil, ("unknown effort %q — one of %s"):format(level, table.concat(all, ", "))
 	end
 	if m and not levels then
+		---@cast m mare.Model
 		local others = param_names(ctx, m)
 		if #others > 0 then
 			return nil, ("%s has no effort parameter; its parameters: %s"):format(m.ref, table.concat(others, ", "))
@@ -77,6 +79,7 @@ function M.set(ctx, level, opts)
 	end
 	local used = level
 	if m and levels and not table.find(levels, level) then
+		---@cast m mare.Model
 		used = ctx:get("llm"):clamp_effort(m, level) or level
 	end
 	ctx:get("llm"):set_effort(used, { save = not opts.session })
@@ -122,6 +125,7 @@ end
 
 --- after a model switch: restore the effort remembered for it, else say when the current
 --- effort is adjusted to what the model supports (llm clamps per request)
+---@param m mare.Model
 function M.on_model_changed(ctx, m)
 	local levels = M.levels(m, ctx:get("llm"))
 	if not levels then

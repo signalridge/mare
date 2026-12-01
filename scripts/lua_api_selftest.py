@@ -191,12 +191,16 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
         (console_ws / "lua-console.lua").write_text(
             "\n".join(
                 [
-                    'local env = setmetatable({}, { __index = _ENV })',  # 1: ok for lua-console
-                    'local f = load("return 1", "=lua", "t", env)',  # 2: ok for lua-console
+                    "local env = { mare = mare, require = require }",  # 1: ok (explicit require binding inside env)
+                    'local f = load("return 1", "=lua", "t", env)',  # 2: ok (explicit 4th env arg)
                     'local bad_req = require("agent.queue_shape")',  # 3: private import
                     'local bad_env = _ENV["require"]("mare_lib")',  # 4: _ENV bracket index
                     'local bad_ls = loadstring("return 1")',  # 5: loadstring still forbidden
-                    'local bad_g = _G',  # 6: _G still forbidden
+                    "local bad_g = _G",  # 6: _G still forbidden
+                    'local bad_load3 = load("return 1", "=lua", "t")',  # 7: load without explicit env
+                    'local bad_loadnil = load("return 1", "=lua", "t", nil)',  # 8: load with nil env
+                    "local env2 = {}; env2.require = require",  # 9: post-construction require mutation
+                    "local bad_saved = { loader = require }",  # 10: non-require key alias
                 ]
             )
             + "\n"
@@ -204,10 +208,60 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
         console_imports = {
             error["line"] for error in module_violations(console_ws, "lua-console")
         }
-        if console_imports != {3, 4, 5, 6}:
+        if console_imports != {3, 4, 5, 6, 7, 8, 9, 10}:
             raise RuntimeError(
-                f"lua-console boundary regression: expected {{3, 4, 5, 6}}, got {sorted(console_imports)}"
+                f"lua-console boundary regression: expected {{3, 4, 5, 6, 7, 8, 9, 10}}, got {sorted(console_imports)}"
             )
+
+        # Verify closed boundary checks: inject-field, excess-key literal check, and provable-type check.
+        from lua_api_boundary import boundary_violations
+
+        closed_ws = Path(directory) / "closed_boundary"
+        workspace_at(closed_ws)
+        (closed_ws / "probe.lua").write_text(
+            "\n".join(
+                [
+                    "---@type mare.PluginDef",
+                    "local plugin = {",
+                    '  name = "closed-probe",',
+                    "  apply = function(ctx)",
+                    "    ---@type mare.LlmRequest",
+                    "    local ok_req = { messages = {} }",  # 6: ok
+                    "    ctx.llm:complete(ok_req)",  # 7: ok
+                    "    ctx.llm:complete({ messages = {} })",  # 8: ok
+                    "    ctx.llm:complete({ messages = {}, _x = 1 })",  # 9: excess-field
+                    "    ctx.llm:stream({ messages = {}, _x = 1 })",  # 10: excess-field
+                    "    ---@type mare.LlmRequest",
+                    "    local bad_init = { messages = {}, _bad = 2 }",  # 12: excess-field
+                    "    bad_init._extra = 3",  # 13: inject-field
+                    "    local unannotated = { messages = {} }",
+                    "    unannotated._x = 1",
+                    "    ctx.llm:complete(unannotated)",  # 16: untyped-boundary-arg
+                    "    local dyn = unknown_builder()",
+                    "    ctx.llm:complete(dyn)",  # 18: untyped-boundary-arg
+                    "  end,",
+                    "}",
+                ]
+            )
+            + "\n"
+        )
+        closed_reports = diagnose(closed_ws)
+        inject_lines = {
+            d["range"]["start"]["line"] + 1
+            for uri, ds in closed_reports.items()
+            if uri.endswith("/probe.lua")
+            for d in ds
+            if d["code"] == "inject-field"
+        }
+        if inject_lines != {13}:
+            raise RuntimeError(f"closed boundary inject-field regression: expected {{13}}, got {sorted(inject_lines)}")
+        custom_vs = boundary_violations(closed_ws)
+        excess_lines = {v["line"] for v in custom_vs if v["code"] == "excess-field"}
+        untyped_lines = {v["line"] for v in custom_vs if v["code"] == "untyped-boundary-arg"}
+        if excess_lines != {9, 10, 12}:
+            raise RuntimeError(f"closed boundary excess-key regression: expected {{9, 10, 12}}, got {sorted(excess_lines)}")
+        if untyped_lines != {16, 18}:
+            raise RuntimeError(f"closed boundary untyped-arg regression: expected {{16, 18}}, got {sorted(untyped_lines)}")
     with isolated_temp_dir("mare-public-api-err-", base_dir=base_dir) as err_root:
         leaked_path: Path | None = None
         try:

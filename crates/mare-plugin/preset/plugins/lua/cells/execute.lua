@@ -138,6 +138,7 @@ return function(ctx, cfg, args, tctx, memory, pool)
 	local deadline = timeout == false and math.huge or (mare.task.clock() + timeout)
 	local retained, release, owner_lost = pool.acquire(args.state_owner, cancel, deadline)
 	local pool_guard <close> = setmetatable({}, { __close = release })
+	---@type mare.SandboxOptions
 	local run_options = {
 		timeout_ms = timeout,
 		cancel = cancel,

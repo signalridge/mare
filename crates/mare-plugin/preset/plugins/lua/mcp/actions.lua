@@ -319,6 +319,7 @@ return function(D)
 			end
 			await_pending_save(name)
 		end
+		---@type mare.McpOAuthOpts
 		local opts = type(e.srv.oauth) == "table" and e.srv.oauth or {}
 		if type(e.srv.tls) == "table" and e.srv.tls.ca_bundle then
 			-- login must trust the same roots as the transport

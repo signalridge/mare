@@ -6,13 +6,13 @@
 
 ---@alias mare.NativeMap table<string, table> Wire-keyed passthrough metadata (`native[wire_name]`).
 
----@class mare.Citation
+---@class (exact) mare.Citation
 ---@field url? string
 ---@field title? string
 ---@field start_index? integer
 ---@field end_index? integer
 
----@class mare.HostedTool
+---@class (exact) mare.HostedTool
 ---@field type "hosted"
 ---@field name string Hosted tool name (e.g. `"web_search"`)
 ---@field options? table Wire-specific hosted tool options
@@ -26,9 +26,13 @@
 ---   (`hosted = true` calls are executed server-side and carry their neutral `result`; cross-model/cross-wire history drops them, so wire encoders only ever receive their own hosted calls.)
 --- - `{ type = "image", data?: string, mime?: string, path?: string, native?: mare.NativeMap }`
 --- - Extension blocks `{ type = "<wire>.<name>", text?: string, native: mare.NativeMap }`: unknown blocks are kept verbatim in history, skipped by default UI renderers, and fall back to `text` in `llm:text_of` / compaction / cross-model replay.
----@class mare.Message
----@field role "user"|"assistant"|"tool_result"
+---@class (exact) mare.Message
+---@field role "user"|"assistant"|"tool_result"|"custom"
 ---@field content table[]
+---@field custom_type? string
+---@field display? boolean
+---@field details? any
+---@field timestamp? integer
 ---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number, cost_unknown?: boolean}
 ---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"
 ---@field raw_stop_reason? string
@@ -39,12 +43,13 @@
 ---@field tool_call_id? string
 ---@field tool_name? string
 ---@field is_error? boolean
+---@field shell? boolean
 ---@field provider_id? string
 ---@field model_id? string
 ---@field route? string
 ---@field native? mare.NativeMap
 
----@class mare.LlmRequestRoutes
+---@class (exact) mare.LlmRequestRoutes
 ---@field gateway? string
 ---@field source? string
 ---@field wire? string
@@ -53,7 +58,7 @@
 ---@field describe? table
 ---@field stream? fun(endpoint: mare.WireEndpoint, req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
 
----@class mare.LlmParamsOverlay
+---@class (exact) mare.LlmParamsOverlay
 ---@field route? string
 ---@field body? table
 ---@field headers? table
@@ -61,7 +66,7 @@
 ---@field operations? table[]
 ---@field effort? string
 
----@class mare.LlmRequest
+---@class (exact) mare.LlmRequest
 ---@field model? mare.Model
 ---@field system? string
 ---@field messages mare.Message[]
@@ -100,7 +105,11 @@
 ---@field before_retry? async fun(attempt: integer): boolean
 ---@field reset? fun(status: string)
 
----@class mare.StreamEvent
+---@class (exact) mare.LlmParamRule : mare.ParamRule
+---@field when? fun(model: mare.Model): boolean
+---@field where? string
+
+---@class (exact) mare.StreamEvent
 ---@field type "text_delta"|"reasoning_delta"|"tool_call_start"|"tool_call_delta"|"hosted_tool_start"|"hosted_tool_update"|"hosted_tool_done"|"annotation"|"tools_selected"|string
 ---@field delta? string
 ---@field tool_call_id? string
@@ -112,7 +121,7 @@
 ---@field result? table
 ---@field native? mare.NativeMap
 
----@class mare.Provider
+---@class (exact) mare.Provider
 ---@field provider string
 ---@field label? string
 ---@field models? mare.Model[]
@@ -149,13 +158,13 @@
 ---@field on_unauthorized? fun(err: table, info?: table): boolean|nil
 ---@field replace? boolean allow replacing an existing provider of the same name
 
----@class mare.WireDecoder
+---@class (exact) mare.WireDecoder
 ---@field event fun(ev: table): boolean|nil
 ---@field body? fun(text: string, headers: table)
 ---@field finish fun(): mare.Message
 
 --- What a wire tells other plugins about itself (`llm:register_wire`).
----@class mare.WireDescribe
+---@class (exact) mare.WireDescribe
 ---@field route? string the params route its requests use (resolved by `llm:apply_params`)
 ---@field path? string appended to a gateway route's address ("/responses", "/v1/messages")
 ---@field auth? string[] the key styles it sends, the default first ("bearer", "x-api-key")
@@ -163,7 +172,7 @@
 ---@field provider_fields? table<string, string>
 ---@field model_fields? table<string, string>
 
----@class mare.WireSpec
+---@class (exact) mare.WireSpec
 ---@field name? string required for register_wire(spec)
 ---@field route? string
 ---@field path? string
@@ -186,11 +195,11 @@
 
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 
----@class mare.ReadinessArgs
+---@class (exact) mare.ReadinessArgs
 ---@field model? mare.Model
 ---@field cancel? mare.Token
 
----@class mare.ReadinessStep
+---@class (exact) mare.ReadinessStep
 ---@field order number ascending; llm 10, mcp 20, context 30 (mare_lib.READY_ORDER)
 ---@field prepare? fun(args: mare.ReadinessArgs)
 ---@field ready? fun(args: mare.ReadinessArgs): table|nil
@@ -198,7 +207,7 @@
 
 -- --- Tools, agent, jobs, permissions types ----------------------------------
 
----@class mare.ToolChange
+---@class (exact) mare.ToolChange
 ---@field path string File path affected by the tool call.
 ---@field move_to? string Destination path when a change moves or renames a file.
 ---@field kind? "add"|"update"|"delete"|string Kind of file mutation.
@@ -208,7 +217,7 @@
 ---@field diff? string Compact unified diff fallback when full before/after snapshots exceed the live budget.
 ---@field truncated? boolean Set when the snapshot was truncated and must not be treated as a full-file diff.
 
----@class mare.ToolResult
+---@class (exact) mare.ToolResult
 ---@field content string|table[]
 ---@field is_error? boolean
 ---@field details? table
@@ -223,7 +232,7 @@
 ---@field refused? boolean
 ---@field terminate? boolean when every result of a tool batch sets it, the run stops instead of asking the model again (`agent/turn-stopping` still decides)
 
----@class mare.QueuedInput
+---@class (exact) mare.QueuedInput
 ---@field input_id string Stable inbox identity, retained by persistence and abort.
 ---@field text string
 ---@field images? table[] Ordered attachment blocks, preserved without rewriting their data.
@@ -231,7 +240,7 @@
 
 ---@alias mare.AgentTerminationReason "completed"|"usage_limit"|"interrupted"|"turn_limit"|"error"
 
----@class mare.AgentActivity
+---@class (exact) mare.AgentActivity
 ---@field version integer currently 1
 ---@field busy boolean
 ---@field queued integer
@@ -245,7 +254,7 @@
 ---@field extra table<string, any>
 ---@field extra_errors table<string, string>
 
----@class mare.JobInfo
+---@class (exact) mare.JobInfo
 ---@field job_id string "<kind>-<16 hex>"
 ---@field kind string
 ---@field description string|nil
@@ -259,14 +268,14 @@
 ---@field ended_at_ms integer|nil
 ---@field handle mare.Job|table
 
----@class mare.PermissionProfile
+---@class (exact) mare.PermissionProfile
 ---@field read? string[] exact readable paths
 ---@field write? string[] existing physical writable directories; never implicitly widened to parents
 ---@field network? boolean|string[]
 
 -- --- Session, context, commands, conversations, changes types ---------------
 
----@class mare.Session
+---@class (exact) mare.Session
 ---@field session_id string
 ---@field session_epoch? string
 ---@field name? string
@@ -283,7 +292,7 @@
 ---@field created_at_ms integer
 ---@field updated_at_ms integer
 
----@class mare.LiveSession
+---@class (exact) mare.LiveSession
 ---@field session_id string
 ---@field session_epoch string
 ---@field name? string
@@ -308,17 +317,17 @@
 --- unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
 ---@alias mare.DraftId string
 
----@class mare.EditorImage
+---@class (exact) mare.EditorImage
 ---@field type "image"
 ---@field mime string
 ---@field data string
 ---@field path? string
 
----@class mare.EditorImageMarker
+---@class (exact) mare.EditorImageMarker
 ---@field text string
 ---@field offset integer Zero-based UTF-8 byte offset in draft_text
 
----@class mare.CommandInput
+---@class (exact) mare.CommandInput
 ---@field content? mare.ContentPart[]
 ---@field delivery? mare.CommandDelivery
 ---@field draft_text? string
@@ -349,7 +358,7 @@
 ---@field params? table
 ---@field output_schema? table
 
----@class mare.PromptSection
+---@class (exact) mare.PromptSection
 ---@field name string unique per layer
 ---@field order? number lower first (default 500); 0–999 stable general sections, 1000–9999 plugin sections, >= 10000 runtime facts
 ---@field text string|fun(model: table, info: {agent?: string, model?: table, scope: string}): string|nil nil or "" skips the section
@@ -363,7 +372,7 @@
 ---@field runtime? boolean a runtime-context section (cwd, environment, …): `suppress_runtime` can hide it
 ---@field required? boolean a runtime section `suppress_runtime` leaves in place
 
----@class mare.PromptPreviewSection
+---@class (exact) mare.PromptPreviewSection
 ---@field name string
 ---@field tag string
 ---@field order number
@@ -379,24 +388,24 @@
 ---@field shadowed_by? {name: string, layer: "global"|"user"|"agent", owner: string}
 ---@field status "active"|"shadowed"|"removed"|"suppressed"|"inactive"|"preempted_by_complete"
 
----@class mare.PromptPreview
+---@class (exact) mare.PromptPreview
 ---@field text string the prompt after the `context/system` post-hook (a complete section's own text)
 ---@field complete? string the active complete section's name
 ---@field runtime_suppressed boolean
 ---@field sections mare.PromptPreviewSection[]
 
----@class mare.OperationIdentity
+---@class (exact) mare.OperationIdentity
 ---@field request_id string Stable caller identity, independent of the transport request id.
 ---@field kind string Host-assigned operation kind; never an authorization grant.
 ---@field fingerprint string Canonical input SHA256.
 ---@field owner? mare.SessionOwner Expected active session ownership token from `session:identity()`.
 
----@class mare.OperationReceipt: mare.OperationIdentity
+---@class (exact) mare.OperationReceipt: mare.OperationIdentity
 ---@field version 1
 ---@field session_id string
 ---@field result table Complete detached semantic result.
 
----@class mare.OperationClaim
+---@class (exact) mare.OperationClaim
 ---@field status "claimed"|"replayed"
 ---@field request_id? string
 ---@field session_id? string
@@ -404,15 +413,15 @@
 ---@field claim_id? string Lifecycle correlation only, not an authorization token.
 ---@field receipt? mare.OperationReceipt
 
----@class mare.OperationReceiptLookup
+---@class (exact) mare.OperationReceiptLookup
 ---@field status "replayed"|"missing"
 ---@field receipt? mare.OperationReceipt
 
----@class mare.SessionTransitionSource
+---@class (exact) mare.SessionTransitionSource
 ---@field session_id string
 ---@field session_epoch string
 
----@class mare.SessionTransitionSpec
+---@class (exact) mare.SessionTransitionSpec
 ---@field mode? "new"|"workspace"
 ---@field data? {cwd?:string,carry?:boolean}
 ---@field cwd? string
@@ -421,12 +430,12 @@
 ---@field messages? mare.Message[]
 ---@field initial? {kind:"input",content:string|table[],source?:string,input_context?:any}|{kind:"continue",opts?:table}
 
----@class mare.ConversationParentStatus
+---@class (exact) mare.ConversationParentStatus
 ---@field state "idle"|"working"|"needs_approval"|"needs_input"|"interrupted"|"failed"|"closed"|"finished"
 ---@field detail? string
 ---@field actionable? boolean
 
----@class mare.ConversationInfo
+---@class (exact) mare.ConversationInfo
 ---@field conversation_id string
 ---@field session_id? string
 ---@field selected boolean
@@ -438,7 +447,7 @@
 ---@field turn_id? string
 ---@field ui_context_id? string
 
----@class mare.ChangeFile
+---@class (exact) mare.ChangeFile
 ---@field path string
 ---@field before? string|false backup hash before this turn
 ---@field after? string|false backup hash after this turn
@@ -450,7 +459,7 @@
 ---@field adds? integer added lines (diffs only)
 ---@field dels? integer removed lines (diffs only)
 
----@class mare.ChangeTurn
+---@class (exact) mare.ChangeTurn
 ---@field turn string
 ---@field label string
 ---@field shell boolean
@@ -458,7 +467,7 @@
 
 -- --- Cells, message, spill, terminal, theme, web types ----------------------
 
----@class mare.SandboxServiceConfig: mare.SandboxOptions
+---@class (exact) mare.SandboxServiceConfig: mare.SandboxOptions
 ---@field max_message_bytes? integer 0 inherits max_bytes (default)
 ---@field max_output_bytes? integer 0 inherits max_bytes (default)
 ---@field execution_mode? "per-call"|"persistent-in-memory"|"vm-script"
@@ -466,7 +475,7 @@
 ---@field max_sub_calls_per_minute? integer
 ---@field max_parallel_sub_calls? integer
 
----@class mare.CellResult
+---@class (exact) mare.CellResult
 ---@field cell_id string
 ---@field status "running"|"completed"|"failed"|"cancelled"
 ---@field content any[]
@@ -476,12 +485,12 @@
 
 ---@alias mare.MessageDeliverAs "steer"|"follow_up"|"next_turn"
 
----@class mare.CustomMessageDelivery
+---@class (exact) mare.CustomMessageDelivery
 ---@field trigger_turn? boolean
 ---@field deliver_as? mare.MessageDeliverAs
 ---@field wait? boolean
 
----@class mare.CustomMessageInput
+---@class (exact) mare.CustomMessageInput
 ---@field type string
 ---@field content string|table[]
 ---@field display? boolean
@@ -490,7 +499,7 @@
 ---@field delivery? mare.CustomMessageDelivery
 ---@field request_id? string
 
----@class mare.CustomMessageSpec
+---@class (exact) mare.CustomMessageSpec
 ---@field validate? fun(msg: mare.CustomMessageInput): boolean?, string?
 ---@field render? fun(msg: table, opts: {expanded: boolean}): mare.Node?
 ---@field compact? fun(msg: table, opts: {expanded: boolean}): mare.Node?
@@ -498,7 +507,7 @@
 
 ---@alias mare.SpillServiceRef {spill_id: string, size: integer, path: string, retrieval_hint: string, backend: string, source?: mare.SpillSource}
 
----@class mare.TerminalSessionSnapshot
+---@class (exact) mare.TerminalSessionSnapshot
 ---@field terminal_id string
 ---@field name? string
 ---@field pid? integer
@@ -515,19 +524,19 @@
 ---@field alternate_screen? boolean
 ---@field prompt_seq? integer
 
----@class mare.ThemeVariant
+---@class (exact) mare.ThemeVariant
 ---@field syntax? string Valid tmTheme XML document, loaded with mare.fs.read if file-backed
 ---@field base? "dark"|"light"
 ---@field palette? table<string,string> #rrggbb values, known semantic palette keys only
 ---@field styles? table<string,mare.Style> Named styles; fg/bg must be #rrggbb
 
----@class mare.ThemeDefinition : mare.ThemeVariant
+---@class (exact) mare.ThemeDefinition : mare.ThemeVariant
 ---@field name string Nonempty printable text, max 128 bytes; auto/dark/light are reserved
 ---@field icons? table<string,string> Printable glyph replacements, restored on theme changes
 ---@field label? string
 ---@field variants? {dark: mare.ThemeVariant, light: mare.ThemeVariant} Paired theme; both required
 
----@class mare.ThemeSnapshot
+---@class (exact) mare.ThemeSnapshot
 ---@field preference string Confirmed flavor (auto or registered name); preview never changes it
 ---@field active string Resolved theme name
 ---@field appearance "dark"|"light"
@@ -540,18 +549,18 @@
 ---@field syntax? string Effective tmTheme XML for RPC/headless frontends
 ---@field component mare.Node JSON-safe sample component, usable by Lua and RPC frontends
 
----@class mare.WebCallContext
+---@class (exact) mare.WebCallContext
 ---@field cancel mare.Token
 ---@field cwd? string
 ---@field tool_call_id? string
 ---@field model? table
 
----@class mare.WebSearchResult
+---@class (exact) mare.WebSearchResult
 ---@field data {published_at_ms?:integer,snippet?:string,summary?:string,title?:string,url:string}[]
 ---@field content? string
 ---@field truncated? boolean
 
----@class mare.WebFetchResult
+---@class (exact) mare.WebFetchResult
 ---@field requested_url string
 ---@field url? string actual final URL, never guess from requested_url
 ---@field status? integer
@@ -559,13 +568,13 @@
 ---@field content string
 ---@field truncated? boolean
 
----@class mare.WebSearchBackend
+---@class (exact) mare.WebSearchBackend
 ---@field provider_id string unique per kind; duplicate registrations fail
 ---@field unconfined? boolean callback runs outside the local process sandbox
 ---@field available? fun(model?:table):boolean metadata-only inspection; network and host mutation are refused in guarded inspection; failures mean unavailable
 ---@field search async fun(request:{queries:string[],mode:"cached"|"indexed"|"live",options?:table},ctx:mare.WebCallContext):mare.WebSearchResult
 
----@class mare.WebFetchBackend
+---@class (exact) mare.WebFetchBackend
 ---@field provider_id string
 ---@field unconfined? boolean
 ---@field available? fun(model?:table):boolean

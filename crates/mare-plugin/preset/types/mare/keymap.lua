@@ -9,25 +9,25 @@
 ---@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|"select"|"select.vim"|"select.search"|"select.approval"|"confirm"|"help"|"info"|string
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
 ---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|"kitty_keyboard"|string
----@class mare.KeymapResolveOpts
+---@class (exact) mare.KeymapResolveOpts
 ---@field editor_empty? boolean
 ---@field working? boolean
 ---@field completion_open? boolean
 ---@field paste_burst? boolean
 ---@field kitty_keyboard? boolean
 
----@class mare.KeymapResolveResult
+---@class (exact) mare.KeymapResolveResult
 ---@field key string
 ---@field masked boolean
 ---@field candidates {context: mare.KeyContext, action: string}[]
 
----@class mare.KeymapSnapshot
+---@class (exact) mare.KeymapSnapshot
 ---@field contexts {name: string, parents: string[], core: boolean, bindable: boolean, chain: string[]}[]
 ---@field actions {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, keys: string[]}[]
 ---@field bindings {context: string, key: string, key_label: string, action: string|false, unbound: boolean, when: string[], declines: boolean, rank: "default"|"plugin"|"user"|"project", desc?: string, active: boolean}[]
 ---@field conflicts {missing_essential: {action: string, context: string}[], unbound_essential: {context: string, action: string}[]}
 
----@class mare.KeymapListRow
+---@class (exact) mare.KeymapListRow
 ---@field key string
 ---@field context mare.KeyContext
 ---@field desc string
@@ -37,7 +37,7 @@
 ---@field priority? number
 ---@field owner? string
 
----@class mare.KeymapReachableRow
+---@class (exact) mare.KeymapReachableRow
 ---@field context mare.KeyContext
 ---@field key string
 ---@field action string
@@ -48,7 +48,7 @@
 ---@field priority? number
 ---@field owner? string
 
----@class mare.KeymapHandle
+---@class (exact) mare.KeymapHandle
 ---@field key? string
 ---@field entry? table
 ---@field entries table[]

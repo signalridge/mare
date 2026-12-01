@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/subagent.lua (service `subagent`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.SubagentService
+---@class (exact) mare.SubagentService
 local M = {}
 
 --- Request cancellation of a subagent and its descendants.

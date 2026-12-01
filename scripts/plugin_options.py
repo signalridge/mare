@@ -268,7 +268,7 @@ def render_plugin_luals(
         name = plugin["name"]
         cls = f"mare.PluginOpts.{_pascal_name(name)}"
         lines.append(f"--- Options for built-in plugin `{name}` (`mare.plugin(\"{name}\", {{ ... }})`).")
-        lines.append(f"---@class {cls}")
+        lines.append(f"---@class (exact) {cls}")
         lines.append("---@field enabled? boolean Enable or disable this plugin.")
         schema = plugin["schema"]
         for key in sorted(schema):
@@ -286,7 +286,7 @@ def render_plugin_luals(
 
     preset_union = "|".join(json.dumps(c) for c in preset_choices) if preset_choices else "string"
     lines.append("--- Map of built-in plugin names to their typed option tables.")
-    lines.append("---@class mare.PluginConfigMap")
+    lines.append("---@class (exact) mare.PluginConfigMap")
     lines.append(f"---@field preset? {preset_union} Built-in plugin preset.")
     for plugin in non_empty:
         name = plugin["name"]

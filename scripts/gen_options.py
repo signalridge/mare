@@ -77,7 +77,7 @@ def render_rust(rows: list[tuple[str, str, str]]) -> str:
 
 
 def render_setup_opts(rows: list[tuple[str, str, str]]) -> str:
-    lines = [BEGIN_MARKER, "---@class mare.SetupOpts"]
+    lines = [BEGIN_MARKER, "---@class (exact) mare.SetupOpts"]
     for name, luals, desc in rows:
         lines.append(f"---@field {name}? {luals} {desc}" if desc else f"---@field {name}? {luals}")
     lines.append(END_MARKER)

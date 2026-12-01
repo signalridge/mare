@@ -65,7 +65,7 @@ mare.config = {}
 mare.args = {}
 ---@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string, runtime: string, log: string, crashes: string}
 mare.paths = {}
----@class mare.InstallInfo
+---@class (exact) mare.InstallInfo
 ---@field channel "brew"|"scoop"|"aur"|"nix"|"standalone"|"other"
 ---@field managed boolean
 ---@field command string|nil
@@ -95,7 +95,7 @@ function mare.install.policy(config_update_check, plugin_enabled) end
 ---@param api_url? string
 ---@return {ok: boolean, up_to_date?: boolean, staged?: {version: string, tag: string}, error?: string}
 function mare.install.stage_update(api_url) end
----@class mare.Project
+---@class (exact) mare.Project
 ---@field root string|nil
 ---@field start string
 ---@field ignored string[]
@@ -138,7 +138,7 @@ mare.debug_build = false
 --- (`invalid_arguments`, `denied`, `timed_out`, `internal`, ...) or a declared `<service>.<name>`;
 --- `data` is that code's additional data. A provider raises such a table (or returns `nil, it`);
 --- anything else reaches callers as `internal` with a bounded message. Prints as `code: message`.
----@class mare.Error
+---@class (exact) mare.Error
 ---@field code string
 ---@field message string
 ---@field data? any

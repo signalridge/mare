@@ -122,7 +122,7 @@ function mare.text.utf8_align_end(s, stop) end
 ---@param s string
 ---@return string
 function mare.text.utf8_trim_tail(s) end
----@class mare.TokenEstimateHint
+---@class (exact) mare.TokenEstimateHint
 ---@field image_types? string[] Additional object `type` values whose `data` string holds an inline image payload.
 ---@field image_mime_keys? string[] Additional MIME key names (with `"image/..."` values) whose sibling `data` holds an inline image payload.
 ---@field capped_fields? table<string, integer> Field names whose string byte lengths are capped at a flat budget.

@@ -244,6 +244,7 @@ return function(D)
 		end
 		local permissions = D.svc.permissions
 		local scope_grants = permissions and permissions.grants and permissions:grants() or {}
+		---@type mare.ExecCtx
 		local ectx = {
 			session_id = session.session_id,
 			session_generation = session.session_epoch,
@@ -283,6 +284,7 @@ return function(D)
 					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
 				end
 				if effective_permissions then
+					---@cast effective_permissions mare.PermissionProfile
 					if permissions and permissions.commit_request and permissions:commit_request(frozen) == false then
 						return true, changed_refusal()
 					end
@@ -472,6 +474,7 @@ return function(D)
 		end
 		return 0
 	end
+	---@param info mare.ExecRecordInfo
 	local function record_exec_boundary(info)
 		if mare.exec and mare.exec.record then
 			pcall(mare.exec.record, info)
@@ -491,6 +494,7 @@ return function(D)
 			end
 		end
 		local sess = mare.projection.project(D.svc.session and D.svc.session:info() or {})
+		---@type mare.ExecRecordInfo
 		local trace_meta = {
 			phase = "start",
 			tool = type(safe) == "table" and safe.name or nil,

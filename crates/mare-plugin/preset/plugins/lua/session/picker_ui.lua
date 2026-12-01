@@ -97,6 +97,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 			end
 		end
 	end
+	---@type mare.UiSelectOpts
 	local spec = {
 		title = opts.title or "Resume session",
 		title_right = P.options_line(st),
@@ -134,6 +135,7 @@ end
 
 --- Show ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
 --- items in place (`sel:update`).
+---@param spec mare.UiSelectOpts
 function M.show_picker(P, st, cur, spec, maps, refresh_open)
 	cur.maps = maps
 	st.in_select, st.gen = true, st.gen + 1

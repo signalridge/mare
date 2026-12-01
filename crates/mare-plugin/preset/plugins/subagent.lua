@@ -476,7 +476,12 @@ return {
 				if (step.tools and not table.find(step.tools, "subagent")) or not ctx.tools:get("subagent") then
 					return nil
 				end
+				---@type mare.Model?
 				local model = sub.llm:current()
+				if not model then
+					return nil
+				end
+				---@cast model mare.Model
 				local request = sub.llm:constrain_request({
 					model = model,
 					tools = ctx.tools:definitions(model, { "subagent" }),
@@ -701,6 +706,7 @@ return {
 			resolved.agent_type = type_name
 			resolved.fork = fork
 			resolved.tool_explicit_declarations = nil
+			---@cast resolved mare.SubagentStartOpts
 			for _, key in ipairs({ "system", "model", "effort" }) do
 				if resolved[key] == nil then
 					resolved[key] = def[key]
@@ -723,6 +729,7 @@ return {
 				if not svc.llm then
 					lib.fail("unavailable", "llm service is required to resolve the parent tool ceiling")
 				end
+				---@type mare.Model
 				local model = parent_model or svc.llm:current()
 				local request = svc.llm:constrain_request({
 					model = model,
@@ -1084,6 +1091,7 @@ return {
 				end
 				return snap_or_err
 			end,
+			---@param opts? mare.SubagentWaitOpts
 			wait = function(_, _, subagent_id, opts)
 				require_runtime()
 				if type(opts) == "table" and opts.timeout_ms ~= nil then

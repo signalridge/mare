@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/agent.lua (service `agent`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.AgentService
+---@class (exact) mare.AgentService
 local M = {}
 
 --- Synchronously capture detached agent activity state without yielding, queueing, or persisting partials.

@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/copy.lua (service `copy`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class CopyService
+---@class (exact) CopyService
 local M = {}
 
 --- Re-pad every GFM table in Markdown text so its columns line up.

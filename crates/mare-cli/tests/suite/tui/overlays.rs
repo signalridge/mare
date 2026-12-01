@@ -16,6 +16,20 @@ async fn lua_console_evaluates_and_reports_errors_without_the_debug_library() {
     .await
 }
 
+/// `/lua` runs inside an explicit restricted sandbox environment that exposes `require`
+/// (e.g. `require("mare_lib")`) without inheriting `_ENV` / `_G` / `load` / `io` / `package`.
+#[tokio::test]
+async fn lua_console_allows_require_in_restricted_sandbox_env() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.submit(r#"/lua type(require("mare_lib").parse_args)"#).await;
+        t.until_vt("require('mare_lib') result", |t| t.history().contains("\"function\"")).await;
+        t.submit(r#"/lua type(_G) .. ":" .. type(load) .. ":" .. type(io) .. ":" .. type(package)"#).await;
+        t.until_vt("sandboxed globals absent", |t| t.history().contains("\"nil:nil:nil:nil\"")).await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_transcript_overlay_opens_searches_and_closes() {
     local(async {

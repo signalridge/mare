@@ -214,10 +214,14 @@ return {
 					and info.session_epoch
 					and (info.session_id .. "\0" .. tostring(info.session_epoch))
 				or nil
-			local claim, identity
+			---@type mare.OperationClaim?
+			local claim
+			---@type mare.OperationIdentity?
+			local identity
 			local committed = false
 			if request_id and session and session.claim_operation then
-				identity = {
+				---@type mare.OperationIdentity
+				local op_identity = {
 					request_id = request_id,
 					kind = "message/append",
 					fingerprint = mare.crypto.sha256(mare.json.encode({
@@ -228,8 +232,9 @@ return {
 						delivery = d,
 					})),
 				}
+				identity = op_identity
 				local err
-				claim, err = session:claim_operation(identity, mare.task.token())
+				claim, err = session:claim_operation(op_identity, mare.task.token())
 				if not claim then
 					if tostring(err):find("conflict", 1, true) then
 						lib.fail("request_id_conflict", tostring(err))
@@ -246,6 +251,7 @@ return {
 					local release_claim = claim
 					claim = nil
 					if release_claim then
+						---@cast release_claim mare.OperationClaim
 						session:release_operation(release_claim, "volatile request replay")
 					end
 					if volatile.fingerprint ~= identity.fingerprint then
@@ -259,6 +265,7 @@ return {
 			local release_guard <close> = setmetatable({}, {
 				__close = function()
 					if claim and not committed and session and session.release_operation then
+						---@cast claim mare.OperationClaim
 						pcall(session.release_operation, session, claim, "aborted before commit")
 					end
 				end,
@@ -275,6 +282,7 @@ return {
 				created_at_ms = created_at_ms,
 			})
 
+			---@type mare.Message
 			local canonical = {
 				role = "custom",
 				custom_type = custom_type,

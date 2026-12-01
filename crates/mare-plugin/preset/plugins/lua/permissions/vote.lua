@@ -259,6 +259,7 @@ return function(D)
 		local args_scope, why = args.sandbox_permissions, args.justification
 		local granted = D.request.stores()
 		local base = base_spec()
+		---@type mare.SandboxSpec?
 		local sandbox = base ~= false and not E.inc_empty(granted) and E.apply_inc(base, granted) or nil
 		-- a forbidden or prompt rule may name what a not-analyzable command runs (`pu\sh`,
 		-- `p{ush,}` are not their argv): it asks in every preset, full-access too, instead of

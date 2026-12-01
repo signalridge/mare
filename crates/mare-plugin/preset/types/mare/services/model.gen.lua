@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/llm.lua (service `llm`, type `model`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.Model
+---@class (exact) mare.Model
 ---@field id string
 ---@field ref string
 ---@field provider string

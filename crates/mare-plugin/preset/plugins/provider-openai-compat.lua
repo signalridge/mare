@@ -363,6 +363,7 @@ return {
 					mark("tool_update")
 				end
 			end,
+			---@param req mare.LlmRequest
 			encode = function(req, ep)
 				local wire = ensure_wire()
 				local prov_name = ep.provider or ep.name or "openai-compat"

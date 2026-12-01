@@ -166,6 +166,7 @@ return function(D)
 		}
 		local release_hint
 		if type(spec.estimate_hints) == "table" and mare.text and mare.text.register_estimate_hint then
+			---@cast spec mare.WireSpec
 			local hint_ns = caller_plugin or "host"
 			release_hint = mare.text.register_estimate_hint("wire:" .. hint_ns .. ":" .. name, spec.estimate_hints)
 		end

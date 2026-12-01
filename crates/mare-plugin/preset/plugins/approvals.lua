@@ -319,6 +319,7 @@ return {
 			end
 			return blocked
 		end
+		---@param binding mare.ApprovalBinding
 		local function decide(category, action, policy_check, answer, cancel, binding)
 			assert(type(category) == "string" and category ~= "", "approval category required")
 			local human_required = action.call and action.call.protected_arguments == true
@@ -479,6 +480,7 @@ return {
 				snapshot = { host = action.host, port = action.port }
 			end
 			local child_approval_id = opts_tbl and opts_tbl.child_approval_id or nil
+			---@type mare.ApprovalBinding
 			local binding = {
 				owner = incarnation,
 				turn = current_turn(),

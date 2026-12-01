@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS definitions: processes, jobs, the OS sandbox, the tool execution context and pseudo-terminals (entry: types/mare.lua)
 
----@class mare.JobStatus
+---@class (exact) mare.JobStatus
 ---@field pid integer|nil
 ---@field state "running"|"exited"
 ---@field code integer|nil
@@ -16,7 +16,7 @@
 ---@field background_left? boolean (wait only: shell exited while descendants hold output pipe)
 
 --- A process started with mare.proc.start: output lives in a bounded ring buffer in Rust.
----@class mare.ShellConfig
+---@class (exact) mare.ShellConfig
 ---@field path string
 ---@field args string[] arguments before the command
 ---@field transport "argv"|"stdin" stdin: pass the command as `input` (legacy WSL launcher)
@@ -144,12 +144,12 @@ function Process:kill(sig) end
 --- private addresses need `allow_local`). Backends: Seatbelt (macOS), bubblewrap then Landlock
 --- (Linux); none usable → error `SANDBOX_UNAVAILABLE`, never an unconfined run.
 ---@alias mare.SandboxLevel "read-only"|"workspace-write"|"danger-full-access"|"full-access"
----@class mare.SandboxNetwork
+---@class (exact) mare.SandboxNetwork
 ---@field allow? string[]
 ---@field deny? string[]
 ---@field default? "deny"|"allow"
 ---@field allow_local? boolean
----@class mare.SandboxPolicy
+---@class (exact) mare.SandboxPolicy
 ---@field level? mare.SandboxLevel default "workspace-write"
 ---@field cwd? string workspace root (default: the call's cwd)
 ---@field exclude_tmpdir_env_var? boolean workspace-write: omit default environment/platform temp roots (default false)
@@ -167,7 +167,7 @@ function Process:kill(sig) end
 ---@field accept_partial? mare.SandboxCap[] dimensions accepted as unenforced when the backend lacks them (else the call is refused with SANDBOX_INSUFFICIENT); "network" = net_block + net_proxy + unix_socket
 ---@field unavailable? mare.SandboxCap[] (normalized output) required capabilities unavailable on this host
 ---@field marker? string (normalized output) the denial marker for this level
----@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
+---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy|mare.SandboxSnapshot
 --- A sandbox capability dimension. A policy requires fs_write (always),
 --- fs_protect (protected paths under writable workspace roots), fs_read (restrict_read), fs_deny_read (deny_read paths), net_block (network = false) or net_proxy (domain filtering) plus
 --- unix_socket (any restricted network); a backend lacking one refuses the call
@@ -176,7 +176,7 @@ function Process:kill(sig) end
 --- What a sandbox actually enforces here: every required dimension is in `enforced` or
 --- `unavailable`; `enforcement` is "partial" only when something required is unavailable, which
 --- happens only for dimensions the policy listed in `accept_partial`.
----@class mare.SandboxReport
+---@class (exact) mare.SandboxReport
 ---@field level mare.SandboxLevel
 ---@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none"
 ---@field reads? string Windows default tier: "not controlled"; enhanced tier: deny-read ACLs
@@ -191,7 +191,7 @@ function Process:kill(sig) end
 ---@field note? string backend caveat (e.g. an older Landlock ABI)
 ---@field temp? string Windows workspace-write with a writable root containing %TEMP%: "temp directory not separately isolated …"
 --- Only set when the sandbox itself refused (never for ordinary failures).
----@class mare.SandboxDenial
+---@class (exact) mare.SandboxDenial
 ---@field sandbox_denied "write"|"read"|"network"|"unavailable"|"insufficient"
 ---@field path? string
 ---@field host? string
@@ -382,13 +382,44 @@ mare.exec = {}
 ---@async
 --- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
 --- approved is matched by it and escapes the inherited ceiling.
+---@class (exact) mare.ExecCtx
+---@field lifetime? "ephemeral-read-only"
+---@field tool? string
+---@field tool_call_id? string
+---@field approval_key? string
+---@field approval_snapshot? string
+---@field projection_version? integer
+---@field projection_authorization? mare.ProjectionAuthorization
+---@field session_id? string
+---@field session_epoch? string
+---@field session_generation? string
+---@field execution_id? string
+---@field cwd? string
+---@field sandbox? any
+---@field read_grants? string[]
+---@field denials? {sandbox_denied: string, path?: string, host?: string, op: string}[]
+---@field unconfined? boolean
+---@field cancel? mare.Token
+---@field run_cancel? mare.Token
+
+---@class (exact) mare.ExecRecordInfo
+---@field phase "start"|"finish"
+---@field tool? string
+---@field tool_call_id? string
+---@field session_id? string
+---@field session_epoch? string
+---@field execution_id? string
+---@field outcome? "ok"|"error"|"refused"|"cancelled"|"timeout"
+---@field error_code? string
+---@field duration_ms? integer
+
 --- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
 --- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
----@param ctx {lifetime?: "ephemeral-read-only", tool?: string, tool_call_id?: string, approval_key?: string, approval_snapshot?: string, projection_version?: integer, projection_authorization?: mare.ProjectionAuthorization, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
+---@param ctx mare.ExecCtx
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
 --- Emit one metadata-only execution-boundary diagnostic entry under `mare::exec` (`debug` level).
----@param info {phase: "start"|"finish", tool?: string, tool_call_id?: string, session_id?: string, session_epoch?: string, execution_id?: string, outcome?: "ok"|"error"|"refused"|"cancelled"|"timeout", error_code?: string, duration_ms?: integer}
+---@param info mare.ExecRecordInfo
 function mare.exec.record(info) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).
 --- `denials` lists refusals so far; changing this view cannot change the active policy.

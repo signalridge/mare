@@ -83,7 +83,7 @@ function UnixServer:close() end
 function mare.net.unix.listen(path, handler, opts) end
 
 -- Peer sessions: sessions serving RPC on <state>/peers/<pid>.sock register here.
----@class mare.PeerEntry
+---@class (exact) mare.PeerEntry
 ---@field name string "<cwd basename>-<short id>" unless `peer = { name = ... }`
 ---@field pid integer
 ---@field cwd string
@@ -137,7 +137,7 @@ mare.http = {}
 --- event's lines together, exceed this many bytes (default 16 MiB each). `redirect`:
 --- `"follow"` (default), `"manual"` (return 3xx without following), or `"same-origin"`.
 --- `max_redirects`: maximum redirects allowed (default 10).
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer}
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer, block_private?: boolean}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.
@@ -158,13 +158,13 @@ function mare.http.url_encode(s) end
 ---@return string
 function mare.http.build_url(base, query) end
 
----@class mare.PeerClientError
+---@class (exact) mare.PeerClientError
 ---@field code string invalid_target, ambiguous_target, self, target_changed, stale, permission_denied, unavailable, protocol_error, capacity, cancelled, timeout, closed, invalid_message, remote_error, or outcome_unknown
 ---@field message string
----@class mare.PeerWaitOptions
+---@class (exact) mare.PeerWaitOptions
 ---@field timeout_ms? integer|false Default 5000; false disables the response/wait deadline; maximum 3600000. Connect/write transport stays bounded to 5000 when false.
 ---@field cancel? mare.Token Cancels only this local wait; accepted messages cannot be retracted.
----@class mare.PeerMessageReceipt
+---@class (exact) mare.PeerMessageReceipt
 ---@field message_id string Peer message identity.
 ---@field status "held"|"handled"|"delivered"|"rejected"
 ---@field reason? string Receiving decision/admission failure, not permission evidence.
@@ -276,13 +276,13 @@ function HttpRequest:json() end
 ---@return mare.ServerWs|nil ws, string|nil err
 function HttpRequest:upgrade() end
 
----@class mare.SseEvent
+---@class (exact) mare.SseEvent
 ---@field data? string
 ---@field event? string
 ---@field id? string
 ---@field retry? integer
 
----@class mare.HttpResponse
+---@class (exact) mare.HttpResponse
 ---@field status? integer
 ---@field headers? table<string, string>
 ---@field body? string | (async fun(): string|mare.SseEvent|nil)

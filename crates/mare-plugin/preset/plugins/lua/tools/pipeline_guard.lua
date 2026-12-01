@@ -204,6 +204,7 @@ return function(D, projection)
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
 		local args = call.arguments
 		local pristine = clone(args)
+		---@type mare.SandboxSpec?
 		local requested = opts.sandbox
 		for attempt = 1, 3 do
 			release_file_lock()
@@ -460,8 +461,10 @@ return function(D, projection)
 						frozen
 				end
 				-- Approval callbacks see `verdict`; keep the effective grant detached from it.
+				---@type mare.SandboxSpec?
 				local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
 				for _, constraint in ipairs(verdict.sandboxes or {}) do
+					---@cast constraint mare.SandboxSpec
 					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 				end
 				if requested ~= nil then
@@ -481,7 +484,9 @@ return function(D, projection)
 						})
 					end
 				end
-				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization, post_amendment
+				---@type mare.SandboxSpec?
+				local approval_sandbox
+				local permission_constraints, permission_scope, effective_permissions, approval_constraints, projection_authorization, post_amendment
 				if verdict.decision == "ask" then
 					local req_opts = { emit_resolved = false }
 					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
@@ -558,6 +563,7 @@ return function(D, projection)
 							schema:value(),
 							req_opts
 						)
+						---@cast human_receipt mare.HumanApprovalReceipt?
 						if registry[call.name] ~= def or not definition_current(def) then
 							req_opts.resolved = true
 							emit_approval_resolved(approval_id, frozen, {
@@ -815,6 +821,7 @@ return function(D, projection)
 						sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
 					end
 					for _, constraint in ipairs(approval_constraints or {}) do
+						---@cast constraint mare.SandboxSpec
 						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 					end
 					if a.decision == "allow_amend" and type(a.amendment) == "table" and mare.mode ~= "child" then
@@ -855,12 +862,14 @@ return function(D, projection)
 					if effective_permissions then
 						sandbox = narrowed
 						for _, constraint in ipairs(verdict.sandboxes or {}) do
+							---@cast constraint mare.SandboxSpec
 							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 						end
 						if approval_sandbox ~= nil then
 							sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
 						end
 						for _, constraint in ipairs(approval_constraints or {}) do
+							---@cast constraint mare.SandboxSpec
 							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 						end
 						if requested ~= nil then
@@ -876,7 +885,9 @@ return function(D, projection)
 					-- Narrowing caps imposed on this call (caller `opts.sandbox`, outer voter
 					-- `verdict.sandboxes`, approval constraints) without baking in an outer
 					-- dispatcher's own `verdict.sandbox_grant` baseline.
+					---@type mare.SandboxSpec?
 					local sandbox_cap
+					---@param cap mare.SandboxSpec?
 					local function add_cap(cap)
 						if cap == nil then
 							return

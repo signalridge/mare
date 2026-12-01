@@ -95,6 +95,7 @@ return function(D)
 	end
 	-- Only rights outside the current host baseline need a new grant. Do not turn
 	-- already available baseline access into a capability that can outlive that baseline.
+	---@param base mare.SandboxSpec|false
 	local function additional(base, inc)
 		local out = {}
 		if base == false then

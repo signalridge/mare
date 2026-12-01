@@ -3,7 +3,7 @@
 
 ---@alias mare.Color string  Theme slot ("accent", "muted", "dim", "error", ...) or "#rrggbb"
 
----@class mare.Style
+---@class (exact) mare.Style
 ---@field fg? mare.Color
 ---@field bg? mare.Color
 ---@field bold? boolean
@@ -103,7 +103,15 @@ function ui.Code(code, lang) end
 --- unified diff, with `path` (highlighting for every row instead of the `+++` headers) and
 --- `lines` (the longer side's line count, for the gutter width) it renders a 3-line-context
 --- `mare.text.diff` exactly like `{old=, new=, path=}` of the same texts.
----@param t {old?: string, new?: string, path?: string, unified?: string, lines?: integer}
+---@class (exact) mare.UiDiffOpts
+---@field old? string
+---@field new? string
+---@field path? string
+---@field full_path? string
+---@field is_new? boolean
+---@field unified? string
+---@field lines? integer
+---@param t mare.UiDiffOpts
 ---@return mare.Node
 function ui.Diff(t) end
 ---@param first (mare.Span|string)[]|string
@@ -244,12 +252,16 @@ function ui.Confirm.label(s) end
 ---@field min_width integer narrower terminals get the compact form
 ---@field hints {[1]: string, [2]: string}[] key hints under the logo: { key, what }
 ui.Logo = {}
+---@class (exact) mare.UiLogoInfo
+---@field version string
+---@field cwd string
+---@field model? string
 ---@return mare.Node[] text rows of the half-block logo (body MareLogo, shadow MareLogoShadow)
 function ui.Logo:lines() end
----@param info {version: string, cwd: string, model?: string}
+---@param info mare.UiLogoInfo
 ---@return mare.Node
 function ui.Logo:render(info) end
----@param info {version: string, cwd: string, model?: string}
+---@param info mare.UiLogoInfo
 ---@return mare.Node
 function ui.Logo:compact(info) end
 ---@return string
@@ -377,14 +389,37 @@ function ui.notification_history() end
 --- `background = true` (default `false`) queues the dialog behind any active modal instead of preempting focus.
 --- `preserve_selection = true` (default `false`) retains selection across a key-triggered reopen when tab and filter match.
 --- Ctrl+C cannot be declared in `keys`.
----@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, multi?: boolean, accept_label?: string, allow_search?: boolean, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, background?: boolean, preserve_selection?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle), wait_kind?: string, wait_title?: string}
+---@class (exact) mare.UiSelectOpts
+---@field title? string
+---@field title_right? string|mare.Line
+---@field split? {ratio?: number, min?: integer}
+---@field items? mare.SelectItem[]
+---@field selected? integer
+---@field multi? boolean
+---@field accept_label? string
+---@field allow_search? boolean
+---@field filter? string
+---@field tabs? {name: string, items: mare.SelectItem[], selected?: integer}[]
+---@field tab? integer
+---@field kind? "list"|"confirm"
+---@field keys? (string|{key: string, label?: string})[]
+---@field body? string|string[]
+---@field vim? boolean
+---@field background? boolean
+---@field preserve_selection? boolean
+---@field cancel? mare.Token
+---@field on_highlight? fun(index: integer, tab: integer): mare.Node|nil
+---@field on_open? fun(sel: mare.SelectHandle)
+---@field wait_kind? string
+---@field wait_title? string
+---@param t mare.UiSelectOpts
 ---@return integer|integer[]|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter, string|nil item_id
 function ui.select(t) end
 
 --- Dedicated trusted human approval prompt: native code renders the title, bound arguments,
 --- and fixed choice/key mapping, returning the chosen decision and a one-time native receipt.
 ---@async
----@param t {approval_binding: mare.ApprovalBinding, approval_arguments: table, tool: string, choices: ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")[], amendment_description?: string, origin?: table, reason?: string, unconfined?: boolean, protected_arguments?: boolean, scoped?: boolean, preview?: mare.Node, wait_kind?: string, wait_title?: string}
+---@param t {approval_binding: mare.ApprovalBinding, approval_arguments: table, tool: string, choices: ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")[], amendment_description?: string, origin?: table, reason?: string, unconfined?: boolean, protected_arguments?: boolean, scoped?: boolean, preview?: mare.Node, cancel?: mare.Token, wait_kind?: string, wait_title?: string}
 ---@return ("allow"|"allow_session"|"allow_amend"|"deny"|"abort")|nil decision, string? human_approval
 function ui.approve(t) end
 
@@ -423,11 +458,11 @@ function ui.input(t) end
 ---@param t {title?: string, prefill?: string, cancel?: mare.Token}
 ---@return string|nil, string? error
 function ui.editor(t) end
----@class mare.UiQuestionOption
+---@class (exact) mare.UiQuestionOption
 ---@field label string
 ---@field description? string
 ---@field recommended? boolean
----@class mare.UiQuestionItem
+---@class (exact) mare.UiQuestionItem
 ---@field question_id string
 ---@field header? string
 ---@field question string
@@ -436,11 +471,11 @@ function ui.editor(t) end
 ---@field allow_custom? boolean Defaults to true.
 ---@field allow_skip? boolean Defaults to true.
 ---@field preview? string
----@class mare.UiQuestionAnswer
+---@class (exact) mare.UiQuestionAnswer
 ---@field selected string[]
 ---@field custom? string
 ---@field skipped? boolean
----@class mare.UiQuestionsResult
+---@class (exact) mare.UiQuestionsResult
 ---@field answers table<string, mare.UiQuestionAnswer>
 ---@field dismissed? boolean
 ---@field reason? "cancelled"|"interrupted"|"unavailable"
@@ -480,22 +515,22 @@ function ui.transcript_close(target) end
 ---@param id string
 ---@param revision? integer
 function ui.transcript_clear_draft(id, revision) end
----@class mare.EditorPos
+---@class (exact) mare.EditorPos
 ---@field row integer 0-based line index
 ---@field col integer 0-based UTF-8 byte offset on the line
 
----@class mare.EditorRange
+---@class (exact) mare.EditorRange
 ---@field start mare.EditorPos
 ---@field end mare.EditorPos
 
----@class mare.EditorSelection
+---@class (exact) mare.EditorSelection
 ---@field start mare.EditorPos
 ---@field end mare.EditorPos
 ---@field anchor mare.EditorPos
 ---@field head mare.EditorPos
 ---@field text? string
 
----@class mare.EditorState
+---@class (exact) mare.EditorState
 ---@field text string
 ---@field cursor mare.EditorPos
 ---@field selection mare.EditorSelection|nil
@@ -504,7 +539,7 @@ function ui.transcript_clear_draft(id, revision) end
 ---@field images? mare.EditorImage[]
 ---@field image_markers? mare.EditorImageMarker[]
 
----@class mare.CompletionItem
+---@class (exact) mare.CompletionItem
 ---@field label string
 ---@field insert? string
 ---@field cursor_offset? integer
@@ -518,7 +553,7 @@ function ui.transcript_clear_draft(id, revision) end
 ---@field source? string
 ---@field source_id? integer
 
----@class mare.CompletionContext
+---@class (exact) mare.CompletionContext
 ---@field token string
 ---@field start integer
 ---@field line_index integer
@@ -527,7 +562,7 @@ function ui.transcript_clear_draft(id, revision) end
 ---@field shell_level integer
 ---@field shell_mode boolean
 
----@class mare.CompletionSource
+---@class (exact) mare.CompletionSource
 ---@field name string
 ---@field triggers? string[]
 ---@field complete fun(ctx: mare.CompletionContext): mare.CompletionItem[]|nil
@@ -672,11 +707,11 @@ function ui.renderer(kind, r) end
 ---@return {compact?: function, expanded?: function}?
 function ui.get_renderer(kind) end
 
----@class mare.Renderer
+---@class (exact) mare.Renderer
 ---@field compact? function (call, result) or (text) → mare.Node
 ---@field expanded? function same arguments, for Ctrl+T
 
----@class mare.EntryRenderer
+---@class (exact) mare.EntryRenderer
 ---@field render? fun(entry: table, opts: {expanded: boolean}): mare.Node
 ---@field compact? fun(entry: table, opts: {expanded: boolean}): mare.Node
 ---@field expanded? fun(entry: table, opts: {expanded: boolean}): mare.Node
@@ -692,7 +727,7 @@ function ui.get_entry_renderer(kind) end
 
 ---@alias mare.MarkdownMessageType "user"|"assistant"|"assistant-reasoning"|"custom"|"summary"|"changelog"
 
----@class mare.MarkdownTransformContext
+---@class (exact) mare.MarkdownTransformContext
 ---@field message_type? mare.MarkdownMessageType
 ---@field is_streaming? boolean
 ---@field available_width? integer
@@ -756,7 +791,7 @@ ui.Notice = {}
 ---@return mare.Node
 function ui.Notice:render(text, level) end
 
----@class mare.ToolCallInfo
+---@class (exact) mare.ToolCallInfo
 ---@field summary string e.g. "Read(src/main.rs)"
 ---@field tool? table tool definition
 ---@field text? string result text
@@ -765,6 +800,10 @@ function ui.Notice:render(text, level) end
 
 ---@class mare.ui.ToolCall
 ---@field tenses table<string, string[]> lower-case tool name → { present, past } verb ("Reading", "Read")
+---@field preview_lines? integer
+---@field diff_fold? integer|false
+---@field still? boolean
+---@field spinner? string[]
 ui.ToolCall = {}
 --- The tool's verb for `state`: present while running, past when done; nil when it has none.
 ---@param name string
@@ -876,7 +915,7 @@ ui.SelectRow = {}
 ---@return mare.Node|nil
 function ui.SelectRow:render(item) end
 
----@class mare.ImageBlock
+---@class (exact) mare.ImageBlock
 ---@field type "image"
 ---@field data string base64
 ---@field mime string
@@ -912,7 +951,7 @@ function mare.image.validate(data) end
 --- Desktop notification (OSC 9 / 777 / kitty 99, tmux & screen passthrough, BEL fallback);
 --- returns false when suppressed.
 ---@param text string
----@param opts? {only_unfocused?: boolean, protocol?: "auto"|"osc9"|"osc777"|"osc99"}
+---@param opts? {only_unfocused?: boolean, protocol?: "auto"|"osc9"|"osc777"|"osc99", bell?: boolean}
 ---@return boolean
 function ui.notify_os(text, opts) end
 --- Set the terminal window title (OSC 2); no-op without a TUI.
@@ -938,7 +977,7 @@ function ui.slow_frames() end
 ---@param validate_only? boolean Validate without publishing
 function ui.syntax_theme(document, validate_only) end
 
----@class mare.MarkdownBlock
+---@class (exact) mare.MarkdownBlock
 ---@field start integer Zero-based UTF-8 source byte offset; identifies an occurrence.
 ---@field end integer Exclusive source byte offset.
 ---@field source string Parser-normalized code, without container prefixes or fence markers.
@@ -992,30 +1031,30 @@ function ui.node_from_wire(wire) end
 ---@return integer
 function ui.image_id() end
 
----@class mare.UiRegionOpts
+---@class (exact) mare.UiRegionOpts
 ---@field max_height? integer Maximum height in rows for this region (>= 1; >= 3 for `completion`).
 ---@field hidden? boolean Whether to hide this region (`working`, `above-editor`, `below-editor`).
 
----@class mare.UiLayoutOpts
+---@class (exact) mare.UiLayoutOpts
 ---@field order? string[] Ordered list of stacked region names.
 ---@field regions? table<string, mare.UiRegionOpts> Per-region overrides.
 
----@class mare.TerminalProbeOpts
+---@class (exact) mare.TerminalProbeOpts
 ---@field enabled? boolean Enable post-first-frame terminal capability probe (default `true`).
 ---@field background? boolean Include OSC 11 background query in the terminal probe (default `true`).
 
----@class mare.TerminalReflowOpts
+---@class (exact) mare.TerminalReflowOpts
 ---@field mode? "auto"|"full"|"preserve" Scrollback resize reflow policy (default `"auto"`).
 ---@field max_rows? integer Maximum rows replayed on resize reflow (`0` = unlimited; unset = terminal default).
 
----@class mare.TerminalOpts
+---@class (exact) mare.TerminalOpts
 ---@field ambiwidth? "single"|"double" Width of East Asian ambiguous characters (`"single"` | `"double"`).
 ---@field clipboard? "auto"|"terminal" Clipboard backend preference (`"auto"` | `"terminal"`, default `"auto"`).
 ---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).
 ---@field probe? mare.TerminalProbeOpts Startup terminal probe controls.
 ---@field reflow? mare.TerminalReflowOpts Scrollback resize reflow mode and row cap.
 
----@class mare.UiWorkingOpts
+---@class (exact) mare.UiWorkingOpts
 ---@field preset? string Working-line preset name (`"combined"|"mare"|"spinner"|"codex"|"cc"|"kimi"|"shimmer"|"pulse"|"dots"|"wave"|"foam"|"sail"|"sea"` or custom key in `presets`, default `"combined"`).
 ---@field presets? table<string, table> Named custom working-line presets (may declare `like = "<preset>"` to inherit from another preset).
 ---@field glyph? string Glyph animation name (`"ember"|"swell"|"braille"|"moon"|"phase"|"wave"|"sail"|"bullet"|"pulse"|"none"` or custom key in `glyphs`, default `"ember"`).
@@ -1032,10 +1071,10 @@ function ui.image_id() end
 ---@field verbs? table<string, string>
 ---@field glyphs? table<string, table>
 
----@class mare.UiSpinnerOpts
+---@class (exact) mare.UiSpinnerOpts
 ---@field spinner? boolean|string|{frames: string[], ms?: integer, still?: string, ascii?: table, tint?: string, hold?: integer, render?: fun(info: table): mare.Node}
 
----@class mare.UiOpts
+---@class (exact) mare.UiOpts
 ---@field layout? string[]|mare.UiLayoutOpts Stacked region layout order and/or per-region overrides.
 ---@field working? mare.UiWorkingOpts Fine-grained working line appearance and verb overrides.
 ---@field tool_call? mare.UiSpinnerOpts Running tool-call spinner options.
@@ -1056,7 +1095,7 @@ function ui.set_viewport(width, height) end
 ---@param mode "single"|"double"
 function ui.set_ambiwidth(mode) end
 
----@class mare.UiFrontend
+---@class (exact) mare.UiFrontend
 ---@field editor_is_empty fun(): boolean
 ---@field is_working fun(): boolean
 ---@field update_editor fun(text: string, opts?: table): table|nil
@@ -1094,7 +1133,7 @@ function ui.image_resolver(namespace, load) end
 function ui.image_resource(namespace, key, width, height) end
 ---@return {materialized_bytes:integer,entries:integer,budget_bytes:integer,max_image_bytes:integer,max_pending_per_resolver:integer}
 function ui.image_cache_info() end
----@class mare.OutputImageKey
+---@class (exact) mare.OutputImageKey
 ---@field session_id string Storage owner; validated against the originating session
 ---@field session_epoch string Presentation owner session epoch
 ---@field spill_id string Opaque output locator; never parse it or treat it as a path

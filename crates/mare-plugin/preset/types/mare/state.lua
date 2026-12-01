@@ -17,13 +17,13 @@ function mare.state.update(fn) end
 ---@param value any
 function mare.state.set(key, value) end
 
----@class mare.StateSnapshot
+---@class (exact) mare.StateSnapshot
 ---@field namespace string
 ---@field revision integer safe monotonic CAS token; zero only when no envelope exists
 ---@field exists boolean false for absent/deleted data, including a retained revision tombstone
 ---@field value any strict JSON; absent/deleted value is mare.json.null, present JSON null stays distinct
 ---@alias mare.StateErrorCode "invalid_request"|"invalid_namespace"|"invalid_value"|"read_only"|"denied"|"cancelled"|"lock_timeout"|"corrupt"|"unsupported_version"|"revision_exhausted"|"io"|"unknown_state"
----@class mare.StateFailure
+---@class (exact) mare.StateFailure
 ---@field code mare.StateErrorCode
 ---@field message string
 ---@alias mare.StateReadResult {status: "ok", snapshot: mare.StateSnapshot}|{status: "rejected", error: mare.StateFailure}

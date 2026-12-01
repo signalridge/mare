@@ -107,7 +107,7 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
     let mut out = format!(
         "---@meta _\n-- GENERATED from types/mare/services/contracts/{file}.lua (service `{service}`): do not edit.\n\
          -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current\n\n\
-         ---@class {class}\nlocal M = {{}}\n"
+         ---@class (exact) {class}\nlocal M = {{}}\n"
     );
     for (method, spec) in contract.methods.iter().filter(|(_, s)| matches!(s.expose, Expose::Lua | Expose::Both)) {
         out.push('\n');
@@ -343,16 +343,17 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
         "---@meta _\n\
          -- GENERATED from mare-protocol event registry and built-in service contracts: do not edit.\n\
          -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current\n\n\
-         ---@class mare.EventEnvelope\n\
+         ---@class (exact) mare.EventEnvelope\n\
          ---@field type string\n\
          ---@field session_id? string\n\
          ---@field session_epoch string\n\
          ---@field seq? integer\n\
          ---@field turn_id? string\n\
          ---@field next? fun(data?: any): any\n\n\
-         ---@class mare.OnOptions\n\
+         ---@class (exact) mare.OnOptions\n\
          ---@field prepend? boolean\n\
-         ---@field global? boolean\n",
+         ---@field global? boolean\n\
+         ---@field timeout_ms? number|false\n",
     );
 
     let mut overloads = Vec::new();
@@ -379,7 +380,7 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
         if let Some(props) = props
             && !props.is_empty()
         {
-            let _ = writeln!(out, "---@class {ident}");
+            let _ = writeln!(out, "---@class (exact) {ident}");
             for (k, v) in props {
                 let opt = if required.contains(k.as_str()) { "" } else { "?" };
                 let _ = writeln!(out, "---@field {k}{opt} {}", luals_type(v));
@@ -430,7 +431,7 @@ pub fn luals_named_type(service: &str, name: &str, spec: &NamedTypeSpec) -> Stri
             let _ = writeln!(out, "--- {line}");
         }
     }
-    let _ = writeln!(out, "---@class {}", spec.class);
+    let _ = writeln!(out, "---@class (exact) {}", spec.class);
 
     let mut fields: BTreeMap<&str, String> = BTreeMap::new();
     if let Some(properties) = spec.schema.get("properties").and_then(Json::as_object) {
@@ -528,7 +529,7 @@ mod tests {
         let parsed = crate::contracts::parse_contracts(&lua, value).unwrap();
         let generated = luals_named_types(&parsed);
         let widget = generated.get("widget").expect("widget generated");
-        assert!(widget.contains("---@class mare.Widget\n"), "{widget}");
+        assert!(widget.contains("---@class (exact) mare.Widget\n"), "{widget}");
         assert!(widget.contains("---@field id string\n"), "{widget}");
         assert!(widget.contains("---@field kind string\n"), "{widget}");
         assert!(widget.contains("---@field count? integer\n"), "{widget}");

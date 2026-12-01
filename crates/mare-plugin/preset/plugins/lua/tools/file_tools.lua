@@ -72,6 +72,7 @@ return function(D)
 	end
 
 	local function edit_result_display(path, old, new, extra)
+		---@type mare.UiDiffOpts
 		local node = { old = mare.projection.project(old or ""), new = mare.projection.project(new), path = path }
 		if type(extra) == "table" then
 			if extra.full_path ~= nil then

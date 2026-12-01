@@ -201,7 +201,7 @@ function mare.store.read_tail(path, n) end
 function mare.store.search(path, query) end
 --- A row of the session index (`<sessions dir>/index.sqlite`): metadata derived
 --- from the session file, which stays the only source of truth (the index can be rebuilt).
----@class mare.store.IndexRow
+---@class (exact) mare.store.IndexRow
 ---@field session_id string
 ---@field path string
 ---@field kind "main"|"fork"|"agent"
@@ -284,7 +284,7 @@ function mare.store.file_contains(path, query) end
 ---@type table<string, any>
 mare.g = {}
 
----@class mare.store.SessionFilters
+---@class (exact) mare.store.SessionFilters
 ---@field exclude_session_id? string
 ---@field exclude_session_ids? string[]
 ---@field archived? boolean
@@ -295,7 +295,7 @@ mare.g = {}
 ---@field include_root_sessions? boolean
 ---@field availability? ("live"|"persisted")[]
 
----@class mare.store.EventFilters
+---@class (exact) mare.store.EventFilters
 ---@field seq_from? integer
 ---@field seq_to? integer
 ---@field from_ms? integer epoch ms
@@ -303,17 +303,17 @@ mare.g = {}
 ---@field event_types? string[]
 ---@field surfaces? ("current"|"shadowed"|"log_only")[]
 
----@class mare.store.LiveSessionInput
+---@class (exact) mare.store.LiveSessionInput
 ---@field path string
 ---@field entries table[]
 ---@field session_epoch string
 ---@field step_boundary? integer
 
----@class mare.store.QueryExecOpts
+---@class (exact) mare.store.QueryExecOpts
 ---@field cancel? mare.Token
 ---@field live_sessions? mare.store.LiveSessionInput[]
 
----@class mare.store.SearchHit
+---@class (exact) mare.store.SearchHit
 ---@field session_id string
 ---@field title string
 ---@field event_id string
@@ -328,7 +328,7 @@ mare.g = {}
 ---@field availability "live"|"persisted"
 ---@field rank {match_count: integer, document_length: integer}
 
----@class mare.store.SearchPage
+---@class (exact) mare.store.SearchPage
 ---@field data mare.store.SearchHit[]
 ---@field next_cursor? string
 ---@field corpus_revision string
@@ -339,13 +339,13 @@ mare.g = {}
 ---@return table[]
 function mare.store.project_items(entries) end
 
----@class mare.store.EventNeighbor
+---@class (exact) mare.store.EventNeighbor
 ---@field event_id string
 ---@field seq integer
 ---@field type string
 ---@field summary string
 
----@class mare.store.ReadEventResult
+---@class (exact) mare.store.ReadEventResult
 ---@field session_id string
 ---@field corpus_revision string
 ---@field seq integer
@@ -357,16 +357,16 @@ function mare.store.project_items(entries) end
 ---@field truncated? boolean
 ---@field neighbors mare.store.EventNeighbor[]
 
----@class mare.SessionLineageHeader
+---@class (exact) mare.SessionLineageHeader
 ---@field session_id string
 ---@field created_at_ms? integer epoch ms
 ---@field title_available boolean false for the native header-only projection
 
----@class mare.SessionLineageNode
+---@class (exact) mare.SessionLineageNode
 ---@field session mare.SessionLineageHeader
 ---@field descendants mare.SessionLineageNode[]
 
----@class mare.store.TraceSessionResult
+---@class (exact) mare.store.TraceSessionResult
 ---@field target mare.SessionLineageHeader
 ---@field ancestors mare.SessionLineageHeader[]
 ---@field descendants mare.SessionLineageNode[]
@@ -377,7 +377,7 @@ function mare.store.project_items(entries) end
 ---@field incomplete boolean
 ---@field scope string
 
----@class mare.store.TraceEventResult
+---@class (exact) mare.store.TraceEventResult
 ---@field session_id string
 ---@field event_id string
 ---@field seq integer

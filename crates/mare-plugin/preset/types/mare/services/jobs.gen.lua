@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/jobs.lua (service `jobs`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.JobsService
+---@class (exact) mare.JobsService
 local M = {}
 
 --- Mark a job as backgrounded so completion emits a notification.

@@ -313,6 +313,7 @@ return function(D)
 		-- `~` and middle elision (`…/uxlab/repo`): the rule shared with the status bar and the
 		-- trust question; what's left of the line after `mare <version>  ` and the model
 		local cwd = U.display_path(mare.cwd, math.max(16, math.min(48, U.width() - 40)))
+		---@type mare.UiLogoInfo
 		local info = { version = mare.version, cwd = cwd, model = model_ref or nil }
 		-- the pixel logo only opens a new, empty session (Neovim intro); resumed
 		-- sessions, narrow / 16-color terminals, ascii icons and logo = "compact" get one line

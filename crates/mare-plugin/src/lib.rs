@@ -1561,7 +1561,7 @@ mod tests {
         // 2. Checked-in SetupOpts in preset/types/mare/config.lua matches registry
         use std::fmt::Write as _;
         let mut expected_block =
-            String::from("-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)\n---@class mare.SetupOpts\n");
+            String::from("-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)\n---@class (exact) mare.SetupOpts\n");
         for (name, luals, desc) in &rows {
             if desc.is_empty() {
                 let _ = writeln!(expected_block, "---@field {name}? {luals}");

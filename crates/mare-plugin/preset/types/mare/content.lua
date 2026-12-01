@@ -3,7 +3,7 @@
 
 ---@alias mare.AttachmentKind "file"|"image"|"video"|"audio"
 
----@class mare.Attachment
+---@class (exact) mare.Attachment
 ---@field kind? mare.AttachmentKind
 ---@field path? string
 ---@field data? string base64 media payload (with `mime`)
@@ -11,7 +11,7 @@
 ---@field url? string media URL or `data:` URI
 ---@field name? string
 
----@class mare.ContentPart
+---@class (exact) mare.ContentPart
 ---@field type "text"|"image"|"video"|"audio"|"file"
 ---@field text? string
 ---@field data? string

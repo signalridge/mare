@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/commands.lua (service `commands`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.CommandsService
+---@class (exact) mare.CommandsService
 local M = {}
 
 --- Current definition data of command `name` (or alias), or nil if absent.
