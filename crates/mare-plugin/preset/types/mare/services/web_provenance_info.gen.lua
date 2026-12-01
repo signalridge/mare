@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `web_provenance_info`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.WebProvenanceInfo
+---@class (exact) mare.WebProvenanceInfo
 ---@field status string
 ---@field branch? string
 ---@field commit? string

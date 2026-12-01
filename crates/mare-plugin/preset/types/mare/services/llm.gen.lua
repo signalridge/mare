@@ -142,7 +142,7 @@ function M:current() end
 function M:cycle_param(name, dir) end
 
 --- Register model parameter definitions and wire mappings owned by the calling plugin.
----@param rule mare.ParamRule|{when?: (fun(model: mare.Model): boolean), where?: string}
+---@param rule mare.LlmParamRule
 ---@param layer? "provider"|"user"
 ---@return table
 function M:define_params(rule, layer) end

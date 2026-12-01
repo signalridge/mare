@@ -2,7 +2,7 @@
 -- GENERATED from mare-protocol event registry and built-in service contracts: do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.EventEnvelope
+---@class (exact) mare.EventEnvelope
 ---@field type string
 ---@field session_id? string
 ---@field session_epoch string
@@ -10,13 +10,14 @@
 ---@field turn_id? string
 ---@field next? fun(data?: any): any
 
----@class mare.OnOptions
+---@class (exact) mare.OnOptions
 ---@field prepend? boolean
 ---@field global? boolean
+---@field timeout_ms? number|false
 
 --- An agent activity provider was registered or removed.
 --- `agent/activity-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.agent__activity_changed
+---@class (exact) mare.event.agent__activity_changed
 ---@field kind "registered"|"removed"
 ---@field namespace string
 
@@ -27,10 +28,11 @@
 ---@field info? table<string, any>
 ---@field rule? table<string, any>
 ---@field verdict? table<string, any>
+---@field [string] any
 
 --- Pending subagent approval queue updated.
 --- `agent/approval-queue` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__approval_queue
+---@class (exact) mare.event.agent__approval_queue
 ---@field pending table<string, any>[]
 
 --- A child subagent approval prompt was opened on the parent.
@@ -38,10 +40,11 @@
 ---@class mare.event.agent__child_approval
 ---@field origin? table<string, any>
 ---@field request_id? string|integer
+---@field [string] any
 
 --- An agent turn commit point was queued or started.
 --- `agent/commit` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__commit
+---@class (exact) mare.event.agent__commit
 ---@field kind "queued"|"started"
 ---@field turn_id string
 
@@ -51,10 +54,11 @@
 ---@field op "prompt"|"continue"|"steer"|"follow_up"|"cancel"|"wait"|"busy"|"state"|"get"
 ---@field opts? table<string, any>
 ---@field text? string
+---@field [string] any
 
 --- Policy admission gate checked before accepting direct or queued input into a turn.
 --- `agent/input-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__input_ready
+---@class (exact) mare.event.agent__input_ready
 ---@field attempt_id string
 ---@field cancel mare.Token
 ---@field content table<string, any>[]
@@ -68,25 +72,25 @@
 
 --- The active conversation message array was replaced.
 --- `agent/messages-replaced` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__messages_replaced
+---@class (exact) mare.event.agent__messages_replaced
 ---@field messages table<string, any>[]
 
 --- An interrupted request was queued for automatic recovery.
 --- `agent/request-resumed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__request_resumed
+---@class (exact) mare.event.agent__request_resumed
 ---@field attempt integer
 ---@field clean? boolean
 ---@field request_id string
 
 --- Agent settled after a turn ended (busy is false once draining finishes).
 --- `agent/settled` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__settled
+---@class (exact) mare.event.agent__settled
 ---@field busy boolean
 ---@field turn_id? string
 
 --- A model step was durably committed to session storage.
 --- `agent/step-committed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.agent__step_committed
+---@class (exact) mare.event.agent__step_committed
 ---@field step table<string, any>
 ---@field step_id string
 ---@field turn_id string
@@ -102,6 +106,7 @@
 ---@field message? table<string, any>
 ---@field turn integer
 ---@field turn_id string
+---@field [string] any
 
 --- User requested exit while an exit guard is active.
 --- `app/exit-requested` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -120,10 +125,11 @@
 ---@class mare.event.approval__changed
 ---@field policy any
 ---@field revision integer
+---@field [string] any
 
 --- Approval prompt opened or requested for an action.
 --- `approval/requested` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.approval__requested
+---@class (exact) mare.event.approval__requested
 ---@field approval_id string
 ---@field category string
 ---@field tool_call_id? string|nil
@@ -133,7 +139,7 @@
 
 --- Approval prompt resolved with its decision outcome.
 --- `approval/resolved` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.approval__resolved
+---@class (exact) mare.event.approval__resolved
 ---@field approval_id string
 ---@field category string
 ---@field tool_call_id? string|nil
@@ -145,6 +151,7 @@
 ---@class mare.event.approval__review_result
 ---@field category string
 ---@field result table<string, any>
+---@field [string] any
 
 --- Workspace file changes were rewound to an earlier turn.
 --- `changes/rewound` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -156,6 +163,7 @@
 ---@field refused? string[]
 ---@field restored? string[]
 ---@field turn string
+---@field [string] any
 
 --- Registered slash commands changed.
 --- `commands/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -163,20 +171,20 @@
 
 --- Context token usage crossed the near-threshold warning watermark.
 --- `compact/approaching` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__approaching
+---@class (exact) mare.event.compact__approaching
 ---@field threshold integer|number
 ---@field tokens integer|number
 
 --- Pre-compaction bail hook before starting a compaction pass.
 --- `compact/before` (`mode = bail`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__before
+---@class (exact) mare.event.compact__before
 ---@field reason string
 ---@field threshold? integer|number
 ---@field tokens integer|number
 
 --- Context compaction completed (succeeded, cancelled, failed, or stalled).
 --- `compact/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__completed
+---@class (exact) mare.event.compact__completed
 ---@field cancelled? boolean|nil
 ---@field changed boolean
 ---@field compact_id? string
@@ -211,10 +219,11 @@
 ---@field tokens? number
 ---@field tokens_after? number
 ---@field tokens_before? number
+---@field [string] any
 
 --- Context compaction started.
 --- `compact/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.compact__started
+---@class (exact) mare.event.compact__started
 ---@field compact_id? string
 ---@field messages? integer
 ---@field reason string
@@ -225,6 +234,7 @@
 ---@field error string
 ---@field kind string
 ---@field messages table<string, any>[]
+---@field [string] any
 
 --- Context breakdown report built for inspection.
 --- `context/report` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -235,12 +245,14 @@
 ---@class mare.event.context__system
 ---@field model? table<string, any>
 ---@field text string
+---@field [string] any
 
 --- Transform outbound message history before each LLM request.
 --- `context/transform` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.context__transform
 ---@field messages table<string, any>[]
 ---@field model? table<string, any>
+---@field [string] any
 
 --- Side conversation selection or parent state changed.
 --- `conversation/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -269,6 +281,7 @@
 ---@field method? string
 ---@field target string
 ---@field verified? boolean
+---@field [string] any
 
 --- Request the copy service to copy text to the clipboard or output.
 --- `copy/request` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -276,6 +289,7 @@
 ---@field from? string
 ---@field kind? string
 ---@field text string
+---@field [string] any
 
 --- Editor buffer text, cursor, selection, or revision changed.
 --- `editor/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -283,7 +297,7 @@
 
 --- A file edit tool could not establish exact diff line bounds.
 --- `fs/changes-inexact` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.fs__changes_inexact
+---@class (exact) mare.event.fs__changes_inexact
 ---@field paths string[]
 ---@field tool string
 
@@ -293,7 +307,7 @@
 
 --- A file path was observed (read or stat recorded).
 --- `fs/observed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.fs__observed
+---@class (exact) mare.event.fs__observed
 ---@field observation table<string, any>
 ---@field path string
 
@@ -304,6 +318,7 @@
 ---@field owner integer
 ---@field truncated? boolean
 ---@field watch_id string
+---@field [string] any
 
 --- Policy gate evaluated before writing a workspace file.
 --- `fs/write-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -315,6 +330,7 @@
 ---@field level string
 ---@field text string
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Prompt input completion query.
 --- `input/complete` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -354,7 +370,7 @@
 
 --- Submit prompt input to the active UI or agent.
 --- `input/submit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.input__submit
+---@class (exact) mare.event.input__submit
 ---@field content? table<string, any>[]
 ---@field draft_consumed? boolean
 ---@field draft_id? string
@@ -377,6 +393,7 @@
 ---@field title? string|nil
 ---@field session_id? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Interactive prompt finished with answered, cancelled, or unavailable.
 --- `interaction/resolved` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -387,6 +404,7 @@
 ---@field title? string|nil
 ---@field session_id? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Authoritative completed item. For `tool_call`, `item.message` is the sole carrier of `content`/`details`. Oversized wire payloads project images to `{ type: "image", mime, path?, bytes, truncated: true }`, truncate long strings with `truncated: true`, or fall back to `item_omitted: true`; fetch full content via `session.get_item`.
 --- `item/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -396,6 +414,7 @@
 ---@field status "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed"
 ---@field item? (({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any}))|nil
 ---@field item_omitted? boolean|nil
+---@field [string] any
 
 --- Append-only incremental delta for an in-flight item.
 --- `item/delta` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = true`, `retain = false`, `on_error = continue`)
@@ -409,6 +428,7 @@
 ---@field partial? any
 ---@field event? any
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Semantic item (message, tool call, custom record, or compaction) started. Oversized wire payloads are bounded at the outbound tap (`truncated: true` on truncated items/blocks; fetch full content via `session.get_item`).
 --- `item/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -417,21 +437,22 @@
 ---@field item_id string
 ---@field step_id? string|nil
 ---@field item ({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any})
+---@field [string] any
 
 --- Background job state changed.
 --- `jobs/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.jobs__changed
+---@class (exact) mare.event.jobs__changed
 ---@field job {background?: boolean, description?: string, ended_at_ms?: integer, exit_code?: integer, exit_signal?: integer, job_id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_unconfirmed?: boolean, [string]: any}
 ---@field truncated? boolean
 
 --- Internal job state update carrying the live in-process job handle.
 --- `jobs/internal-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.jobs__internal_changed
+---@class (exact) mare.event.jobs__internal_changed
 ---@field job {background?: boolean, description?: string, ended_at_ms?: integer, exit_code?: integer, exit_signal?: integer, job_id: string, kill_reason?: string, kill_requested?: boolean, kind: string, label?: string, over_limit?: integer, owner: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", stop_unconfirmed?: boolean, [string]: any}
 
 --- Dispatched serially before plugins in `plugins` are disposed for a reload; listener errors land in the reload report.
 --- `kernel/before-reload` (`mode = serial`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.kernel__before_reload
+---@class (exact) mare.event.kernel__before_reload
 ---@field plugins string[]
 
 --- Diagnostic checks collected by `/doctor`; listeners append `{ name, ok, warn?, detail? }` entries.
@@ -446,6 +467,7 @@
 ---@field message string
 ---@field plugin string
 ---@field what string
+---@field [string] any
 
 --- Plugin reload pass finished applying definitions and validating keymaps.
 --- `kernel/reloaded` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -460,21 +482,23 @@
 ---@field plugin string
 ---@field state "LOADING"|"UNLOADING"|"PENDING"
 ---@field summary string
+---@field [string] any
 
 --- User pressed the interrupt key (Esc / Ctrl+C) in the interactive frontend.
 --- `key/interrupt` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.key__interrupt
 ---@field editor_empty? boolean
+---@field [string] any
 
 --- A repeated crash fingerprint reached the safety threshold and was released.
 --- `llm/crash-limit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__crash_limit
+---@class (exact) mare.event.llm__crash_limit
 ---@field crashes integer
 ---@field fingerprint string
 
 --- A model request fell back to another model after an error.
 --- `llm/fallback` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__fallback
+---@class (exact) mare.event.llm__fallback
 ---@field error? string
 ---@field from? string
 ---@field reason string
@@ -482,12 +506,12 @@
 
 --- Provider login succeeded.
 --- `llm/login` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__login
+---@class (exact) mare.event.llm__login
 ---@field provider string
 
 --- Provider credentials were removed on logout.
 --- `llm/logout` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__logout
+---@class (exact) mare.event.llm__logout
 ---@field provider string
 ---@field removed string[]
 
@@ -505,6 +529,7 @@
 ---@field scoped_only? boolean
 ---@field source? string
 ---@field target_scope? string
+---@field [string] any
 
 --- Pre-commit admission gate before changing the session model.
 --- `llm/model-changing` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = abort`)
@@ -516,7 +541,7 @@
 
 --- A model parameter changed.
 --- `llm/params-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.llm__params_changed
+---@class (exact) mare.event.llm__params_changed
 ---@field model {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
 ---@field param string
 ---@field requested? any
@@ -528,7 +553,7 @@
 
 --- Updated subscription quota / rate-limit headers arrived from a provider.
 --- `llm/rate-limits` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.llm__rate_limits
+---@class (exact) mare.event.llm__rate_limits
 ---@field limits {credits?: string, limit_name?: string, primary?: {reset_at_ms?: integer, used_percent: number, window_minutes?: number, [string]: any}, reached?: string, received_at_ms: integer, secondary?: {reset_at_ms?: integer, used_percent: number, window_minutes?: number, [string]: any}, [string]: any}
 ---@field provider string
 
@@ -541,6 +566,7 @@
 ---@field kind? string
 ---@field max_attempts? integer
 ---@field reset? boolean
+---@field [string] any
 
 --- Token usage reported from a completed model request.
 --- `llm/usage` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -553,6 +579,7 @@
 ---@field session_id? string
 ---@field subscription? table<string, any>
 ---@field usage {cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, cost?: number, cost_unknown?: boolean, input?: integer, output?: integer, reasoning?: integer, [string]: any}
+---@field [string] any
 
 --- CLI subcommand request for interactive login.
 --- `login/cli` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -560,7 +587,7 @@
 
 --- An MCP server's resources, prompts, or connection state changed.
 --- `mcp/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.mcp__changed
+---@class (exact) mare.event.mcp__changed
 ---@field server string
 
 --- Internal CLI /mcp subcommand dispatch.
@@ -569,7 +596,7 @@
 
 --- MCP server exposed code-mode tools for registration.
 --- `mcp/codemode` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.mcp__codemode
+---@class (exact) mare.event.mcp__codemode
 ---@field server string
 ---@field tools table<string, any>[]
 
@@ -577,16 +604,17 @@
 --- `mcp/elicit` (`mode = bail`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.mcp__elicit
 ---@field server string
+---@field [string] any
 
 --- An MCP server failed or reported a connection/refresh error.
 --- `mcp/error` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.mcp__error
+---@class (exact) mare.event.mcp__error
 ---@field error string
 ---@field server string
 
 --- An MCP server connected and exposed its direct tools.
 --- `mcp/ready` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.mcp__ready
+---@class (exact) mare.event.mcp__ready
 ---@field server string
 ---@field tools string[]
 
@@ -596,6 +624,7 @@
 ---@field model_id string
 ---@field provider_id string
 ---@field ref string
+---@field [string] any
 
 --- Affirmative network access approval point.
 --- `net/approval` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -646,6 +675,7 @@
 ---@field label? string
 ---@field partial? boolean
 ---@field preset? string
+---@field [string] any
 
 --- Tighten a parsed shell command AST before rule matching.
 --- `permission/parse` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -655,6 +685,7 @@
 ---@field parsed table<string, any>
 ---@field shell? string
 ---@field tool? string
+---@field [string] any
 
 --- Secondary policy check that may tighten a tool/before verdict and joins ask reasons.
 --- `permission/verdict` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -665,30 +696,31 @@
 ---@class mare.event.pipeline__approval_decided
 ---@field call? table<string, any>
 ---@field child_approval_id? string
+---@field [string] any
 
 --- Automated reviewer outcome recorded inside the approval pipeline.
 --- `pipeline/approval-reviewed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.pipeline__approval_reviewed
+---@class (exact) mare.event.pipeline__approval_reviewed
 ---@field category string
 ---@field result table<string, any>
 ---@field snapshot? table<string, any>
 
 --- A tool call cleared pipeline checks and is starting execution.
 --- `pipeline/tool-dispatching` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.pipeline__tool_dispatching
+---@class (exact) mare.event.pipeline__tool_dispatching
 ---@field call table<string, any>
 ---@field info table<string, any>
 
 --- Package manager action finished.
 --- `plugins/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.plugins__completed
+---@class (exact) mare.event.plugins__completed
 ---@field action string
 ---@field name? string
 ---@field status "completed"|"failed"
 
 --- An optional package plugin was enabled or disabled.
 --- `plugins/plugin` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.plugins__plugin
+---@class (exact) mare.event.plugins__plugin
 ---@field enabled boolean
 ---@field name string
 
@@ -698,7 +730,7 @@
 
 --- Registered projection secret rules changed.
 --- `projection/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.projection__changed
+---@class (exact) mare.event.projection__changed
 ---@field revision integer
 
 --- Rewrite or inspect a parsed streaming provider event.
@@ -706,6 +738,7 @@
 ---@class mare.event.provider__event
 ---@field event table<string, any>
 ---@field provider? string
+---@field [string] any
 
 --- Rewrite wire HTTP request parameters before dispatch.
 --- `provider/request` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -718,6 +751,7 @@
 ---@field provider string
 ---@field request table<string, any>
 ---@field transport? string
+---@field [string] any
 
 --- Registered query providers or their operations changed.
 --- `query/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -729,6 +763,7 @@
 ---@field items ({input_id?: string|nil, lane: "steer"|"follow_up", text?: string|nil, [string]: any})[]
 ---@field action? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Full `/reload` pass completed with added, removed, replaced, reloaded, and notices.
 --- `reload/completed` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -738,10 +773,11 @@
 ---@field reloaded? string[]
 ---@field removed? string[]
 ---@field replaced? string[]
+---@field [string] any
 
 --- Emitted when identical tool calls repeat and trigger a reminder.
 --- `repeat-guard/reminder` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.repeat_guard__reminder
+---@class (exact) mare.event.repeat_guard__reminder
 ---@field count integer
 ---@field tool string
 
@@ -764,11 +800,13 @@
 ---@field hint? string
 ---@field target? table<string, any>
 ---@field text string
+---@field [string] any
 
 --- Session sandbox policy changed.
 --- `sandbox/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.sandbox__changed
 ---@field policy? table<string, any>
+---@field [string] any
 
 --- Policy gate evaluated before forking a session.
 --- `session/before-fork` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -788,10 +826,11 @@
 ---@field path? string
 ---@field reason "resume"|"new"|"fork"
 ---@field session_id string
+---@field [string] any
 
 --- Emitted once per retired root session after flush and close complete (switch, shutdown, or reload).
 --- `session/closed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__closed
+---@class (exact) mare.event.session__closed
 ---@field cwd string
 ---@field path? string
 ---@field reason string
@@ -803,7 +842,7 @@
 
 --- Corrupted lines were skipped when reading a session file.
 --- `session/damaged` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__damaged
+---@class (exact) mare.event.session__damaged
 ---@field fork? boolean
 ---@field path string
 ---@field skipped integer
@@ -813,6 +852,7 @@
 ---@class mare.event.session__deleted
 ---@field path? string
 ---@field session_id string
+---@field [string] any
 
 --- Session contents were loaded or restored into memory.
 --- `session/loaded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -824,6 +864,7 @@
 ---@field path? string
 ---@field session_id? string
 ---@field shell_cwd? string
+---@field [string] any
 
 --- Policy gate evaluated before a session transition mutates state.
 --- `session/mutation-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -831,28 +872,28 @@
 
 --- The active session was assigned a human-readable name.
 --- `session/named` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__named
+---@class (exact) mare.event.session__named
 ---@field name string
 
 --- A fresh empty session was initialized.
 --- `session/new` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__new
+---@class (exact) mare.event.session__new
 ---@field path? string
 ---@field session_id string
 
 --- A custom session record was committed.
 --- `session/recorded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__recorded
+---@class (exact) mare.event.session__recorded
 ---@field entry table<string, any>
 
 --- The last user message was re-submitted via /retry.
 --- `session/retry` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__retry
+---@class (exact) mare.event.session__retry
 ---@field from string
 
 --- Initial startup session was established or resumed.
 --- `session/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.session__started
+---@class (exact) mare.event.session__started
 ---@field path? string
 ---@field resumed boolean
 ---@field session_id string
@@ -870,6 +911,7 @@
 ---@field status string
 ---@field target? table<string, any>
 ---@field transition_id string
+---@field [string] any
 
 --- A session transition (and optional initial turn) finished.
 --- `session/transition-completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -882,6 +924,7 @@
 ---@field target? table<string, any>
 ---@field transition_id string
 ---@field turn_id? string
+---@field [string] any
 
 --- A session transition or its initial turn failed or went stale.
 --- `session/transition-failed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -893,10 +936,11 @@
 ---@field status string
 ---@field target? table<string, any>
 ---@field transition_id string
+---@field [string] any
 
 --- Registered spill storage backends changed.
 --- `spill/backends-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.spill__backends_changed
+---@class (exact) mare.event.spill__backends_changed
 ---@field kind string
 ---@field name string
 
@@ -908,10 +952,11 @@
 ---@field session table<string, any>
 ---@field seq integer
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Process exit status snapshot published at clean shutdown.
 --- `status/exit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.status__exit
+---@class (exact) mare.event.status__exit
 ---@field cwd string
 ---@field last_action? string
 ---@field message string
@@ -925,7 +970,7 @@
 
 --- Active session metadata inside status updated.
 --- `status/session` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.status__session
+---@class (exact) mare.event.status__session
 ---@field cwd string
 ---@field last_action? string
 ---@field message string
@@ -953,6 +998,7 @@
 ---@field delay_ms? number|nil
 ---@field reset? boolean|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Model step started within a turn.
 --- `step/started` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -963,6 +1009,7 @@
 ---@field model? any
 ---@field attempt? integer|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Subagent run completed.
 --- `subagent/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -983,6 +1030,7 @@
 ---@field output_truncated? boolean|nil
 ---@field stop_reason? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Latest coalesced progress snapshot for a subagent.
 --- `subagent/progress` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
@@ -992,6 +1040,7 @@
 ---@field parent_session_epoch? string|nil
 ---@field progress table<string, any>
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Subagent run started.
 --- `subagent/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1006,10 +1055,11 @@
 ---@field parent_session_id? string|nil
 ---@field parent_session_epoch? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Structural task lifecycle change (started, updated metadata, approval state, finished, or session reset).
 --- `tasks/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.tasks__changed
+---@class (exact) mare.event.tasks__changed
 ---@field action string
 ---@field task? {description?: string, ended_at_ms?: integer, error?: string, kind: "subagent"|"workflow", label: string, last_action?: string, meta?: table<string, any>, metrics?: table<string, any>, parent_id?: string, phase?: string, run_id?: string, seq?: integer, session_id?: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id?: string, summary?: string, task_id: string, tokens?: integer, tool_count?: integer, type?: string, waiting?: boolean, waiting_reason?: string}
 ---@field tasks? {data: ({description?: string, ended_at_ms?: integer, error?: string, kind: "subagent"|"workflow", label: string, last_action?: string, meta?: table<string, any>, metrics?: table<string, any>, parent_id?: string, phase?: string, run_id?: string, seq?: integer, session_id?: string, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id?: string, summary?: string, task_id: string, tokens?: integer, tool_count?: integer, type?: string, waiting?: boolean, waiting_reason?: string})[]}
@@ -1020,7 +1070,7 @@
 
 --- Coalesced task progress update (tool count, tokens, last action, or phase).
 --- `tasks/progress` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
----@class mare.event.tasks__progress
+---@class (exact) mare.event.tasks__progress
 ---@field last_action? string
 ---@field phase? string
 ---@field task_id string
@@ -1029,7 +1079,7 @@
 
 --- Active theme or style layers changed.
 --- `theme/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.theme__changed
+---@class (exact) mare.event.theme__changed
 ---@field active string
 ---@field appearance "dark"|"light"
 ---@field component any
@@ -1048,6 +1098,7 @@
 ---@field background? string
 ---@field flavor? string
 ---@field palette table<string, any>
+---@field [string] any
 
 --- Inspect or rewrite a tool display result after execution.
 --- `tool/after` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1055,6 +1106,7 @@
 ---@field call table<string, any>
 ---@field operation? table<string, any>
 ---@field result table<string, any>
+---@field [string] any
 
 --- Tri-state tool approval decision point.
 --- `tool/approval` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1070,6 +1122,7 @@
 ---@field call table<string, any>
 ---@field permissions? table<string, any>
 ---@field scope? string
+---@field [string] any
 
 --- Policy gate evaluated on frozen tool call arguments before execution.
 --- `tool/before` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1081,6 +1134,7 @@
 ---@field call table<string, any>
 ---@field operation? table<string, any>
 ---@field result table<string, any>
+---@field [string] any
 
 --- Checked post-processing waterfall on tool display output before truncation.
 --- `tool/result` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1088,6 +1142,7 @@
 ---@field call table<string, any>
 ---@field operation? table<string, any>
 ---@field result table<string, any>
+---@field [string] any
 
 --- Strict sequential rewrite chain run on tool arguments before freezing for policy.
 --- `tool/rewrite` (`mode = rewrite`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1095,20 +1150,20 @@
 
 --- An approval snapshot became void and will retry from rewrite.
 --- `tool/snapshot-void` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.tool__snapshot_void
+---@class (exact) mare.event.tool__snapshot_void
 ---@field call table<string, any>
 ---@field reason string
 
 --- Registered tool executor backends changed.
 --- `tools/executors-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.tools__executors_changed
+---@class (exact) mare.event.tools__executors_changed
 ---@field api_version? integer
 ---@field executor_id string
 ---@field kind "registered"|"removed"
 
 --- Deferred tools were dynamically loaded via tool_search.
 --- `tools/loaded` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.tools__loaded
+---@class (exact) mare.event.tools__loaded
 ---@field tools string[]
 
 --- Workspace trust state changed.
@@ -1117,6 +1172,7 @@
 ---@field saved boolean
 ---@field source? string
 ---@field trusted boolean
+---@field [string] any
 
 --- Resolve workspace trust policy before falling back to trust_default or interactive prompt.
 --- `trust/resolve` (`mode = waterfall`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1125,6 +1181,7 @@
 ---@field default string
 ---@field resources? table<string, any>
 ---@field saved? boolean|nil
+---@field [string] any
 
 --- Agent turn completed after run-end durability confirmation.
 --- `turn/completed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1142,6 +1199,7 @@
 ---@field output_truncated? boolean|nil
 ---@field stop_reason? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Agent turn started.
 --- `turn/started` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1152,11 +1210,13 @@
 ---@field text? string|nil
 ---@field source? string|nil
 ---@field truncated? boolean|nil
+---@field [string] any
 
 --- Detected terminal background polarity (dark/light).
 --- `ui/background` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.ui__background
 ---@field appearance? string
+---@field [string] any
 
 --- Transform detected terminal UI capabilities.
 --- `ui/caps` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1177,25 +1237,26 @@
 ---@field meta? any
 ---@field persistent boolean
 ---@field title string
+---@field [string] any
 
 --- Lines committed into terminal scrollback.
 --- `ui/commit-after` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.ui__commit_after
+---@class (exact) mare.event.ui__commit_after
 ---@field lines string[]
 
 --- Rewrite or append lines before they are committed into terminal scrollback.
 --- `ui/commit-before` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.ui__commit_before
+---@class (exact) mare.event.ui__commit_before
 ---@field lines string[]
 
 --- Captured external process output lines written to the terminal.
 --- `ui/external-output` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.ui__external_output
+---@class (exact) mare.event.ui__external_output
 ---@field lines string[]
 
 --- Runtime keymap bindings changed (set, delete, or detach cleanup).
 --- `ui/keymap-changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.ui__keymap_changed
+---@class (exact) mare.event.ui__keymap_changed
 ---@field action? string|boolean
 ---@field context? string
 ---@field key? string
@@ -1203,7 +1264,7 @@
 
 --- TUI layout configuration applied or region visibility/bounds changed.
 --- `ui/layout-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.ui__layout_changed
+---@class (exact) mare.event.ui__layout_changed
 ---@field regions? table<string, any>
 
 --- Caller-owned Markdown document presentation updated asynchronously.
@@ -1211,6 +1272,7 @@
 ---@class mare.event.ui__markdown_changed
 ---@field owner integer
 ---@field presentation table<string, any>
+---@field [string] any
 
 --- Request owned markdown document recomputation after a display change.
 --- `ui/presentation-invalidate` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1218,7 +1280,7 @@
 
 --- Async markdown presenter block render completed or failed.
 --- `ui/presentation-render-completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class mare.event.ui__presentation_render_completed
+---@class (exact) mare.event.ui__presentation_render_completed
 ---@field accepted boolean
 ---@field block_id string
 ---@field document_id string
@@ -1228,7 +1290,7 @@
 
 --- Registered markdown presenter changed.
 --- `ui/presenter-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.ui__presenter_changed
+---@class (exact) mare.event.ui__presenter_changed
 ---@field action "registered"|"removed"
 ---@field language string
 ---@field registration string
@@ -1238,6 +1300,7 @@
 ---@class mare.event.ui__print
 ---@field lines? string[]
 ---@field text string
+---@field [string] any
 
 --- Interactive UI completed initial mount and first frame, or an RPC UI responder attached after startup.
 --- `ui/ready` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1252,6 +1315,7 @@
 ---@class mare.event.ui__resize
 ---@field height? integer
 ---@field width? integer
+---@field [string] any
 
 --- Interactive UI resumed after suspend.
 --- `ui/resume` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1263,6 +1327,7 @@
 ---@field kind? string
 ---@field title? string
 ---@field wait_id? integer
+---@field [string] any
 
 --- Interactive UI prompt or approval wait started.
 --- `ui/wait-started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1270,6 +1335,7 @@
 ---@field kind string
 ---@field title? string
 ---@field wait_id? integer
+---@field [string] any
 
 --- A newer release version was found by update-check.
 --- `update-check/available` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1277,7 +1343,7 @@
 
 --- Session token usage and cost totals changed.
 --- `usage/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.usage__changed
+---@class (exact) mare.event.usage__changed
 ---@field cache_read integer
 ---@field cache_write integer
 ---@field cache_write_1h? integer
@@ -1298,6 +1364,7 @@
 ---@field action? string
 ---@field kind string
 ---@field provider_id? string
+---@field [string] any
 
 --- One workflow member finished.
 --- `workflow/agent-completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1305,6 +1372,7 @@
 ---@field member_id? string
 ---@field run_id? string
 ---@field total? integer
+---@field [string] any
 
 --- One workflow member started.
 --- `workflow/agent-started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1312,6 +1380,7 @@
 ---@field member_id? string
 ---@field run_id? string
 ---@field total? integer
+---@field [string] any
 
 --- Workflow run state changed.
 --- `workflow/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1321,18 +1390,21 @@
 --- `workflow/completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.workflow__completed
 ---@field run_id? string
+---@field [string] any
 
 --- Workflow run progress log entry.
 --- `workflow/log` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.workflow__log
 ---@field message? string
 ---@field run_id? string
+---@field [string] any
 
 --- Workflow run entered a phase.
 --- `workflow/phase` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.workflow__phase
 ---@field phase? string
 ---@field run_id? string
+---@field [string] any
 
 --- A workflow run started.
 --- `workflow/started` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
@@ -1342,6 +1414,7 @@
 ---@field parent_session_id? string
 ---@field run_id? string
 ---@field total? integer
+---@field [string] any
 
 --- Persistent bash shell working directory changed.
 --- `working-directory/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1349,10 +1422,11 @@
 ---@field from string
 ---@field reason? string
 ---@field to string
+---@field [string] any
 
 --- Allowed workspace directory roots changed.
 --- `workspace/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class mare.event.workspace__changed
+---@class (exact) mare.event.workspace__changed
 ---@field dirs string[]
 
 ---@class mare.Ctx

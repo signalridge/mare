@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `web_panel_info`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.WebPanelInfo
+---@class (exact) mare.WebPanelInfo
 ---@field panel_id string
 ---@field plugin string
 ---@field title string

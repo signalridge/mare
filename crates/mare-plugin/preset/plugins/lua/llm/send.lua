@@ -2,6 +2,7 @@
 return function(D)
 	local ctx, llm, lib = D.ctx, D.llm, D.lib
 
+	---@param req mare.LlmRequest
 	return function(spec, endpoint_arg, req, sink)
 		local endpoint, wire, state, method, guard_tools, err_opts, label, last_selected_names
 		local function encode_and_prepare()

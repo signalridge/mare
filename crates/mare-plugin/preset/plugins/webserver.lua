@@ -46,6 +46,7 @@ return {
 			)
 		end
 
+		---@param params mare.PanelSpecV1
 		function service.register_panel(_, caller, params)
 			local owner_name = lib.caller_name(caller)
 			local panel_id = type(params) == "table" and params.panel_id or ""

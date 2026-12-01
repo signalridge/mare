@@ -354,7 +354,6 @@ function ui.notify(text, level, opts) end
 --- Recent TUI notifications, oldest first (up to 200 entries).
 ---@return {text: string, level: string}[]
 function ui.notification_history() end
----@async
 --- Items may carry a `preview` node (shown in a pane next to the list); `tabs` gives tabbed
 --- views (switch with Tab or [ ]); `kind = "confirm"` draws a centered [Y]es [N]o dialog.
 --- `body` (a string or a list of lines) is shown above the options (e.g. the trust overlay).
@@ -412,6 +411,7 @@ function ui.notification_history() end
 ---@field on_open? fun(sel: mare.SelectHandle)
 ---@field wait_kind? string
 ---@field wait_title? string
+---@async
 ---@param t mare.UiSelectOpts
 ---@return integer|integer[]|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter, string|nil item_id
 function ui.select(t) end
