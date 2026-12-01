@@ -265,6 +265,54 @@ fn run<K: Hash + Eq + Clone, V: Clone>(shared: &Shared<K, V>) {
     }
 }
 
+const TRANSIENT_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(50);
+const TRANSIENT_MAX_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(800);
+const TRANSIENT_BACKOFF_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(64).unwrap();
+
+/// Bounded exponential retry backoff shared across local header probing and image decoding so
+/// transient OS errors remain unsettled and recover cleanly without spinning or freezing errors.
+pub(crate) struct TransientBackoff<K: Eq + Hash> {
+    map: Mutex<Option<lru::LruCache<K, (u8, std::time::Instant)>>>,
+}
+
+impl<K: Eq + Hash> TransientBackoff<K> {
+    pub(crate) const fn new() -> Self {
+        Self { map: Mutex::new(None) }
+    }
+
+    pub(crate) fn record_failure(&self, key: K) -> (u8, std::time::Duration, std::time::Instant) {
+        let mut g = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let map = g.get_or_insert_with(|| lru::LruCache::new(TRANSIENT_BACKOFF_MAX));
+        let n = map.get(&key).map_or(0, |(c, _)| *c).saturating_add(1);
+        let wait = if n >= 3 {
+            let shift = u32::from((n - 3).min(4));
+            TRANSIENT_COOLDOWN.saturating_mul(1 << shift).min(TRANSIENT_MAX_COOLDOWN)
+        } else {
+            std::time::Duration::ZERO
+        };
+        let until = std::time::Instant::now() + wait;
+        map.put(key, (n, until));
+        (n, wait, until)
+    }
+
+    pub(crate) fn pending_deadline(&self, key: &K) -> Option<(u8, std::time::Instant)> {
+        let mut g = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let (n, at) = g.as_mut().and_then(|c| c.get(key).copied())?;
+        (at > std::time::Instant::now()).then_some((n, at))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek(&self, key: &K) -> Option<(u8, std::time::Instant)> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.peek(key).copied())
+    }
+
+    pub(crate) fn clear(&self, key: &K) {
+        if let Some(map) = self.map.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.pop(key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

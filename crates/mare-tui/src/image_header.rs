@@ -9,10 +9,11 @@ use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use super::image_queue::Poll;
+use super::image_queue::{Poll, TransientBackoff};
 use crate::image::{
     FileStamp, MAX_FILE, RevalidateResult, Source, classify_open_error_is_deterministic, open_regular_or_injected,
-    revalidate_path_single_handle, sample_hash_from_file, schedule_delayed_notify, stamp_from_metadata_for_path,
+    revalidate_path_single_handle, sample_hash_from_file, schedule_delayed_notify, schedule_delayed_notify_at,
+    stamp_from_metadata_for_path,
 };
 
 /// Initial bytes read for non-JPEG headers (PNG/GIF/WebP/BMP fit easily inside 4 KiB).
@@ -21,8 +22,6 @@ pub const HEADER_INITIAL_BYTES: usize = 4096;
 pub const HEADER_MAX_BYTES: usize = 512 * 1024;
 /// Minimum interval between background metadata/sample revalidations of an already-cached path.
 const CHECK_COOLDOWN: Duration = Duration::from_millis(20);
-const TRANSIENT_COOLDOWN: Duration = Duration::from_millis(50);
-const MAX_TRANSIENT_ATTEMPTS: u8 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SizeKey {
@@ -79,8 +78,7 @@ type SizeCache = lru::LruCache<SizeKey, CachedSize>;
 static SIZES: Mutex<Option<SizeCache>> = Mutex::new(None);
 const SIZES_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(256).unwrap();
 
-static TRANSIENT_BACKOFF: Mutex<Option<lru::LruCache<String, (u8, Instant)>>> = Mutex::new(None);
-const TRANSIENT_BACKOFF_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(64).unwrap();
+static TRANSIENT_BACKOFF: TransientBackoff<String> = TransientBackoff::new();
 
 fn bytes_hash(bytes: &[u8]) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
@@ -523,29 +521,11 @@ static HEADER_QUEUE: LazyLock<super::image_queue::Queue<String, ProbedHeader>> =
                     verified_at: Instant::now(),
                 },
                 HeaderProbe::Transient => {
-                    let mut tb = TRANSIENT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
-                    let map = tb.get_or_insert_with(|| lru::LruCache::new(TRANSIENT_BACKOFF_MAX));
-                    let n = map.get(path).map_or(0, |(c, _)| *c).saturating_add(1);
-                    if n <= MAX_TRANSIENT_ATTEMPTS {
-                        let wait = if n >= 3 { TRANSIENT_COOLDOWN } else { Duration::ZERO };
-                        map.put(path.clone(), (n, Instant::now() + wait));
-                        return;
-                    }
-                    // Exceeded bounded transient retry cap: settle cleanly until normal periodic recheck.
-                    map.pop(path);
-                    drop(tb);
-                    CachedSize {
-                        state: SizeState::Invalid,
-                        stamp: None,
-                        err_sample: None,
-                        seq: res.seq,
-                        verified_at: Instant::now(),
-                    }
+                    TRANSIENT_BACKOFF.record_failure(path.clone());
+                    return;
                 }
             };
-            if let Some(tb) = TRANSIENT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                tb.pop(path);
-            }
+            TRANSIENT_BACKOFF.clear(path);
             let mut guard = SIZES.lock().unwrap_or_else(|e| e.into_inner());
             let cache = guard.get_or_insert_with(|| lru::LruCache::new(SIZES_MAX));
             let key = SizeKey::Path(path.clone());
@@ -556,22 +536,37 @@ static HEADER_QUEUE: LazyLock<super::image_queue::Queue<String, ProbedHeader>> =
         },
         |path, res| {
             if matches!(res.probe, HeaderProbe::Transient) {
-                let pending_wait = TRANSIENT_BACKOFF
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_mut()
-                    .and_then(|c| c.peek(path).copied())
-                    .map(|(_, at)| at.saturating_duration_since(Instant::now()));
-                if let Some(wait) = pending_wait
-                    && !wait.is_zero()
-                {
-                    schedule_delayed_notify(wait);
+                if let Some((attempt, retry_at)) = TRANSIENT_BACKOFF.pending_deadline(path) {
+                    schedule_delayed_notify_at(retry_at);
+                    #[cfg(test)]
+                    crate::image::tests::emit_path_event(
+                        path,
+                        crate::image::tests::TestEvent::HeaderTransient(attempt),
+                    );
+                    let _ = attempt;
                     return;
                 }
+                crate::image::notify_ready();
+                #[cfg(test)]
+                {
+                    let attempt = TRANSIENT_BACKOFF.peek(path).map_or(0, |(n, _)| n);
+                    crate::image::tests::emit_path_event(
+                        path,
+                        crate::image::tests::TestEvent::HeaderTransient(attempt),
+                    );
+                }
+                return;
             }
             crate::image::notify_ready();
+            #[cfg(test)]
+            crate::image::tests::emit_path_event(path, crate::image::tests::TestEvent::HeaderDone);
         },
-        |_| crate::image::notify_ready(),
+        |path| {
+            crate::image::notify_ready();
+            #[cfg(test)]
+            crate::image::tests::emit_path_event(path, crate::image::tests::TestEvent::HeaderDropped);
+            let _ = path;
+        },
     )
 });
 
@@ -611,18 +606,28 @@ static HEADER_CHECK_QUEUE: LazyLock<super::image_queue::Queue<HeaderCheckKey, Re
                 }
                 RevalidateResult::Transient => {}
             },
-            |(_, _, _, _, was_invalid), &outcome| match outcome {
-                RevalidateResult::Changed => crate::image::notify_ready(),
-                RevalidateResult::Unchanged if *was_invalid => crate::image::notify_ready(),
-                RevalidateResult::Transient if *was_invalid => schedule_delayed_notify(CHECK_COOLDOWN),
-                RevalidateResult::Unchanged | RevalidateResult::Transient => {}
+            |(path, _, _, _, was_invalid), &outcome| {
+                match outcome {
+                    RevalidateResult::Changed => crate::image::notify_ready(),
+                    RevalidateResult::Unchanged if *was_invalid => crate::image::notify_ready(),
+                    RevalidateResult::Transient if *was_invalid => schedule_delayed_notify(CHECK_COOLDOWN),
+                    RevalidateResult::Unchanged | RevalidateResult::Transient => {}
+                }
+                #[cfg(test)]
+                crate::image::tests::emit_path_event(path, crate::image::tests::TestEvent::HeaderRecheckDone(outcome));
+                let _ = path;
             },
-            |_| crate::image::notify_ready(),
+            |(path, _, _, _, _)| {
+                crate::image::notify_ready();
+                #[cfg(test)]
+                crate::image::tests::emit_path_event(path, crate::image::tests::TestEvent::HeaderDropped);
+                let _ = path;
+            },
         )
     });
 
 /// Backfill decoded pixel dimensions for a `BudgetExceeded` local image once full background decode
-/// succeeds, keeping measurement passes consistent with rendered rows (`R3-P2-1`).
+/// succeeds, keeping measurement passes consistent with rendered rows.
 pub(crate) fn record_decoded_dimensions(path: &str, dims: (u32, u32), stamp: Option<FileStamp>) {
     let mut guard = SIZES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = guard.get_or_insert_with(|| lru::LruCache::new(SIZES_MAX));
@@ -666,6 +671,18 @@ pub(crate) fn has_cached_header_stamp(path: &str, expected_stamp: Option<FileSta
         .is_some_and(|e| e.stamp == expected_stamp)
 }
 
+#[cfg(test)]
+pub(crate) fn fail_next_header_spawn_for_test() {
+    HEADER_QUEUE.fail_next_spawn();
+}
+
+#[cfg(test)]
+pub(crate) fn header_backoff_state(path: &str) -> Option<(u8, Duration)> {
+    let (n, at) = TRANSIENT_BACKOFF.peek(&path.to_string())?;
+    let rem = at.saturating_duration_since(Instant::now());
+    (!rem.is_zero()).then_some((n, rem))
+}
+
 /// Non-blocking header lookup for the TUI render path.
 ///
 /// For local `Source::Path`, reads only the in-memory `SIZES` cache without touching the
@@ -689,11 +706,9 @@ pub(crate) fn lookup_nonblocking(src: &Source) -> Lookup {
                 };
             }
 
-            if let Some((_, retry_after)) =
-                TRANSIENT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(p).copied())
-                && retry_after > Instant::now()
-            {
-                // Keep retryable FS errors unsettled during backoff; a timer triggers `notify_ready()`.
+            if let Some((_, retry_after)) = TRANSIENT_BACKOFF.pending_deadline(p) {
+                // Keep retryable FS errors unsettled during backoff and ensure a timer will fire.
+                schedule_delayed_notify_at(retry_after);
                 return Lookup::Pending;
             }
 
@@ -709,6 +724,10 @@ pub(crate) fn lookup_nonblocking(src: &Source) -> Lookup {
                             // `done` already invalidated the stale entry; re-read/probe below.
                         }
                         Poll::Pending | Poll::Ready(RevalidateResult::Transient) if is_invalid => {
+                            return Lookup::Pending;
+                        }
+                        Poll::Dropped if is_invalid => {
+                            schedule_delayed_notify(CHECK_COOLDOWN);
                             return Lookup::Pending;
                         }
                         _ => {
@@ -745,7 +764,10 @@ pub(crate) fn lookup_nonblocking(src: &Source) -> Lookup {
                     HeaderProbe::Invalid { .. } => Lookup::Ready(None),
                     HeaderProbe::Transient => Lookup::Pending,
                 },
-                Poll::Dropped => Lookup::Ready(None),
+                Poll::Dropped => {
+                    schedule_delayed_notify(CHECK_COOLDOWN);
+                    Lookup::Pending
+                }
                 Poll::Pending => Lookup::Pending,
             }
         }
@@ -923,75 +945,61 @@ mod tests {
 
         let jpg_path = dir.path().join("big-exif.jpg");
         std::fs::write(&jpg_path, &big_jpg).unwrap();
-        let jpg_src = Source::Path(jpg_path.to_string_lossy().into_owned());
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match lookup_nonblocking(&jpg_src) {
-                Lookup::BudgetExceeded => break,
-                Lookup::Pending => {
-                    rt.block_on(async { tokio::time::timeout_at(deadline, crate::image::ready()).await })
-                        .expect("big APP1 JPEG header lookup timed out");
-                }
-                other => panic!("expected BudgetExceeded for >512 KiB APP1 JPEG, got {other:?}"),
-            }
-        }
+        let jpg_s = jpg_path.to_string_lossy().into_owned();
+        let jpg_src = Source::Path(jpg_s.clone());
+        let jpg_rx = crate::image::tests::subscribe_path_events(&jpg_s);
+        assert_eq!(lookup_nonblocking(&jpg_src), Lookup::Pending);
+        jpg_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), Duration::from_secs(5));
+        assert_eq!(lookup_nonblocking(&jpg_src), Lookup::BudgetExceeded);
     }
 
     #[test]
     fn negative_header_cache_recovers_on_overwrite_and_never_caches_transient_errors() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         let timeout = Duration::from_secs(5);
 
-        // 1. Injected PermissionDenied flows through production classify_open_error_is_deterministic
-        //    and recovers via real async `image::ready()` notifications (zero sleep polling).
+        // 1. Injected PermissionDenied flows through production classify_open_error_is_deterministic,
+        //    enters backoff with explicit attempt/pending state checks, and recovers via delayed wake.
         let transient_path = dir.path().join("transient.png");
         let transient_s = transient_path.to_string_lossy().into_owned();
         let transient_src = Source::Path(transient_s.clone());
+        let transient_rx = crate::image::tests::subscribe_path_events(&transient_s);
+        let wake_rx = crate::image::tests::subscribe_delayed_wake();
         let mut png4 = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 4))
             .write_to(&mut png4, image::ImageFormat::Png)
             .unwrap();
         std::fs::write(&transient_path, png4.into_inner()).unwrap();
 
-        crate::image::fail_next_open_with(&transient_s, ErrorKind::PermissionDenied);
-        assert_eq!(lookup_nonblocking(&transient_src), Lookup::Pending);
-        rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-            .expect("transient open error must emit ready notification");
-
-        // Now force 3 consecutive transient errors to trigger 50ms TRANSIENT_BACKOFF and verify:
-        // (a) backoff state stays Lookup::Pending (never settles to Ready(None)), and
-        // (b) `image::ready()` fires automatically once backoff expires so lookup recovers.
-        for _ in 0..3 {
+        for expected_attempt in 1..=3u8 {
             crate::image::fail_next_open_with(&transient_s, ErrorKind::PermissionDenied);
             assert_eq!(lookup_nonblocking(&transient_src), Lookup::Pending);
-            rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-                .expect("transient attempt notification timed out");
+            let ev =
+                transient_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderTransient(_)), timeout);
+            assert_eq!(ev, crate::image::tests::TestEvent::HeaderTransient(expected_attempt));
         }
+
+        // Explicitly prove entry is in backoff state (attempt 3, remaining > 0) BEFORE retry fires.
+        let (attempts, rem) = header_backoff_state(&transient_s).expect("must be in backoff after attempt 3");
+        assert_eq!(attempts, 3);
+        assert!(!rem.is_zero());
         assert_eq!(
             lookup_nonblocking(&transient_src),
             Lookup::Pending,
             "during backoff window lookup_nonblocking must remain Pending/unsettled, not Ready(None)"
         );
-        // Await scheduled backoff wakeup notification, then re-probe clean disk file.
-        rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-            .expect("backoff expiry must schedule wakeup notification");
-        let mut recovered = false;
-        for _ in 0..4 {
-            match lookup_nonblocking(&transient_src) {
-                Lookup::Ready(Some((4, 4))) => {
-                    recovered = true;
-                    break;
-                }
-                Lookup::Pending => {
-                    rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-                        .expect("recovery notification timed out");
-                }
-                other => panic!("unexpected lookup result after transient recovery: {other:?}"),
-            }
-        }
-        assert!(recovered, "transient header probe must recover via notification after backoff");
+
+        // Wait for scheduled backoff wakeup, then re-probe clean disk file once.
+        wake_rx.recv_timeout(timeout);
+        assert!(header_backoff_state(&transient_s).is_none(), "backoff deadline must have expired on wake");
+        assert_eq!(lookup_nonblocking(&transient_src), Lookup::Pending);
+        transient_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), timeout);
+        assert_eq!(
+            lookup_nonblocking(&transient_src),
+            Lookup::Ready(Some((4, 4))),
+            "transient header probe must recover after backoff"
+        );
 
         // 2. Full FileStamp-identical overwrite (same len, modified, ino, ctime) recovers strictly via sample hash.
         let mut png2 = std::io::Cursor::new(Vec::new());
@@ -1002,15 +1010,14 @@ mod tests {
         let same_path = dir.path().join("same-full-stamp.png");
         let same_s = same_path.to_string_lossy().into_owned();
         let same_src = Source::Path(same_s.clone());
+        let same_rx = crate::image::tests::subscribe_path_events(&same_s);
         let same_len_bad = vec![0x00u8; png2.len()];
         std::fs::write(&same_path, &same_len_bad).unwrap();
         let fixed_stamp = crate::image::source_stamp(&same_src).expect("initial file stamp");
-        crate::image::set_stamp_override_for_test(&same_s, Some(fixed_stamp));
+        let _stamp_guard = crate::image::override_stamp_for_test(&same_s, fixed_stamp);
 
-        while lookup_nonblocking(&same_src) == Lookup::Pending {
-            rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-                .expect("bad file did not settle to Ready(None)");
-        }
+        assert_eq!(lookup_nonblocking(&same_src), Lookup::Pending);
+        same_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), timeout);
         assert_eq!(lookup_nonblocking(&same_src), Lookup::Ready(None));
         let stamp_before = crate::image::source_stamp(&same_src).expect("before stamp");
 
@@ -1019,21 +1026,17 @@ mod tests {
         assert_eq!(stamp_before, stamp_after, "full FileStamp must stay identical to exercise sample hash");
 
         std::thread::sleep(CHECK_COOLDOWN + Duration::from_millis(5));
-        let mut got_new_dims = false;
-        for _ in 0..6 {
-            match lookup_nonblocking(&same_src) {
-                Lookup::Ready(Some((5, 6))) => {
-                    got_new_dims = true;
-                    break;
-                }
-                Lookup::Pending => {
-                    rt.block_on(async { tokio::time::timeout(timeout, crate::image::ready()).await })
-                        .expect("sample-hash overwrite recovery notification timed out");
-                }
-                other => panic!("unexpected result waiting for overwrite recovery: {other:?}"),
-            }
-        }
-        crate::image::set_stamp_override_for_test(&same_s, None);
-        assert!(got_new_dims, "full-stamp-identical overwrite must recover via single-handle sample hash");
+        assert_eq!(lookup_nonblocking(&same_src), Lookup::Pending);
+        same_rx.recv_until(
+            |ev| matches!(ev, crate::image::tests::TestEvent::HeaderRecheckDone(RevalidateResult::Changed)),
+            timeout,
+        );
+        assert_eq!(lookup_nonblocking(&same_src), Lookup::Pending);
+        same_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), timeout);
+        assert_eq!(
+            lookup_nonblocking(&same_src),
+            Lookup::Ready(Some((5, 6))),
+            "full-stamp-identical overwrite must recover via single-handle sample hash"
+        );
     }
 }

@@ -348,6 +348,12 @@ fn path_label(p: &str) -> String {
     std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())
 }
 
+enum LoadOutcome {
+    Loaded(DynamicImage),
+    DeterministicErr(String),
+    Transient,
+}
+
 impl Source {
     fn label(&self) -> String {
         match self {
@@ -357,48 +363,69 @@ impl Source {
         }
     }
 
-    fn load_with_meta(&self) -> (Result<DynamicImage, String>, Option<FileStamp>, Option<u64>) {
+    fn load_with_meta(&self) -> (LoadOutcome, Option<FileStamp>, Option<u64>) {
         match self {
             Self::Path(p) => {
                 use std::io::Read as _;
-                let file = match mare_shared::paths::open_regular_nonblocking(std::path::Path::new(p), p) {
+                let file = match open_regular_or_injected(p) {
                     Ok(f) => f,
-                    Err(e) => return (Err(e.to_string()), None, None),
+                    Err(e) => {
+                        return if classify_open_error_is_deterministic(&e) {
+                            (LoadOutcome::DeterministicErr(e.to_string()), None, None)
+                        } else {
+                            (LoadOutcome::Transient, None, None)
+                        };
+                    }
                 };
-                let meta = match file.metadata() {
-                    Ok(m) => m,
-                    Err(e) => return (Err(e.to_string()), None, None),
+                let Ok(meta) = file.metadata() else {
+                    return (LoadOutcome::Transient, None, None);
                 };
-                let stamp = stamp_from_metadata_for_path(p, &meta);
+                let Some(stamp) = stamp_from_metadata_for_path(p, &meta) else {
+                    return (LoadOutcome::DeterministicErr("not a regular file".into()), None, None);
+                };
                 if meta.len() > MAX_FILE {
-                    return (Err("too large".into()), stamp, None);
+                    return (LoadOutcome::DeterministicErr("too large".into()), Some(stamp), None);
                 }
                 let mut bytes = Vec::with_capacity(meta.len() as usize);
                 if let Err(e) = file.take(MAX_FILE + 1).read_to_end(&mut bytes) {
-                    return (Err(e.to_string()), stamp, None);
+                    return if classify_open_error_is_deterministic(&e) {
+                        (LoadOutcome::DeterministicErr(e.to_string()), Some(stamp), None)
+                    } else {
+                        (LoadOutcome::Transient, Some(stamp), None)
+                    };
                 }
                 if bytes.len() as u64 > MAX_FILE {
-                    return (Err("too large".into()), stamp, None);
+                    return (LoadOutcome::DeterministicErr("too large".into()), Some(stamp), None);
                 }
-                let decoded = decode_image_bytes(&bytes, None);
-                let err_sample = decoded.is_err().then(|| sample_hash_from_slice(&bytes));
-                (decoded, stamp, err_sample)
+                match decode_image_bytes(&bytes, None) {
+                    Ok(img) => (LoadOutcome::Loaded(img), Some(stamp), None),
+                    Err(err) => {
+                        let sample = sample_hash_from_slice(&bytes);
+                        (LoadOutcome::DeterministicErr(err), Some(stamp), Some(sample))
+                    }
+                }
             }
             Self::Bytes(b) => {
                 if b.len() as u64 > MAX_FILE {
-                    return (Err("too large".into()), None, None);
+                    return (LoadOutcome::DeterministicErr("too large".into()), None, None);
                 }
-                (decode_image_bytes(b, None), None, None)
+                match decode_image_bytes(b, None) {
+                    Ok(img) => (LoadOutcome::Loaded(img), None, None),
+                    Err(err) => (LoadOutcome::DeterministicErr(err), None, None),
+                }
             }
             Self::Resource(reference) => {
                 let b = match reference.load() {
                     Ok(b) => b,
-                    Err(e) => return (Err(e), None, None),
+                    Err(e) => return (LoadOutcome::DeterministicErr(e), None, None),
                 };
                 if b.len() as u64 > MAX_FILE {
-                    return (Err("too large".into()), None, None);
+                    return (LoadOutcome::DeterministicErr("too large".into()), None, None);
                 }
-                (decode_image_bytes(&b, Some((reference.width, reference.height))), None, None)
+                match decode_image_bytes(&b, Some((reference.width, reference.height))) {
+                    Ok(img) => (LoadOutcome::Loaded(img), None, None),
+                    Err(err) => (LoadOutcome::DeterministicErr(err), None, None),
+                }
             }
         }
     }
@@ -446,18 +473,24 @@ pub(crate) fn classify_open_error_is_deterministic(err: &std::io::Error) -> bool
 }
 
 #[cfg(test)]
-static INJECTED_OPEN_ERR: Mutex<Option<(String, std::io::ErrorKind)>> = Mutex::new(None);
+static INJECTED_OPEN_ERRS: LazyLock<
+    Mutex<std::collections::HashMap<String, std::collections::VecDeque<std::io::ErrorKind>>>,
+> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(test)]
 pub(crate) fn fail_next_open_with(path: &str, kind: std::io::ErrorKind) {
-    *INJECTED_OPEN_ERR.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_string(), kind));
+    INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_string()).or_default().push_back(kind);
 }
 
 pub(crate) fn open_regular_or_injected(path: &str) -> std::io::Result<std::fs::File> {
     #[cfg(test)]
     if let Some(kind) = {
-        let mut g = INJECTED_OPEN_ERR.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|(p, _)| p == path) { g.take().map(|(_, k)| k) } else { None }
+        let mut g = INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner());
+        let popped = g.get_mut(path).and_then(|q| q.pop_front());
+        if g.get(path).is_some_and(std::collections::VecDeque::is_empty) {
+            g.remove(path);
+        }
+        popped
     } {
         return Err(std::io::Error::new(kind, "injected open error"));
     }
@@ -465,11 +498,23 @@ pub(crate) fn open_regular_or_injected(path: &str) -> std::io::Result<std::fs::F
 }
 
 #[cfg(test)]
-static STAMP_OVERRIDE: Mutex<Option<(String, FileStamp)>> = Mutex::new(None);
+static STAMP_OVERRIDES: LazyLock<Mutex<std::collections::HashMap<String, FileStamp>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 #[cfg(test)]
-pub(crate) fn set_stamp_override_for_test(path: &str, stamp: Option<FileStamp>) {
-    *STAMP_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = stamp.map(|s| (path.to_string(), s));
+pub(crate) struct StampOverrideGuard(String);
+
+#[cfg(test)]
+impl Drop for StampOverrideGuard {
+    fn drop(&mut self) {
+        STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_stamp_for_test(path: &str, stamp: FileStamp) -> StampOverrideGuard {
+    STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), stamp);
+    StampOverrideGuard(path.to_string())
 }
 
 pub(crate) fn stamp_from_metadata(meta: &std::fs::Metadata) -> Option<FileStamp> {
@@ -495,10 +540,8 @@ pub(crate) fn stamp_from_metadata(meta: &std::fs::Metadata) -> Option<FileStamp>
 
 pub(crate) fn stamp_from_metadata_for_path(path: &str, meta: &std::fs::Metadata) -> Option<FileStamp> {
     #[cfg(test)]
-    if let Some((p, fixed)) = &*STAMP_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner())
-        && p == path
-    {
-        return Some(*fixed);
+    if let Some(fixed) = STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied() {
+        return Some(fixed);
     }
     #[cfg(not(test))]
     let _ = path;
@@ -665,7 +708,10 @@ fn cached(key: &CacheKey, blocking_mode: bool) -> CacheLookup {
                 {
                     return CacheLookup::Revalidating;
                 }
-                super::image_queue::Poll::Dropped => {}
+                super::image_queue::Poll::Dropped if is_err => {
+                    schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                    return CacheLookup::Revalidating;
+                }
                 _ => {}
             }
         }
@@ -706,9 +752,17 @@ pub(crate) fn has_cached_path_stamp(path: &str, expected_stamp: Option<FileStamp
 /// Pictures prepared at once.
 const WORKERS: usize = 2;
 
+static ENCODE_BACKOFF: super::image_queue::TransientBackoff<CacheKey> = super::image_queue::TransientBackoff::new();
+
+#[derive(Clone)]
+enum PreparedResult {
+    Ready(Done),
+    Transient,
+}
+
 #[derive(Clone)]
 struct Prepared {
-    done: Done,
+    result: PreparedResult,
     stamp: Option<FileStamp>,
     err_sample: Option<u64>,
     decoded_dims: Option<(u32, u32)>,
@@ -721,11 +775,21 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock
         super::image_queue::DEFAULT_MAX_WAITING,
         |key| {
             let seq = next_decode_seq();
-            let (done, stamp, err_sample, decoded_dims) = std::panic::catch_unwind(|| prepare(key))
-                .unwrap_or_else(|_| (Err("decode failed".into()), None, None, None));
-            Prepared { done, stamp, err_sample, decoded_dims, seq }
+            let (result, stamp, err_sample, decoded_dims) = std::panic::catch_unwind(|| prepare(key))
+                .unwrap_or_else(|_| (PreparedResult::Ready(Err("decode failed".into())), None, None, None));
+            Prepared { result, stamp, err_sample, decoded_dims, seq }
         },
         |key, res| {
+            let done = match &res.result {
+                PreparedResult::Transient => {
+                    ENCODE_BACKOFF.record_failure(key.clone());
+                    return;
+                }
+                PreparedResult::Ready(d) => {
+                    ENCODE_BACKOFF.clear(key);
+                    d
+                }
+            };
             let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let cache = guard.get_or_insert_with(|| lru::LruCache::new(CACHE_MAX));
             if cache.peek(key).is_some_and(|existing| existing.seq > res.seq) {
@@ -734,7 +798,7 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock
             cache.put(
                 key.clone(),
                 CacheEntry {
-                    done: res.done.clone(),
+                    done: done.clone(),
                     stamp: res.stamp,
                     err_sample: res.err_sample,
                     seq: res.seq,
@@ -742,15 +806,47 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock
                 },
             );
             drop(guard);
-            if res.done.is_ok()
+            if done.is_ok()
                 && let Source::Path(p) = &key.0
                 && let Some(dims) = res.decoded_dims
             {
                 super::image_header::record_decoded_dimensions(p, dims, res.stamp);
             }
         },
-        |_, _| notify_ready(),
-        |_| notify_ready(),
+        |key, res| match &res.result {
+            PreparedResult::Transient => {
+                if let Some((attempt, retry_at)) = ENCODE_BACKOFF.pending_deadline(key) {
+                    schedule_delayed_notify_at(retry_at);
+                    #[cfg(test)]
+                    if let Source::Path(p) = &key.0 {
+                        tests::emit_path_event(p, tests::TestEvent::EncodeTransient(attempt));
+                    }
+                    let _ = attempt;
+                    return;
+                }
+                notify_ready();
+                #[cfg(test)]
+                if let Source::Path(p) = &key.0 {
+                    let attempt = ENCODE_BACKOFF.peek(key).map_or(0, |(n, _)| n);
+                    tests::emit_path_event(p, tests::TestEvent::EncodeTransient(attempt));
+                }
+            }
+            PreparedResult::Ready(_) => {
+                notify_ready();
+                #[cfg(test)]
+                if let Source::Path(p) = &key.0 {
+                    tests::emit_path_event(p, tests::TestEvent::EncodeDone);
+                }
+            }
+        },
+        |key| {
+            notify_ready();
+            #[cfg(test)]
+            if let Source::Path(p) = &key.0 {
+                tests::emit_path_event(p, tests::TestEvent::EncodeDropped);
+            }
+            let _ = key;
+        },
     )
 });
 
@@ -793,44 +889,102 @@ static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, RevalidateRes
             }
             RevalidateResult::Transient => {}
         },
-        |(_, _, _, _, was_err), &outcome| match outcome {
-            RevalidateResult::Changed => notify_ready(),
-            RevalidateResult::Unchanged if *was_err => notify_ready(),
-            RevalidateResult::Transient if *was_err => schedule_delayed_notify(CACHE_CHECK_COOLDOWN),
-            RevalidateResult::Unchanged | RevalidateResult::Transient => {}
+        |(key, _, _, _, was_err), &outcome| {
+            match outcome {
+                RevalidateResult::Changed => notify_ready(),
+                RevalidateResult::Unchanged if *was_err => notify_ready(),
+                RevalidateResult::Transient if *was_err => schedule_delayed_notify(CACHE_CHECK_COOLDOWN),
+                RevalidateResult::Unchanged | RevalidateResult::Transient => {}
+            }
+            #[cfg(test)]
+            if let Source::Path(p) = &key.0 {
+                tests::emit_path_event(p, tests::TestEvent::EncodeRecheckDone(outcome));
+            }
+            let _ = key;
         },
-        |_| notify_ready(),
+        |(key, _, _, _, _)| {
+            notify_ready();
+            #[cfg(test)]
+            if let Source::Path(p) = &key.0 {
+                tests::emit_path_event(p, tests::TestEvent::EncodeDropped);
+            }
+            let _ = key;
+        },
     )
 });
 
-static DELAYED_WAKE_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+struct DelayedWakeState {
+    deadlines: Vec<std::time::Instant>,
+    active: bool,
+}
+
+static DELAYED_WAKE: Mutex<DelayedWakeState> = Mutex::new(DelayedWakeState { deadlines: Vec::new(), active: false });
+static DELAYED_WAKE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+#[cfg(test)]
+static FAIL_NEXT_DELAYED_WAKE_SPAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn instant_abs_diff(a: std::time::Instant, b: std::time::Instant) -> std::time::Duration {
+    if a >= b { a - b } else { b - a }
+}
 
 pub(crate) fn schedule_delayed_notify(delay: std::time::Duration) {
-    let target = std::time::Instant::now() + delay;
-    let mut g = DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
-    let need_spawn = g.is_none();
-    *g = Some(g.map_or(target, |prev| prev.min(target)));
-    if need_spawn {
-        drop(g);
-        let _ = std::thread::Builder::new().name("mare-image-wake".into()).spawn(|| {
+    schedule_delayed_notify_at(std::time::Instant::now() + delay);
+}
+
+pub(crate) fn schedule_delayed_notify_at(target: std::time::Instant) {
+    let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    st.deadlines.retain(|&d| d > now || d == target);
+    if !st.deadlines.iter().any(|&d| instant_abs_diff(d, target) <= std::time::Duration::from_millis(1)) {
+        if st.deadlines.len() >= 64
+            && let Some((idx, _)) = st.deadlines.iter().enumerate().max_by_key(|&(_, d)| *d)
+        {
+            st.deadlines.swap_remove(idx);
+        }
+        st.deadlines.push(target);
+    }
+    if st.active {
+        DELAYED_WAKE_CV.notify_one();
+        return;
+    }
+    st.active = true;
+    drop(st);
+
+    #[cfg(test)]
+    if FAIL_NEXT_DELAYED_WAKE_SPAWN.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+        st.active = false;
+        return;
+    }
+
+    if std::thread::Builder::new()
+        .name("mare-image-wake".into())
+        .spawn(|| {
             loop {
-                let next = *DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(at) = next else {
+                let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                if st.deadlines.iter().any(|&d| d <= now) {
+                    st.deadlines.retain(|&d| d > now);
+                    drop(st);
+                    notify_ready();
+                    #[cfg(test)]
+                    tests::emit_delayed_wake();
+                    continue;
+                }
+                let Some(next) = st.deadlines.iter().copied().min() else {
+                    st.active = false;
                     return;
                 };
-                let now = std::time::Instant::now();
-                if at > now {
-                    std::thread::sleep(at - now);
-                }
-                let mut g = DELAYED_WAKE_AT.lock().unwrap_or_else(|e| e.into_inner());
-                if g.is_some_and(|t| t <= std::time::Instant::now()) {
-                    *g = None;
-                    drop(g);
-                    notify_ready();
-                    return;
-                }
+                let wait = next.saturating_duration_since(now);
+                let (guard, _) = DELAYED_WAKE_CV.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
+                drop(guard);
             }
-        });
+        })
+        .is_err()
+    {
+        let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+        st.active = false;
     }
 }
 
@@ -966,10 +1120,14 @@ pub(crate) fn note_pending_local_image() {
     }
 }
 
-/// The prepared picture, or `None` while it is queued (then it is queued now, at most once).
+/// The prepared picture, or `None` while it is queued or awaiting retry backoff (then it is queued now, at most once).
 fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<Done> {
     let blocking_mode = BLOCKING.with(|b| b.get());
     let key = (src.clone(), max_cols, max_rows, proto, cell_px());
+    if !blocking_mode && let Some((_, retry_after)) = ENCODE_BACKOFF.pending_deadline(&key) {
+        schedule_delayed_notify_at(retry_after);
+        return None;
+    }
     match cached(&key, blocking_mode) {
         CacheLookup::Hit(v) => return Some(v),
         CacheLookup::Revalidating => return None,
@@ -977,12 +1135,21 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
     }
     let job = QUEUE.submit(key);
     if blocking_mode && !matches!(src, Source::Resource(_)) {
-        return job.try_wait().map(|p| p.done);
+        return match job.try_wait()? {
+            Prepared { result: PreparedResult::Ready(done), .. } => Some(done),
+            Prepared { result: PreparedResult::Transient, .. } => None,
+        };
     }
     // Resource loaders need the Lua event loop; never block that thread during replay.
     match job.poll() {
-        super::image_queue::Poll::Ready(p) => Some(p.done),
-        super::image_queue::Poll::Dropped => Some(Err("image worker unavailable".into())),
+        super::image_queue::Poll::Ready(p) => match p.result {
+            PreparedResult::Ready(done) => Some(done),
+            PreparedResult::Transient => None,
+        },
+        super::image_queue::Poll::Dropped => {
+            schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+            None
+        }
         super::image_queue::Poll::Pending => {
             if blocking_mode && matches!(src, Source::Resource(_)) {
                 REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
@@ -992,14 +1159,31 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
     }
 }
 
-/// Cache-only decoded dimensions lookup for `BudgetExceeded` fallback measurement consistency.
-fn cached_decoded_dims(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<(u32, u32)> {
+/// Cache-only decoded dimensions and final encoded row count for layout & measurement consistency.
+fn cached_encoded_info(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<((u32, u32), usize)> {
     CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_mut()
         .and_then(|c| c.peek(&(src.clone(), max_cols, max_rows, proto, cell_px())))
-        .and_then(|entry| entry.done.as_ref().ok().map(|enc| enc.dims))
+        .and_then(|entry| entry.done.as_ref().ok().map(|enc| (enc.dims, enc.rows)))
+}
+
+fn initial_reserved_rows(
+    w: u32,
+    h: u32,
+    max_cols: usize,
+    max_rows: usize,
+    proto: Protocol,
+    (cw, ch): (u32, u32),
+) -> usize {
+    let (_, rows) = fit_in(w, h, max_cols, max_rows, (cw, ch));
+    if proto == Protocol::Sixel {
+        let th = (rows as u32 * ch).min(h);
+        (th.div_ceil(ch) as usize).max(1)
+    } else {
+        rows
+    }
 }
 
 /// Cache-only failure observation for a node's complete source fallback; never performs IO.
@@ -1013,7 +1197,7 @@ pub fn failed(src: &Source, max_cols: usize, max_rows: usize, width: usize) -> b
         .is_some_and(|entry| entry.done.is_err())
 }
 
-type PrepareOutcome = (Done, Option<FileStamp>, Option<u64>, Option<(u32, u32)>);
+type PrepareOutcome = (PreparedResult, Option<FileStamp>, Option<u64>, Option<(u32, u32)>);
 
 fn prepare(key: &CacheKey) -> PrepareOutcome {
     let (src, max_cols, max_rows, proto, (cw, ch)) = key;
@@ -1022,8 +1206,9 @@ fn prepare(key: &CacheKey) -> PrepareOutcome {
     tests::gate(src);
     let (img_res, stamp, err_sample) = src.load_with_meta();
     let img = match img_res {
-        Ok(i) => i,
-        Err(e) => return (Err(e), stamp, err_sample, None),
+        LoadOutcome::Loaded(i) => i,
+        LoadOutcome::DeterministicErr(e) => return (PreparedResult::Ready(Err(e)), stamp, err_sample, None),
+        LoadOutcome::Transient => return (PreparedResult::Transient, stamp, None, None),
     };
     let decoded_dims = (img.width(), img.height());
     let done = (|| {
@@ -1063,7 +1248,7 @@ fn prepare(key: &CacheKey) -> PrepareOutcome {
         let seqs = out.ok_or("too large to send")?;
         Ok(Encoded { rows: final_rows, dims: decoded_dims, seqs: seqs.into() })
     })();
-    (done, stamp, err_sample, Some(decoded_dims))
+    (PreparedResult::Ready(done), stamp, err_sample, Some(decoded_dims))
 }
 
 /// Narrowest room (cells) a picture is drawn in; narrower gets the text placeholder.
@@ -1169,9 +1354,10 @@ fn render_inner(
         };
     }
     // the size from the header (non-blocking cache lookup + background probe): unreadable means it can't be drawn
+    let cached_info = cached_encoded_info(src, max_cols, max_rows, proto);
     let known_dims = match super::image_header::lookup_nonblocking(src) {
         super::image_header::Lookup::Ready(Some(dims)) => Some(dims),
-        super::image_header::Lookup::BudgetExceeded => cached_decoded_dims(src, max_cols, max_rows, proto),
+        super::image_header::Lookup::BudgetExceeded => cached_info.map(|(dims, _)| dims),
         super::image_header::Lookup::Ready(None) => {
             return placeholder_inner(src, path_hint, None, width, theme, None);
         }
@@ -1193,7 +1379,11 @@ fn render_inner(
     {
         return placeholder_inner(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme, Some((w, h)));
     }
-    let reserved_rows = known_dims.map_or(1, |(w, h)| fit_in(w, h, max_cols, max_rows, cell_px()).1);
+    let reserved_rows = match (known_dims, cached_info) {
+        (Some(kdims), Some((edims, enc_rows))) if kdims == edims => enc_rows,
+        (Some((w, h)), _) => initial_reserved_rows(w, h, max_cols, max_rows, proto, cell_px()),
+        (None, _) => 1,
+    };
     let outside = known_dims.is_some()
         && WINDOW.with(|window| {
             window.get().is_some_and(|(start, end)| {

@@ -139,6 +139,7 @@ fn render_when_ready(src: &Source, max_rows: usize, max_cols: usize) -> Vec<Line
 static GATE: Mutex<bool> = Mutex::new(false);
 static GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 static GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GATE_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 
 static HEADER_GATE: Mutex<bool> = Mutex::new(false);
 static HEADER_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
@@ -157,6 +158,107 @@ static SAMPLE_GATE: Mutex<bool> = Mutex::new(false);
 static SAMPLE_GATE_CV: std::sync::Condvar = std::sync::Condvar::new();
 static SAMPLE_GATE_ENTERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TestEvent {
+    HeaderDone,
+    HeaderTransient(u8),
+    HeaderDropped,
+    HeaderRecheckDone(RevalidateResult),
+    EncodeDone,
+    EncodeTransient(u8),
+    EncodeDropped,
+    EncodeRecheckDone(RevalidateResult),
+}
+
+type PathSubList = Vec<(u64, std::sync::mpsc::Sender<TestEvent>)>;
+type PathEventSubs = Mutex<std::collections::HashMap<String, PathSubList>>;
+type WakeSubs = Mutex<Vec<(u64, std::sync::mpsc::Sender<()>)>>;
+
+static PATH_EVENT_SUBS: LazyLock<PathEventSubs> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static PATH_SUB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) struct PathEventRx {
+    path: String,
+    id: u64,
+    rx: std::sync::mpsc::Receiver<TestEvent>,
+}
+
+impl PathEventRx {
+    pub(crate) fn recv_until(&self, pred: impl Fn(&TestEvent) -> bool, timeout: std::time::Duration) -> TestEvent {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for path event on {}", self.path);
+            let ev =
+                self.rx.recv_timeout(rem).unwrap_or_else(|e| panic!("path event wait failed on {}: {e}", self.path));
+            if pred(&ev) {
+                return ev;
+            }
+        }
+    }
+}
+
+impl Drop for PathEventRx {
+    fn drop(&mut self) {
+        let mut g = PATH_EVENT_SUBS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(vec) = g.get_mut(&self.path) {
+            vec.retain(|(id, _)| *id != self.id);
+            if vec.is_empty() {
+                g.remove(&self.path);
+            }
+        }
+    }
+}
+
+pub(crate) fn subscribe_path_events(path: &str) -> PathEventRx {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = PATH_SUB_ID.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    PATH_EVENT_SUBS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_string()).or_default().push((id, tx));
+    PathEventRx { path: path.to_string(), id, rx }
+}
+
+pub(crate) fn emit_path_event(path: &str, event: TestEvent) {
+    let subs = PATH_EVENT_SUBS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(list) = subs.get(path) {
+        for (_, tx) in list {
+            let _ = tx.send(event);
+        }
+    }
+}
+
+static DELAYED_WAKE_SUBS: LazyLock<WakeSubs> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub(crate) struct DelayedWakeRx {
+    id: u64,
+    rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl DelayedWakeRx {
+    pub(crate) fn recv_timeout(&self, timeout: std::time::Duration) {
+        self.rx.recv_timeout(timeout).expect("timed out waiting for delayed wake notification");
+    }
+}
+
+impl Drop for DelayedWakeRx {
+    fn drop(&mut self) {
+        DELAYED_WAKE_SUBS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.id);
+    }
+}
+
+pub(crate) fn subscribe_delayed_wake() -> DelayedWakeRx {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = PATH_SUB_ID.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    DELAYED_WAKE_SUBS.lock().unwrap_or_else(|e| e.into_inner()).push((id, tx));
+    DelayedWakeRx { id, rx }
+}
+
+pub(super) fn emit_delayed_wake() {
+    let subs = DELAYED_WAKE_SUBS.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, tx) in subs.iter() {
+        let _ = tx.send(());
+    }
+}
+
 fn wait_gate(gate: &Mutex<bool>, cv: &std::sync::Condvar, entered: &std::sync::atomic::AtomicUsize) {
     let g = gate.lock().unwrap_or_else(|e| e.into_inner());
     if *g {
@@ -171,6 +273,7 @@ pub(super) fn gate(src: &Source) {
     if matches!(src, Source::Bytes(b) if b.ends_with(b"gated"))
         || matches!(src, Source::Path(p) if p.ends_with("-gated.png") || p.contains("-allgated"))
     {
+        *GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
         wait_gate(&GATE, &GATE_CV, &GATE_ENTERED);
     }
 }
@@ -604,7 +707,10 @@ fn sixel_recomputes_rows_and_restores_cursor_safely() {
         *p = image::Rgba([(x ^ y) as u8, (x * 3) as u8, (y * 5) as u8, 255]);
     }
     let png = png_bytes(&DynamicImage::ImageRgba8(img)).unwrap();
-    let enc = prepare(&(Source::Bytes(png.into()), 10, 8, Protocol::Sixel, (8, 16))).0.unwrap();
+    let enc = match prepare(&(Source::Bytes(png.into()), 10, 8, Protocol::Sixel, (8, 16))).0 {
+        PreparedResult::Ready(r) => r.unwrap(),
+        PreparedResult::Transient => panic!("unexpected transient result for bytes source"),
+    };
     assert!(enc.rows >= 1 && enc.rows <= 8);
     // Single-row render without trailing graphics newline ends with `\r`, not `\r\x1b[1A`.
     let out = finish_encoded(
@@ -645,7 +751,7 @@ fn path_image_cache_invalidates_on_overwrite_and_recovers_from_partial_write() {
     std::fs::write(&pic, &corrupt_png).unwrap();
     let pic_s = pic.to_string_lossy().into_owned();
     let fixed_stamp = source_stamp(&src).expect("corrupt PNG stamp");
-    set_stamp_override_for_test(&pic_s, Some(fixed_stamp));
+    let _stamp_guard = override_stamp_for_test(&pic_s, fixed_stamp);
     assert_eq!(super::super::image_header::dimensions(&src), Some((4, 4)));
     {
         let _blocking = blocking();
@@ -669,7 +775,7 @@ fn path_image_cache_invalidates_on_overwrite_and_recovers_from_partial_write() {
         lines.iter().find_map(|l| l.raw.as_deref().map(str::to_string)).expect("valid 4x4 PNG must render Kitty image")
     };
     assert!(raw_4x4.contains("c=2,r=2,"), "expected 2x2 cells for 4x4 at 2x2 cell_px: {raw_4x4:?}");
-    set_stamp_override_for_test(&pic_s, None);
+    drop(_stamp_guard);
 
     // 3. Overwriting the same path with a 4x16 PNG must update both header dimensions and encoded payload.
     let png_4x16 =
@@ -992,10 +1098,11 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
     assert_eq!(ph_ready[0].plain(), "[image: none-hdrgated.png 4×4]");
 
     // 3. Stalled metadata & error-sample rechecks during background revalidation must never block render().
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let recheck_path = dir.path().join("recheck-metagated-samplegated.png");
+    let recheck_s = recheck_path.to_string_lossy().into_owned();
     std::fs::write(&recheck_path, b"corrupt-png-payload").unwrap();
-    let recheck_src = Source::Path(recheck_path.to_string_lossy().into_owned());
+    let recheck_src = Source::Path(recheck_s.clone());
+    let recheck_rx = subscribe_path_events(&recheck_s);
     let _settled = render_when_ready(&recheck_src, 10, 40);
     std::thread::sleep(Duration::from_millis(25)); // pass initial CHECK_COOLDOWN so next render queues recheck
     {
@@ -1005,9 +1112,11 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         wait_until_entered(&META_GATE_ENTERED, prev_meta);
         let (_lines, _) = render_on_thread(recheck_src.clone());
     }
-    // Wait deterministically for the metadata-phase `Unchanged` wakeup before arming sample gate.
-    rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await })
-        .expect("revalidation phase did not emit completion wakeup");
+    // Wait deterministically for this exact path's metadata-phase Unchanged completion before sample phase.
+    recheck_rx.recv_until(
+        |ev| matches!(ev, TestEvent::HeaderRecheckDone(RevalidateResult::Unchanged)),
+        Duration::from_secs(5),
+    );
     std::thread::sleep(Duration::from_millis(25)); // pass refreshed verified_at cooldown before sample phase
     {
         let prev_sample = SAMPLE_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
@@ -1016,11 +1125,13 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         wait_until_entered(&SAMPLE_GATE_ENTERED, prev_sample);
         let (_lines, _) = render_on_thread(recheck_src);
     }
-    rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await })
-        .expect("sample revalidation phase did not settle");
+    recheck_rx.recv_until(
+        |ev| matches!(ev, TestEvent::HeaderRecheckDone(RevalidateResult::Unchanged)),
+        Duration::from_secs(5),
+    );
 
     // 4. Valid 4x16 >512 KiB APP1 JPEG (`BudgetExceeded` on header) decodes via QUEUE AND
-    //    synchronizes decoded dimensions so `measure_only()` and `window()` match final 8 rows (`R3-P2-1`).
+    //    synchronizes decoded dimensions so `measure_only()` and `window()` match final 8 rows.
     let mut jpg_bytes = std::io::Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 16, image::Rgba([255, 0, 0, 255])))
         .to_rgb8()
@@ -1057,13 +1168,15 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
     assert!(offscreen.iter().all(|l| l.raw.is_none()));
     assert_eq!(suppressed(), sup_before + 1, "offscreen BudgetExceeded image must be suppressed after decode");
 
-    // 5. blocking() replay mode delegates header & decode I/O to a background worker thread rather
-    //    than running synchronously on the calling replay thread.
-    let replay_path = dir.path().join("replay-hdrgated.png");
+    // 5. blocking() replay mode delegates both header probe and decode/encode to background worker
+    //    threads rather than running synchronously on the calling replay thread.
+    let replay_path = dir.path().join("replay-allgated.png");
     std::fs::write(&replay_path, tiny()).unwrap();
     let replay_src = Source::Path(replay_path.to_string_lossy().into_owned());
     let prev_hdr = HEADER_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let prev_enc = GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
     let hdr_closed = close_header_gate();
+    let enc_closed = close_gate();
     let (r_tx, r_rx) = mpsc::channel();
     let replay_handle = std::thread::spawn(move || {
         let caller_tid = std::thread::current().id();
@@ -1072,11 +1185,21 @@ fn render_thread_does_not_block_while_local_header_or_decode_is_stalled() {
         let _ = r_tx.send((caller_tid, lines));
     });
     wait_until_entered(&HEADER_GATE_ENTERED, prev_hdr);
-    let worker_tid = HEADER_GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()).expect("worker entered HEADER_GATE");
-    assert_ne!(worker_tid, replay_handle.thread().id(), "blocking() replay must execute probe off the replay thread");
+    let hdr_worker_tid =
+        HEADER_GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()).expect("worker entered HEADER_GATE");
+    assert_ne!(
+        hdr_worker_tid,
+        replay_handle.thread().id(),
+        "blocking() replay must run header probe off replay thread"
+    );
     drop(hdr_closed);
+    wait_until_entered(&GATE_ENTERED, prev_enc);
+    let enc_worker_tid = GATE_THREAD.lock().unwrap_or_else(|e| e.into_inner()).expect("worker entered GATE");
+    assert_ne!(enc_worker_tid, replay_handle.thread().id(), "blocking() replay must run encode off replay thread");
+    drop(enc_closed);
     let (caller_tid, replay_lines) = r_rx.recv_timeout(Duration::from_secs(5)).expect("blocking replay timed out");
-    assert_ne!(worker_tid, caller_tid);
+    assert_ne!(hdr_worker_tid, caller_tid);
+    assert_ne!(enc_worker_tid, caller_tid);
     assert_eq!(replay_lines.len(), 2);
     assert!(replay_lines[1].raw.is_some());
 
@@ -1090,22 +1213,21 @@ fn delayed_stale_recheck_never_evicts_newer_sibling_cache_entry() {
 
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("stale-recheckgated.png");
-    let path_s = path.to_string_lossy().into_owned();
-    let src = Source::Path(path_s.clone());
-    let theme = Theme::default();
-
-    // 1. Write v1 (4x4), settle both SIZES and CACHE (at max_cols=30) under v1 stamp.
-    std::fs::write(&path, tiny()).unwrap();
-    let stamp_v1 = source_stamp(&src).unwrap();
     set_protocol(Protocol::Kitty);
     set_cell_px(2, 2);
+
+    // Direction A: stale `HEADER_CHECK_QUEUE` (`popped == true`) triggers `invalidate_path_cache_if_stamp`
+    // while `CACHE` already holds a newer `stamp_v2` entry at another size key.
+    let path = dir.path().join("stale-hdr-recheckgated.png");
+    let path_s = path.to_string_lossy().into_owned();
+    let src = Source::Path(path_s.clone());
+    std::fs::write(&path, tiny()).unwrap();
+    let stamp_v1 = source_stamp(&src).unwrap();
     let ready_v1 = render_when_ready(&src, 16, 30);
     assert_eq!(ready_v1.len(), 2);
     assert!(super::super::image_header::has_cached_header_stamp(&path_s, Some(stamp_v1)));
     assert!(has_cached_path_stamp(&path_s, Some(stamp_v1)));
 
-    // 2. Pass CHECK_COOLDOWN and pause HEADER_CHECK_QUEUE for v1 inside RECHECK_GATE.
     std::thread::sleep(Duration::from_millis(25));
     let prev_recheck = RECHECK_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
     let recheck_closed = close_recheck_gate();
@@ -1115,30 +1237,389 @@ fn delayed_stale_recheck_never_evicts_newer_sibling_cache_entry() {
     );
     wait_until_entered(&RECHECK_GATE_ENTERED, prev_recheck);
 
-    // 3. Overwrite with v2 (4x8) and decode v2 at max_cols=40 into CACHE (misses v1's max_cols=30 key,
-    //    going straight to QUEUE while v1's HEADER_CHECK_QUEUE stays paused inside RECHECK_GATE).
+    // Overwrite with v2 (4x8) and populate CACHE at max_cols=40 directly via encode() under blocking()
+    // WITHOUT probing SIZES via lookup_nonblocking(), so SIZES retains v1's expected_seq (`popped == true`).
     let png_v2 =
         png_bytes(&DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 8, image::Rgba([20, 40, 220, 255]))))
             .unwrap();
-    std::fs::write(&path, png_v2).unwrap();
+    std::fs::write(&path, &png_v2).unwrap();
     let stamp_v2 = source_stamp(&src).unwrap();
     assert_ne!(stamp_v1, stamp_v2);
-    let ready_v2 = {
+    let enc_v2 = {
         let _b = blocking();
-        render(&src, 16, 40, 40, &theme)
+        encode(&src, 40, 16, Protocol::Kitty).expect("v2 encode must complete").unwrap()
     };
-    assert_eq!(ready_v2.len(), 4);
+    assert_eq!(enc_v2.rows, 4);
     assert!(has_cached_path_stamp(&path_s, Some(stamp_v2)));
+    assert!(super::super::image_header::has_cached_header_stamp(&path_s, Some(stamp_v1)));
 
-    // 4. Release stale v1 HEADER_CHECK_QUEUE (sees Changed against v1, runs after-hook);
-    //    versioned invalidation must preserve the newer stamp_v2 entry in CACHE.
+    let rx = subscribe_path_events(&path_s);
     drop(recheck_closed);
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-    let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), super::ready()).await });
+    rx.recv_until(|ev| matches!(ev, TestEvent::HeaderRecheckDone(RevalidateResult::Changed)), Duration::from_secs(5));
+    assert!(!super::super::image_header::has_cached_header_stamp(&path_s, Some(stamp_v1)), "SIZES v1 must be popped");
+    assert!(!has_cached_path_stamp(&path_s, Some(stamp_v1)), "CACHE v1 must be evicted by stale stamp invalidation");
+    assert!(has_cached_path_stamp(&path_s, Some(stamp_v2)), "CACHE v2 must be spared by stamp check");
+
+    // Direction B: stale `SAMPLE_QUEUE` (`popped == true`) triggers `invalidate_path_if_stamp`
+    // while `SIZES` already holds a newer `stamp_v2` entry.
+    let path2 = dir.path().join("stale-enc-recheckgated.png");
+    let path2_s = path2.to_string_lossy().into_owned();
+    let src2 = Source::Path(path2_s.clone());
+    std::fs::write(&path2, tiny()).unwrap();
+    let stamp2_v1 = source_stamp(&src2).unwrap();
+    assert_eq!(render_when_ready(&src2, 16, 30).len(), 2);
+    assert!(super::super::image_header::has_cached_header_stamp(&path2_s, Some(stamp2_v1)));
+    assert!(has_cached_path_stamp(&path2_s, Some(stamp2_v1)));
+
+    std::thread::sleep(Duration::from_millis(25));
+    let prev_recheck2 = RECHECK_GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let recheck_closed2 = close_recheck_gate();
+    assert!(encode(&src2, 30, 16, Protocol::Kitty).is_some());
+    wait_until_entered(&RECHECK_GATE_ENTERED, prev_recheck2);
+
+    // Overwrite with v2 and update SIZES directly via image_header::dimensions() without touching CACHE key (30, 16).
+    std::fs::write(&path2, &png_v2).unwrap();
+    let stamp2_v2 = source_stamp(&src2).unwrap();
+    assert_ne!(stamp2_v1, stamp2_v2);
+    assert_eq!(super::super::image_header::dimensions(&src2), Some((4, 8)));
+    assert!(super::super::image_header::has_cached_header_stamp(&path2_s, Some(stamp2_v2)));
+    assert!(has_cached_path_stamp(&path2_s, Some(stamp2_v1)));
+
+    let rx2 = subscribe_path_events(&path2_s);
+    drop(recheck_closed2);
+    rx2.recv_until(|ev| matches!(ev, TestEvent::EncodeRecheckDone(RevalidateResult::Changed)), Duration::from_secs(5));
+    assert!(!has_cached_path_stamp(&path2_s, Some(stamp2_v1)), "CACHE v1 must be popped by SAMPLE_QUEUE");
     assert!(
-        has_cached_path_stamp(&path_s, Some(stamp_v2)),
-        "delayed stale v1 header recheck must never evict newer v2 entry in CACHE"
+        super::super::image_header::has_cached_header_stamp(&path2_s, Some(stamp2_v2)),
+        "SIZES v2 must be spared by stamp check"
     );
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}
+
+#[test]
+fn sixel_layout_rows_match_measure_and_window_for_odd_height_and_shrunk_encode() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let theme = Theme::default();
+
+    // 1. Non-divisible 5x6 image at 2x2 cell_px under Sixel: pending, draw, measure_only, and window
+    //    must all agree on 3 rows (never fit_in's 4 rows).
+    set_protocol(Protocol::Sixel);
+    set_cell_px(2, 2);
+    let odd_png =
+        png_bytes(&DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(5, 6, image::Rgba([40, 120, 220, 255]))))
+            .unwrap();
+    let odd_path = dir.path().join("odd-5x6-sixel-gated.png");
+    let odd_s = odd_path.to_string_lossy().into_owned();
+    std::fs::write(&odd_path, &odd_png).unwrap();
+    let odd_src = Source::Path(odd_s.clone());
+    assert_eq!(super::super::image_header::dimensions(&odd_src), Some((5, 6)));
+
+    let prev_gate = GATE_ENTERED.load(std::sync::atomic::Ordering::Acquire);
+    let gate_closed = close_gate();
+    let odd_rx = subscribe_path_events(&odd_s);
+    let pending = render(&odd_src, 10, 40, 40, &theme);
+    wait_until_entered(&GATE_ENTERED, prev_gate);
+    assert_eq!(pending.len(), 3, "Sixel 5x6 pending reserved rows must already match 3 final rows");
+    drop(gate_closed);
+    odd_rx.recv_until(|ev| matches!(ev, TestEvent::EncodeDone), std::time::Duration::from_secs(5));
+
+    let drawn = render(&odd_src, 10, 40, 40, &theme);
+    assert_eq!(drawn.len(), 3);
+    assert!(drawn[2].raw.is_some());
+    let measured = {
+        let _m = measure_only();
+        render(&odd_src, 10, 40, 40, &theme)
+    };
+    assert_eq!(measured.len(), drawn.len(), "measure_only must match Sixel 5x6 drawn row count");
+    let sup0 = suppressed();
+    let windowed = {
+        let _w = window(10, 20);
+        let _o = row_offset(0);
+        render(&odd_src, 10, 40, 40, &theme)
+    };
+    assert_eq!(windowed.len(), drawn.len(), "window() must match Sixel 5x6 drawn row count");
+    assert_eq!(suppressed(), sup0 + 1);
+
+    // 2. Large noisy Sixel image that exceeds MAX_BYTES on initial pass and halves pixel height
+    //    during encode must still keep measure_only() == window() == final drawn rows.
+    set_cell_px(8, 16);
+    let mut noisy = image::RgbaImage::new(1024, 608);
+    for (x, y, p) in noisy.enumerate_pixels_mut() {
+        let r = ((x.wrapping_mul(197) ^ y.wrapping_mul(311)) & 0xff) as u8;
+        let g = ((x.wrapping_mul(383) + y.wrapping_mul(113)) & 0xff) as u8;
+        let b = (((x + 17).wrapping_mul(251) ^ y.wrapping_mul(419)) & 0xff) as u8;
+        *p = image::Rgba([r, g, b, 255]);
+    }
+    let noisy_png = png_bytes(&DynamicImage::ImageRgba8(noisy)).unwrap();
+    let noisy_src = Source::Bytes(noisy_png.into());
+    let fit_rows = fit_in(1024, 608, 128, 38, (8, 16)).1;
+    assert_eq!(fit_rows, 38);
+    let drawn_noisy = {
+        let _b = blocking();
+        render(&noisy_src, 38, 128, 128, &theme)
+    };
+    assert!(
+        drawn_noisy.len() < fit_rows && drawn_noisy.last().and_then(|l| l.raw.as_ref()).is_some(),
+        "noisy Sixel exceeding MAX_BYTES must downscale rows ({} < {fit_rows})",
+        drawn_noisy.len()
+    );
+    let measured_noisy = {
+        let _m = measure_only();
+        render(&noisy_src, 38, 128, 128, &theme)
+    };
+    assert_eq!(measured_noisy.len(), drawn_noisy.len(), "measure_only must match size-shrunk Sixel drawn rows");
+    let sup1 = suppressed();
+    let offscreen_noisy = {
+        let _w = window(100, 140);
+        let _o = row_offset(0);
+        render(&noisy_src, 38, 128, 128, &theme)
+    };
+    assert_eq!(offscreen_noisy.len(), drawn_noisy.len(), "window() must match size-shrunk Sixel drawn rows");
+    assert_eq!(suppressed(), sup1 + 1);
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}
+
+#[test]
+fn multiple_transient_backoff_deadlines_and_spawn_failure_recover_via_notifications() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let timeout = Duration::from_secs(5);
+    let wake_rx = subscribe_delayed_wake();
+
+    // 1. Delayed-wake spawn failure resets `active` so the next scheduled wake still fires cleanly.
+    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(true, std::sync::atomic::Ordering::Release);
+    schedule_delayed_notify(Duration::from_millis(5));
+    assert!(!DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner()).active, "spawn failure must clear active flag");
+    schedule_delayed_notify(Duration::from_millis(5));
+    wake_rx.recv_timeout(timeout);
+
+    // 2. Two independent images with distinct backoff deadlines (A: attempt 3 = 50ms, B: attempt 4 = 100ms).
+    let path_a = dir.path().join("backoff-a.png");
+    let path_b = dir.path().join("backoff-b.png");
+    let path_a_s = path_a.to_string_lossy().into_owned();
+    let path_b_s = path_b.to_string_lossy().into_owned();
+    std::fs::write(&path_a, tiny()).unwrap();
+    std::fs::write(&path_b, tiny()).unwrap();
+    let src_a = Source::Path(path_a_s.clone());
+    let src_b = Source::Path(path_b_s.clone());
+    let rx_a = subscribe_path_events(&path_a_s);
+    let rx_b = subscribe_path_events(&path_b_s);
+
+    // Arm B first (wait out attempt 3's 50ms backoff so attempt 4 arms a 100ms backoff),
+    // then arm A (3 transient errors -> 50ms earlier deadline!).
+    for expected in 1..=4u8 {
+        if expected == 4 {
+            wake_rx.recv_timeout(timeout);
+        }
+        fail_next_open_with(&path_b_s, ErrorKind::PermissionDenied);
+        assert_eq!(super::super::image_header::lookup_nonblocking(&src_b), super::super::image_header::Lookup::Pending);
+        assert_eq!(
+            rx_b.recv_until(|ev| matches!(ev, TestEvent::HeaderTransient(_)), timeout),
+            TestEvent::HeaderTransient(expected)
+        );
+    }
+    for expected in 1..=3u8 {
+        fail_next_open_with(&path_a_s, ErrorKind::PermissionDenied);
+        assert_eq!(super::super::image_header::lookup_nonblocking(&src_a), super::super::image_header::Lookup::Pending);
+        assert_eq!(
+            rx_a.recv_until(|ev| matches!(ev, TestEvent::HeaderTransient(_)), timeout),
+            TestEvent::HeaderTransient(expected)
+        );
+    }
+    assert_eq!(super::super::image_header::header_backoff_state(&path_a_s).map(|(n, _)| n), Some(3));
+    assert_eq!(super::super::image_header::header_backoff_state(&path_b_s).map(|(n, _)| n), Some(4));
+
+    // Wake 1 fires for A (~50ms): A recovers, while B is STILL backed off (Pending) and remains armed!
+    wake_rx.recv_timeout(timeout);
+    assert_eq!(super::super::image_header::lookup_nonblocking(&src_a), super::super::image_header::Lookup::Pending);
+    rx_a.recv_until(|ev| matches!(ev, TestEvent::HeaderDone), timeout);
+    assert_eq!(
+        super::super::image_header::lookup_nonblocking(&src_a),
+        super::super::image_header::Lookup::Ready(Some((4, 4)))
+    );
+    assert!(
+        super::super::image_header::header_backoff_state(&path_b_s).is_some(),
+        "B must remain backed off after A's earlier deadline fires"
+    );
+    assert_eq!(super::super::image_header::lookup_nonblocking(&src_b), super::super::image_header::Lookup::Pending);
+
+    // Wake 2 fires automatically for B (~100ms) with ZERO extra UI triggers; B recovers cleanly.
+    wake_rx.recv_timeout(timeout);
+    assert!(super::super::image_header::header_backoff_state(&path_b_s).is_none());
+    assert_eq!(super::super::image_header::lookup_nonblocking(&src_b), super::super::image_header::Lookup::Pending);
+    rx_b.recv_until(|ev| matches!(ev, TestEvent::HeaderDone), timeout);
+    assert_eq!(
+        super::super::image_header::lookup_nonblocking(&src_b),
+        super::super::image_header::Lookup::Ready(Some((4, 4)))
+    );
+}
+
+#[test]
+fn streaming_markdown_recovers_from_dropped_and_transient_exhausted_images() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let timeout = Duration::from_secs(5);
+    let theme = Theme::default();
+    set_protocol(Protocol::Kitty);
+    set_cell_px(2, 2);
+
+    // 1. Header Poll::Dropped keeps StreamingMarkdown unsettled and recovers on next frame.
+    let drop_hdr_path = dir.path().join("drop-hdr.png");
+    let drop_hdr_s = drop_hdr_path.to_string_lossy().into_owned();
+    std::fs::write(&drop_hdr_path, tiny()).unwrap();
+    let drop_hdr_rx = subscribe_path_events(&drop_hdr_s);
+    let mut sm_hdr_drop = super::super::markdown::StreamingMarkdown::new();
+    sm_hdr_drop.push(&format!("![img]({drop_hdr_s})\n"));
+
+    super::super::image_header::fail_next_header_spawn_for_test();
+    let u0 = unsettled();
+    let _ = sm_hdr_drop.render_from(40, &theme, 0);
+    assert!(unsettled() > u0, "dropped header probe must leave StreamingMarkdown unsettled");
+    drop_hdr_rx.recv_until(|ev| matches!(ev, TestEvent::HeaderDropped), timeout);
+
+    // Next render_from (without external invalidation) must re-submit and eventually render Kitty image.
+    let mut settled_lines = Vec::new();
+    for _ in 0..8 {
+        let u = unsettled();
+        let lines = sm_hdr_drop.render_from(40, &theme, 0);
+        if unsettled() == u && lines.iter().any(|l| l.raw.is_some()) {
+            settled_lines = lines;
+            break;
+        }
+        drop_hdr_rx.recv_until(|ev| matches!(ev, TestEvent::HeaderDone | TestEvent::EncodeDone), timeout);
+    }
+    assert!(settled_lines.iter().any(|l| l.raw.is_some()), "StreamingMarkdown must recover from dropped header");
+
+    // 2. >6 consecutive transient header errors (8 failures) never settle to permanent Invalid.
+    let exhaust_path = dir.path().join("exhaust-transient.png");
+    let exhaust_s = exhaust_path.to_string_lossy().into_owned();
+    std::fs::write(&exhaust_path, tiny()).unwrap();
+    let exhaust_src = Source::Path(exhaust_s.clone());
+    let exhaust_rx = subscribe_path_events(&exhaust_s);
+    let mut sm_exhaust = super::super::markdown::StreamingMarkdown::new();
+    sm_exhaust.push(&format!("![img]({exhaust_s})\n"));
+
+    for attempt in 1..=8u8 {
+        while super::super::image_header::header_backoff_state(&exhaust_s).is_some() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fail_next_open_with(&exhaust_s, ErrorKind::PermissionDenied);
+        let u = unsettled();
+        let _ = sm_exhaust.render_from(40, &theme, 0);
+        assert!(unsettled() > u, "attempt {attempt} must keep StreamingMarkdown unsettled");
+        let ev = exhaust_rx.recv_until(|e| matches!(e, TestEvent::HeaderTransient(_)), timeout);
+        assert_eq!(ev, TestEvent::HeaderTransient(attempt));
+    }
+    assert_eq!(
+        super::super::image_header::lookup_nonblocking(&exhaust_src),
+        super::super::image_header::Lookup::Pending
+    );
+    while super::super::image_header::header_backoff_state(&exhaust_s).is_some() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = sm_exhaust.render_from(40, &theme, 0);
+    exhaust_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
+    let _ = sm_exhaust.render_from(40, &theme, 0);
+    exhaust_rx.recv_until(|e| matches!(e, TestEvent::EncodeDone), timeout);
+    let u = unsettled();
+    let recovered_exhaust = sm_exhaust.render_from(40, &theme, 0);
+    assert_eq!(unsettled(), u);
+    assert!(recovered_exhaust.iter().any(|l| l.raw.is_some()), "header must recover after >6 transient failures");
+
+    // 3. Encode Poll::Dropped + load_with_meta transient open failures stay unsettled and recover.
+    let enc_path = dir.path().join("drop-and-transient-enc.png");
+    let enc_s = enc_path.to_string_lossy().into_owned();
+    std::fs::write(&enc_path, tiny()).unwrap();
+    let enc_rx = subscribe_path_events(&enc_s);
+    let mut sm_enc = super::super::markdown::StreamingMarkdown::new();
+    sm_enc.push(&format!("![img]({enc_s})\n"));
+
+    // First settle header cleanly.
+    let _ = sm_enc.render_from(40, &theme, 0);
+    enc_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
+
+    // Drop encode job via QUEUE spawn failure: must stay unsettled (no frozen `"image worker unavailable"`).
+    QUEUE.fail_next_spawn();
+    let u_drop = unsettled();
+    let dropped_lines = sm_enc.render_from(40, &theme, 0);
+    assert!(unsettled() > u_drop, "dropped encode job must keep StreamingMarkdown unsettled");
+    assert!(
+        dropped_lines.iter().all(|l| !l.plain().contains("unavailable")),
+        "dropped encode must reserve/wait instead of rendering fatal error placeholder"
+    );
+    enc_rx.recv_until(|e| matches!(e, TestEvent::EncodeDropped), timeout);
+
+    // Inject 3 transient open errors into QUEUE (`load_with_meta`) -> enters ENCODE_BACKOFF, never caches Err.
+    for attempt in 1..=3u8 {
+        fail_next_open_with(&enc_s, ErrorKind::PermissionDenied);
+        let u_tr = unsettled();
+        let _ = sm_enc.render_from(40, &theme, 0);
+        assert!(unsettled() > u_tr, "transient encode error must keep StreamingMarkdown unsettled");
+        let ev = enc_rx.recv_until(|e| matches!(e, TestEvent::EncodeTransient(_)), timeout);
+        assert_eq!(ev, TestEvent::EncodeTransient(attempt));
+    }
+    let key = (Source::Path(enc_s.clone()), 40usize, 16usize, Protocol::Kitty, (2u32, 2u32));
+    assert!(ENCODE_BACKOFF.pending_deadline(&key).is_some(), "encode must remain in backoff after attempt 3");
+    while ENCODE_BACKOFF.pending_deadline(&key).is_some() {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let _ = sm_enc.render_from(40, &theme, 0);
+    enc_rx.recv_until(|e| matches!(e, TestEvent::EncodeDone), timeout);
+    let u_done = unsettled();
+    let enc_recovered = sm_enc.render_from(40, &theme, 0);
+    assert_eq!(unsettled(), u_done);
+    assert!(
+        enc_recovered.iter().any(|l| l.raw.is_some()),
+        "StreamingMarkdown must recover from dropped & transient encode"
+    );
+
+    // 4. SAMPLE_QUEUE Poll::Dropped during CACHE error recheck keeps encode unsettled until recheck runs.
+    let recheck_drop_path = dir.path().join("drop-sample-recheck.png");
+    let recheck_drop_s = recheck_drop_path.to_string_lossy().into_owned();
+    let valid_png = tiny();
+    let mut corrupt = valid_png.clone();
+    let cn = corrupt.len();
+    for b in &mut corrupt[cn - 20..cn - 12] {
+        *b ^= 0xff;
+    }
+    std::fs::write(&recheck_drop_path, &corrupt).unwrap();
+    let recheck_drop_src = Source::Path(recheck_drop_s.clone());
+    let fixed_drop_stamp = source_stamp(&recheck_drop_src).expect("corrupt stamp");
+    let _drop_stamp_guard = override_stamp_for_test(&recheck_drop_s, fixed_drop_stamp);
+    let recheck_drop_rx = subscribe_path_events(&recheck_drop_s);
+    assert_eq!(render_when_ready(&recheck_drop_src, 16, 40).len(), 1);
+    std::fs::write(&recheck_drop_path, &valid_png).unwrap();
+    std::thread::sleep(CACHE_CHECK_COOLDOWN + Duration::from_millis(5));
+
+    SAMPLE_QUEUE.fail_next_spawn();
+    let mut sm_recheck_drop = super::super::markdown::StreamingMarkdown::new();
+    sm_recheck_drop.push(&format!("![img]({recheck_drop_s})\n"));
+    let u_rd = unsettled();
+    let _ = sm_recheck_drop.render_from(40, &theme, 0);
+    assert!(unsettled() > u_rd, "dropped error recheck must keep StreamingMarkdown unsettled");
+    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeDropped), timeout);
+
+    let _ = sm_recheck_drop.render_from(40, &theme, 0);
+    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeRecheckDone(RevalidateResult::Changed)), timeout);
+    let _ = sm_recheck_drop.render_from(40, &theme, 0);
+    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::HeaderDone), timeout);
+    let _ = sm_recheck_drop.render_from(40, &theme, 0);
+    recheck_drop_rx.recv_until(|e| matches!(e, TestEvent::EncodeDone), timeout);
+    let u_rd_ok = unsettled();
+    let rd_lines = sm_recheck_drop.render_from(40, &theme, 0);
+    assert_eq!(unsettled(), u_rd_ok);
+    assert!(rd_lines.iter().any(|l| l.raw.is_some()), "StreamingMarkdown must recover after dropped error recheck");
 
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
@@ -1181,8 +1662,8 @@ fn non_regular_local_paths_do_not_block_or_probe() {
         assert_eq!(super::super::image_header::dimensions(&Source::Path(sock_s.clone())), None);
         assert_eq!(super::super::image_header::dimensions(&Source::Path("/dev/null".into())), None);
         assert_eq!(path_sample_hash(&fifo_s), None);
-        assert!(Source::Path(fifo_s.clone()).load_with_meta().0.is_err());
-        assert!(Source::Path("/dev/zero".into()).load_with_meta().0.is_err());
+        assert!(matches!(Source::Path(fifo_s.clone()).load_with_meta().0, LoadOutcome::DeterministicErr(_)));
+        assert!(matches!(Source::Path("/dev/zero".into()).load_with_meta().0, LoadOutcome::DeterministicErr(_)));
 
         let lines = render(&Source::Path(fifo_s), 10, 40, 40, &t);
         assert_eq!(lines.len(), 1);
