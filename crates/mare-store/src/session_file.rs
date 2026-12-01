@@ -182,19 +182,38 @@ impl SessionFile {
                 && (point.lock_dev, point.lock_ino, point.revision) == lock_tuple
         });
         if needs_commit_point {
-            // If an interrupted materialization left both `.jsonl` and `.jsonl.gz` on disk while
-            // `.commit` still points at `.jsonl.gz`, preserve that committed prefix boundary rather
-            // than promoting uncommitted tail records.
-            let preserved_len = committed.and_then(|point| {
-                if !gz_exists || point.len > len {
-                    return None;
+            // If an interrupted materialization or compression left both `.jsonl` and `.jsonl.gz`
+            // on disk while `.commit` still points at `.jsonl.gz`, preserve that committed prefix
+            // boundary rather than promoting uncommitted tail records.
+            let preserved_len = match committed {
+                Some(point) if gz_exists => {
+                    let gz_file = File::open(&gz)?;
+                    if crate::lock::commit_point_matches_handles(&gz_file, point, lock_tuple)? {
+                        if point.len > len {
+                            anyhow::bail!(
+                                "{CORRUPT}: durable fork boundary exceeds materialized length in {}",
+                                path.display()
+                            );
+                        }
+                        if point.len > 0 {
+                            use std::io::Read;
+                            let mut last = [0u8; 1];
+                            file.seek(SeekFrom::Start(point.len - 1))?;
+                            file.read_exact(&mut last)?;
+                            if last[0] != b'\n' {
+                                anyhow::bail!(
+                                    "{CORRUPT}: durable fork boundary is not a complete line in {}",
+                                    path.display()
+                                );
+                            }
+                        }
+                        Some(point.len)
+                    } else {
+                        None
+                    }
                 }
-                let gz_file = File::open(&gz).ok()?;
-                crate::lock::commit_point_matches_handles(&gz_file, point, lock_tuple)
-                    .ok()
-                    .filter(|&ok| ok)
-                    .map(|_| point.len)
-            });
+                _ => None,
+            };
             // The marker is a rebuildable projection. Establish a durable baseline for legacy
             // journals before any new writer can append to them; for empty sessions, record the
             // zero-length commit point so an interrupted first batch cannot be mistaken for a
@@ -206,6 +225,13 @@ impl SessionFile {
                 durable_syncs += 1;
             }
             crate::lock::write_committed_prefix(path, &file, preserved_len.unwrap_or(len))?;
+            if preserved_len.is_some() {
+                match std::fs::remove_file(&gz) {
+                    Ok(()) => sync_dir(path)?,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
         }
         Ok(Self {
             path: path.to_path_buf(),

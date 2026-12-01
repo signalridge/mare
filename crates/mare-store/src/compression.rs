@@ -39,9 +39,9 @@ pub const MAX_CONCURRENT_JOBS: usize = 2;
 /// Suffix added to compressed session logs.
 pub const COMPRESSED_SUFFIX: &str = ".gz";
 const RUN_MARKER_FILE_NAME: &str = "compression.lock";
-const COMPRESS_TEMP_PREFIX: &str = ".mare-compress-";
-const DECOMPRESS_TEMP_PREFIX: &str = ".mare-decompress-";
-const TEMP_SUFFIX: &str = ".tmp";
+pub(crate) const COMPRESS_TEMP_PREFIX: &str = ".mare-compress-";
+pub(crate) const DECOMPRESS_TEMP_PREFIX: &str = ".mare-decompress-";
+pub(crate) const TEMP_SUFFIX: &str = ".tmp";
 const IO_BUF_SIZE: usize = 64 * 1024;
 
 fn session_temp_tag(plain_path: &Path) -> String {
@@ -54,7 +54,7 @@ fn session_temp_tag(plain_path: &Path) -> String {
     format!("{h:016x}-")
 }
 
-fn session_temp_prefix(base: &str, plain_path: &Path) -> String {
+pub(crate) fn session_temp_prefix(base: &str, plain_path: &Path) -> String {
     format!("{base}{}", session_temp_tag(plain_path))
 }
 
@@ -539,9 +539,15 @@ pub fn compress_file_if_cold(path: &Path, min_age: Duration) -> Result<Compressi
         return Ok(CompressionOutcome::SkippedChanged);
     }
 
-    std::fs::remove_file(path)?;
     let gz_file = open_regular_readonly(&gz_path)?;
-    crate::lock::write_committed_prefix(&gz_path, &gz_file, committed_len)?;
+    if let Err(err) = crate::lock::write_committed_prefix(&gz_path, &gz_file, committed_len) {
+        drop(gz_file);
+        let _ = std::fs::remove_file(&gz_path);
+        let _ = crate::lock::sync_dir(&gz_path);
+        return Err(err.into());
+    }
+    drop(gz_file);
+    std::fs::remove_file(path)?;
     crate::lock::sync_dir(path)?;
     Ok(CompressionOutcome::Compressed)
 }

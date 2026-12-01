@@ -543,7 +543,36 @@ fn interrupted_materialization_with_both_files_preserves_gz_commit_boundary_on_r
 
     let reopened = SessionFile::open_existing(&plain, None).unwrap();
     drop(reopened);
+    assert!(!gz.exists(), "superseded .jsonl.gz must be cleaned up after recovering interrupted materialization");
     let point = crate::lock::read_committed_prefix(&plain).unwrap().unwrap();
     assert_eq!(point.len, durable_len, "must preserve gz commit boundary instead of promoting m2");
     assert_eq!(read_fork_snapshot(&plain, Some("inter")).unwrap().len(), 2);
+}
+
+#[test]
+fn compress_commit_rebind_failure_cleans_up_gz_and_preserves_plain_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("2026-01-01T00-00-00_rebindfail.jsonl");
+    let gz = compressed_path(&plain);
+    let ten_days = Duration::from_secs(10 * 24 * 60 * 60);
+
+    let mut writer = SessionFile::create_new(&plain).unwrap();
+    writer.append(&json!({"type":"session","version":3,"session_id":"rebindfail","cwd":"/w"}), true).unwrap();
+    writer.append(&json!({"type":"message","entry_id":"m1"}), true).unwrap();
+    let durable_len = crate::lock::read_committed_prefix(&plain).unwrap().unwrap().len;
+    writer.append(&json!({"type":"message","entry_id":"m2"}), false).unwrap();
+    drop(writer);
+    set_age(&plain, ten_days);
+
+    crate::lock::FAIL_COMMIT_WRITE.with(|c| c.set(1));
+    assert!(compress_file_if_cold(&plain, crate::compression::DEFAULT_MIN_AGE).is_err());
+    assert!(plain.is_file(), "plain .jsonl must remain on disk when .commit rebind fails");
+    assert!(!gz.exists(), "newly persisted .jsonl.gz must be rolled back if .commit rebind fails");
+    assert_eq!(crate::lock::read_committed_prefix(&plain).unwrap().unwrap().len, durable_len);
+    assert_eq!(read_fork_snapshot(&plain, Some("rebindfail")).unwrap().len(), 2);
+
+    // Missing compressed path must not create an orphan lock file when probing fork snapshot.
+    let missing_gz = dir.path().join("2026-01-01T00-00-00_missing.jsonl.gz");
+    assert!(read_fork_snapshot(&missing_gz, None).is_err());
+    assert!(!lock_path(&missing_gz).exists(), "probing missing .jsonl.gz must not leave an orphan lock file");
 }

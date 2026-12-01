@@ -253,17 +253,41 @@ fn delete_session_by_plain_path_removes_compressed_only_and_interrupted_temp_art
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join("2026-01-01T00-00-00_gzonly.jsonl");
     let gz = crate::compression::compressed_path(&plain);
+    let other_plain = dir.path().join("2026-01-01T00-00-01_other.jsonl");
     {
         let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
         std::io::Write::write_all(&mut enc, b"{\"type\":\"session\",\"version\":3,\"session_id\":\"gzonly\"}\n")
             .unwrap();
         enc.finish().unwrap();
     }
-    // Create session-scoped interrupted temp artifact by triggering a failed compress/decompress prefix match.
+    let c_temp = dir.path().join(format!(
+        "{}crash{}",
+        crate::compression::session_temp_prefix(crate::compression::COMPRESS_TEMP_PREFIX, &plain),
+        crate::compression::TEMP_SUFFIX
+    ));
+    let d_temp = dir.path().join(format!(
+        "{}crash{}",
+        crate::compression::session_temp_prefix(crate::compression::DECOMPRESS_TEMP_PREFIX, &plain),
+        crate::compression::TEMP_SUFFIX
+    ));
+    let unrelated_temp = dir.path().join(format!(
+        "{}keep{}",
+        crate::compression::session_temp_prefix(crate::compression::COMPRESS_TEMP_PREFIX, &other_plain),
+        crate::compression::TEMP_SUFFIX
+    ));
+    std::fs::write(&c_temp, b"partial-compress").unwrap();
+    std::fs::write(&d_temp, b"partial-decompress").unwrap();
+    std::fs::write(&unrelated_temp, b"other-session-temp").unwrap();
+
     let files = session_files(&plain);
     assert!(files.contains(&plain) && files.contains(&gz));
+    assert!(files.contains(&c_temp) && files.contains(&d_temp));
+    assert!(!files.contains(&unrelated_temp));
 
     delete_session(&plain).unwrap();
     assert!(!gz.exists(), "delete via plain path must remove compressed-only representation");
+    assert!(!c_temp.exists(), "interrupted compression temp file must be deleted");
+    assert!(!d_temp.exists(), "interrupted decompression temp file must be deleted");
+    assert!(unrelated_temp.exists(), "unrelated session temp file must remain untouched");
     assert!(!lock_path(&plain).exists());
 }

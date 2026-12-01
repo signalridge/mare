@@ -175,6 +175,9 @@ fn ensure_compressed_commit_boundary(path: &Path) -> Result<bool> {
     if crate::lock::read_committed_prefix(path)?.is_some() {
         return Ok(true);
     }
+    if !path.exists() {
+        return Ok(false);
+    }
     let _lock = crate::lock::lock_session(path)
         .with_context(|| format!("session has no durable fork boundary: {}", path.display()))?;
     if crate::lock::read_committed_prefix(path)?.is_some() {
@@ -199,6 +202,9 @@ enum ForkAttempt {
 
 fn read_compressed_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttempt> {
     if !ensure_compressed_commit_boundary(path)? {
+        if crate::compression::resolve_existing_path(path).is_none() {
+            File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        }
         return Ok(ForkAttempt::Retry);
     }
     let Some(point) = crate::lock::read_committed_prefix(path)? else {
@@ -206,7 +212,12 @@ fn read_compressed_fork_attempt(path: &Path, attempt: usize) -> Result<ForkAttem
     };
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(ForkAttempt::Retry),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if crate::compression::resolve_existing_path(path).is_none() {
+                return Err(err).with_context(|| format!("opening {}", path.display()));
+            }
+            return Ok(ForkAttempt::Retry);
+        }
         Err(err) => return Err(err).with_context(|| format!("opening {}", path.display())),
     };
     let before = crate::stable::fork_stamp_file(&file)?;

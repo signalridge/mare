@@ -500,3 +500,28 @@ fn list_checked_keeps_listing_usable_on_persistent_per_file_refresh_error() {
     assert_eq!(total, 2);
     assert!(rows.iter().any(|r| r.session_id == "good"), "good session must still be listed: {rows:?}");
 }
+
+#[test]
+fn list_checked_propagates_database_errors_instead_of_swallowing_them() {
+    let dir = OwnedTempDir::new();
+    let session = dir.path().join("--w--/s.jsonl");
+    append(&session, &[header("s", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Mutate the file so `list_checked` attempts `update_with_change`, and inject a SQLite write error.
+    append(&session, &[user("1", "new msg", 1)]);
+    index
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail_sessions_insert BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'injected db write failure'); END;",
+        )
+        .unwrap();
+
+    let err = index.list_checked(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap_err();
+    assert!(
+        err.chain().any(|c| c.downcast_ref::<rusqlite::Error>().is_some()),
+        "database errors must propagate from list_checked: {err:#}"
+    );
+    assert!(format!("{err:#}").contains("injected db write failure"), "{err:#}");
+}

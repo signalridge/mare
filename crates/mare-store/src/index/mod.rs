@@ -877,16 +877,29 @@ impl Index {
                                 self.unsupported.insert(target.to_string_lossy().into_owned());
                             } else {
                                 self.unsupported.remove(&row.path);
-                                if let Err(update_err) = self.update_with_change(target, None)
-                                    && update_err.to_string().contains(crate::UNSUPPORTED_VERSION)
-                                {
-                                    self.unsupported.insert(target.to_string_lossy().into_owned());
+                                match self.update_with_change(target, None) {
+                                    Ok(_) => {}
+                                    Err(update_err)
+                                        if update_err
+                                            .chain()
+                                            .any(|c| c.downcast_ref::<rusqlite::Error>().is_some())
+                                            || must_report_error(&update_err) =>
+                                    {
+                                        return Err(update_err);
+                                    }
+                                    Err(update_err) if update_err.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                                        self.unsupported.insert(target.to_string_lossy().into_owned());
+                                    }
+                                    Err(_) => {}
                                 }
                             }
                         }
                         changed = true;
                     }
                     Err(e) => {
+                        if e.chain().any(|c| c.downcast_ref::<rusqlite::Error>().is_some()) || must_report_error(&e) {
+                            return Err(e);
+                        }
                         let msg = e.to_string();
                         let transient = msg.contains("changed while")
                             || msg.contains("changed repeatedly")

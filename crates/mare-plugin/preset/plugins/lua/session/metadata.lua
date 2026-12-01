@@ -20,7 +20,7 @@ return function(D)
 			local resolved = mare.store.resolve_path(mare.fs.resolve(arg))
 			if resolved then
 				local plain = mare.store.plain_path(resolved)
-				local rows = mare.store.index_read({ scope = "all", archived = "any" })
+				local rows = mare.store.index_read({ scope = "all", archived = "any", path = resolved })
 				for _, row in ipairs(rows) do
 					if row.path == resolved or row.path == arg or mare.store.plain_path(row.path) == plain then
 						return { id = row.session_id, path = resolved }
@@ -42,7 +42,13 @@ return function(D)
 		local function same_project(cwd)
 			return type(cwd) == "string" and cwd ~= "" and D.normalize_cwd(cwd) == resolved_host_cwd
 		end
-		local rows = mare.store.index_read({ scope = "all", archived = "any" })
+		local exact_rows = mare.store.index_read({ scope = "all", archived = "any", session_id = arg })
+		for _, row in ipairs(exact_rows) do
+			if (cross_project or same_project(row.cwd)) and row.session_id == arg then
+				return { id = row.session_id, path = row.path }
+			end
+		end
+		local rows = mare.store.index_read({ scope = "all", archived = "any", session_id_prefix = arg })
 		local hits = {}
 		for _, row in ipairs(rows) do
 			if cross_project or same_project(row.cwd) then

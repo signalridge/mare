@@ -69,6 +69,7 @@ async fn deny_read_store_uses_the_process_cwd_it_opens() {
                 local bad = {}
                 local probes = {
                     read = function() return mare.store.read(REL) end,
+                    read_header = function() return mare.store.read_header(REL) end,
                     compaction = function() return mare.store.read_from_compaction(REL) end,
                     tail = function() return mare.store.read_tail(REL, 1) end,
                     contains = function() return mare.store.file_contains(REL, "needle") end,
@@ -331,6 +332,7 @@ async fn store_cannot_bypass_the_tool_execution_context() {
                 files = function() return mare.store.files(OUTSIDE) end,
                 list = function() return mare.store.list(CWD) end,
                 read_tail = function() return mare.store.read_tail(OUTSIDE, 1) end,
+                read_header = function() return mare.store.read_header(OUTSIDE) end,
                 read_from_compaction = function() return mare.store.read_from_compaction(OUTSIDE) end,
                 file_contains = function() return mare.store.file_contains(OUTSIDE, "test") end,
                 index_append = function() return mare.store.index_append({}) end,
