@@ -720,7 +720,7 @@ return function(D)
 		-- the user's prompt, given back to the input box if it isn't sent
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 		cur.prompt_images = cur.prompt and ev.images or nil
-		cur.prompt_image_markers = ev.image_markers
+		cur.prompt_image_markers = cur.prompt and ev.image_markers or nil
 		cur.out_chars = 0
 		cur.started = mare.task.clock()
 		cur.last_working_label = nil
@@ -1046,6 +1046,7 @@ return function(D)
 		end
 		cur.prompt = nil
 		cur.prompt_images = nil
+		cur.prompt_image_markers = nil
 		if cur.started then
 			local secs = (mare.task.clock() - cur.started) / 1000
 			cur.started = nil

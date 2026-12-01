@@ -35,7 +35,7 @@ function M:list_types() end
 function M:register_type(definition, opts) end
 
 --- Start an isolated child subagent and return its subagent info.
----@param opts {config?: table, cwd?: string, effort?: string, fork?: ("none"|"all")|integer, label?: string, messages?: table[], model?: string, name?: string, output_schema?: table, params?: table, persona?: string, phase?: string, prompt: string, run_id?: string, sections?: table[], seq?: integer, system?: string, task?: string, tools?: string[], type?: string}
+---@param opts mare.SubagentStartParams
 ---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}
 function M:start(opts) end
 

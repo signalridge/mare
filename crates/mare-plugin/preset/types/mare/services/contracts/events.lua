@@ -266,12 +266,17 @@ return {
 				doc = "Submit prompt input to the active UI or agent.",
 				mode = "emit",
 				expose = "lua",
-				emitters = { "commands", "mcp" },
+				emitters = { "commands", "mcp", "ui" },
 				data = object({
 					text = string,
+					mode = { type = "string", enum = { "prompt", "steer", "follow_up" } },
 					images = { type = "array", items = open_object },
 					content = { type = "array", items = open_object },
 					image_markers = { type = "array", items = open_object },
+					draft_id = string,
+					draft_consumed = S.boolean,
+					handled = S.boolean,
+					result = {},
 				}, { "text" }),
 			},
 			["transform"] = {

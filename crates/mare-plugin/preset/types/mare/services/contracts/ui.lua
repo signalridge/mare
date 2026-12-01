@@ -550,17 +550,22 @@ return {
 				}, { "text", "offset", "shell_mode", "external_editor_running", "revision" }),
 			},
 			send_editor = {
-				doc = "Submit the current editor buffer (or override text) to the session's agent lane.",
+				doc = "Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.",
 				expose = "both",
 				access = "primary",
 				admin = true,
 				scope = "session",
 				order = { "text", "..." },
-				params = object({
-					text = string,
-					mode = { type = "string", enum = { "prompt", "steer", "follow_up" } },
-					attachments = { type = "array", items = { type = "object", additionalProperties = true } },
-				}),
+				params = {
+					type = "object",
+					description = "Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.",
+					properties = {
+						text = string,
+						mode = { type = "string", enum = { "prompt", "steer", "follow_up" } },
+						attachments = { type = "array", items = { type = "object", additionalProperties = true } },
+					},
+					additionalProperties = false,
+				},
 				result = object({
 					revision = integer,
 					handled = boolean,
@@ -584,6 +589,65 @@ return {
 					revision = integer,
 					program = string,
 				}, { "running", "text", "revision" }),
+			},
+			claim_draft = {
+				doc = "Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.",
+				expose = "both",
+				access = "primary",
+				admin = true,
+				scope = "session",
+				order = { "draft_id" },
+				params = {
+					type = "object",
+					description = "Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.",
+					properties = {
+						draft_id = {
+							type = "string",
+							title = "mare.DraftId",
+							description = "Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed.",
+						},
+					},
+					required = { "draft_id" },
+					additionalProperties = false,
+				},
+				result = object({
+					claimed = {
+						type = "boolean",
+						description = "True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch.",
+					},
+				}, { "claimed" }),
+			},
+			settle_draft = {
+				doc = 'Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = "restore"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.',
+				expose = "both",
+				access = "primary",
+				admin = true,
+				scope = "session",
+				order = { "draft_id", "action" },
+				params = {
+					type = "object",
+					description = 'Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = "restore"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.',
+					properties = {
+						draft_id = {
+							type = "string",
+							title = "mare.DraftId",
+							description = "Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`.",
+						},
+						action = {
+							type = "string",
+							enum = { "restore", "discard" },
+							description = '`"restore"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `"discard"` releases the claim.',
+						},
+					},
+					required = { "draft_id", "action" },
+					additionalProperties = false,
+				},
+				result = object({
+					settled = {
+						type = "boolean",
+						description = "True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch.",
+					},
+				}, { "settled" }),
 			},
 			-- Lua-only UI service methods.
 			widget = {

@@ -314,25 +314,10 @@ impl App {
         &mut self,
         elements: &[mare_tui::editor::TextElementSnapshot],
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-        let mut selected: Vec<_> = elements
-            .iter()
-            .filter_map(|elem| {
-                self.attachments
-                    .iter()
-                    .find(|(id, _, _)| *id == elem.id)
-                    .map(|(_, token, image)| (elem.range.start, token.clone(), image.clone()))
-            })
-            .collect();
-        selected.sort_by_key(|(position, _, _)| *position);
+        let out = crate::app::editor_bridge::extract_images_and_markers(elements, &self.attachments);
         let live = self.ed().referenced_element_ids();
         self.attachments.retain(|(id, _, _)| live.contains(id));
-        let mut images = Vec::new();
-        let mut markers = Vec::new();
-        for (position, token, image) in selected {
-            images.push(image);
-            markers.push(serde_json::json!({"text":token,"offset":position}));
-        }
-        (images, markers)
+        out
     }
 
     /// Reclaim image ownership on a rejected submission, returning the restored text and the

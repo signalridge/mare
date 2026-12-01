@@ -458,6 +458,7 @@ impl Host {
             Err(e) => return submit_error(e.to_string()),
         };
         let _ = t.set("text", text);
+        let _ = t.set("handled", false);
         if !images.is_empty()
             && let Ok(v) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(images))
         {

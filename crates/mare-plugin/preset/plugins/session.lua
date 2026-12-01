@@ -323,6 +323,9 @@ return {
 				},
 			})
 		)
+		function D.drain_snapshot_cleanups()
+			return true
+		end
 		D.fork_snapshot = select(
 			2,
 			mare_lib.lazy_group(session, { "snapshot_context", "snapshot" }, function()
@@ -498,6 +501,9 @@ return {
 			if type(ev) == "table" and type(ev.plugins) == "table" then
 				for _, name in ipairs(ev.plugins) do
 					if name == PLUGIN_NAME then
+						if D.drain_snapshot_cleanups then
+							D.drain_snapshot_cleanups()
+						end
 						D.store.retire_on_shutdown("reload")
 						return
 					end
@@ -505,6 +511,9 @@ return {
 			end
 		end)
 		ctx:on("app/shutdown", function()
+			if D.drain_snapshot_cleanups then
+				D.drain_snapshot_cleanups()
+			end
 			D.store.retire_on_shutdown("shutdown")
 		end)
 		D.lifecycle.reset()

@@ -2341,6 +2341,332 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
 }
 
 #[tokio::test]
+async fn tui_send_editor_explicit_override_preserves_live_draft_while_empty_arg_restores() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect attached image.\n",
+        )
+        .unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root]
+                }
+            }
+        });
+        let mut b = env.host().faux(json!([])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local live_ed = "unrelated live draft"
+            local live_atts = {}
+            local set_calls = 0
+            local observed_ev = nil
+
+            local orig_frontend = mare.ui.frontend
+            local orig_get = mare.ui.get_editor
+            local orig_set = mare.ui.set_editor
+            mare.ui.frontend = nil
+            mare.ui.get_editor = function()
+                return live_ed
+            end
+            mare.ui.set_editor = function(text, opts)
+                set_calls = set_calls + 1
+                if opts and opts.prepend and live_ed ~= "" and text ~= "" then
+                    live_ed = text .. live_ed
+                else
+                    live_ed = text
+                end
+                if opts and opts.images then
+                    live_atts = opts.images
+                elseif text == "" then
+                    live_atts = {}
+                end
+            end
+
+            ui:handler("submit", "observe-tui-fallback", { order = 1 }, function(ev)
+                observed_ev = {
+                    text = ev.text,
+                    draft_consumed = ev.draft_consumed,
+                    draft_id = ev.draft_id,
+                }
+                return false
+            end)
+
+            local saw_not_sent = 0
+            C.cordis:on("turn/completed", function(res)
+                if type(res) == "table" and res.not_sent then
+                    saw_not_sent = saw_not_sent + 1
+                end
+            end)
+            C.cordis:get("policy"):voter("request/ready", function()
+                return { decision = "deny", reason = "model not configured" }
+            end)
+
+            local deadline = mare.task.clock() + 5000
+            local function wait_for(cond, msg)
+                while not cond() do
+                    assert(mare.task.clock() < deadline, msg)
+                    mare.task.sleep(10)
+                end
+            end
+
+            -- 1. Explicit slash override via local `ui:send_editor(text)` must NOT touch or prepend to `live_ed`.
+            ui:send_editor("/skill:img-skill explicit")
+            wait_for(function() return saw_not_sent >= 1 and not A:activity().busy end, "timed out after explicit slash")
+            assert(observed_ev and observed_ev.draft_consumed == false, "explicit send_editor must set draft_consumed=false")
+            local after_explicit_slash = live_ed
+            local after_explicit_slash_calls = set_calls
+
+            -- 2. Explicit slash override with attachments failing synchronously must NOT leak text or images into `live_ed`.
+            local orig_prompt = A.prompt
+            A.prompt = function()
+                return { error = "agent unavailable" }
+            end
+            local img = { mime = "image/png", data = mare.crypto.base64_encode("PNG-OVERRIDE") }
+            ui:send_editor("/skill:img-skill explicit-with-att", { attachments = { img } })
+            mare.task.sleep(50)
+            A.prompt = orig_prompt
+            local after_sync_slash = live_ed
+            local after_sync_slash_atts = #live_atts
+            local after_sync_slash_calls = set_calls
+
+            -- 3. Explicit non-slash override via local `ui:send_editor(text)` must NOT restore onto `live_ed` on `not_sent`.
+            ui:send_editor("explicit non-slash prompt")
+            wait_for(function() return saw_not_sent >= 2 and not A:activity().busy end, "timed out after explicit prompt")
+            local after_explicit_plain = live_ed
+            local after_explicit_plain_calls = set_calls
+
+            -- 4. Consuming live editor via `ui:send_editor()` (`text == nil`) for a slash command restores on `not_sent`.
+            live_ed = "/skill:img-skill from-editor"
+            ui:send_editor()
+            wait_for(
+                function() return saw_not_sent >= 3 and not A:activity().busy and live_ed ~= "" end,
+                "timed out restoring slash draft after ui:send_editor()"
+            )
+            local restored_slash = live_ed
+
+            -- 5. Consuming live editor via `ui:send_editor()` (`text == nil`) for a plain prompt restores on `not_sent`.
+            live_ed = "plain editor prompt"
+            ui:send_editor()
+            wait_for(
+                function() return saw_not_sent >= 4 and not A:activity().busy and live_ed ~= "" end,
+                "timed out restoring plain draft after ui:send_editor()"
+            )
+            local restored_plain = live_ed
+
+            mare.ui.frontend = orig_frontend
+            mare.ui.get_editor = orig_get
+            mare.ui.set_editor = orig_set
+
+            return mare.json.encode({
+                after_explicit_slash = after_explicit_slash,
+                after_explicit_slash_calls = after_explicit_slash_calls,
+                after_sync_slash = after_sync_slash,
+                after_sync_slash_atts = after_sync_slash_atts,
+                after_sync_slash_calls = after_sync_slash_calls,
+                after_explicit_plain = after_explicit_plain,
+                after_explicit_plain_calls = after_explicit_plain_calls,
+                restored_slash = restored_slash,
+                restored_plain = restored_plain,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["after_explicit_slash"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_explicit_slash_calls"], 0, "{out}");
+        assert_eq!(out["after_sync_slash"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_sync_slash_atts"], 0, "{out}");
+        assert_eq!(out["after_sync_slash_calls"], 0, "{out}");
+        assert_eq!(out["after_explicit_plain"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_explicit_plain_calls"], 0, "{out}");
+        assert_eq!(out["restored_slash"], "/skill:img-skill from-editor", "{out}");
+        assert_eq!(out["restored_plain"], "plain editor prompt", "{out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tui_send_editor_dispatches_input_submit_with_handled_cooperation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "done" }])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local prompt_calls = 0
+            local orig_prompt = A.prompt
+            A.prompt = function(self, text, opts)
+                prompt_calls = prompt_calls + 1
+                return orig_prompt(self, text, opts)
+            end
+
+            local subscriber_events = {}
+            local intercept_next = true
+            local off = C.cordis:on("input/submit", function(ev)
+                subscriber_events[#subscriber_events + 1] = ev.text
+                if intercept_next then
+                    ev.handled = true
+                    ev.result = { intercepted = true }
+                end
+            end)
+
+            -- 1. Formal `input/submit` subscriber sets `ev.handled = true` and suppresses agent fallback.
+            local res1 = ui:send_editor("blocked by subscriber")
+            assert(res1 and res1.handled == true, "send_editor must observe ev.handled = true")
+            assert(type(res1.result) == "table" and res1.result.intercepted == true, "send_editor must return ev.result")
+            assert(prompt_calls == 0, "handled input/submit must not fall back to agent")
+
+            -- 2. Unhandled `ui:send_editor()` notifies formal subscribers and invokes agent fallback at most once
+            --    even when `ui/input.lua` is loaded on a connected TUI host.
+            intercept_next = false
+            local res2 = ui:send_editor("single dispatch")
+            assert(res2 and res2.handled == false, "unhandled send_editor must report handled = false")
+
+            local deadline = mare.task.clock() + 5000
+            while A:activity().busy or #A:list_messages().data < 2 do
+                assert(mare.task.clock() < deadline, "timed out waiting for single-dispatched turn")
+                mare.task.sleep(10)
+            end
+            mare.task.sleep(50)
+
+            off()
+            A.prompt = orig_prompt
+            return mare.json.encode({
+                prompt_calls = prompt_calls,
+                subscriber_events = subscriber_events,
+                msg_count = #A:list_messages().data,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["prompt_calls"], 1, "agent must run at most once on ui:send_editor: {out}");
+        assert_eq!(
+            out["subscriber_events"],
+            json!(["blocked by subscriber", "single dispatch"]),
+            "formal input/submit subscriber must observe both dispatches: {out}"
+        );
+        assert_eq!(out["msg_count"], 2, "must not duplicate user/assistant messages: {out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tui_send_editor_mid_emit_cancel_clears_handling_guard_and_restores_draft() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "after-cancel" }])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            mare.ui.set_editor("cancel mid-emit")
+
+            -- Intercept `mare.ui.set_editor` to verify restoration arguments too.
+            local restored = {}
+            local orig_set_editor = mare.ui.set_editor
+            mare.ui.set_editor = function(text, opts)
+                if type(opts) == "table" and opts.prepend then
+                    restored[#restored + 1] = { text = text, opts = opts }
+                end
+                return orig_set_editor(text, opts)
+            end
+
+            local weak_ev = setmetatable({}, { __mode = "v" })
+            local entered_tx, entered_rx = mare.task.channel()
+            local gate_tx, gate_rx = mare.task.channel()
+            local block_next = true
+            local off = C.cordis:on("input/submit", function(ev)
+                if block_next then
+                    block_next = false
+                    weak_ev[1] = ev
+                    entered_tx:send(true)
+                    gate_rx:recv()
+                end
+            end)
+
+            local send_task = mare.task.spawn(function()
+                return ui:send_editor(nil, {
+                    attachments = { { type = "image", mime = "image/png", data = png_b64 } },
+                })
+            end)
+            assert(entered_rx:recv(), "send_editor did not enter input/submit")
+            send_task:abort()
+            pcall(send_task.wait, send_task)
+            send_task = nil
+            gate_tx:send(true)
+            mare.task.sleep(20)
+            collectgarbage("collect")
+            collectgarbage("collect")
+            local retained_after_cancel = weak_ev[1] ~= nil
+
+            -- Verify subsequent send_editor still runs cleanly and reaches the agent once.
+            local res2 = ui:send_editor("after mid-emit cancel")
+            assert(res2 and res2.handled == false, "subsequent send_editor must still run")
+            local deadline = mare.task.clock() + 5000
+            while A:activity().busy or #A:list_messages().data < 2 do
+                assert(mare.task.clock() < deadline, "timed out waiting for followup turn")
+                mare.task.sleep(10)
+            end
+
+            off()
+            mare.ui.set_editor = orig_set_editor
+
+            return mare.json.encode({
+                retained_after_cancel = retained_after_cancel,
+                restored_count = #restored,
+                restored_text = restored[1] and restored[1].text or "",
+                restored_images = restored[1] and restored[1].opts and #(restored[1].opts.images or {}) or 0,
+                msg_count = #A:list_messages().data,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["retained_after_cancel"], false, "cancelled ev must be collected, not retained: {out}");
+        assert_eq!(out["restored_count"], 1, "{out}");
+        assert_eq!(out["restored_text"], "cancel mid-emit", "{out}");
+        assert_eq!(out["restored_images"], 1, "{out}");
+        assert_eq!(out["msg_count"], 2, "{out}");
+    })
+    .await
+}
+
+#[tokio::test]
 async fn commands_list_available_evaluates_live_busy_state() {
     local(async {
         let env = TestEnv::new().await;
@@ -2701,6 +3027,85 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
         assert_eq!(v["leaked_dir"], false, "complete_paths must not pollute _G.dir: {v}");
         assert_eq!(v["leaked_base"], false, "complete_paths must not pollute _G.base: {v}");
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn commands_run_validates_closed_command_input_and_preserves_delivery_and_duplicate_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local received = {}
+            CM:register("cap-input", {
+                description = "capture CommandInput",
+                run = function(args, input)
+                    received[#received + 1] = { args = args, input = input }
+                end,
+            })
+
+            local bad_extra_ok, bad_extra_err = pcall(CM.run, CM, "/cap-input hi", { extra_private = 1 })
+            assert(not bad_extra_ok, "closed CommandInput must reject undeclared extra fields")
+            local bad_delivery_ok, bad_delivery_err = pcall(CM.run, CM, "/cap-input hi", { delivery = "invalid" })
+            assert(not bad_delivery_ok, "CommandInput must reject invalid delivery values")
+
+            local img1 = { mime = "image/png", data = "AAA=" }
+            local img2 = { mime = "image/jpeg", data = "BBB=" }
+            local img3 = { mime = "image/png", data = "AAA=" }
+            C.cordis:emit("input/submit", {
+                text = "/cap-input dup",
+                content = {
+                    { type = "text", text = "/cap-input dup [Image #1][Image #2][Image #3]" },
+                    { type = "image", mime = "image/png", data = "AAA=" },
+                    { type = "image", mime = "image/jpeg", data = "BBB=" },
+                    { type = "image", mime = "image/png", data = "AAA=" },
+                },
+                images = { img1, img2, img3 },
+                image_markers = {
+                    { text = "[Image #1]", offset = 15 },
+                    { text = "[Image #2]", offset = 25 },
+                    { text = "[Image #3]", offset = 35 },
+                },
+            })
+            C.cordis:emit("input/submit", {
+                text = "/cap-input steered",
+                mode = "steer",
+            })
+
+            return mare.json.encode({
+                extra_code = type(bad_extra_err) == "table" and bad_extra_err.code or tostring(bad_extra_err),
+                delivery_code = type(bad_delivery_err) == "table" and bad_delivery_err.code or tostring(bad_delivery_err),
+                received = received,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["extra_code"], "invalid_arguments", "{out}");
+        assert_eq!(out["delivery_code"], "invalid_arguments", "{out}");
+        let rec = out["received"].as_array().unwrap();
+        assert_eq!(rec.len(), 2, "{out}");
+        assert_eq!(rec[0]["input"]["delivery"], "auto", "{out}");
+        assert_eq!(rec[1]["input"]["delivery"], "steer", "{out}");
+        let imgs = rec[0]["input"]["images"].as_array().unwrap();
+        assert_eq!(imgs.len(), 3, "duplicate images must stay intact in order: {out}");
+        assert_eq!(imgs[0]["type"], "image");
+        assert_eq!(imgs[0]["data"], "AAA=");
+        assert_eq!(imgs[1]["type"], "image");
+        assert_eq!(imgs[1]["data"], "BBB=");
+        assert_eq!(imgs[2]["type"], "image");
+        assert_eq!(imgs[2]["data"], "AAA=");
+        let content = rec[0]["input"]["content"].as_array().unwrap();
+        let content_imgs: Vec<&Value> = content.iter().filter(|b| b["type"] == "image").collect();
+        assert_eq!(content_imgs.len(), 3, "matched content images must not be doubled: {out}");
     })
     .await
 }

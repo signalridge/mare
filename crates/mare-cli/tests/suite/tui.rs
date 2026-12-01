@@ -105,7 +105,7 @@ pub(in crate::suite) struct OwnedVt(Option<VtResources>);
 
 impl OwnedVt {
     async fn new(env: TestEnv, opts: mare_host::HostOptions, w: u16, h: u16) -> Self {
-        let vt = Vt::new(opts, w, h).await.unwrap();
+        let vt = Box::pin(Vt::new(opts, w, h)).await.unwrap();
         Self(Some(VtResources { vt, _env: env }))
     }
 }

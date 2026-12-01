@@ -161,8 +161,8 @@ return function(D)
 	end
 
 	ctx:on("input/submit", function(ev)
-		if ev.handled then
-			if queue_edit then
+		if ev.handled or (D.handling_send_editor and D.handling_send_editor[ev]) then
+			if ev.handled and queue_edit then
 				queue_edit.cancel({ keep_editor = true })
 			end
 			return

@@ -2663,12 +2663,16 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
 
             // Refuse readiness (`not_sent = true`) so the slash prompt fails before admission.
             let policy = rt.host.service_table("policy").unwrap();
+            let agent = rt.host.service_table("agent").unwrap();
             rt.host.lua().globals().set("TEST_POLICY", policy).unwrap();
+            rt.host.lua().globals().set("TEST_AGENT", agent).unwrap();
             rt.host
                 .lua()
                 .load(
                     r#"
+                    _G.READY_CALLS = 0
                     TEST_POLICY:voter("request/ready", function()
+                        _G.READY_CALLS = _G.READY_CALLS + 1
                         return { decision = "deny", reason = "model not configured" }
                     end)
                     "#,
@@ -2770,14 +2774,14 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
             assert_eq!(shell_atts[0].attachment_id, "att-1");
             assert_eq!(shell_atts[0].mime_type.as_deref(), Some("image/png"));
 
-            // Case 2: Clear shared draft, submit explicit override text + image without prior update_editor metadata.
-            rt.host.shell.apply_set_editor(Some(&sid), "", false, false, Vec::new(), Vec::new());
-            let (id2, expect2) = send_and_wait_restore(73, "/img-tpl explicit");
+            // Case 2: Explicit override `text` + image has no shared `draft_id`, so `not_sent` must NOT
+            // overwrite an unrelated shared draft in the host editor.
+            rt.host.shell.apply_set_editor(Some(&sid), "unsent shared draft", false, false, Vec::new(), Vec::new());
             rpc_send(
                 &mut cw,
                 json!({
                     "jsonrpc": "2.0",
-                    "id": id2,
+                    "id": 73,
                     "method": "ui.send_editor",
                     "params": {
                         "session_id": sid,
@@ -2789,41 +2793,84 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
                 }),
             )
             .await;
+            let send_rep2 = read_reply_before(&mut cr, 73, deadline).await;
+            assert!(send_rep2.get("error").is_none(), "{send_rep2}");
+            assert_eq!(send_rep2["result"]["handled"], true, "{send_rep2}");
 
-            let mut send_rep2: Option<J> = None;
-            let mut restored_state2: Option<J> = None;
-            let mut seen_msgs2: Vec<J> = Vec::new();
-            let _ = tokio::time::timeout(remaining_budget(deadline, "case 2 restore"), async {
-                while send_rep2.is_none() || restored_state2.is_none() {
+            // Wait for Case 2's denied turn to settle back to idle before checking
+            // post-settlement draft preservation and starting Case 3.
+            let rem_ms2 = remaining_budget(deadline, "case 2 completion").as_millis().max(1);
+            rt.host
+                .lua()
+                .load(format!(
+                    r#"
+                    local deadline = mare.task.clock() + {rem_ms2}
+                    while mare.task.clock() < deadline do
+                        if (_G.READY_CALLS or 0) >= 2 and not TEST_AGENT:activity().busy then
+                            break
+                        end
+                        mare.task.sleep(10)
+                    end
+                    assert((_G.READY_CALLS or 0) >= 2 and not TEST_AGENT:activity().busy, "case 2 should settle cleanly")
+                    "#
+                ))
+                .eval_async::<()>()
+                .await
+                .unwrap();
+
+            assert_eq!(
+                rt.host.shell.peek_editor().0,
+                "unsent shared draft",
+                "explicit RPC slash override must never clobber or prepend onto the shared draft"
+            );
+
+            // Case 3: Plain-text shared draft (without attachments) also gets a `PendingDraft` and restores on `not_sent`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 74,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl plain"
+                    }
+                }),
+            )
+            .await;
+            let upd_plain = read_reply_before(&mut cr, 74, deadline).await;
+            assert!(upd_plain.get("error").is_none(), "{upd_plain}");
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 75,
+                    "method": "ui.send_editor",
+                    "params": { "session_id": sid }
+                }),
+            )
+            .await;
+            let mut send_rep3: Option<J> = None;
+            let mut restored_plain: Option<J> = None;
+            let mut seen_msgs3: Vec<J> = Vec::new();
+            let _ = tokio::time::timeout(remaining_budget(deadline, "case 3 plain restore"), async {
+                while send_rep3.is_none() || restored_plain.is_none() {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["id"] == id2 {
-                        send_rep2 = Some(msg);
+                    if msg["id"] == 75 {
+                        send_rep3 = Some(msg);
                     } else if msg["method"] == methods::UI_EDITOR_STATE
-                        && msg["params"]["text"].as_str() == Some(expect2.as_str())
+                        && msg["params"]["text"].as_str() == Some("/img-tpl plain")
                     {
-                        restored_state2 = Some(msg["params"].clone());
+                        restored_plain = Some(msg["params"].clone());
                     } else {
-                        seen_msgs2.push(msg);
+                        seen_msgs3.push(msg);
                     }
                 }
             })
             .await;
-            let send_rep2 = send_rep2.unwrap_or_else(|| panic!("missing send_editor2 reply; seen={seen_msgs2:?}"));
-            assert!(send_rep2.get("error").is_none(), "{send_rep2}");
-            let restored_state2 = restored_state2.unwrap_or_else(|| {
-                panic!(
-                    "missing restored ui.editor_state2; shell={:?}; seen={seen_msgs2:?}",
-                    rt.host.shell.peek_editor()
-                )
-            });
-
-            assert_eq!(restored_state2["image_markers"], json!(["[Image #1]"]), "{restored_state2}");
-            assert_eq!(
-                restored_state2["attachments"].as_array().map(Vec::len),
-                Some(1),
-                "explicit RPC slash submit failure must also restore attachment metadata from images: {restored_state2}"
-            );
-            assert_eq!(restored_state2["attachments"][0]["mime_type"], "image/png", "{restored_state2}");
+            assert!(send_rep3.is_some(), "missing plain send reply; seen={seen_msgs3:?}");
+            assert!(restored_plain.is_some(), "missing plain restored ui.editor_state; seen={seen_msgs3:?}");
+            assert_eq!(rt.host.shell.peek_editor().0, "/img-tpl plain");
 
             drop((cw, cr));
             tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
@@ -3229,7 +3276,9 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 .load(
                     r#"
                     _G.DENY_READY = false
+                    _G.READY_CALLS = 0
                     TEST_POLICY:voter("request/ready", function()
+                        _G.READY_CALLS = _G.READY_CALLS + 1
                         if _G.DENY_READY then
                             return { decision = "deny", reason = "model not configured" }
                         end
@@ -3307,8 +3356,8 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 .await
                 .unwrap();
 
-            // Submission 2: explicit text with the EXACT SAME command text, different image B (`image/jpeg`),
-            // denied before admission -> MUST NOT restore Submission 1's `att-A` metadata.
+            // Submission 2: explicit text override with the EXACT SAME command text and image B (`image/jpeg`),
+            // denied before admission -> explicit override has no `draft_id` and must NOT restore or leak `att-A`.
             rpc_send(
                 &mut cw,
                 json!({
@@ -3325,15 +3374,83 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }),
             )
             .await;
+            let send_rep2 = read_reply_before(&mut cr, 12, deadline).await;
+            assert!(send_rep2.get("error").is_none(), "{send_rep2}");
+            tokio::task::yield_now().await;
+            let (ed_text, ed_atts) = rt.host.shell.peek_editor();
+            assert_eq!(ed_text, "");
+            assert!(ed_atts.is_empty(), "{ed_atts:?}");
 
-            let mut send_rep2: Option<J> = None;
+            // Wait for Submission 2's denied turn to settle back to idle before Submission 3 runs.
+            let rem_ms2 = remaining_budget(deadline, "submission 2 completion").as_millis().max(1);
+            rt.host
+                .lua()
+                .load(format!(
+                    r#"
+                    local deadline = mare.task.clock() + {rem_ms2}
+                    while mare.task.clock() < deadline do
+                        if (_G.READY_CALLS or 0) >= 2 and not TEST_AGENT:activity().busy then
+                            break
+                        end
+                        mare.task.sleep(10)
+                    end
+                    assert((_G.READY_CALLS or 0) >= 2 and not TEST_AGENT:activity().busy, "submission 2 should settle cleanly")
+                    "#
+                ))
+                .eval_async::<()>()
+                .await
+                .unwrap();
+
+            // Submission 3: stage shared draft with the EXACT SAME command text and fresh image B metadata
+            // (`att-B`, `image/jpeg`, no `width`), submit with image B, denied -> must restore `att-B`
+            // and MUST NOT leak Submission 1's `att-A` metadata or `width: 11`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/img-tpl look [Image #1]",
+                        "image_markers": ["[Image #1]"],
+                        "attachments": [
+                            {
+                                "attachment_id": "att-B",
+                                "label": "[Image #1]",
+                                "mime_type": "image/jpeg"
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 13, deadline).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [
+                            { "kind": "image", "mime": "image/jpeg", "data": png_b64 }
+                        ]
+                    }
+                }),
+            )
+            .await;
+
+            let mut send_rep3: Option<J> = None;
             let mut restored_state: Option<J> = None;
             let mut seen: Vec<J> = Vec::new();
-            let _ = tokio::time::timeout(remaining_budget(deadline, "submission 2 restore"), async {
-                while send_rep2.is_none() || restored_state.is_none() {
+            let _ = tokio::time::timeout(remaining_budget(deadline, "submission 3 restore"), async {
+                while send_rep3.is_none() || restored_state.is_none() {
                     let msg = rpc_read(&mut cr).await;
-                    if msg["id"] == 12 {
-                        send_rep2 = Some(msg);
+                    if msg["id"] == 14 {
+                        send_rep3 = Some(msg);
                     } else if msg["method"] == methods::UI_EDITOR_STATE
                         && msg["params"]["text"].as_str() == Some("/img-tpl look [Image #1]")
                     {
@@ -3344,7 +3461,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
                 }
             })
             .await;
-            assert!(send_rep2.is_some(), "missing reply 12; seen={seen:?}");
+            assert!(send_rep3.is_some(), "missing reply 14; seen={seen:?}");
             let restored = restored_state.unwrap_or_else(|| {
                 panic!("missing restored ui.editor_state; shell={:?}; seen={seen:?}", rt.host.shell.peek_editor())
             });
@@ -3360,6 +3477,595 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
             assert!(
                 restored["attachments"][0].get("width").is_none_or(J::is_null),
                 "restored attachment must not inherit submission 1's width: {restored}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_draft_claim_and_settle_contract_and_no_private_submit_fields() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let rt = rpc.manager.session(&sid).unwrap();
+            let lua = rt.host.lua();
+            let ui_svc = rt.host.service_table("ui").unwrap();
+            lua.globals().set("TEST_UI", ui_svc).unwrap();
+            lua.globals().set("TEST_CMDS", rt.host.service_table("commands").unwrap()).unwrap();
+            lua.globals().set("TEST_C", mare_kernel::test_ctx(&rt.host.kernel).unwrap()).unwrap();
+            lua.load(
+                r#"
+                _G.SUBMIT_OBSERVED = {}
+                _G.CMD_DELIVERY_OBSERVED = {}
+                TEST_C.cordis:on("input/submit", function(ev)
+                    _G.SUBMIT_OBSERVED[#_G.SUBMIT_OBSERVED + 1] = {
+                        mode = ev.mode,
+                        draft_id = ev.draft_id,
+                        has_private_restore = ev._rpc_draft_restore ~= nil,
+                        has_private_discard = ev._rpc_draft_discard ~= nil,
+                        has_private_claimed = ev._rpc_draft_claimed ~= nil,
+                    }
+                    if ev.draft_id then
+                        -- Claim in handler and keep ownership across input/submit completion.
+                        _G.FIRST_CLAIM = TEST_UI:claim_draft(ev.draft_id)
+                        _G.SECOND_CLAIM = TEST_UI:claim_draft(ev.draft_id)
+                    end
+                end)
+                TEST_CMDS:register("capture-delivery", {
+                    description = "record delivery",
+                    run = function(_, input)
+                        _G.CMD_DELIVERY_OBSERVED[#_G.CMD_DELIVERY_OBSERVED + 1] = input and input.delivery or nil
+                    end,
+                })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            let png_b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 201,
+                    "method": "ui.update_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/capture-delivery staged [Image #1]",
+                        "image_markers": ["[Image #1]"],
+                        "attachments": [
+                            { "attachment_id": "att-claim", "label": "[Image #1]", "mime_type": "image/png" }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let upd = read_reply_before(&mut cr, 201, deadline).await;
+            assert!(upd.get("error").is_none(), "{upd}");
+
+            // Omitting `mode` keeps `ev.mode == nil` and passes `delivery = "auto"` to the command.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 202,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [{ "kind": "image", "mime": "image/png", "data": png_b64 }]
+                    }
+                }),
+            )
+            .await;
+            let send1 = read_reply_before(&mut cr, 202, deadline).await;
+            assert!(send1.get("error").is_none(), "{send1}");
+
+            let draft_id: String =
+                lua.load("return _G.SUBMIT_OBSERVED[1].draft_id").eval().expect("draft_id on input/submit");
+            assert!(!draft_id.is_empty());
+            assert!(lua.load("return _G.FIRST_CLAIM and _G.FIRST_CLAIM.claimed == true").eval::<bool>().unwrap());
+            assert!(lua.load("return _G.SECOND_CLAIM and _G.SECOND_CLAIM.claimed == false").eval::<bool>().unwrap());
+
+            let obs1: String = lua.load("return mare.json.encode(_G.SUBMIT_OBSERVED[1])").eval().unwrap();
+            let obs1_json: J = serde_json::from_str(&obs1).unwrap();
+            assert!(obs1_json.get("mode").is_none() || obs1_json["mode"].is_null(), "{obs1_json}");
+            assert_eq!(obs1_json["has_private_restore"], false);
+            assert_eq!(obs1_json["has_private_discard"], false);
+            assert_eq!(obs1_json["has_private_claimed"], false);
+
+            // Settle via RPC `ui.settle_draft("restore")`, verify buffer restored and second settle is no-op.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 203,
+                    "method": "ui.settle_draft",
+                    "params": { "session_id": sid, "draft_id": draft_id, "action": "restore" }
+                }),
+            )
+            .await;
+            let settle1 = read_reply_before(&mut cr, 203, deadline).await;
+            assert_eq!(settle1["result"]["settled"], true, "{settle1}");
+            let (restored_text, restored_atts) = rt.host.shell.peek_editor();
+            assert_eq!(restored_text, "/capture-delivery staged [Image #1]");
+            assert_eq!(restored_atts.len(), 1);
+            assert_eq!(restored_atts[0].attachment_id, "att-claim");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 204,
+                    "method": "ui.settle_draft",
+                    "params": { "session_id": sid, "draft_id": draft_id, "action": "discard" }
+                }),
+            )
+            .await;
+            let settle2 = read_reply_before(&mut cr, 204, deadline).await;
+            assert_eq!(settle2["result"]["settled"], false, "{settle2}");
+
+            // Explicit `mode: "steer"` is preserved through `commands.run` as `delivery = "steer"`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 205,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "/capture-delivery override",
+                        "mode": "steer"
+                    }
+                }),
+            )
+            .await;
+            let send2 = read_reply_before(&mut cr, 205, deadline).await;
+            assert!(send2.get("error").is_none(), "{send2}");
+
+            let deliveries: String = lua.load("return mare.json.encode(_G.CMD_DELIVERY_OBSERVED)").eval().unwrap();
+            assert_eq!(serde_json::from_str::<J>(&deliveries).unwrap(), json!(["auto", "steer"]));
+
+            drop((cw, cr));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pending_draft() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let rt = rpc.manager.session(&sid).unwrap();
+            let lua = rt.host.lua();
+            lua.globals().set("TEST_AGENT", rt.host.service_table("agent").unwrap()).unwrap();
+            lua.globals().set("TEST_UI", rt.host.service_table("ui").unwrap()).unwrap();
+            lua.globals().set("TEST_CMDS", rt.host.service_table("commands").unwrap()).unwrap();
+            lua.load(
+                r#"
+                _G.PROMPT_CALLS = {}
+                local orig_prompt = TEST_AGENT.prompt
+                TEST_AGENT.prompt = function(self, input, opts)
+                    _G.PROMPT_CALLS[#_G.PROMPT_CALLS + 1] = {
+                        input = input,
+                        when_busy = opts and opts.when_busy or nil,
+                        source = opts and opts.source or nil,
+                    }
+                    return { status = "queued" }
+                end
+                TEST_CMDS:register("fail-while-locked", {
+                    description = "spawn delayed rejection after claiming draft",
+                    run = function(_, input)
+                        local draft_id = input and input.draft_id
+                        local ui_svc = TEST_UI
+                        assert(draft_id and ui_svc:claim_draft(draft_id).claimed, "must claim plain draft")
+                        -- Simulate failure while external editor lock is active (`busy` on restore).
+                        mare.task.spawn(function()
+                            mare.task.sleep(20)
+                            local ok, err = pcall(ui_svc.settle_draft, ui_svc, draft_id, "restore")
+                            _G.BUSY_RESTORE_OK = ok
+                            _G.BUSY_RESTORE_CODE = type(err) == "table" and err.code or nil
+                            -- Fallback discard cleans the claimed draft even while external editor is active.
+                            local dok, dres = pcall(ui_svc.settle_draft, ui_svc, draft_id, "discard")
+                            _G.DISCARD_OK = dok and type(dres) == "table" and dres.settled == true
+                        end)
+                    end,
+                })
+                _G._ORIG_PROMPT = orig_prompt
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            // 1. `ui.send_editor` with `mode = "follow_up"` must invoke `agent.prompt` with `when_busy = "queue"`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 210,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "queued rpc msg",
+                        "mode": "follow_up"
+                    }
+                }),
+            )
+            .await;
+            let follow_rep = read_reply_before(&mut cr, 210, deadline).await;
+            assert!(follow_rep.get("error").is_none(), "{follow_rep}");
+            assert_eq!(follow_rep["result"]["result"]["status"], "queued", "{follow_rep}");
+
+            // 2. Local `ui:send_editor(..., { mode = "follow_up" })` fallback (without `mare.ui.frontend`) also queues.
+            lua.load(
+                r#"
+                local saved_fe = mare.ui.frontend
+                mare.ui.frontend = nil
+                local res = TEST_UI:send_editor("queued local msg", { mode = "follow_up" })
+                mare.ui.frontend = saved_fe
+                assert(type(res) == "table" and res.result and res.result.status == "queued")
+                "#,
+            )
+            .exec_async()
+            .await
+            .unwrap();
+
+            let calls_json: String = lua.load("return mare.json.encode(_G.PROMPT_CALLS)").eval().unwrap();
+            let calls: J = serde_json::from_str(&calls_json).unwrap();
+            assert_eq!(
+                calls,
+                json!([
+                    { "input": "queued rpc msg", "when_busy": "queue", "source": "rpc" },
+                    { "input": "queued local msg", "when_busy": "queue", "source": "rpc" }
+                ]),
+                "{calls}"
+            );
+
+            // 3. Plain-text draft under `external_editor` lock triggers `busy` on `restore` and cleans up on `discard`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 211,
+                    "method": "ui.update_editor",
+                    "params": { "session_id": sid, "text": "/fail-while-locked" }
+                }),
+            )
+            .await;
+            let upd = read_reply_before(&mut cr, 211, deadline).await;
+            assert!(upd.get("error").is_none(), "{upd}");
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 212,
+                    "method": "ui.send_editor",
+                    "params": { "session_id": sid }
+                }),
+            )
+            .await;
+            let send = read_reply_before(&mut cr, 212, deadline).await;
+            assert!(send.get("error").is_none(), "{send}");
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 213,
+                    "method": "ui.set_external_editor",
+                    "params": { "session_id": sid, "action": "start" }
+                }),
+            )
+            .await;
+            let lock = read_reply_before(&mut cr, 213, deadline).await;
+            assert!(lock.get("error").is_none(), "{lock}");
+
+            let settled = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if lua.load("return _G.DISCARD_OK == true").eval::<bool>().unwrap_or(false) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            })
+            .await;
+            assert!(settled.is_ok(), "timed out waiting for async busy-restore + discard settlement");
+            assert!(!lua.load("return _G.BUSY_RESTORE_OK").eval::<bool>().unwrap());
+            assert_eq!(lua.load("return _G.BUSY_RESTORE_CODE").eval::<String>().unwrap(), "busy");
+
+            drop((cw, cr));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_cancellation_expires_unclaimed_offer_and_preserves_claimed_offer() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, cr, cw, task, sid) = setup_rpc(true).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let rt = rpc.manager.session(&sid).unwrap();
+            let lua = rt.host.lua().clone();
+            let (live_sid, epoch) = rt.host.kernel.event_log().session_identity();
+            let live_sid = live_sid.filter(|s| !s.is_empty()).unwrap_or_else(|| sid.clone());
+
+            let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let release = std::sync::Arc::new(tokio::sync::Notify::new());
+            let entered_lua = entered.clone();
+            let release_lua = release.clone();
+            lua.globals()
+                .set(
+                    "WAIT_SUBMIT_GATE",
+                    mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
+                        let entered_lua = entered_lua.clone();
+                        let release_lua = release_lua.clone();
+                        async move {
+                            entered_lua.notify_one();
+                            release_lua.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals().set("TEST_C", mare_kernel::test_ctx(&rt.host.kernel).unwrap()).unwrap();
+            lua.globals().set("TEST_UI", rt.host.service_table("ui").unwrap()).unwrap();
+
+            lua.load(
+                r#"
+                _G.SHOULD_CLAIM = false
+                _G.LAST_DRAFT_ID = nil
+                TEST_C.cordis:on("input/submit", function(ev)
+                    _G.LAST_DRAFT_ID = ev.draft_id
+                    if _G.SHOULD_CLAIM and ev.draft_id then
+                        local res = TEST_UI:claim_draft(ev.draft_id)
+                        assert(res and res.claimed == true)
+                    end
+                    WAIT_SUBMIT_GATE()
+                end)
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            // Case 1: Cancel/drop `rpc_send_editor` while `input/submit` is suspended and offer is unclaimed.
+            rt.host.shell.apply_set_editor(Some(&sid), "unclaimed cancelled draft", false, false, vec![], vec![]);
+            {
+                let mut send_fut =
+                    std::pin::pin!(super::ui_bridge::rpc_send_editor(&rpc, &rt.host, &sid, None, None, None, false));
+                tokio::select! {
+                    biased;
+                    _ = entered.notified() => {}
+                    _ = &mut send_fut => panic!("send_editor should suspend on WAIT_SUBMIT_GATE"),
+                }
+                // `send_fut` dropped here -> DraftOfferGuard::drop must expire the unclaimed offer.
+            }
+            release.notify_waiters();
+            tokio::task::yield_now().await;
+
+            let unclaimed_id: String = lua.load("return _G.LAST_DRAFT_ID").eval().unwrap();
+            assert!(!unclaimed_id.is_empty());
+            assert!(
+                !rt.host.shell.claim_draft(&live_sid, &epoch, &mare_host::ui_shell::DraftId(unclaimed_id)),
+                "unclaimed offer must expire when rpc_send_editor future is cancelled"
+            );
+
+            // Case 2: Cancel/drop `rpc_send_editor` AFTER a handler claimed the offer -> must stay Claimed.
+            lua.load("_G.SHOULD_CLAIM = true; _G.LAST_DRAFT_ID = nil").exec().unwrap();
+            rt.host.shell.apply_set_editor(Some(&sid), "claimed cancelled draft", false, false, vec![], vec![]);
+            {
+                let mut send_fut =
+                    std::pin::pin!(super::ui_bridge::rpc_send_editor(&rpc, &rt.host, &sid, None, None, None, false));
+                tokio::select! {
+                    biased;
+                    _ = entered.notified() => {}
+                    _ = &mut send_fut => panic!("send_editor should suspend on WAIT_SUBMIT_GATE"),
+                }
+            }
+            release.notify_waiters();
+            tokio::task::yield_now().await;
+
+            let claimed_id: String = lua.load("return _G.LAST_DRAFT_ID").eval().unwrap();
+            assert!(!claimed_id.is_empty());
+            let settled = rt
+                .host
+                .shell
+                .settle_draft(
+                    &live_sid,
+                    &epoch,
+                    &mare_host::ui_shell::DraftId(claimed_id),
+                    mare_host::ui_shell::DraftAction::Restore,
+                )
+                .unwrap();
+            assert!(
+                settled.is_some(),
+                "already-claimed draft offer must remain intact when rpc_send_editor is cancelled"
+            );
+            let (ed_text, _) = rt.host.shell.peek_editor();
+            assert_eq!(ed_text, "claimed cancelled draft");
+
+            drop((cw, cr));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_slash_claim_to_spawn_pre_first_poll_abort_settles_draft() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let host_guard = HOST_LOCK.lock().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let prompts_dir = dir.path().join("prompts");
+            std::fs::create_dir_all(&prompts_dir).unwrap();
+            std::fs::write(
+                prompts_dir.join("abort-prepoll.md"),
+                "---\ndescription: prompt template for pre-poll abort test\n---\nExpanded: $ARGUMENTS\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "context": { "prompt_dirs": [prompts_dir] }
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocol_version": "3.0",
+                        "capabilities": { "ui": true, "hooks": true }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 1, deadline).await.get("error").is_none());
+            let _guard = host_guard;
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 2, deadline).await.get("error").is_none());
+
+            let lua = rt.host.lua().clone();
+            let (live_sid, epoch) = {
+                let (s, e) = rt.host.kernel.event_log().session_identity();
+                (s.filter(|id| !id.is_empty()).unwrap_or_else(|| sid.clone()), e)
+            };
+            lua.globals().set("TEST_UI", rt.host.service_table("ui").unwrap()).unwrap();
+            lua.globals().set("TEST_AGENT", rt.host.service_table("agent").unwrap()).unwrap();
+
+            // Intercept `claim_draft` -> arm one-shot `mare.task.spawn` abort so the spawned
+            // `slash.lua` body task is aborted immediately before its first poll.
+            lua.load(
+                r#"
+                _G.ABORT_NEXT_SLASH_SPAWN = false
+                _G.SLASH_AGENT_CALLED = false
+                _G.CAPTURED_DRAFT_ID = nil
+                local orig_prompt = TEST_AGENT.prompt
+                TEST_AGENT.prompt = function(self, ...)
+                    _G.SLASH_AGENT_CALLED = true
+                    return orig_prompt(self, ...)
+                end
+                local orig_claim = TEST_UI.claim_draft
+                TEST_UI.claim_draft = function(self, draft_id)
+                    _G.CAPTURED_DRAFT_ID = draft_id
+                    local res = orig_claim(self, draft_id)
+                    _G.ABORT_NEXT_SLASH_SPAWN = true
+                    return res
+                end
+                local orig_spawn = mare.task.spawn
+                mare.task.spawn = function(fn, ...)
+                    local h = orig_spawn(fn, ...)
+                    if _G.ABORT_NEXT_SLASH_SPAWN then
+                        _G.ABORT_NEXT_SLASH_SPAWN = false
+                        h:abort()
+                    end
+                    return h
+                end
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 301,
+                    "method": "ui.update_editor",
+                    "params": { "session_id": sid, "text": "/abort-prepoll keep me" }
+                }),
+            )
+            .await;
+            let upd = read_reply_before(&mut cr, 301, deadline).await;
+            assert!(upd.get("error").is_none(), "{upd}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 302,
+                    "method": "ui.send_editor",
+                    "params": { "session_id": sid }
+                }),
+            )
+            .await;
+            let send = read_reply_before(&mut cr, 302, deadline).await;
+            assert!(send.get("error").is_none(), "{send}");
+
+            // Let the watcher task observe `h:abort()` and run fallback settlement.
+            let settled = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let (ed_text, _) = rt.host.shell.peek_editor();
+                    if ed_text == "/abort-prepoll keep me" {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            })
+            .await;
+            assert!(settled.is_ok(), "pre-first-poll aborted slash task must restore claimed draft");
+            assert!(
+                !lua.load("return _G.SLASH_AGENT_CALLED").eval::<bool>().unwrap(),
+                "aborted pre-first-poll slash task must never invoke agent:prompt"
+            );
+
+            let draft_id: String = lua.load("return tostring(_G.CAPTURED_DRAFT_ID or '')").eval().unwrap();
+            assert!(!draft_id.is_empty());
+            assert!(
+                matches!(
+                    rt.host.shell.settle_draft(
+                        &live_sid,
+                        &epoch,
+                        &mare_host::ui_shell::DraftId(draft_id),
+                        mare_host::ui_shell::DraftAction::Discard
+                    ),
+                    Ok(None)
+                ),
+                "claimed draft must not leak after pre-first-poll abort"
             );
 
             drop((cw, cr));

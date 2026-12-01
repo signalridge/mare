@@ -620,6 +620,8 @@ pub struct EditorStateSnapshot {
     pub selected_text: Option<String>,
     pub empty: bool,
     pub revision: u64,
+    pub images: Vec<serde_json::Value>,
+    pub image_markers: Vec<serde_json::Value>,
 }
 
 /// Synchronous mutation requested by `mare.ui` editor manipulation APIs.
@@ -913,6 +915,8 @@ impl UiShared {
             EditorSyncOp::SetText(t) => {
                 snap.text = t.clone();
                 snap.cursor = headless_byte_to_pos(&snap.text, snap.text.len());
+                snap.images.clear();
+                snap.image_markers.clear();
                 headless_clear_selection(&mut snap);
             }
             EditorSyncOp::SetCursor { row, col } => {
@@ -957,7 +961,7 @@ impl UiShared {
                 headless_splice(&mut snap, b_start, b_end, text);
             }
         }
-        snap.empty = snap.text.is_empty();
+        snap.empty = snap.text.is_empty() && snap.images.is_empty();
         snap.revision += 1;
         let out = snap.clone();
         drop(snap);

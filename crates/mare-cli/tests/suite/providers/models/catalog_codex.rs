@@ -335,7 +335,7 @@ local streamed = LLM:stream({
 assert(not streamed.error, tostring(streamed.error))
 
 mare.config.param_rules = {
-    { match = "kimi-code/k3-256k", define = { effort = { options = { "off" } } } },
+    { rule = { match = "kimi-code/k3-256k", define = { effort = { options = { "off" } } } }, source = { layer = "user" } },
 }
 return kimi_efforts, effort_options(kimi), effort_options(deepseek)
 "#,

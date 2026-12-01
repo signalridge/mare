@@ -16,22 +16,23 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn create(children_dir: &str, parent: &str, cwd: &Path, spec: &Json) -> mlua::Result<Self> {
+    pub(crate) fn create(
+        children_dir: &str,
+        parent: &str,
+        cwd: &Path,
+        spec: &Json,
+        seed: Option<&crate::agent::ForkSeed>,
+    ) -> mlua::Result<Self> {
         let id = uuid::Uuid::new_v4().to_string();
-        let origin = spec
-            .get("_fork_origin")
-            .map(|value| {
-                let source = value
-                    .get("source_session_id")
-                    .and_then(Json::as_str)
-                    .filter(|s| *s == parent)
-                    .ok_or_else(|| rt_err("fork origin does not match the parent session"))?;
-                let leaf = value
-                    .get("source_leaf_entry_id")
-                    .and_then(Json::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| rt_err("fork origin requires a source leaf"))?;
-                Ok::<_, mlua::Error>((source.to_string(), leaf.to_string()))
+        let origin = seed
+            .map(|seed| {
+                if seed.source_session_id != parent {
+                    return Err(rt_err("fork origin does not match the parent session"));
+                }
+                if seed.source_leaf_entry_id.is_empty() {
+                    return Err(rt_err("fork origin requires a source leaf"));
+                }
+                Ok::<_, mlua::Error>((seed.source_session_id.clone(), seed.source_leaf_entry_id.clone()))
             })
             .transpose()?;
         let run = spec.get("run_id").and_then(Json::as_str).unwrap_or(&id);
@@ -45,20 +46,17 @@ impl Transcript {
             }
         };
         let path = Path::new(children_dir).join("agents").join(run).join(format!("{seq:03}-{id}.jsonl"));
-        let messages = spec.get("messages").and_then(Json::as_array);
+        let messages: Option<&[Json]> = seed
+            .map(|s| s.messages.as_slice())
+            .or_else(|| spec.get("messages").and_then(Json::as_array).map(Vec::as_slice));
         let mut turn_ends = Vec::new();
-        if let Some(indices) = spec.get("_history_turn_ends") {
-            if origin.is_none() {
-                return Err(rt_err("completed history boundaries require a fork origin"));
-            }
-            let indices = indices.as_array().ok_or_else(|| rt_err("invalid completed history boundaries"))?;
-            let count = messages.map_or(0, Vec::len);
-            for value in indices {
-                let index = value
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| *n > 0 && *n <= count)
-                    .ok_or_else(|| rt_err("invalid completed history boundary"))?;
+        if let Some(seed) = seed {
+            let count = messages.map_or(0, <[Json]>::len);
+            for value in &seed.completed_turn_ends {
+                let index = value.get();
+                if index > count {
+                    return Err(rt_err("invalid completed history boundary"));
+                }
                 if turn_ends.last().is_some_and(|last| *last >= index) {
                     return Err(rt_err("completed history boundaries must be ordered and unique"));
                 }
@@ -91,10 +89,11 @@ impl Transcript {
             entries
                 .push(json!({"type":"custom", "kind":"session/fork-origin", "provenance":"session-host", "data":data}));
         }
-        if let Some(model) = spec.get("_history_model").and_then(Json::as_str).filter(|model| !model.is_empty()) {
+        if let Some(seed) = seed
+            && let Some(model) = seed.source_model.as_deref().filter(|model| !model.is_empty())
+        {
             let mut record = json!({"type":"model", "model":model, "at_entry_id":false});
-            if let Some(effort) = spec.get("_history_effort").and_then(Json::as_str).filter(|effort| !effort.is_empty())
-            {
+            if let Some(effort) = seed.source_effort.as_deref().filter(|effort| !effort.is_empty()) {
                 record["effort"] = effort.into();
             }
             entries.push(record);
@@ -235,12 +234,16 @@ mod tests {
     #[test]
     fn forked_transcript_persists_the_snapshot_model_and_effort_before_messages() {
         let dir = TempDir::new("mare-child-transcript-test");
-        let spec = json!({
-            "_fork_origin":{"source_session_id":"parent", "source_leaf_entry_id":"leaf"},
-            "_history_model":"faux/echo", "_history_effort":"high",
-            "messages":[{"role":"user", "content":"inherited"}]
-        });
-        let mut transcript = Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &spec).unwrap();
+        let seed = crate::agent::ForkSeed {
+            source_session_id: "parent".into(),
+            source_leaf_entry_id: "leaf".into(),
+            messages: vec![json!({"role":"user", "content":"inherited"})],
+            completed_turn_ends: vec![std::num::NonZeroUsize::new(1).unwrap()],
+            source_model: Some("faux/echo".into()),
+            source_effort: Some("high".into()),
+        };
+        let mut transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed)).unwrap();
         let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
         let (model_index, model) = entries
             .iter()
@@ -265,7 +268,8 @@ mod tests {
                 {"role": "assistant", "content": "two"}
             ]
         });
-        let mut transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec).unwrap();
+        let mut transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
         assert_eq!(
             transcript.file.as_ref().unwrap().durable_syncs(),
             1,

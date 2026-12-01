@@ -239,37 +239,103 @@ return function(D)
 		return res.value
 	end
 
+	D.handling_send_editor = D.handling_send_editor or setmetatable({}, { __mode = "k" })
+
 	local function submit_editor_internal(text, opts, allow_empty_from_keymap)
 		local lib = require("mare_lib")
 		opts = type(opts) == "table" and opts or {}
-		local mode = opts.mode or "prompt"
-		if mode ~= "prompt" and mode ~= "steer" and mode ~= "follow_up" then
-			lib.fail("invalid_arguments", ("unknown editor submit mode `%s`"):format(tostring(mode)))
+		local explicit_mode = opts.mode
+		if
+			explicit_mode ~= nil
+			and explicit_mode ~= "prompt"
+			and explicit_mode ~= "steer"
+			and explicit_mode ~= "follow_up"
+		then
+			lib.fail("invalid_arguments", ("unknown editor submit mode `%s`"):format(tostring(explicit_mode)))
 		end
 		if U.frontend and U.frontend.send_editor then
-			local raw = U.frontend.send_editor(text, mode, opts.attachments, allow_empty_from_keymap == true)
+			local raw = U.frontend.send_editor(text, explicit_mode, opts.attachments, allow_empty_from_keymap == true)
 			return unwrap_shell(lib, raw, allow_empty_from_keymap == true)
 		end
+		local mode = explicit_mode or "prompt"
 		local ed = type(U.get_editor) == "function" and U.get_editor() or ""
+		local live_atts, live_markers
+		if type(text) ~= "string" and type(U.editor_state) == "function" then
+			local st = U.editor_state()
+			if type(st) == "table" and st.text == ed then
+				live_atts = type(st.images) == "table" and st.images or nil
+				live_markers = type(st.image_markers) == "table" and #st.image_markers > 0 and st.image_markers or nil
+			end
+		end
 		local submitted = type(text) == "string" and text or ed
-		local atts = type(opts.attachments) == "table" and opts.attachments or {}
+		local atts = type(opts.attachments) == "table" and opts.attachments or live_atts or {}
+		local markers = type(opts.attachments) ~= "table" and live_markers or nil
 		if not submitted:match("%S") and #atts == 0 then
 			if allow_empty_from_keymap then
 				return { revision = 0, handled = false }, "editor buffer is empty"
 			end
 			lib.fail("invalid_arguments", "submitted editor text must not be empty")
 		end
+		local consumed_draft = false
 		if type(text) ~= "string" and type(U.set_editor) == "function" then
 			U.set_editor("")
+			consumed_draft = true
 		end
-		local ev = { text = submitted, mode = mode, handled = false }
-		ctx.bus:emit("input/submit", ev)
+		local function restore_local_draft()
+			if consumed_draft and mare.mode ~= "rpc" and type(U.set_editor) == "function" then
+				U.set_editor(submitted, {
+					prepend = true,
+					images = #atts > 0 and atts or nil,
+					image_markers = markers,
+				})
+			end
+		end
+		local ev = {
+			text = submitted,
+			mode = explicit_mode,
+			images = #atts > 0 and atts or nil,
+			image_markers = markers,
+			draft_consumed = consumed_draft,
+			handled = false,
+		}
+		D.handling_send_editor[ev] = true
+		local emit_completed = false
+		local _send_guard <close> = lib.guard(function()
+			D.handling_send_editor[ev] = nil
+			if not emit_completed and not ev.handled then
+				restore_local_draft()
+			end
+		end)
+		local emit_ok, emit_err = pcall(ctx.bus.emit, ctx.bus, "input/submit", ev)
+		emit_completed = true
+		D.handling_send_editor[ev] = nil
+		if not emit_ok then
+			restore_local_draft()
+			error(emit_err)
+		end
 		local handled = ev.handled == true
 		local res
-		if not handled then
+		if handled then
+			res = ev.result
+		else
 			local ag = ctx:get("agent")
-			if ag and ag[mode] then
-				res = ag[mode](ag, submitted, { source = "rpc", attachments = #atts > 0 and atts or nil })
+			local service_method = (mode == "follow_up") and "prompt" or mode
+			local send_opts = {
+				source = (mare.mode == "rpc" and "rpc") or (not consumed_draft and "ui") or nil,
+				images = #atts > 0 and atts or nil,
+				image_markers = markers,
+				when_busy = (mode == "follow_up") and "queue" or nil,
+			}
+			if ag and ag[service_method] then
+				local ok, out = pcall(ag[service_method], ag, submitted, send_opts)
+				if not ok then
+					restore_local_draft()
+					error(out)
+				end
+				res = out
+				if type(res) == "table" and res.error then
+					restore_local_draft()
+				end
 			end
 		end
 		return { revision = 0, handled = handled, result = type(res) == "table" and res or nil }
@@ -408,6 +474,47 @@ return function(D)
 			return unwrap_shell(lib, U.frontend.set_external_editor(action, text), false)
 		end
 		lib.fail("unavailable", "external editor control is only available on an RPC host")
+	end
+
+	--- claim_draft(draft_id) -> { claimed: boolean }
+	function service.claim_draft(_, _, draft_id)
+		local lib = require("mare_lib")
+		if type(draft_id) ~= "string" or draft_id == "" then
+			lib.fail("invalid_arguments", "draft id must be a non-empty string")
+		end
+		local claimed = false
+		if U.frontend and U.frontend.claim_draft then
+			local raw = U.frontend.claim_draft(draft_id)
+			if type(raw) == "table" then
+				local val = unwrap_shell(lib, raw, false)
+				claimed = type(val) == "table" and val.claimed == true
+			else
+				claimed = raw == true
+			end
+		end
+		return { claimed = claimed }
+	end
+
+	--- settle_draft(draft_id, action) -> { settled: boolean }
+	function service.settle_draft(_, _, draft_id, action)
+		local lib = require("mare_lib")
+		if type(draft_id) ~= "string" or draft_id == "" then
+			lib.fail("invalid_arguments", "draft id must be a non-empty string")
+		end
+		if action ~= "restore" and action ~= "discard" then
+			lib.fail("invalid_arguments", "draft settle action must be `restore` or `discard`")
+		end
+		local settled = false
+		if U.frontend and U.frontend.settle_draft then
+			local raw = U.frontend.settle_draft(draft_id, action)
+			if type(raw) == "table" then
+				local val = unwrap_shell(lib, raw, false)
+				settled = type(val) == "table" and val.settled == true
+			else
+				settled = raw == true
+			end
+		end
+		return { settled = settled }
 	end
 
 	--- get_select_preview(select_id, index, tab?) -> { preview? }

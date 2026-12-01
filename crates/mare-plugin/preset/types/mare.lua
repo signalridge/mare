@@ -55,7 +55,7 @@ mare.pid = 0
 mare.os = ""
 ---@type string
 mare.arch = ""
----@type table
+---@type {param_rules?: mare.ConfiguredParamRule<mare.ParamRule>[], [string]: any}
 mare.config = {}
 ---@type {session_id?: string, [string]: any}
 --- `mare.args.session_id` is the requested session id; in a child VM it is assigned by the host.

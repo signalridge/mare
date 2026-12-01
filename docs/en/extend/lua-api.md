@@ -678,6 +678,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:call_keymap(context, key, action)` | Dispatch a key sequence or named keymap action in the session runtime. |
 | `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
 | `ctx.ui:card(opts)` | Emit a durable, reflowable titled Markdown card in the transcript; returns block id/status or `nil, err`. |
+| `ctx.ui:claim_draft(draft_id)` | Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched. |
 | `ctx.ui:clear()` | Clear the conversation scrollback in the connected UI frontend. |
 | `ctx.ui:completion_register(spec)` | Register a completion source for `/` commands, `@` mentions, or custom triggers; withdrawn on dispose. |
 | `ctx.ui:confirm(prompt, default, opts)` | Present a yes/no confirmation prompt and return `boolean\|nil, err?`. |
@@ -717,7 +718,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:render_text(node, width)` | Render a `mare.Node` into plain text wrapped to optional column `width`. |
 | `ctx.ui:renderer(kind, r)` | Register a display renderer for a message or tool kind (`tool:<name>`, `message:user`, etc.); removed on dispose. |
 | `ctx.ui:select(opts)` | Present an interactive item picker and return `(index, tab_or_error, key, filter)`. |
-| `ctx.ui:send_editor(text, opts)` | Submit the current editor buffer (or override text) to the session's agent lane. |
+| `ctx.ui:send_editor(text, opts)` | Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure. |
 | `ctx.ui:set_editor(text, opts)` | Set or update the main input editor buffer text and optional draft/attachment options. |
 | `ctx.ui:set_editor_cursor(row, col)` | Move the editor cursor to `(row, col)` (or `{row, col}`), clamped to grapheme boundaries, and clear selection. |
 | `ctx.ui:set_editor_selection(anchor, head)` | Set the editor selection `{anchor, head}` or pass nil to clear it. |
@@ -725,6 +726,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:set_keymap(context, key, action, opts)` | Bind or mask a key sequence in a context for the caller's lifetime. |
 | `ctx.ui:set_queue_mode(mode)` | Update the active queue input mode indicator in the UI. |
 | `ctx.ui:set_queued(n)` | Update the displayed count of queued inputs in the UI. |
+| `ctx.ui:settle_draft(draft_id, action)` | Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = "restore"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery. |
 | `ctx.ui:status(status_id, def)` | Register a named statusline segment; returns a release disposer. |
 | `ctx.ui:style(name, spec)` | Set a named UI style override; the previous style returns when the caller is disposed. |
 | `ctx.ui:theme(colors)` | Apply a color map to the connected UI frontend. |

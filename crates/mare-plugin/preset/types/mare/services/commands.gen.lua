@@ -28,7 +28,7 @@ function M:register(name, opts) end
 
 --- Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.
 ---@param line string
----@param input? {content?: {data?: string, mime?: string, name?: string, path?: string, text?: string, type: string, url?: string, [string]: any}[], [string]: any}
+---@param input? mare.CommandInput
 ---@param opts? {session_id?: string}
 ---@return {result?: any}
 function M:run(line, input, opts) end

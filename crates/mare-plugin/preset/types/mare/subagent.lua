@@ -3,6 +3,42 @@
 
 ---@class mare.subagent
 mare.subagent = {}
+---@alias mare.SubagentFork "none"|"all"|integer
+
+---@class mare.SubagentStartOptions
+---@field prompt string
+---@field name? string
+---@field run_id? string
+---@field seq? integer
+---@field label? string
+---@field phase? string
+---@field task? string
+---@field description? string
+---@field model? string
+---@field effort? string
+---@field params? table<string, any>
+---@field system? string
+---@field persona? string
+---@field sections? table[]
+---@field cwd? string
+---@field tools? string[]
+---@field messages? table[]
+---@field fork? mare.SubagentFork
+---@field config? table
+---@field output_schema? table
+---@field permission? string
+---@field permission_ceiling? string
+---@field approval_policy? string
+---@field approval_policy_ceilings? string[]
+---@field approval_review_required? boolean
+---@field required_services? string[]
+---@field no_session? boolean
+---@field agent_label? string
+---@field tool_explicit_declarations? string[]
+---@field tool_discovery_sources? string[]
+---@field tool_discovery_names? string[]
+---@field tool_ceiling_denied? string[]
+
 --- Low-level host primitive: start an independent child agent VM + thread directly.
 --- Distinct from the `subagent` contract service's `ctx.subagent:start`, which layers agent
 --- type lookup, tool ceilings, and session fork snapshots on top of this primitive.
@@ -26,7 +62,8 @@ mare.subagent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
----@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
+---@async
+---@param opts mare.SubagentStartOptions
 ---@return mare.SubagentHandle
 function mare.subagent.start(opts) end
 --- Close admission for the current session and wait for its children and lifecycle events.
@@ -58,14 +95,14 @@ function mare.subagent.tool_discovered_allowed(name, source) end
 ---@field seq? integer
 ---@field task? string
 ---@field parent_session_id? string
----@field status "running"|"completed"|"failed"|"cancelled"
+---@field status "running"|"completed"|"failed"|"cancelled"|"interrupted"
 ---@field started_at_ms integer
 ---@field ended_at_ms? integer
 ---@field error? string
 
 ---@class mare.SubagentWaitResult
 ---@field subagent_id string
----@field status "running"|"completed"|"failed"|"cancelled"
+---@field status "running"|"completed"|"failed"|"cancelled"|"interrupted"
 ---@field timed_out boolean
 ---@field cancelled? boolean
 ---@field text? string

@@ -501,6 +501,8 @@ function ui.transcript_clear_draft(id, revision) end
 ---@field selection mare.EditorSelection|nil
 ---@field empty boolean
 ---@field revision integer
+---@field images? mare.EditorImage[]
+---@field image_markers? mare.EditorImageMarker[]
 
 ---@class mare.CompletionItem
 ---@field label string
@@ -1058,9 +1060,11 @@ function ui.set_ambiwidth(mode) end
 ---@field editor_is_empty fun(): boolean
 ---@field is_working fun(): boolean
 ---@field update_editor fun(text: string, opts?: table): table|nil
----@field send_editor fun(text?: string, mode: string, attachments?: table[], allow_empty?: boolean): table|nil
+---@field send_editor fun(text?: string, mode?: string, attachments?: table[], allow_empty?: boolean): table|nil
 ---@field set_external_editor fun(action: string, text?: string): table|nil
 ---@field get_select_preview fun(caller_id?: integer, select_id: string, index: integer, tab: integer): table|nil
+---@field claim_draft? fun(draft_id: mare.DraftId): table|boolean|nil
+---@field settle_draft? fun(draft_id: mare.DraftId, action: "restore"|"discard"): table|boolean|nil
 
 --- RPC frontend bridge table when attached to an RPC host, or `nil` in local frontends.
 ---@type mare.UiFrontend?

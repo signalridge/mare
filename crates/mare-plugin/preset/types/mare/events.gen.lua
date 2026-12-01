@@ -356,8 +356,13 @@
 --- `input/submit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.input__submit
 ---@field content? table<string, any>[]
+---@field draft_consumed? boolean
+---@field draft_id? string
+---@field handled? boolean
 ---@field image_markers? table<string, any>[]
 ---@field images? table<string, any>[]
+---@field mode? "prompt"|"steer"|"follow_up"
+---@field result? any
 ---@field text string
 
 --- Rewrite or expand user input message content before submission.

@@ -106,7 +106,7 @@ async fn a_third_party_wire_gets_params_mappings_and_shows_in_doctor() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = wire_host(&mut env, &server, json!({})).await;
-        exec(&h, r#"mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }"#)
+        exec(&h, r#"mare.config.param_rules = { { rule = { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } }, source = { layer = "user" } } }"#)
             .await;
         let probs: String = eval(&h, r#"return table.concat(LLM:explain_params("opencode-go/crouton-alpha-free").problems, ";")"#).await;
         assert!(!probs.contains("unknown route"), "the wire's describe makes route echo known: {probs}");
@@ -121,7 +121,7 @@ async fn a_third_party_wire_gets_params_mappings_and_shows_in_doctor() {
         let detail = doctor_routes(&h).await;
         assert!(detail.contains(&format!("echo → {}/gw/x/echo/send (echo-chat)", server.base)), "{detail}");
         // a route nothing provides is still named (and listed against the known ones)
-        exec(&h, r#"mare.config.param_rules = { { route = "telnet", define = {} } }"#).await;
+        exec(&h, r#"mare.config.param_rules = { { rule = { route = "telnet", define = {} }, source = { layer = "user" } } }"#).await;
         let probs: String = eval(&h, r#"return table.concat(LLM:explain_params("openai/gpt-6.1-terra").problems, ";")"#).await;
         assert!(probs.contains("unknown route \"telnet\"") && probs.contains("echo"), "{probs}");
         h.shutdown().await;
@@ -178,9 +178,9 @@ async fn gateway_alias_uses_the_wires_route_for_selection_and_mapping() {
         .await;
         exec(
             &h,
-            r#"mare.config.param_rules = { { route = "echo", define = { effort = {
+            r#"mare.config.param_rules = { { rule = { route = "echo", define = { effort = {
           default = "high", wire = { echo = { level = "$value" } }
-        } } } }"#,
+        } } }, source = { layer = "user" } } }"#,
         )
         .await;
         let (route, wire_route, value): (String, String, String) = eval(
@@ -284,7 +284,7 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
         let server = MockServer::start().await;
         let h = wire_host(&mut env, &server, json!({})).await;
         let text: String = eval(&h, r#"
-          mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } } }
+          mare.config.param_rules = { { rule = { route = "echo", define = { effort = { wire = { echo = { level = "$value" } } } } }, source = { layer = "user" } } }
           LLM:register_wire({
             name = "echo-alt",
             route = "other",
@@ -401,10 +401,10 @@ async fn prepared_overlay_does_not_run_wire_callbacks_during_compaction_measurem
                         finish = function() return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = text } } } end }
                 end })
             LLM:provider("opencode-go").routes.echo.wire = "counting-wire"
-            mare.config.param_rules = { { route = "echo", define = { effort = { wire = { echo = function(wire, c)
+            mare.config.param_rules = { { rule = { route = "echo", define = { effort = { wire = { echo = function(wire, c)
                 MAPS = MAPS + 1
                 wire.body.level = c.value
-            end } } } } }
+            end } } } }, source = { layer = "user" } } }
             LLM:set_model("opencode-go/mimo-v2.6-flash", { save = false })
             local apply = LLM.apply_params
             LLM.apply_params = function(self, ...) APPLIES = APPLIES + 1 return apply(self, ...) end

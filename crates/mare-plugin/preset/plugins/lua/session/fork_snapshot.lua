@@ -413,8 +413,123 @@ return function(D)
 		}
 	end
 
+	local pending_cleanups = {}
+
+	local function remove_if_present(p, recursive)
+		if type(p) ~= "string" or p == "" or mare.fs.stat(p) == nil then
+			return true
+		end
+		local ok, err = pcall(mare.fs.remove, p, recursive)
+		if not ok then
+			if mare.fs.stat(p) == nil then
+				return true
+			end
+			return false, tostring(err)
+		end
+		return true
+	end
+
+	-- Remove incomplete staging artifacts that never wrote a committed session header.
+	local function cleanup_staged_artifacts(path)
+		if type(path) ~= "string" or path == "" then
+			return true
+		end
+		local errors = {}
+		local ok_att, att_dir = pcall(require("mare_lib").attachments_dir, path)
+		if ok_att and type(att_dir) == "string" and att_dir ~= "" then
+			local ok, err = remove_if_present(att_dir, true)
+			if not ok then
+				errors[#errors + 1] = err
+			end
+		end
+		for _, target in ipairs({ path, path .. ".lock" }) do
+			local ok, err = remove_if_present(target, false)
+			if not ok then
+				errors[#errors + 1] = err
+			end
+		end
+		if #errors > 0 then
+			return false, table.concat(errors, "; ")
+		end
+		return true
+	end
+
+	-- Delete a committed snapshot only via lock-aware `mare.store.delete`; never bypass lock/active refusals.
+	local function cleanup_committed_snapshot(spec)
+		local ok, deleted, err = pcall(mare.store.delete, spec.path)
+		if not ok then
+			return false, tostring(deleted)
+		end
+		if not deleted and not tostring(err or ""):find("session file not found", 1, true) then
+			return false, tostring(err or ("could not delete snapshot: " .. spec.path))
+		end
+		if type(spec.delete_id) == "string" and spec.delete_id ~= "" then
+			local tok, terr =
+				pcall(mare.store.index_append, { session_id = spec.delete_id, path = spec.path, deleted = true })
+			if not tok then
+				return false, "snapshot index row cleanup failed: " .. tostring(terr)
+			end
+		end
+		return true
+	end
+
+	local function schedule_cleanup(spec)
+		if type(spec) ~= "table" or type(spec.path) ~= "string" or spec.path == "" then
+			return nil
+		end
+		local token = {}
+		local done = false
+		local done_tx, done_rx = mare.task.channel()
+		local task = mare.task.spawn(function()
+			local ok, clean_ok, clean_err = pcall(function()
+				if spec.committed then
+					return cleanup_committed_snapshot(spec)
+				end
+				return cleanup_staged_artifacts(spec.path)
+			end)
+			local result
+			if not ok then
+				result = { ok = false, err = tostring(clean_ok) }
+			elseif not clean_ok then
+				result = { ok = false, err = tostring(clean_err or "snapshot cleanup failed") }
+			else
+				result = { ok = true }
+			end
+			if not result.ok then
+				mare.log("warn", "snapshot cleanup failed: " .. tostring(result.err))
+			end
+			done = true
+			pending_cleanups[token] = nil
+			done_tx:send(result)
+			return result
+		end)
+		if not done then
+			pending_cleanups[token] = task
+		end
+		return done_rx
+	end
+
+	function D.drain_snapshot_cleanups()
+		local first_err
+		while true do
+			local token, task = next(pending_cleanups)
+			if not token then
+				return first_err == nil, first_err
+			end
+			if task and not task:done() then
+				local wok, res = pcall(task.wait, task)
+				if not wok then
+					first_err = first_err or tostring(res)
+				elseif type(res) == "table" and res.ok == false and first_err == nil then
+					first_err = tostring(res.err or "snapshot cleanup failed")
+				end
+			end
+			pending_cleanups[token] = nil
+		end
+	end
+
 	--- Persist a new session snapshot file without switching S or cancelling the source turn.
-	local function create_snapshot(opts, caller)
+	local function create_snapshot(opts, caller, cleanup_rx_box)
 		opts = opts or {}
 		local before = ctx.policy:decide(
 			"session/before-fork",
@@ -533,7 +648,31 @@ return function(D)
 						pcall(lease.stage.close, lease.stage)
 					end
 					if lease.target then
+						lease.created_path = lease.created_path or snapshot.path
 						pcall(lease.target.discard or lease.target.close, lease.target)
+					end
+				end
+				local spec
+				if lease.committed_path then
+					spec = {
+						path = lease.committed_path,
+						committed = true,
+						delete_id = lease.committed_id,
+					}
+					lease.committed_path = nil
+					lease.committed_id = nil
+					lease.created_path = nil
+				elseif lease.created_path then
+					spec = {
+						path = lease.created_path,
+						committed = snapshot.file ~= nil,
+					}
+					lease.created_path = nil
+				end
+				if spec then
+					local rx = schedule_cleanup(spec)
+					if type(cleanup_rx_box) == "table" and rx then
+						cleanup_rx_box.rx = rx
 					end
 				end
 			end,
@@ -545,6 +684,7 @@ return function(D)
 		if not f then
 			lib.fail("unsupported", "session snapshot requires persistence")
 		end
+		lease.created_path = snapshot.path
 		local cok, cerr = pcall(
 			f.append,
 			f,
@@ -552,12 +692,19 @@ return function(D)
 			{ sync = true }
 		)
 		local clok, clerr = pcall(f.close, f)
-		lease.transferred = true
-		lease.target = nil
+		if clok then
+			lease.transferred = true
+			lease.target = nil
+			lease.committed_id = snapshot.id
+			lease.committed_path = snapshot.path
+		end
 		if not cok or not clok then
 			lib.fail("persist_failed", "snapshot file close failed: " .. tostring(cok and clerr or cerr))
 		end
 		pcall(mare.store.index_append, { session_id = snapshot.id, path = snapshot.path, cwd = snapshot.cwd })
+		lease.committed_id = nil
+		lease.committed_path = nil
+		lease.created_path = nil
 		return D.session_snapshot({
 			session_id = snapshot.id,
 			name = snapshot.name,
@@ -676,12 +823,27 @@ return function(D)
 				end
 			end
 		end
-		local ok, res = pcall(create_snapshot, opts, caller)
+		local cleanup_rx_box = {}
+		local ok, res = pcall(create_snapshot, opts, caller, cleanup_rx_box)
 		if not ok then
+			local cleanup_res
+			if cleanup_rx_box.rx and coroutine.isyieldable() then
+				local rx_ok, received = pcall(cleanup_rx_box.rx.recv, cleanup_rx_box.rx)
+				if rx_ok then
+					cleanup_res = received
+				end
+			end
+			local cleanup_err = type(cleanup_res) == "table" and cleanup_res.ok == false and cleanup_res.err or nil
 			if type(res) == "table" and type(res.code) == "string" then
+				if cleanup_err then
+					lib.fail(res.code, tostring(res.message or res.code) .. "; " .. tostring(cleanup_err))
+				end
 				error(res, 0)
 			end
 			local msg = tostring(res)
+			if cleanup_err then
+				msg = msg .. "; " .. tostring(cleanup_err)
+			end
 			if msg:find("no persisted history", 1, true) then
 				lib.fail("session.no_history", msg)
 			else

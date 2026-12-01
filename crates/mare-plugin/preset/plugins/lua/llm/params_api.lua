@@ -404,9 +404,12 @@ return function(D)
 		if not check then
 			return out
 		end
-		for i, r in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
-			for _, p in ipairs(check(r)) do
-				out[#out + 1] = ("mare.params (%s): %s"):format(type(r) == "table" and r._where or ("#" .. i), p)
+		for i, entry in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
+			if type(entry) == "table" and type(entry.rule) == "table" then
+				local where = type(entry.source) == "table" and entry.source.where or nil
+				for _, p in ipairs(check(entry.rule)) do
+					out[#out + 1] = ("mare.params (%s): %s"):format(where or ("#" .. i), p)
+				end
 			end
 		end
 		for ref, m in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do

@@ -36,6 +36,11 @@ function M:cancel_markdown(document_id) end
 ---@return string?
 function M:card(opts) end
 
+--- Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.
+---@param draft_id mare.DraftId
+---@return {claimed: boolean}
+function M:claim_draft(draft_id) end
+
 --- Clear the conversation scrollback in the connected UI frontend.
 ---@return table
 function M:clear() end
@@ -252,7 +257,7 @@ function M:renderer(kind, r) end
 ---@return string|nil
 function M:select(opts) end
 
---- Submit the current editor buffer (or override text) to the session's agent lane.
+--- Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.
 ---@param text? string
 ---@param opts? {attachments?: table<string, any>[], mode?: "prompt"|"steer"|"follow_up"}
 ---@return {handled: boolean, result?: table<string, any>, revision: integer}
@@ -299,6 +304,12 @@ function M:set_queue_mode(mode) end
 ---@param n integer
 ---@return table
 function M:set_queued(n) end
+
+--- Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = "restore"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.
+---@param draft_id mare.DraftId
+---@param action "restore"|"discard"
+---@return {settled: boolean}
+function M:settle_draft(draft_id, action) end
 
 --- Register a named statusline segment; returns a release disposer.
 ---@param status_id string

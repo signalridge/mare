@@ -82,10 +82,12 @@ return {
 			for k, v in pairs(rule) do
 				r[k] = v
 			end
-			r._layer = mare.config_origin().layer == "project" and "project" or "user"
-			r._where = mare.caller_site and mare.caller_site(1) or nil
+			local source = {
+				layer = mare.config_origin().layer == "project" and "project" or "user",
+				where = mare.caller_site and mare.caller_site(1) or nil,
+			}
 			C.param_rules = C.param_rules or {}
-			C.param_rules[#C.param_rules + 1] = r
+			C.param_rules[#C.param_rules + 1] = { rule = r, source = source }
 		end,
 		--- mare.provider(name, { base_url = ..., api_key = "ENV_NAME" | { cmd = {...} } | "literal",
 		---   headers = { name = value (same forms) }, query_params = {...}, retries = n,

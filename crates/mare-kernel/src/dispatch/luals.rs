@@ -138,25 +138,38 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             names.push(name.clone());
         }
         if spec.rest {
-            // the trailing opts: the params not named in order, with their required list and
-            // their additionalProperties; opts itself is optional only when nothing in it is
-            let mut rest: serde_json::Map<String, Json> = properties
-                .into_iter()
-                .flatten()
-                .filter(|(k, _)| !spec.order.contains(k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
-                rest.insert(name.clone(), json!({ "luals": kind }));
+            if spec.order.is_empty()
+                && spec.callbacks.is_empty()
+                && let Some(Json::String(title)) = spec.params.get("title")
+                && title.strip_prefix("mare.").is_some_and(|rest| {
+                    rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                let optional = if required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {title}");
+                names.push("opts".to_owned());
+            } else {
+                // the trailing opts: the params not named in order, with their required list and
+                // their additionalProperties; opts itself is optional only when nothing in it is
+                let mut rest: serde_json::Map<String, Json> = properties
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !spec.order.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
+                    rest.insert(name.clone(), json!({ "luals": kind }));
+                }
+                let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
+                let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
+                if let Some(extra) = spec.params.get("additionalProperties") {
+                    schema["additionalProperties"] = extra.clone();
+                }
+                let optional = if rest_required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
+                names.push("opts".to_owned());
             }
-            let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
-            let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
-            if let Some(extra) = spec.params.get("additionalProperties") {
-                schema["additionalProperties"] = extra.clone();
-            }
-            let optional = if rest_required.is_empty() { "?" } else { "" };
-            let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
-            names.push("opts".to_owned());
         }
         if let Some(returns) = &spec.lua_result {
             for ret in returns {

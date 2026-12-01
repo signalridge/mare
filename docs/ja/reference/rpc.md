@@ -419,7 +419,7 @@ Parameters for `baseline.read`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `input` | `{ content?: object[] }` |  |  |
+| `input` | `mare.CommandInput` |  |  |
 | `line` | `string` | はい |  |
 | `session_id` | `string` |  |  |
 
@@ -2471,6 +2471,22 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 結果: `object`
 
+#### `ui.claim_draft`
+
+Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `draft_id` | `string` | はい | Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed. |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `claimed` | `boolean` | はい | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
+
 #### `ui.delete_keymap`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -2658,6 +2674,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `ui.send_editor`
 
+Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
+
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `attachments` | `object[]` |  |  |
@@ -2711,6 +2729,23 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
+
+#### `ui.settle_draft`
+
+Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = "restore"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `action` | `"restore" \| "discard"` | はい | `"restore"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `"discard"` releases the claim. |
+| `draft_id` | `string` | はい | Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`. |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `settled` | `boolean` | はい | True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch. |
 
 #### `ui.transform_markdown`
 

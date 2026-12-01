@@ -56,6 +56,12 @@ fn snapshot_to_table(lua: &Lua, snap: &EditorStateSnapshot) -> mlua::Result<Tabl
     t.set("selection", selection_to_value(lua, snap)?)?;
     t.set("empty", snap.empty)?;
     t.set("revision", snap.revision)?;
+    if !snap.images.is_empty() {
+        t.set("images", lua.to_value(&snap.images)?)?;
+    }
+    if !snap.image_markers.is_empty() {
+        t.set("image_markers", lua.to_value(&snap.image_markers)?)?;
+    }
     Ok(t)
 }
 

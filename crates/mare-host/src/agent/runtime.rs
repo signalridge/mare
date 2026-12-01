@@ -73,6 +73,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) spec: serde_json::Value,
     pub(super) config: serde_json::Value,
     pub(super) history_model: Option<String>,
+    pub(super) history_effort: Option<String>,
     pub(super) parent_policy: Option<mare_binding::ossandbox::Policy>,
     pub(super) carried: mare_shared::carry::Carried,
     pub(super) scope: crate::agent_tree::Scope,
@@ -256,6 +257,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             spec: args.spec,
             config: args.config,
             history_model: args.history_model,
+            history_effort: args.history_effort,
             parent_policy: args.parent_policy,
             carried: args.carried,
             scope: args.scope,
@@ -341,6 +343,7 @@ struct ChildHostArgs {
     spec: serde_json::Value,
     config: serde_json::Value,
     history_model: Option<String>,
+    history_effort: Option<String>,
     parent_policy: Option<mare_binding::ossandbox::Policy>,
     carried: mare_shared::carry::Carried,
     scope: crate::agent_tree::Scope,
@@ -523,10 +526,8 @@ async fn run_child_host(
     if let Some(hm) = args.history_model {
         opts.insert("history_model".to_string(), serde_json::Value::String(hm));
     }
-    if args.spec.get("_fork_origin").is_some()
-        && let Some(effort) = args.spec.get("_history_effort").and_then(serde_json::Value::as_str)
-    {
-        opts.insert("history_effort".to_string(), serde_json::Value::String(effort.to_string()));
+    if let Some(he) = args.history_effort {
+        opts.insert("history_effort".to_string(), serde_json::Value::String(he));
     }
     let opts = serde_json::Value::Object(opts);
     let prompt = host.prompt(&args.prompt, opts);

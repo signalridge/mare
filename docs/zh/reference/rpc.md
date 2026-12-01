@@ -419,7 +419,7 @@ Parameters for `baseline.read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `input` | `{ content?: object[] }` |  |  |
+| `input` | `mare.CommandInput` |  |  |
 | `line` | `string` | 是 |  |
 | `session_id` | `string` |  |  |
 
@@ -2471,6 +2471,22 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 结果: `object`
 
+#### `ui.claim_draft`
+
+Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `draft_id` | `string` | 是 | Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed. |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `claimed` | `boolean` | 是 | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
+
 #### `ui.delete_keymap`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -2658,6 +2674,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `ui.send_editor`
 
+Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `attachments` | `object[]` |  |  |
@@ -2711,6 +2729,23 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
+
+#### `ui.settle_draft`
+
+Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = "restore"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `"restore" \| "discard"` | 是 | `"restore"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `"discard"` releases the claim. |
+| `draft_id` | `string` | 是 | Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`. |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `settled` | `boolean` | 是 | True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch. |
 
 #### `ui.transform_markdown`
 

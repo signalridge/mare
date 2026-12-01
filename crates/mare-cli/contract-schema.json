@@ -1635,7 +1635,7 @@
       "additionalProperties": false,
       "properties": {
         "input": {
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "content": {
               "items": {
@@ -1669,8 +1669,76 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "delivery": {
+              "enum": [
+                "auto",
+                "prompt",
+                "steer",
+                "follow_up"
+              ],
+              "type": "string"
+            },
+            "draft_id": {
+              "type": "string"
+            },
+            "draft_text": {
+              "type": "string"
+            },
+            "image_markers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "offset"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "images": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "image"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "mime",
+                  "data"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "input_context": {
+              "description": "Opaque caller-supplied JSON metadata preserved for the command."
             }
           },
+          "title": "mare.CommandInput",
           "type": "object"
         },
         "line": {
@@ -7700,6 +7768,7 @@
         "prompt",
         "session_id"
       ],
+      "title": "mare.SubagentStartParams",
       "type": "object"
     },
     "result": {
@@ -9670,6 +9739,45 @@
       "type": "object"
     }
   },
+  "ui.claim_draft": {
+    "description": "Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.",
+    "params": {
+      "additionalProperties": false,
+      "description": "Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.",
+      "properties": {
+        "draft_id": {
+          "description": "Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed.",
+          "title": "mare.DraftId",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "claimed": {
+          "description": "True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "claimed"
+      ],
+      "type": "object"
+    },
+    "admin": true
+  },
   "ui.delete_keymap": {
     "description": "Delete the topmost runtime keymap binding of a key sequence in a context.",
     "params": {
@@ -10414,9 +10522,10 @@
     }
   },
   "ui.send_editor": {
-    "description": "Submit the current editor buffer (or override text) to the session's agent lane.",
+    "description": "Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.",
     "params": {
       "additionalProperties": false,
+      "description": "Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.",
       "properties": {
         "attachments": {
           "items": {
@@ -10584,6 +10693,54 @@
         "registration_id"
       ],
       "additionalProperties": false
+    },
+    "admin": true
+  },
+  "ui.settle_draft": {
+    "description": "Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = \"restore\"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.",
+    "params": {
+      "additionalProperties": false,
+      "description": "Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = \"restore\"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.",
+      "properties": {
+        "action": {
+          "description": "`\"restore\"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `\"discard\"` releases the claim.",
+          "enum": [
+            "restore",
+            "discard"
+          ],
+          "type": "string"
+        },
+        "draft_id": {
+          "description": "Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`.",
+          "title": "mare.DraftId",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "settled": {
+          "description": "True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "settled"
+      ],
+      "type": "object"
     },
     "admin": true
   },

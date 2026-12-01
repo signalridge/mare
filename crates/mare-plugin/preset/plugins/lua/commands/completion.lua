@@ -115,10 +115,7 @@ local function normalize_image(img)
 	if type(img) ~= "table" then
 		return nil
 	end
-	if type(img.type) == "string" then
-		return img
-	end
-	if type(img.mime) == "string" and type(img.data) == "string" then
+	if (img.type == nil or img.type == "image") and type(img.mime) == "string" and type(img.data) == "string" then
 		return {
 			type = "image",
 			mime = img.mime,
@@ -127,6 +124,25 @@ local function normalize_image(img)
 		}
 	end
 	return nil
+end
+
+local function normalize_markers(raw)
+	if type(raw) ~= "table" then
+		return nil
+	end
+	local out = {}
+	for _, m in ipairs(raw) do
+		if
+			type(m) == "table"
+			and type(m.text) == "string"
+			and type(m.offset) == "number"
+			and m.offset % 1 == 0
+			and m.offset >= 0
+		then
+			out[#out + 1] = { text = m.text, offset = m.offset }
+		end
+	end
+	return #out > 0 and out or nil
 end
 
 local function is_image_block(b)
@@ -196,23 +212,32 @@ function M.register(ctx, reg)
 				if not placed_text then
 					table.insert(content, 1, { type = "text", text = args })
 				end
+				local images = {}
 				for _, img in ipairs(ev.images or {}) do
 					local norm = normalize_image(img)
-					if norm and not take_image_match(content_image_counts, norm) then
-						content[#content + 1] = norm
+					if norm then
+						images[#images + 1] = norm
+						if not take_image_match(content_image_counts, norm) then
+							content[#content + 1] = {
+								type = "image",
+								mime = norm.mime,
+								data = norm.data,
+								path = norm.path,
+							}
+						end
 					end
 				end
-				local handled, res = reg.run_local(text, {
+				local draft_id = type(ev.draft_id) == "string" and ev.draft_id or nil
+				local has_consumed_draft = draft_id ~= nil or (mare.mode ~= "rpc" and ev.draft_consumed ~= false)
+				local input = {
 					content = content,
-					draft_text = text,
-					images = ev.images,
-					image_markers = ev.image_markers,
-					rpc_draft_restore = ev._rpc_draft_restore,
-					rpc_draft_discard = ev._rpc_draft_discard,
-					claim_rpc_draft = ev._rpc_draft_restore and function()
-						ev._rpc_draft_claimed = true
-					end or nil,
-				})
+					delivery = ev.mode or "auto",
+					draft_text = has_consumed_draft and text or nil,
+					images = #images > 0 and images or nil,
+					image_markers = normalize_markers(ev.image_markers),
+					draft_id = draft_id,
+				}
+				local handled, res = reg.run_local(text, input)
 				ev.handled = handled
 				if res ~= nil then
 					ev.result = res

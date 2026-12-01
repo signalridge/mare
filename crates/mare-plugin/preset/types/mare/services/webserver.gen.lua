@@ -29,7 +29,7 @@ function M:list_routes() end
 function M:register_assets(dir, opts) end
 
 --- Register a runtime web panel on the host webserver backed by the caller's web assets.
----@param opts {entry: string, icon?: string, order?: integer, panel_id: string, requires_remote_admin?: boolean, requires_services?: {capabilities?: string[], methods?: string[], service: string}[], scope?: "session"|"host", slot: string, title: string}
+---@param opts mare.PanelSpecV1
 ---@return fun() dispose releases this registration
 function M:register_panel(opts) end
 

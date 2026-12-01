@@ -274,6 +274,14 @@ function mare.model(def) end
 --- value through; a bool parameter's is keyed by true / false)
 ---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|function>
 
+---@class mare.ParamRuleSource
+---@field layer "user"|"project"
+---@field where? string
+
+---@class mare.ConfiguredParamRule<R>
+---@field rule R
+---@field source mare.ParamRuleSource
+
 ---@class mare.ParamRule
 ---@field match? string provider/id glob ("opencode-go/glm-*"; without "/" the model id)
 ---@field provider? string

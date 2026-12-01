@@ -781,3 +781,172 @@ async fn slash_command_popup_clears_when_arguments_and_enter_arrive_together() {
     })
     .await
 }
+
+#[tokio::test]
+async fn tui_send_editor_empty_arg_preserves_and_restores_attachments_and_markers() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "seen image" }]), 80, 24).await;
+        expose(&t.vt.host);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        let png_b64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                _G.PNG_B64 = {png_b64:?}
+                _G.CAPTURED_PARTS = nil
+                C.cordis:on("request/build", function(req, next)
+                    local parts = {{}}
+                    for _, m in ipairs(req.messages or {{}}) do
+                        if type(m.content) == "table" then
+                            for _, p in ipairs(m.content) do
+                                parts[#parts + 1] = p
+                            end
+                        end
+                    end
+                    _G.CAPTURED_PARTS = parts
+                    return next()
+                end)
+                _G.DENY_READY = false
+                C.cordis:get("policy"):voter("request/ready", function()
+                    if _G.DENY_READY then
+                        return {{ decision = "deny", reason = "model not configured" }}
+                    end
+                    return nil
+                end)
+                mare.ui.set_editor("look [Image #1]", {{
+                    images = {{ {{ type = "image", mime = "image/png", data = _G.PNG_B64 }} }},
+                    image_markers = {{ {{ text = "[Image #1]", offset = 5 }} }},
+                }})
+                "#,
+            ),
+        )
+        .await;
+
+        t.until_vt("editor_state reflects text", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(
+                &t.vt.host,
+                r#"return mare.ui.editor_state().text == "look [Image #1]""#,
+            ))
+            .unwrap_or(false)
+        })
+        .await;
+        let st_json: String = eval(&t.vt.host, "return mare.json.encode(mare.ui.editor_state())").await;
+        let st: Value = serde_json::from_str(&st_json).unwrap();
+        assert_eq!(st["text"], "look [Image #1]", "unexpected editor_state: {st}");
+        assert_eq!(st["images"].as_array().map(Vec::len), Some(1), "missing images in editor_state: {st}");
+        assert_eq!(
+            st["image_markers"].as_array().map(Vec::len),
+            Some(1),
+            "missing image_markers in editor_state: {st}"
+        );
+        assert_eq!(st["image_markers"][0]["text"], "[Image #1]", "{st}");
+        assert_eq!(st["image_markers"][0]["offset"], 5, "{st}");
+
+        // 1. Explicit `ui:send_editor(text)` when denied must keep the live draft + attachment + marker intact.
+        exec(
+            &t.vt.host,
+            r#"
+            _G.DENY_READY = true
+            local ui = C.cordis:get("ui")
+            ui:send_editor("explicit override")
+            "#,
+        )
+        .await;
+        t.until_vt("explicit override turn settled without touching live draft", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return not A:activity().busy"))
+                .unwrap_or(false)
+        })
+        .await;
+        let kept_live: bool = eval(
+            &t.vt.host,
+            r#"
+            local st = mare.ui.editor_state()
+            return st.text == "look [Image #1]"
+                and type(st.images) == "table" and #st.images == 1
+                and type(st.image_markers) == "table" and #st.image_markers == 1
+            "#,
+        )
+        .await;
+        assert!(kept_live, "explicit ui:send_editor(text) must preserve live draft text, image, and marker");
+
+        // 2. Empty-arg `ui:send_editor()` clears the live editor and restores text + image + marker on `not_sent`.
+        exec(
+            &t.vt.host,
+            r#"
+            _G.SAW_NOT_SENT = false
+            C.cordis:on("turn/completed", function(res)
+                if type(res) == "table" and res.not_sent then _G.SAW_NOT_SENT = true end
+            end)
+            C.cordis:get("ui"):send_editor()
+            "#,
+        )
+        .await;
+        t.until_vt("not_sent restored text", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(
+                &t.vt.host,
+                r#"return _G.SAW_NOT_SENT and not A:activity().busy and mare.ui.editor_state().text == "look [Image #1]""#,
+            ))
+            .unwrap_or(false)
+        })
+        .await;
+        let restored_json: String = eval(&t.vt.host, "return mare.json.encode(mare.ui.editor_state())").await;
+        let restored_st: Value = serde_json::from_str(&restored_json).unwrap();
+        assert_eq!(restored_st["text"], "look [Image #1]", "unexpected restored editor_state: {restored_st}");
+        assert_eq!(
+            restored_st["images"].as_array().map(Vec::len),
+            Some(1),
+            "not_sent must restore attachment into editor_state: {restored_st}"
+        );
+        assert_eq!(restored_st["images"][0]["data"], png_b64, "{restored_st}");
+        assert_eq!(
+            restored_st["image_markers"].as_array().map(Vec::len),
+            Some(1),
+            "not_sent must restore image_markers into editor_state: {restored_st}"
+        );
+        assert_eq!(restored_st["image_markers"][0]["text"], "[Image #1]", "{restored_st}");
+        assert_eq!(restored_st["image_markers"][0]["offset"], 5, "{restored_st}");
+
+        // 3. Empty-arg `ui:send_editor()` on an admitted turn sends both text and the live attachment image.
+        exec(
+            &t.vt.host,
+            r#"
+            _G.DENY_READY = false
+            _G.CAPTURED_PARTS = nil
+            C.cordis:get("ui"):send_editor()
+            "#,
+        )
+        .await;
+        t.until_vt("admitted turn carried editor image attachment", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(
+                &t.vt.host,
+                "return _G.CAPTURED_PARTS ~= nil and not A:activity().busy and #A:list_messages().data >= 2",
+            ))
+            .unwrap_or(false)
+        })
+        .await;
+        let sent_summary: String = eval(
+            &t.vt.host,
+            r#"
+            local st = mare.ui.editor_state()
+            return mare.json.encode({
+                editor_text = st.text,
+                editor_images = st.images and #st.images or 0,
+                req_content = _G.CAPTURED_PARTS or {},
+            })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&sent_summary).unwrap();
+        assert_eq!(out["editor_text"], "", "{out}");
+        assert_eq!(out["editor_images"], 0, "{out}");
+        let parts = out["req_content"].as_array().unwrap();
+        assert!(
+            parts.iter().any(|p| p["type"] == "image" && p["data"] == png_b64),
+            "empty-arg ui:send_editor() must deliver live editor attachment to model: {out}"
+        );
+    })
+    .await
+}

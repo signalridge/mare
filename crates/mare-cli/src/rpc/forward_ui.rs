@@ -568,7 +568,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "send_editor",
         mare_shared::lua::reg::internal_async_fn(
             lua,
-            move |lua, (text, mode, atts, allow_empty): (Option<String>, String, Value, Option<bool>)| {
+            move |lua, (text, mode, atts, allow_empty): (Option<String>, Option<String>, Value, Option<bool>)| {
                 let wr = wr.clone();
                 let wh = wh.clone();
                 let se_sid = se_sid.clone();
@@ -599,7 +599,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
     )?;
     let wr = Rc::downgrade(rpc);
     let wh = Arc::downgrade(host);
-    let ee_sid = sid_owned;
+    let ee_sid = sid_owned.clone();
     rpc_shell.set(
         "set_external_editor",
         mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (action, text): (String, Option<String>)| {
@@ -608,6 +608,33 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
             };
             let live_sid = current_session_id(&host, &ee_sid);
             let res = super::ui_bridge::rpc_set_external_editor(&rpc, &host, &live_sid, &action, text);
+            json_to_lua(lua, &res)
+        })?,
+    )?;
+    let wh = Arc::downgrade(host);
+    let cd_sid = sid_owned.clone();
+    rpc_shell.set(
+        "claim_draft",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, draft_id: String| {
+            let Some(host) = wh.upgrade() else {
+                return Ok(Value::Nil);
+            };
+            let live_sid = current_session_id(&host, &cd_sid);
+            let res = super::ui_bridge::rpc_claim_draft(&host, &live_sid, &draft_id);
+            json_to_lua(lua, &res)
+        })?,
+    )?;
+    let wr = Rc::downgrade(rpc);
+    let wh = Arc::downgrade(host);
+    let sd_sid = sid_owned;
+    rpc_shell.set(
+        "settle_draft",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (draft_id, action): (String, String)| {
+            let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) else {
+                return Ok(Value::Nil);
+            };
+            let live_sid = current_session_id(&host, &sd_sid);
+            let res = super::ui_bridge::rpc_settle_draft(&rpc, &host, &live_sid, &draft_id, &action);
             json_to_lua(lua, &res)
         })?,
     )?;

@@ -1804,8 +1804,10 @@ fn contract_vocabulary_and_shape_invariants() {
     const EXEMPT_TIMESTAMP: &[&str] = &[];
 
     // Domain-specific remote verbs accepted for their owning service.
-    const DOMAIN_REMOTE_VERBS: &[(&str, &[&str])] =
-        &[("session", &["fork", "rewind", "snapshot", "trace", "trace_item", "add_record"])];
+    const DOMAIN_REMOTE_VERBS: &[(&str, &[&str])] = &[
+        ("session", &["fork", "rewind", "snapshot", "trace", "trace_item", "add_record"]),
+        ("ui", &["claim_draft", "settle_draft"]),
+    ];
     // Session lifecycle status enum accepted alongside work statuses.
     const SESSION_STATUS_VOCAB: &[&str] = &["idle", "busy"];
 
@@ -2575,6 +2577,8 @@ fn admin_declared_set_matches_legacy_admin_policy_without_dead_names() {
         "ui.update_editor",
         "ui.call_keymap",
         "ui.set_external_editor",
+        "ui.claim_draft",
+        "ui.settle_draft",
         "ui.set_keymap",
         "ui.delete_keymap",
         "mcp.connect",

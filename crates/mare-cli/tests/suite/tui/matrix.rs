@@ -98,7 +98,7 @@ fn state_script(state: SessionState, extra_turns: &[Value]) -> Value {
         SessionState::AfterTurn => vec![json!({ "text": "matrix reply" })],
         SessionState::MidStream => vec![json!({
             "text": "stream chunk alpha\n\nstream chunk beta\n\nstream chunk gamma\n\nstream chunk delta\n\nSTREAM_DONE",
-            "delay_ms": 80
+            "delay_ms": 250
         })],
         SessionState::AfterCompaction => {
             let a1 = format!("compacted turn one {}", "work ".repeat(800));

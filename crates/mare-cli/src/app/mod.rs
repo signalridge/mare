@@ -297,6 +297,7 @@ impl App {
     }
 
     pub(in crate::app) fn sync_editor_state(&mut self) {
+        self.editor.sync_attachments(&self.attachments);
         let Some(synced) = self.editor.sync_state(&self.ui.editor_snapshot, self.last_editor_revision) else {
             let shell_level = self.ed().shell_level();
             self.completion.set_shell_level(shell_level);
@@ -305,6 +306,7 @@ impl App {
         self.completion.set_shell_level(synced.shell_level);
         if let Some(live) = synced.live_elements {
             self.attachments.retain(|(id, _, _)| live.contains(id));
+            self.editor.sync_attachments(&self.attachments);
             if synced.lua_text_changed {
                 self.prune_paste_queues();
                 self.history.reset();

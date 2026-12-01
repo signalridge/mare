@@ -433,12 +433,63 @@ fn build_submit_image_markers(text: &str, markers: &[String], image_count: usize
     out
 }
 
+fn live_session_identity(host: &Host, fallback_session_id: &str) -> (String, String) {
+    let (sid, epoch) = host.kernel.event_log().session_identity();
+    (sid.filter(|s| !s.is_empty()).unwrap_or_else(|| fallback_session_id.to_owned()), epoch)
+}
+
+pub(super) fn rpc_claim_draft(host: &Host, session_id: &str, draft_id: &str) -> J {
+    if draft_id.trim().is_empty() {
+        return coded_result("invalid_arguments", "draft_id must not be empty");
+    }
+    let (live_sid, live_epoch) = live_session_identity(host, session_id);
+    let claimed = host.shell.claim_draft(&live_sid, &live_epoch, &mare_host::ui_shell::DraftId(draft_id.to_owned()));
+    json!({ "value": { "claimed": claimed } })
+}
+
+pub(super) fn rpc_settle_draft(rpc: &RpcRuntime, host: &Host, session_id: &str, draft_id: &str, action: &str) -> J {
+    if draft_id.trim().is_empty() {
+        return coded_result("invalid_arguments", "draft_id must not be empty");
+    }
+    let parsed_action = match action {
+        "restore" => mare_host::ui_shell::DraftAction::Restore,
+        "discard" => mare_host::ui_shell::DraftAction::Discard,
+        _ => return coded_result("invalid_arguments", format!("unknown settle_draft action `{action}`")),
+    };
+    let (live_sid, live_epoch) = live_session_identity(host, session_id);
+    let settlement = match host.shell.settle_draft(
+        &live_sid,
+        &live_epoch,
+        &mare_host::ui_shell::DraftId(draft_id.to_owned()),
+        parsed_action,
+    ) {
+        Ok(Some(s)) => s,
+        Ok(None) => return json!({ "value": { "settled": false } }),
+        Err(mare_host::ui_shell::EditorError::Busy(msg)) => return coded_result("busy", msg),
+    };
+    if let mare_host::ui_shell::DraftSettlement::Restored(restored) = settlement {
+        rpc.broadcast_ui(
+            host,
+            methods::UI_SET_EDITOR,
+            serde_json::to_value(proto::UiSetEditorParams {
+                session_id: Some(restored.session_id.clone()),
+                text: restored.text,
+                keep_draft: false,
+                prepend: true,
+            })
+            .unwrap_or(J::Null),
+        );
+        rpc.broadcast_editor_state(&restored.session_id, host, &restored.state);
+    }
+    json!({ "value": { "settled": true } })
+}
+
 pub(super) async fn rpc_send_editor(
     rpc: &RpcRuntime,
     host: &Arc<Host>,
     session_id: &str,
     text: Option<String>,
-    mode: String,
+    mode: Option<String>,
     raw_attachments: Option<J>,
     allow_empty_from_keymap: bool,
 ) -> J {
@@ -481,7 +532,7 @@ pub(super) async fn rpc_send_editor(
     };
 
     let submitted = preview_text.to_owned();
-    let opts = json!({
+    let mut opts = json!({
         "source": if caller_conn.as_ref().is_some_and(|c| !c.is_owner()) { "peer" } else { "rpc" }
     });
 
@@ -508,7 +559,9 @@ pub(super) async fn rpc_send_editor(
         return coded_result("internal", "lua error");
     };
     let _ = ev.set("text", submitted.as_str());
-    let _ = ev.set("mode", mode.as_str());
+    if let Some(ref m) = mode {
+        let _ = ev.set("mode", m.as_str());
+    }
     let _ = ev.set("handled", false);
     if let Some(ref parts) = built_parts
         && let Ok(lua_parts) = lua.to_value(parts)
@@ -528,71 +581,55 @@ pub(super) async fn rpc_send_editor(
             let _ = ev.set("image_markers", lua_markers);
         }
     }
-    let pending_draft_id = if let Some((ref saved_text, ref saved_markers, ref saved_atts, _)) = cleared_draft
-        && (!saved_markers.is_empty() || !saved_atts.is_empty())
-    {
-        let id = host.shell.record_pending_draft(saved_text.clone(), saved_markers.clone(), saved_atts.clone());
-        let wh_discard = Arc::downgrade(host);
-        let discard_id = id.clone();
-        if let Ok(discard_fn) = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
-            if let Some(h) = wh_discard.upgrade() {
-                h.shell.discard_pending_draft(&discard_id);
+    struct DraftOfferGuard<'a> {
+        shell: &'a mare_host::ui_shell::UiShellState,
+        draft_id: Option<mare_host::ui_shell::DraftId>,
+    }
+
+    impl Drop for DraftOfferGuard<'_> {
+        fn drop(&mut self) {
+            if let Some(id) = self.draft_id.take() {
+                self.shell.expire_unclaimed_draft(&id);
             }
-            Ok(())
-        }) {
-            let _ = ev.set("_rpc_draft_discard", discard_fn);
         }
-        let wh_restore = Arc::downgrade(host);
-        let wr_restore = caller_conn.as_ref().map(|c| std::rc::Rc::downgrade(&c.rpc));
-        let restore_id = id.clone();
-        let sid_owned = session_id.to_owned();
-        if let Ok(restore_fn) = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
-            if let Some(h) = wh_restore.upgrade()
-                && let Some((text, markers, atts)) = h.shell.take_pending_draft(&restore_id)
-            {
-                let sid = h
-                    .kernel
-                    .event_log()
-                    .session_identity()
-                    .0
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| sid_owned.clone());
-                let (_changed, state) = h.shell.apply_set_editor(Some(&sid), &text, false, true, markers, atts);
-                if let Some(r) = wr_restore.as_ref().and_then(std::rc::Weak::upgrade) {
-                    r.broadcast_ui(
-                        &h,
-                        methods::UI_SET_EDITOR,
-                        serde_json::to_value(proto::UiSetEditorParams {
-                            session_id: Some(sid.clone()),
-                            text,
-                            keep_draft: false,
-                            prepend: true,
-                        })
-                        .unwrap_or(J::Null),
-                    );
-                    r.broadcast_editor_state(&sid, &h, &state);
-                }
-            }
-            Ok(())
-        }) {
-            let _ = ev.set("_rpc_draft_restore", restore_fn);
-        }
-        Some(id)
+    }
+
+    let offer_guard = if let Some((ref saved_text, ref saved_markers, ref saved_atts, cleared_rev)) = cleared_draft {
+        let (live_sid, live_epoch) = live_session_identity(host, session_id);
+        let id = host.shell.record_pending_draft(
+            live_sid,
+            live_epoch,
+            cleared_rev,
+            saved_text.clone(),
+            saved_markers.clone(),
+            saved_atts.clone(),
+        );
+        let _ = ev.set("draft_id", id.0.as_str());
+        DraftOfferGuard { shell: &host.shell, draft_id: Some(id) }
     } else {
-        None
+        DraftOfferGuard { shell: &host.shell, draft_id: None }
     };
     let _ = host.kernel.emit("input/submit", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
-    if let Some(ref draft_id) = pending_draft_id
-        && ev.get::<Option<bool>>("_rpc_draft_claimed").ok().flatten() != Some(true)
-    {
-        host.shell.discard_pending_draft(draft_id);
-    }
+    drop(offer_guard);
     let handled = ev.get::<Option<bool>>("handled").ok().flatten().unwrap_or(false);
     let result = if handled {
-        None
+        ev.get::<Value>("result").ok().filter(|v| !matches!(v, Value::Nil)).and_then(|v| lua.from_value::<J>(v).ok())
     } else {
         let raw_input = built_parts.unwrap_or_else(|| json!(submitted));
-        let service_method = mode.as_str();
+        let service_method = match mode.as_deref() {
+            None | Some("prompt") => "prompt",
+            Some("steer") => "steer",
+            Some("follow_up") => {
+                if let Some(obj) = opts.as_object_mut() {
+                    obj.insert("when_busy".into(), J::String("queue".into()));
+                }
+                "prompt"
+            }
+            Some(other) => {
+                restore_cleared_draft_if_unchanged(rpc, host, session_id, cleared_draft);
+                return coded_result("invalid_arguments", format!("unknown editor submit mode `{other}`"));
+            }
+        };
         let req_cancel = request_cancel();
         let session_cancel = host.session_cancel_token();
         let submit_res = match mare_shared::cancel::or_cancel_both(

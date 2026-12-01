@@ -294,8 +294,51 @@
 
 ---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"|"running"|"tui"
 
+---@alias mare.CommandDelivery "auto"|"prompt"|"steer"|"follow_up"
+--- Session-and-epoch-scoped editor draft offer identifier (`Offered -> Claimed -> Settled`);
+--- unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
+---@alias mare.DraftId string
+
+---@class mare.EditorImage
+---@field type "image"
+---@field mime string
+---@field data string
+---@field path? string
+
+---@class mare.EditorImageMarker
+---@field text string
+---@field offset integer Zero-based UTF-8 byte offset in draft_text
+
 ---@class mare.CommandInput
 ---@field content? mare.ContentPart[]
+---@field delivery? mare.CommandDelivery
+---@field draft_text? string
+---@field images? mare.EditorImage[]
+---@field image_markers? mare.EditorImageMarker[]
+---@field draft_id? mare.DraftId
+---@field input_context? any
+
+---@class mare.SubagentStartParams
+---@field prompt string
+---@field type? string
+---@field name? string
+---@field label? string
+---@field run_id? string
+---@field seq? integer
+---@field phase? string
+---@field task? string
+---@field model? string
+---@field effort? string
+---@field system? string
+---@field persona? string
+---@field sections? table[]
+---@field cwd? string
+---@field tools? string[]
+---@field messages? table[]
+---@field fork? mare.SubagentFork
+---@field config? table
+---@field params? table
+---@field output_schema? table
 
 ---@class mare.PromptSection
 ---@field name string unique per layer

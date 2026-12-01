@@ -57,7 +57,7 @@ return function(D)
 		end
 		local r = {
 			layer = layer,
-			where = where or rule.where,
+			where = where,
 			provider = rule.provider,
 			route = rule.route,
 			family = rule.family,
@@ -276,15 +276,32 @@ return function(D)
 				problems[k] = nil
 			end
 		end
-		for i, raw in ipairs(type(list) == "table" and list or {}) do
-			local layer = (type(raw) == "table" and raw._layer == "project") and "project" or "user"
-			local r, err = normalize(raw, layer, type(raw) == "table" and raw._where or nil)
-			if r then
-				config_rules[#config_rules + 1] = r
-			else
-				local where = type(raw) == "table" and raw._where
-				problems["config:" .. i] = ("mare.params%s: %s"):format(where and (" (" .. where .. ")") or "", err)
+		for i, entry in ipairs(type(list) == "table" and list or {}) do
+			if type(entry) ~= "table" or type(entry.rule) ~= "table" then
+				problems["config:" .. i] = ("mare.params (#%d): entry must be a { rule, source } record"):format(i)
 				mare.log("warn", problems["config:" .. i])
+			elseif
+				type(entry.source) ~= "table" or (entry.source.layer ~= "user" and entry.source.layer ~= "project")
+			then
+				local got = type(entry.source) == "table" and tostring(entry.source.layer) or type(entry.source)
+				problems["config:" .. i] = ('mare.params (#%d): entry.source.layer must be "user" or "project", got %s'):format(
+					i,
+					got
+				)
+				mare.log("warn", problems["config:" .. i])
+			elseif entry.source.where ~= nil and type(entry.source.where) ~= "string" then
+				problems["config:" .. i] = ("mare.params (#%d): entry.source.where must be a string"):format(i)
+				mare.log("warn", problems["config:" .. i])
+			else
+				local layer = entry.source.layer
+				local where = entry.source.where
+				local r, err = normalize(entry.rule, layer, where)
+				if r then
+					config_rules[#config_rules + 1] = r
+				else
+					problems["config:" .. i] = ("mare.params%s: %s"):format(where and (" (" .. where .. ")") or "", err)
+					mare.log("warn", problems["config:" .. i])
+				end
 			end
 		end
 		version = version + 1

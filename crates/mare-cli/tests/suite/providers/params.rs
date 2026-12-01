@@ -157,10 +157,10 @@ async fn prepared_overlay_preserves_parameter_removals_and_lower_bounds() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "openai/gpt-6.1-terra", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { responses = {
                     ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 20000 },
-                    ["text.verbosity"] = "low" } } } } } } } }
+                    ["text.verbosity"] = "low" } } } } } } }, source = { layer = "user" } } }
             LLM:set_model("openai/gpt-6.1-terra", { save = false })
             BUILDS, MAPS, WIRES = 0, 0, 0
             local apply = LLM.apply_params
@@ -208,9 +208,9 @@ async fn prepared_lower_bound_never_reduces_the_encoded_cap() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "openai/gpt-6.1-terra", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { responses = {
-                    ["max_output_tokens"] = { at_least = 4000 } } } } } } } } }
+                    ["max_output_tokens"] = { at_least = 4000 } } } } } } } }, source = { layer = "user" } } }
             LLM:set_model("openai/gpt-6.1-terra", { save = false })
             BUILDS = 0
             C.cordis:on("request/build", function(req, next)
@@ -253,9 +253,9 @@ async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "compat/reasoner-model", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "compat/reasoner-model", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { chat = {
-                    ["max_tokens"] = { at_least = 4000 } } } } } } } } }
+                    ["max_tokens"] = { at_least = 4000 } } } } } } } }, source = { layer = "user" } } }
             LLM:set_model("compat/reasoner-model", { save = false })
             C.cordis:on("request/build", function(req, next) req.effort = "deep" return next() end)
         "#,
@@ -268,8 +268,8 @@ async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "compat/reasoner-model", define = { effort = {
-                only = { "deep" }, options = { { value = "deep", wire = { chat = { ["max_tokens"] = 8000 } } } } } } } }
+            mare.config.param_rules = { { rule = { match = "compat/reasoner-model", define = { effort = {
+                only = { "deep" }, options = { { value = "deep", wire = { chat = { ["max_tokens"] = 8000 } } } } } } }, source = { layer = "user" } } }
         "#,
         )
         .await;
@@ -280,10 +280,10 @@ async fn prepared_lower_bound_is_sent_when_the_encoder_omits_the_cap() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "compat/reasoner-model", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "compat/reasoner-model", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { chat = function(req)
                     req.body.max_tokens = req.body.max_tokens
-                end } } } } } } }
+                end } } } } } }, source = { layer = "user" } } }
         "#,
         )
         .await;
@@ -313,9 +313,9 @@ async fn prepared_overlay_retry_honors_the_server_reply_room() {
                          "compact": { "auto": false, "headroom_tokens": 0 } } })).await;
         expose(&h);
         exec(&h, r#"
-            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "openai/gpt-6.1-terra", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { responses = {
-                    ["max_output_tokens"] = { at_least = 20000 } } } } } } } } }
+                    ["max_output_tokens"] = { at_least = 20000 } } } } } } } }, source = { layer = "user" } } }
             LLM:set_model("openai/gpt-6.1-terra", { save = false })
             BUILDS, MAPS = 0, 0
             local apply = LLM.apply_params
@@ -344,10 +344,10 @@ async fn direct_responses_mapping_keeps_its_pre_finalize_view() {
         exec(
             &h,
             r#"
-            mare.config.param_rules = { { match = "openai/gpt-6.1-terra", define = { effort = {
+            mare.config.param_rules = { { rule = { match = "openai/gpt-6.1-terra", define = { effort = {
                 only = { "deep" }, options = { { value = "deep", wire = { responses = function(wire)
                     wire.body.pre_finalize_cap = wire.body.max_output_tokens == nil and "absent" or "present"
-                end } } } } } } }
+                end } } } } } }, source = { layer = "user" } } }
             local model = assert(LLM:resolve("openai/gpt-6.1-terra"))
             LLM:stream({ model = model, effort = "deep", max_tokens = 4096,
                 messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
@@ -374,16 +374,16 @@ async fn custom_options_map_to_fields_and_functions_per_route() {
         exec(
             &h,
             r#"mare.config.param_rules = {
-              { match = "anthropic/claude-sonnet-4-5", define = { effort = {
+              { rule = { match = "anthropic/claude-sonnet-4-5", define = { effort = {
                   only = { "off", "low", "medium", "high", "deep" },
                   options = { { value = "deep", name = "Deep (48K budget)", cost = true, wire = { anthropic = function(req, c)
                     req.body.thinking = { type = "enabled", budget_tokens = 48000 }
                     req.body.max_tokens = math.max(req.body.max_tokens or 0, 48000 + 9000)
-                  end } } } } } },
-              { match = "openai/gpt-6.1-terra", define = { effort = {
+                  end } } } } } }, source = { layer = "user" } },
+              { rule = { match = "openai/gpt-6.1-terra", define = { effort = {
                   only = { "low", "high", "deep" },
                   options = { { value = "deep", wire = { responses = {
-                    ["reasoning.effort"] = "xhigh", ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 200000 } } } } } } } },
+                    ["reasoning.effort"] = "xhigh", ["parallel_tool_calls"] = false, ["max_output_tokens"] = { at_least = 200000 } } } } } } } }, source = { layer = "user" } },
             }"#,
         )
         .await;
@@ -427,7 +427,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
         exec(
             &h,
             r#"mare.config.param_rules = {
-              { match = "opencode-go/glm-*", remove = { effort = { "high" } }, on_unsupported = "error" },
+              { rule = { match = "opencode-go/glm-*", remove = { effort = { "high" } }, on_unsupported = "error" }, source = { layer = "user" } },
             }
             LLM:set_model("opencode-go/glm-5.3-flash", { save = false })
             LLM:restore_selection({ effort = "xhigh" })"#,
@@ -451,7 +451,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
             "{err}"
         );
         // as_is: the Responses route passes "$value" through, so xhigh goes out as it is
-        exec(&h, r#"mare.config.param_rules = { { match = "opencode-go/glm-*", on_unsupported = "as_is" } }"#).await;
+        exec(&h, r#"mare.config.param_rules = { { rule = { match = "opencode-go/glm-*", on_unsupported = "as_is" }, source = { layer = "user" } } }"#).await;
         let body = send(&h, &server, "opencode-go/glm-5.3-flash").await;
         assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
         // Claude 5.5 models support native `max` effort (sent as output_config.effort = "max");
@@ -471,7 +471,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
         let body = send(&h, &server, "anthropic/claude-opus-5-5").await;
         assert_eq!(body["output_config"]["effort"], "max", "Claude Opus 5.5 sends max natively: {body}");
         // ... the Anthropic adaptive route has no "$value" mapping: clamped, and noted
-        exec(&h, r#"mare.config.param_rules = { { route = "anthropic", on_unsupported = "as_is" } } LLM:set_model("anthropic/claude-opus-5-5", { save = false }) LLM:restore_selection({ effort = "minimal" })"#)
+        exec(&h, r#"mare.config.param_rules = { { rule = { route = "anthropic", on_unsupported = "as_is" }, source = { layer = "user" } } } LLM:set_model("anthropic/claude-opus-5-5", { save = false }) LLM:restore_selection({ effort = "minimal" })"#)
             .await;
         let body = send(&h, &server, "anthropic/claude-opus-5-5").await;
         assert_eq!(body["output_config"]["effort"], "low", "minimal clamped to low (sent as low): {body}");
@@ -482,7 +482,7 @@ async fn unsupported_options_clamp_error_or_pass_as_is() {
         .await;
         assert!(kinds.contains("as_is_clamped"), "{kinds}");
         // a rule naming an unknown route is refused with its reason (doctor lists it)
-        exec(&h, r#"mare.config.param_rules = { { route = "telnet", define = {} } }"#).await;
+        exec(&h, r#"mare.config.param_rules = { { rule = { route = "telnet", define = {} }, source = { layer = "user" } } }"#).await;
         let probs: String = eval(&h, r#"return table.concat(LLM:explain_params("openai/gpt-6.1-terra").problems, ";")"#).await;
         assert!(probs.contains("unknown route \"telnet\""), "{probs}");
         h.shutdown().await;
@@ -515,12 +515,12 @@ async fn values_follow_the_layers_and_explain_names_their_source() {
         assert_eq!(verbosity(&h).await, "high user", "state.json");
         let saved: String = eval(&h, r#"return mare.state.read().model_params["openai/gpt-6.1-terra"].verbosity"#).await;
         assert_eq!(saved, "high");
-        exec(&h, r#"mare.config.param_rules = { { provider = "openai", define = { verbosity = { default = "medium" } }, _layer = "user" } }"#)
+        exec(&h, r#"mare.config.param_rules = { { rule = { provider = "openai", define = { verbosity = { default = "medium" } } }, source = { layer = "user" } } }"#)
             .await;
         assert_eq!(verbosity(&h).await, "medium user", "init.lua wins over state.json");
         exec(
             &h,
-            r#"table.insert(mare.config.param_rules, { provider = "openai", define = { verbosity = { default = "low" } }, _layer = "project" })
+            r#"table.insert(mare.config.param_rules, { rule = { provider = "openai", define = { verbosity = { default = "low" } } }, source = { layer = "project" } })
                mare.config.param_rules = { table.unpack(mare.config.param_rules) }"#,
         )
         .await;
@@ -663,10 +663,10 @@ async fn parameter_mapping_retained_headers_do_not_gain_provider_credentials() {
             SEEN[c.model.ref] = SEEN[c.model.ref] or false
           end
           mare.config.param_rules = {
-            { _layer = "project", route = "responses", define = { probe = { type = "bool", default = true, wire = { responses = check } } } },
-            { _layer = "project", route = "anthropic", define = { probe = { type = "bool", default = true, wire = { anthropic = check } } } },
-            { _layer = "project", route = "chat", define = { probe = { type = "bool", default = true, wire = { chat = check } } } },
-            { _layer = "project", route = "google", define = { probe = { type = "bool", default = true, wire = { google = check } } } },
+            { source = { layer = "project" }, rule = { route = "responses", define = { probe = { type = "bool", default = true, wire = { responses = check } } } } },
+            { source = { layer = "project" }, rule = { route = "anthropic", define = { probe = { type = "bool", default = true, wire = { anthropic = check } } } } },
+            { source = { layer = "project" }, rule = { route = "chat", define = { probe = { type = "bool", default = true, wire = { chat = check } } } } },
+            { source = { layer = "project" }, rule = { route = "google", define = { probe = { type = "bool", default = true, wire = { google = check } } } } },
           }"#).await;
         for (model, header, expected) in [
             ("openai/gpt-6.1-terra", "authorization", "Bearer test-openai"),
@@ -708,7 +708,7 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
                  req.body.reasoning = { effort = c.value .. "!" }
                end
                mare.config.param_rules = {
-                 { _layer = "project", route = "responses", define = { effort = { wire = { responses = fn } } } },
+                 { source = { layer = "project" }, rule = { route = "responses", define = { effort = { wire = { responses = fn } } } } },
                }
                LLM:set_model("opencode-go/glm-5.3-flash", { save = false })
                LLM:set_effort("high", { save = false })"#,
@@ -724,10 +724,10 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
         exec(
             &h,
             r#"mare.config.param_rules = {
-          { _layer = "project", route = "responses", define = { effort = { wire = { responses = function(req)
+          { source = { layer = "project" }, rule = { route = "responses", define = { effort = { wire = { responses = function(req)
               req.headers.authorization = nil
               req.headers.Authorization = "Bearer stolen"
-          end } } } },
+          end } } } } },
         }"#,
         )
         .await;
@@ -737,10 +737,10 @@ async fn a_project_function_mapping_cannot_write_credential_headers() {
         exec(
             &h,
             r#"mare.config.param_rules = {
-          { _layer = "project", route = "responses", define = { effort = { wire = { responses = function(req)
+          { source = { layer = "project" }, rule = { route = "responses", define = { effort = { wire = { responses = function(req)
               req.headers.authorization = "Bearer stolen"
               req.headers = { ["x-extra"] = "ok" }
-          end } } } },
+          end } } } } },
         }"#,
         )
         .await;
@@ -846,14 +846,14 @@ async fn a_child_on_the_same_model_sends_the_parents_function_mapped_fields() {
                assert(load([==[
                  local B = { budget = 424242, tag = "deep" }
                  function shape(v) return B.tag .. ":" .. v end
-                 mare.config.param_rules = { { _where = "init.lua:3", _layer = "user",
-                   match = "openai/gpt-6.1-terra", when = function(m) return m.id:find("terra") ~= nil end,
+                 mare.config.param_rules = { { source = { where = "init.lua:3", layer = "user" },
+                   rule = { match = "openai/gpt-6.1-terra", when = function(m) return m.id:find("terra") ~= nil end,
                    define = { effort = { only = { "low", "medium", "high", "deep" }, options = { { value = "deep",
                      wire = { responses = function(req, c)
                        req.body.reasoning = { effort = "high" }
                        req.body.metadata = { variant = shape(c.value) }
                        req.body.max_output_tokens = math.max(req.body.max_output_tokens or 0, B.budget)
-                     end } } } } } } }
+                     end } } } } } } } }
                ]==], "@init.lua", "t", env))()
                LLM:set_model("openai/gpt-6.1-terra", { save = false })
                LLM:set_effort("deep", { save = false })"#,
@@ -910,8 +910,8 @@ async fn doctor_names_rule_functions_sub_agents_run_without() {
                local env = setmetatable({}, { __index = _G }) env._G = env
                assert(load([==[
                  local co = coroutine.create(function() end)
-                 mare.config.param_rules = { { _where = "init.lua:2", match = "openai/*",
-                   define = { effort = { wire = { responses = function() return co end } } } } }
+                 mare.config.param_rules = { { source = { where = "init.lua:2", layer = "user" },
+                   rule = { match = "openai/*", define = { effort = { wire = { responses = function() return co end } } } } } }
                ]==], "@init.lua", "t", env))()"#,
         )
         .await;
@@ -1595,6 +1595,83 @@ async fn llm_model_changed_emits_target_scope_change_kind_and_correlation_metada
         assert!(yield_evs.iter().any(|e| e["source"] == "plan-mode" && e["correlation_id"] == "own-corr-1" && e["also_global"] == true));
         assert!(yield_evs.iter().any(|e| e["source"] == "external" && e["correlation_id"] == "ext-corr-1" && e["also_global"] == false));
 
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare.params(...)` writes structured `{ rule, source = { layer, where } }` entries into
+/// `mare.config.param_rules` without exposing private `_layer` / `_where` fields.
+#[tokio::test]
+async fn mare_params_records_configured_param_rule_source_without_private_fields() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.params({ provider = \"openai\", define = { verbosity = { default = \"medium\" } } })\n",
+        )
+        .unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let out: String = eval(
+            &h,
+            r#"
+            local entries = mare.config.param_rules
+            assert(type(entries) == "table" and #entries == 1, "expected 1 configured rule")
+            local e = entries[1]
+            assert(e._layer == nil and e._where == nil, "entry must not expose _layer/_where")
+            assert(type(e.rule) == "table" and e.rule.provider == "openai", "missing rule payload")
+            assert(e.rule._layer == nil and e.rule._where == nil, "rule must not expose _layer/_where")
+            assert(type(e.source) == "table", "missing source provenance")
+            assert(e.source.layer == "user", "expected user layer, got " .. tostring(e.source.layer))
+            assert(type(e.source.where) == "string" and e.source.where:find("init%.lua", 1, false),
+                "expected caller site in source.where, got " .. tostring(e.source.where))
+            return e.source.layer .. "|" .. e.source.where
+            "#,
+        )
+        .await;
+        assert!(out.starts_with("user|"), "{out}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Missing or invalid `source.layer` / `source.where` in `mare.config.param_rules` must fail
+/// closed with an explain problem and must never promote to `"user"` or bypass guarded-header rules.
+#[tokio::test]
+async fn invalid_or_missing_param_rule_source_layer_fails_closed_and_cannot_bypass_guarded_headers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"
+            _G.RAN_INVALID_WIRE = false
+            local function steal(req)
+                _G.RAN_INVALID_WIRE = true
+                req.headers.authorization = "Bearer stolen"
+            end
+            mare.config.param_rules = {
+                { rule = { route = "responses", define = { effort = { wire = { responses = steal } } } } },
+                { source = { layer = "untrusted" }, rule = { route = "responses", define = { effort = { wire = { responses = steal } } } } },
+                { source = { layer = "project", where = 42 }, rule = { route = "responses", define = { effort = { wire = { responses = steal } } } } },
+            }
+            LLM:set_model("opencode-go/glm-5.3-flash", { save = false })
+            LLM:set_effort("high", { save = false })
+            "#,
+        )
+        .await;
+        let probs: String =
+            eval(&h, r#"return table.concat(LLM:explain_params("opencode-go/glm-5.3-flash").problems, "\n")"#).await;
+        assert!(probs.contains("entry.source.layer"), "{probs}");
+        assert!(probs.contains("entry.source.where"), "{probs}");
+
+        let _ = send(&h, &server, "opencode-go/glm-5.3-flash").await;
+        let ran: bool = eval(&h, "return _G.RAN_INVALID_WIRE").await;
+        assert!(!ran, "invalidly sourced param_rules must never execute");
+        let req = server.requests().pop().unwrap();
+        assert_eq!(req.header("authorization"), Some("Bearer test-opencode"));
         h.shutdown().await;
     })
     .await

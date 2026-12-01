@@ -56,6 +56,7 @@ use wire::{send_reply, send_update};
 
 fn slash_command_input(content: &[J], images: &[J]) -> J {
     let mut input = Map::new();
+    input.insert("delivery".into(), J::String("auto".into()));
     if !content.is_empty() {
         input.insert("content".into(), J::Array(content.to_vec()));
     }

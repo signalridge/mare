@@ -406,44 +406,6 @@ return {
 			end
 			return def, nil, true
 		end
-		-- Session files are host-only. This private worker is started in the plugin's
-		-- host context at apply time, like the jobs completion worker; only snapshot
-		-- preparation and cleanup run here. Child spawning stays in the caller's
-		-- execution context so its sandbox and permission ceiling are preserved.
-		local host_tx, host_rx = mare.task.channel()
-		ctx:spawn(function()
-			while true do
-				local work = host_rx:recv()
-				if not work then
-					break
-				end
-				local result = table.pack(pcall(work.run))
-				if work.reply then
-					work.reply:send(result)
-				elseif not result[1] or (result[2] == nil and result[3] ~= nil) then
-					mare.log("warn", tostring(result[1] and result[3] or result[2]))
-				end
-			end
-		end)
-		local function in_host(fn)
-			local tx, rx = mare.task.channel()
-			local close <close> = setmetatable({}, {
-				__close = function()
-					rx:close()
-				end,
-			})
-			if not host_tx:send({ run = fn, reply = tx }) then
-				lib.fail("unavailable", "subagent snapshot worker is unavailable")
-			end
-			local result = rx:recv()
-			if not result then
-				lib.fail("unavailable", "subagent snapshot worker stopped")
-			end
-			if not result[1] then
-				error(result[2], 0)
-			end
-			return table.unpack(result, 2, result.n)
-		end
 		-- Model choices are disclosed as step context, not embedded in a tool schema.
 		-- The visible disclosure state survives normal history replay and prevents
 		-- repeated reminders until the available catalog actually changes.
@@ -689,7 +651,7 @@ return {
 			local resolved = lib.copy_deep(opts)
 			resolved.type = nil
 			resolved.agent_type = type_name
-			resolved.fork = nil
+			resolved.fork = fork
 			resolved.tool_explicit_declarations = nil
 			for _, key in ipairs({ "system", "model", "effort" }) do
 				if resolved[key] == nil then
@@ -872,144 +834,15 @@ return {
 			if #denied_list > 0 then
 				resolved.tool_ceiling_denied = denied_list
 			end
-			local snap, session, parent
 			local execution = mare.exec and mare.exec.current and mare.exec.current() or nil
-			local in_tool = execution ~= nil
-			local function cleanup_direct()
-				if not snap then
-					return true
-				end
-				local id = snap.session_id
-				local ok, err = pcall(session.delete, session, id)
-				if not ok then
-					return nil, "temporary snapshot " .. tostring(id) .. " could not be deleted: " .. tostring(err)
-				end
-				snap = nil
-				return true
-			end
-			local function cleanup()
-				if in_tool then
-					return in_host(cleanup_direct)
-				end
-				return cleanup_direct()
-			end
-			local cleanup_guard <close> = setmetatable({}, {
-				__close = function()
-					if in_tool and fork ~= "none" then
-						-- The caller can be cancelled while snapshot creation is still in
-						-- flight. Queue cleanup behind it, even if `snap` is not set yet.
-						if not host_tx:send({ run = cleanup_direct }) then
-							mare.log("warn", "subagent snapshot cleanup worker is unavailable")
-						end
-					else
-						local ok, err = cleanup_direct()
-						if not ok then
-							mare.log("warn", tostring(err))
-						end
-					end
-				end,
-			})
-			if fork ~= "none" then
-				session = svc.session
-				if not session then
-					lib.fail("unavailable", "session service is required to fork a subagent")
-				end
-				parent = session:info()
-				local options = { session_id = parent.session_id }
-				if type(fork) == "number" then
-					options.last_completed_turns = fork
-				end
-				if tool_context and tool_context.tool_call_id then
-					options.initiating_tool_call_id = tool_context.tool_call_id
-				end
-				local function prepare()
-					snap = session:snapshot(options)
-					if snap.parent_session_id ~= parent.session_id then
-						lib.fail("invalid_arguments", "snapshot parent does not match the initiating session")
-					end
-					local context = session:snapshot_context({ session_id = snap.session_id, allow_memory = false })
-					if
-						not context.persisted
-						or context.session_id ~= snap.session_id
-						or context.leaf_entry_id ~= snap.leaf_entry_id
-					then
-						lib.fail("invalid_arguments", "temporary snapshot changed while preparing the child")
-					end
-					local current = session:info()
-					if current.session_id ~= parent.session_id or current.session_epoch ~= parent.session_epoch then
-						lib.fail("stale_session", "parent session changed while preparing the child")
-					end
-					resolved.messages = context.messages
-					resolved._history_turn_ends = context.completed_turn_indices
-					resolved._history_model = context.model
-					resolved._history_effort = context.effort
-					resolved._fork_origin = {
-						source_session_id = parent.session_id,
-						source_leaf_entry_id = snap.source_leaf_entry_id,
-					}
-				end
-				local prepared, prepare_err = pcall(function()
-					if in_tool then
-						return in_host(prepare)
-					end
-					return prepare()
-				end)
-				if not prepared then
-					local cleaned, cleanup_err = cleanup()
-					if not cleaned then
-						local message = tostring(prepare_err) .. "; " .. cleanup_err
-						snap = nil -- the error identifies the still-visible snapshot for manual cleanup
-						lib.fail("internal", message)
-					end
-					-- Foreign domain errors cannot cross this service boundary; retain the core
-					-- meaning for a source with no readable persistent history.
-					if type(prepare_err) == "table" and prepare_err.code == "session.no_history" then
-						lib.fail("unavailable", prepare_err.message)
-					end
-					error(prepare_err, 0)
-				end
-			end
 			local cancel = tool_context and tool_context.cancel or (execution and execution.cancel)
 			local run_cancel = tool_context and tool_context.run_cancel
-			local cancelled = (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled())
-			local current = parent and session:info() or nil
-			if
-				cancelled
-				or (
-					parent
-					and (
-						not current
-						or current.session_id ~= parent.session_id
-						or current.session_epoch ~= parent.session_epoch
-					)
-				)
-			then
-				local cleaned, cleanup_err = cleanup()
-				if not cleaned then
-					snap = nil -- the error identifies the still-visible snapshot for manual cleanup
-					lib.fail(
-						cancelled and "cancelled" or "stale_session",
-						"subagent preparation stopped; " .. cleanup_err
-					)
-				end
-				if cancelled then
-					lib.fail("cancelled", "subagent preparation was cancelled")
-				end
-				lib.fail("stale_session", "parent session changed while preparing the child")
+			if (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled()) then
+				lib.fail("cancelled", "subagent preparation was cancelled")
 			end
 			local ok, handle_or_err = pcall(mare.subagent.start, resolved)
 			if not ok then
-				local cleaned, cleanup_err = cleanup()
-				if not cleaned then
-					lib.fail("internal", tostring(handle_or_err) .. "; " .. cleanup_err)
-				end
 				fail_start(handle_or_err)
-			end
-			local cleaned, cleanup_err = cleanup()
-			if not cleaned then
-				mare.log("warn", tostring(cleanup_err))
-				-- Keep the already started child successful; the snapshot stays visible for cleanup.
-				snap = nil
 			end
 			return handle_or_err
 		end

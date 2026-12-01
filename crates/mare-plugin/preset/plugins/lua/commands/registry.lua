@@ -11,6 +11,7 @@ local avail = setmetatable({}, {
 	end,
 })
 local AVAILABILITY = { always = true, idle = true, session = true, main = true, running = true, tui = true }
+local DELIVERIES = { auto = true, prompt = true, steer = true, follow_up = true }
 
 local M = {}
 
@@ -329,6 +330,19 @@ function M.create(ctx)
 	end
 
 	function Commands:run(line, input, opts)
+		if input ~= nil then
+			if type(input) ~= "table" then
+				error({ code = "invalid_arguments", message = "command input must be a table" }, 0)
+			end
+			if input.delivery ~= nil and not DELIVERIES[input.delivery] then
+				error({
+					code = "invalid_arguments",
+					message = ("command delivery must be auto, prompt, steer, or follow_up, not %q"):format(
+						tostring(input.delivery)
+					),
+				}, 0)
+			end
+		end
 		local target_sid = opts and opts.session_id
 		if target_sid ~= nil then
 			if type(target_sid) ~= "string" or not target_sid:match("%S") then

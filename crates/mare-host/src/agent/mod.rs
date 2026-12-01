@@ -465,14 +465,38 @@ fn resolve_child_trust(lua: &Lua, child_cwd: &std::path::Path) -> ChildTrust {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ForkSelection {
+    None,
+    All,
+    LastCompleted(std::num::NonZeroU32),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ForkSeed {
+    pub(crate) source_session_id: String,
+    pub(crate) source_leaf_entry_id: String,
+    pub(crate) messages: Vec<serde_json::Value>,
+    pub(crate) completed_turn_ends: Vec<std::num::NonZeroUsize>,
+    pub(crate) source_model: Option<String>,
+    pub(crate) source_effort: Option<String>,
+}
+
 enum StartError {
-    Coded(&'static str, String),
+    Coded(String, String),
     Other(mlua::Error),
 }
 
 impl StartError {
-    fn coded(code: &'static str, message: impl Into<String>) -> Self {
-        Self::Coded(code, message.into())
+    fn coded(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Coded(code.into(), message.into())
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::Coded(_, msg) => msg.clone(),
+            Self::Other(err) => mare_shared::errors::internal_message(&err.to_string()),
+        }
     }
 }
 
@@ -487,29 +511,595 @@ fn coded_result(lua: &Lua, code: &str, message: &str) -> mlua::Result<(bool, Val
     Ok((false, Value::Table(err)))
 }
 
-/// start{prompt, model, effort, system, cwd, config = {plugins = {...}}, tools = {"read",...},
-///       messages = {...} (fork history), plugins_only = bool}
-fn start_raw(lua: &Lua, opts: Value) -> mlua::Result<(bool, Value)> {
-    let Value::Table(opts) = opts else {
-        return coded_result(lua, "invalid_arguments", "start requires an options table");
+fn parse_fork_selection(spec: &serde_json::Value) -> Result<ForkSelection, StartError> {
+    match spec.get("fork") {
+        None | Some(serde_json::Value::Null) => Ok(ForkSelection::None),
+        Some(serde_json::Value::String(s)) if s == "none" => Ok(ForkSelection::None),
+        Some(serde_json::Value::String(s)) if s == "all" => Ok(ForkSelection::All),
+        Some(serde_json::Value::Number(n)) => {
+            let Some(u) = n.as_u64() else {
+                return Err(StartError::coded("invalid_arguments", "fork must be none, all, or a positive integer"));
+            };
+            let Some(nz) = u32::try_from(u).ok().and_then(std::num::NonZeroU32::new) else {
+                return Err(StartError::coded("invalid_arguments", "fork must be none, all, or a positive integer"));
+            };
+            Ok(ForkSelection::LastCompleted(nz))
+        }
+        Some(_) => Err(StartError::coded("invalid_arguments", "fork must be none, all, or a positive integer")),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ForkParentIdentity {
+    session_id: String,
+    session_epoch: String,
+}
+
+fn capture_parent_identity(host: &Host) -> Result<ForkParentIdentity, StartError> {
+    let Some(info) = host.session_info()? else {
+        return Err(StartError::coded("unavailable", "session service is required to fork a subagent"));
     };
-    let spec = lua_to_json(lua, Value::Table(opts))
-        .map_err(|e| StartError::coded("invalid_arguments", format!("invalid start options: {e}")));
-    let res = spec.and_then(|spec| start_with_spec(lua, spec));
-    match res {
+    let session_id = info
+        .get::<Option<String>>("session_id")?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| StartError::coded("unavailable", "parent session identity is unavailable"))?;
+    let session_epoch = info
+        .get::<Option<String>>("session_epoch")?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| StartError::coded("unavailable", "parent session epoch is unavailable"))?;
+    Ok(ForkParentIdentity { session_id, session_epoch })
+}
+
+fn extract_exec_fork_context(lua: &Lua) -> (Option<String>, Option<CancellationToken>, Option<CancellationToken>) {
+    let Some(ectx) = mare_shared::exec_ctx::current(lua) else {
+        return (None, None, None);
+    };
+    let call_id = ectx.get::<Option<String>>("tool_call_id").ok().flatten().filter(|s| !s.is_empty());
+    let token_of = |key: &str| {
+        ectx.get::<Option<Value>>(key).ok().flatten().and_then(|v| match v {
+            Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
+            _ => None,
+        })
+    };
+    (call_id, token_of("cancel"), token_of("run_cancel"))
+}
+
+fn is_fork_cancelled(exec_cancel: Option<&CancellationToken>, run_cancel: Option<&CancellationToken>) -> bool {
+    exec_cancel.is_some_and(CancellationToken::is_cancelled) || run_cancel.is_some_and(CancellationToken::is_cancelled)
+}
+
+async fn cancel_signal(exec_cancel: Option<&CancellationToken>, run_cancel: Option<&CancellationToken>) {
+    match (exec_cancel, run_cancel) {
+        (Some(a), Some(b)) => tokio::select! {
+            _ = a.cancelled() => {}
+            _ = b.cancelled() => {}
+        },
+        (Some(a), None) => a.cancelled().await,
+        (None, Some(b)) => b.cancelled().await,
+        (None, None) => std::future::pending::<()>().await,
+    }
+}
+
+fn map_session_error(lua: &Lua, err: mlua::Error) -> StartError {
+    if let Some(table) = mare_shared::lua_error::recall_mlua_error(lua, &err)
+        && let Ok(code) = table.get::<String>("code")
+    {
+        let message = table.get::<String>("message").unwrap_or_else(|_| err.to_string());
+        if code == "session.no_history" {
+            return StartError::coded("unavailable", message);
+        }
+        if mare_shared::lua_error::is_valid_error_code(&code) {
+            return StartError::coded(code, message);
+        }
+    }
+    StartError::Other(err)
+}
+
+fn warn_lua_or_tracing(lua: &Lua, message: &str) {
+    tracing::warn!("{message}");
+    if let Ok(mare) = lua.globals().get::<Table>("mare")
+        && let Ok(log) = mare.get::<mlua::Function>("log")
+    {
+        let _ = log.call::<()>(("warn", message));
+    }
+}
+
+async fn delete_snapshot_via_session(lua: &Lua, host: &Host, snapshot_id: &str) -> Result<(), String> {
+    let Some(svc) = host.service_table(crate::frontend::SESSION_SERVICE) else {
+        return Err(format!("temporary snapshot {snapshot_id} could not be deleted: session service unavailable"));
+    };
+    let delete_fn: mlua::Function =
+        svc.get("delete").map_err(|e| format!("temporary snapshot {snapshot_id} could not be deleted: {e}"))?;
+    let mut mv = mlua::MultiValue::new();
+    mv.push_back(Value::Table(svc));
+    mv.push_back(Value::String(
+        lua.create_string(snapshot_id)
+            .map_err(|e| format!("temporary snapshot {snapshot_id} could not be deleted: {e}"))?,
+    ));
+    let fut = mare_shared::exec_ctx::scoped_call(lua, None, delete_fn, mv)
+        .map_err(|e| format!("temporary snapshot {snapshot_id} could not be deleted: {e}"))?;
+    fut.await.map(|_| ()).map_err(|e| {
+        let msg = mare_shared::lua_error::recall_code_message(lua, &e)
+            .unwrap_or_else(|| mare_shared::errors::internal_message(&e.to_string()));
+        format!("temporary snapshot {snapshot_id} could not be deleted: {msg}")
+    })
+}
+
+struct SnapCleanupGuard {
+    lua: Lua,
+    host: std::sync::Weak<Host>,
+    snap_id: Option<String>,
+}
+
+const SNAPSHOT_CANCEL_CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn extract_snapshot_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Table(snap) => snap.get::<Option<String>>("session_id").ok().flatten().filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+async fn cleanup_snapshot_join_result(
+    lua: &Lua,
+    host: &std::sync::Weak<Host>,
+    join_res: Result<Result<Value, StartError>, tokio::task::JoinError>,
+) {
+    let Ok(Ok(val)) = join_res else {
+        return;
+    };
+    let Some(id) = extract_snapshot_id(&val) else {
+        return;
+    };
+    let Some(host) = host.upgrade() else {
+        warn_lua_or_tracing(lua, &format!("temporary snapshot {id} could not be deleted: host unavailable"));
+        return;
+    };
+    if let Err(err) = delete_snapshot_via_session(lua, &host, &id).await {
+        warn_lua_or_tracing(lua, &err);
+    }
+}
+
+/// Continuously owns cleanup of an in-flight `session.snapshot` call across cancellation and
+/// future drops before `SnapCleanupGuard` receives `snap_id`.
+struct PendingSnapshotGuard {
+    lua: Lua,
+    host: std::sync::Weak<Host>,
+    task: Option<tokio::task::JoinHandle<Result<Value, StartError>>>,
+    cleanup_guard: SnapCleanupGuard,
+}
+
+impl PendingSnapshotGuard {
+    fn new(lua: Lua, host: std::sync::Weak<Host>, task: tokio::task::JoinHandle<Result<Value, StartError>>) -> Self {
+        let cleanup_guard = SnapCleanupGuard { lua: lua.clone(), host: host.clone(), snap_id: None };
+        Self { lua, host, task: Some(task), cleanup_guard }
+    }
+
+    async fn finish_and_cleanup(&mut self) {
+        if self.task.is_some() {
+            enum WaitOutcome {
+                Joined(Result<Result<Value, StartError>, tokio::task::JoinError>),
+                TimedOut,
+            }
+            let outcome = {
+                let task_ref = self.task.as_mut().expect("snapshot task armed");
+                tokio::select! {
+                    biased;
+                    join_res = task_ref => WaitOutcome::Joined(join_res),
+                    _ = tokio::time::sleep(SNAPSHOT_CANCEL_CLEANUP_WAIT) => WaitOutcome::TimedOut,
+                }
+            };
+            match outcome {
+                WaitOutcome::Joined(join_res) => {
+                    self.task = None;
+                    if let Ok(Ok(val)) = join_res
+                        && let Some(id) = extract_snapshot_id(&val)
+                    {
+                        self.cleanup_guard.snap_id = Some(id);
+                    }
+                }
+                WaitOutcome::TimedOut => {
+                    if let Some(task) = self.task.take() {
+                        let lua = self.lua.clone();
+                        let host = self.host.clone();
+                        tokio::task::spawn_local(async move {
+                            let join_res = task.await;
+                            cleanup_snapshot_join_result(&lua, &host, join_res).await;
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+        if let Err(err) = self.cleanup_guard.cleanup_now().await {
+            warn_lua_or_tracing(&self.lua, &err);
+        }
+    }
+}
+
+impl Drop for PendingSnapshotGuard {
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        let lua = self.lua.clone();
+        let host = self.host.clone();
+        tokio::task::spawn_local(async move {
+            let join_res = task.await;
+            cleanup_snapshot_join_result(&lua, &host, join_res).await;
+        });
+    }
+}
+
+impl SnapCleanupGuard {
+    async fn cleanup_now(&mut self) -> Result<(), String> {
+        let Some(id) = self.snap_id.clone() else {
+            return Ok(());
+        };
+        let Some(host) = self.host.upgrade() else {
+            self.snap_id = None;
+            return Err(format!("temporary snapshot {id} could not be deleted: host unavailable"));
+        };
+        let res = delete_snapshot_via_session(&self.lua, &host, &id).await;
+        self.snap_id = None;
+        res
+    }
+}
+
+impl Drop for SnapCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.snap_id.take()
+            && let Some(host) = self.host.upgrade()
+        {
+            let lua = self.lua.clone();
+            tokio::task::spawn_local(async move {
+                if let Err(err) = delete_snapshot_via_session(&lua, &host, &id).await {
+                    warn_lua_or_tracing(&lua, &err);
+                }
+            });
+        }
+    }
+}
+
+async fn call_session_with_options(
+    lua: &Lua,
+    host: &Host,
+    method: &str,
+    options: serde_json::Value,
+) -> Result<Value, StartError> {
+    let svc = host
+        .service_table(crate::frontend::SESSION_SERVICE)
+        .ok_or_else(|| StartError::coded("unavailable", "session service is required to fork a subagent"))?;
+    let func: mlua::Function = svc.get(method)?;
+    let opts_val = json_to_lua(lua, &options)?;
+    let mut mv = mlua::MultiValue::new();
+    mv.push_back(Value::Table(svc));
+    mv.push_back(opts_val);
+    let fut = mare_shared::exec_ctx::scoped_call(lua, None, func, mv)?;
+    let results = fut.await.map_err(|e| map_session_error(lua, e))?;
+    Ok(results.into_iter().next().unwrap_or(Value::Nil))
+}
+
+async fn prepare_fork(
+    lua: &Lua,
+    host: &std::sync::Arc<Host>,
+    parent: &ForkParentIdentity,
+    selection: ForkSelection,
+    initiating_call: Option<&str>,
+    exec_cancel: Option<&CancellationToken>,
+    run_cancel: Option<&CancellationToken>,
+) -> Result<Option<(ForkSeed, SnapCleanupGuard)>, StartError> {
+    if selection == ForkSelection::None {
+        return Ok(None);
+    }
+    if is_fork_cancelled(exec_cancel, run_cancel) {
+        return Err(StartError::coded("cancelled", "subagent preparation was cancelled"));
+    }
+    let mut snap_opts = serde_json::Map::new();
+    snap_opts.insert("session_id".into(), serde_json::Value::String(parent.session_id.clone()));
+    if let ForkSelection::LastCompleted(n) = selection {
+        snap_opts.insert("last_completed_turns".into(), serde_json::Value::from(n.get()));
+    }
+    if let Some(call_id) = initiating_call {
+        snap_opts.insert("initiating_tool_call_id".into(), serde_json::Value::String(call_id.to_owned()));
+    }
+    let lua_for_snap = lua.clone();
+    let host_for_snap = std::sync::Arc::clone(host);
+    let opts_for_snap = serde_json::Value::Object(snap_opts);
+    let mut pending_snap = PendingSnapshotGuard::new(
+        lua.clone(),
+        std::sync::Arc::downgrade(host),
+        tokio::task::spawn_local(async move {
+            call_session_with_options(&lua_for_snap, &host_for_snap, "snapshot", opts_for_snap).await
+        }),
+    );
+    let snap_val = tokio::select! {
+        biased;
+        _ = cancel_signal(exec_cancel, run_cancel) => {
+            pending_snap.finish_and_cleanup().await;
+            return Err(StartError::coded("cancelled", "subagent preparation was cancelled"));
+        }
+        join_res = pending_snap.task.as_mut().expect("snapshot task armed") => {
+            pending_snap.task = None;
+            join_res.map_err(|e| StartError::coded("internal", format!("session snapshot task failed: {e}")))??
+        }
+    };
+    let Value::Table(snap) = snap_val else {
+        return Err(StartError::coded("invalid_arguments", "session snapshot returned unexpected value"));
+    };
+    let snap_id = snap
+        .get::<Option<String>>("session_id")?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| StartError::coded("invalid_arguments", "temporary snapshot is missing session_id"))?;
+    let mut guard =
+        SnapCleanupGuard { lua: lua.clone(), host: std::sync::Arc::downgrade(host), snap_id: Some(snap_id.clone()) };
+
+    let prep_result: Result<ForkSeed, StartError> = async {
+        let snap_parent = snap.get::<Option<String>>("parent_session_id")?;
+        if snap_parent.as_deref() != Some(parent.session_id.as_str()) {
+            return Err(StartError::coded(
+                "invalid_arguments",
+                "snapshot parent does not match the initiating session",
+            ));
+        }
+        let snap_leaf = snap.get::<Option<String>>("leaf_entry_id")?;
+        let source_leaf =
+            snap.get::<Option<String>>("source_leaf_entry_id")?.filter(|s| !s.is_empty()).ok_or_else(|| {
+                StartError::coded("invalid_arguments", "temporary snapshot is missing source_leaf_entry_id")
+            })?;
+
+        let ctx_val = tokio::select! {
+            biased;
+            _ = cancel_signal(exec_cancel, run_cancel) => {
+                return Err(StartError::coded("cancelled", "subagent preparation was cancelled"));
+            }
+            res = call_session_with_options(
+                lua,
+                host,
+                "snapshot_context",
+                serde_json::json!({ "session_id": snap_id, "allow_memory": false }),
+            ) => res?,
+        };
+        let Value::Table(context) = ctx_val else {
+            return Err(StartError::coded("invalid_arguments", "snapshot_context returned unexpected value"));
+        };
+        let persisted = context.get::<Option<bool>>("persisted")?.unwrap_or(false);
+        let ctx_sid = context.get::<Option<String>>("session_id")?;
+        let ctx_leaf = context.get::<Option<String>>("leaf_entry_id")?;
+        if !persisted || ctx_sid.as_deref() != Some(snap_id.as_str()) || ctx_leaf != snap_leaf {
+            return Err(StartError::coded("invalid_arguments", "temporary snapshot changed while preparing the child"));
+        }
+
+        if is_fork_cancelled(exec_cancel, run_cancel) {
+            return Err(StartError::coded("cancelled", "subagent preparation was cancelled"));
+        }
+        let current = capture_parent_identity(host)?;
+        if current.session_id != parent.session_id || current.session_epoch != parent.session_epoch {
+            return Err(StartError::coded("stale_session", "parent session changed while preparing the child"));
+        }
+
+        let msgs_val: Value = context.get("messages")?;
+        let messages = match lua_to_json(lua, msgs_val)? {
+            serde_json::Value::Array(arr) => arr,
+            _ => return Err(StartError::coded("invalid_arguments", "snapshot_context messages must be an array")),
+        };
+
+        let mut completed_turn_ends = Vec::new();
+        let indices_val: Value = context.get("completed_turn_indices")?;
+        if !indices_val.is_nil() {
+            let serde_json::Value::Array(indices) = lua_to_json(lua, indices_val)? else {
+                return Err(StartError::coded("invalid_arguments", "invalid completed history boundaries"));
+            };
+            let count = messages.len();
+            for value in indices {
+                let Some(index) = value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(std::num::NonZeroUsize::new)
+                    .filter(|n| n.get() <= count)
+                else {
+                    return Err(StartError::coded("invalid_arguments", "invalid completed history boundary"));
+                };
+                if completed_turn_ends.last().is_some_and(|last: &std::num::NonZeroUsize| *last >= index) {
+                    return Err(StartError::coded(
+                        "invalid_arguments",
+                        "completed history boundaries must be ordered and unique",
+                    ));
+                }
+                completed_turn_ends.push(index);
+            }
+        }
+
+        let source_model = context.get::<Option<String>>("model")?;
+        let source_effort = context.get::<Option<String>>("effort")?;
+        if let Some(effort) = source_effort.as_deref()
+            && effort.is_empty()
+        {
+            return Err(StartError::coded("invalid_arguments", "snapshot source effort must be a non-empty string"));
+        }
+        if !messages.is_empty() {
+            let model_ref = source_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .ok_or_else(|| StartError::coded("invalid_arguments", "cannot identify the snapshot's source model"))?;
+            let llm_svc = host.service_table(mare_shared::LLM_SERVICE_NAME).ok_or_else(|| {
+                StartError::coded("unavailable", "cannot identify the source model of forked history")
+            })?;
+            let resolve: mlua::Function = llm_svc.get("resolve")?;
+            let resolved: Option<Table> = resolve.call((llm_svc, model_ref))?;
+            if resolved.is_none() {
+                return Err(StartError::coded("invalid_arguments", "snapshot source model is unavailable"));
+            }
+        }
+
+        Ok(ForkSeed {
+            source_session_id: parent.session_id.clone(),
+            source_leaf_entry_id: source_leaf,
+            messages,
+            completed_turn_ends,
+            source_model,
+            source_effort,
+        })
+    }
+    .await;
+
+    match prep_result {
+        Ok(seed) => Ok(Some((seed, guard))),
+        Err(prep_err) => {
+            if let Err(cleanup_err) = guard.cleanup_now().await {
+                let code = match &prep_err {
+                    StartError::Coded(c, _) if c == "cancelled" || c == "stale_session" => c.clone(),
+                    _ => "internal".to_string(),
+                };
+                return Err(StartError::coded(code, format!("{}; {cleanup_err}", prep_err.message())));
+            }
+            Err(prep_err)
+        }
+    }
+}
+
+fn validate_start_spec_shape(spec: &serde_json::Value) -> Result<ForkSelection, StartError> {
+    if !spec.is_object() {
+        return Err(StartError::coded("invalid_arguments", "start requires an options table"));
+    }
+    let _prompt = spec
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| StartError::coded("invalid_arguments", "start requires a string prompt"))?;
+    match spec.get(crate::frontend::TOOLS) {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(values)) => {
+            for value in values {
+                if !value.is_string() {
+                    return Err(StartError::coded("invalid_arguments", "tools must contain strings"));
+                }
+            }
+        }
+        Some(_) => return Err(StartError::coded("invalid_arguments", "tools must be an array")),
+    }
+    match spec.get("name") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
+        Some(_) => return Err(StartError::coded("invalid_arguments", "name must be a string")),
+    }
+    if let Some(schema) = spec.get("output_schema").filter(|v| !v.is_null()) {
+        mare_shared::schema::OutputSchema::compile(schema.clone())
+            .map_err(|e| StartError::coded("invalid_arguments", format!("invalid output_schema: {e}")))?;
+    }
+    let fork = parse_fork_selection(spec)?;
+    if fork != ForkSelection::None && spec.get("messages").is_some_and(|v| !v.is_null()) {
+        return Err(StartError::coded("invalid_arguments", "messages and a non-none fork cannot be combined"));
+    }
+    Ok(fork)
+}
+
+/// start{prompt, model, effort, system, cwd, config = {plugins = {...}}, tools = {"read",...},
+///       messages = {...} | fork = "none"|"all"|integer, plugins_only = bool}
+async fn start_raw(lua: Lua, opts: Value) -> mlua::Result<(bool, Value)> {
+    let Value::Table(opts) = opts else {
+        return coded_result(&lua, "invalid_arguments", "start requires an options table");
+    };
+    let spec = match lua_to_json(&lua, Value::Table(opts)) {
+        Ok(spec) => spec,
+        Err(e) => return coded_result(&lua, "invalid_arguments", &format!("invalid start options: {e}")),
+    };
+    let fork = match validate_start_spec_shape(&spec) {
+        Ok(fork) => fork,
+        Err(StartError::Coded(code, msg)) => return coded_result(&lua, &code, &msg),
+        Err(StartError::Other(err)) => return Err(err),
+    };
+    let (initiating_call, exec_cancel, run_cancel) = extract_exec_fork_context(&lua);
+    let prepared = if fork != ForkSelection::None {
+        if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+            && let Some(session) = host.service_table(crate::frontend::SESSION_SERVICE)
+            && session
+                .get::<Option<mlua::Function>>("switching")?
+                .map(|f| f.call::<bool>(session.clone()))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            return coded_result(
+                &lua,
+                "subagent.tree_closed",
+                "cannot start a subagent while the session is switching",
+            );
+        }
+        {
+            let Some(session_scope) = lua.app_data_ref::<SessionScope>() else {
+                return Err(rt_err("agent tree unavailable"));
+            };
+            let state = session_scope.0.lock().unwrap();
+            if state.draining || state.active.cancel.is_cancelled() {
+                return coded_result(&lua, "subagent.tree_closed", "agent_tree_closed");
+            }
+        }
+        let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else {
+            return coded_result(&lua, "unavailable", "session service is required to fork a subagent");
+        };
+        let parent = match capture_parent_identity(&host) {
+            Ok(p) => p,
+            Err(StartError::Coded(code, msg)) => return coded_result(&lua, &code, &msg),
+            Err(StartError::Other(err)) => return Err(err),
+        };
+        match prepare_fork(
+            &lua,
+            &host,
+            &parent,
+            fork,
+            initiating_call.as_deref(),
+            exec_cancel.as_ref(),
+            run_cancel.as_ref(),
+        )
+        .await
+        {
+            Ok(Some((seed, guard))) => Some((seed, guard)),
+            Ok(None) => None,
+            Err(StartError::Coded(code, msg)) => return coded_result(&lua, &code, &msg),
+            Err(StartError::Other(err)) => return Err(err),
+        }
+    } else {
+        None
+    };
+
+    let (seed, guard) = match prepared {
+        Some((s, g)) => (Some(s), Some(g)),
+        None => (None, None),
+    };
+    if let Some(mut g) = guard {
+        // Delete the temporary snapshot before spawning the child VM/thread so
+        // cancelling mid-cleanup cannot leave an unowned running child thread.
+        if let Err(cleanup_err) = g.cleanup_now().await {
+            warn_lua_or_tracing(&lua, &cleanup_err);
+        }
+    }
+    if fork != ForkSelection::None && is_fork_cancelled(exec_cancel.as_ref(), run_cancel.as_ref()) {
+        return coded_result(&lua, "cancelled", "subagent preparation was cancelled");
+    }
+    match start_prepared(&lua, spec, seed) {
         Ok((handle, _)) => Ok((true, Value::UserData(lua.create_userdata(handle)?))),
-        Err(StartError::Coded(code, msg)) => coded_result(lua, code, &msg),
+        Err(StartError::Coded(code, msg)) => coded_result(&lua, &code, &msg),
         Err(StartError::Other(err)) => Err(err),
     }
 }
 
-fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandle, AgentInfo), StartError> {
+fn start_prepared(
+    lua: &Lua,
+    mut spec: serde_json::Value,
+    mut seed: Option<ForkSeed>,
+) -> Result<(AgentHandle, AgentInfo), StartError> {
     // Validate arguments first so refusal precedence is deterministic:
     // arguments -> tree state -> duplicate name -> capacity/depth.
     if !spec.is_object() {
         return Err(StartError::coded("invalid_arguments", "start requires an options table"));
     }
+    let fork = parse_fork_selection(&spec)?;
+    if fork != ForkSelection::None && spec.get("messages").is_some_and(|v| !v.is_null()) {
+        return Err(StartError::coded("invalid_arguments", "messages and a non-none fork cannot be combined"));
+    }
     spec.as_object_mut().expect("validated object").remove("tool_ceiling_discovered");
+    spec.as_object_mut().expect("validated object").remove("fork");
+    if let Some(seed_ref) = &seed {
+        spec["messages"] = serde_json::Value::Array(seed_ref.messages.clone());
+    }
     if let Some(src) = peer_caller_source(lua) {
         if let Some(obj) = spec.as_object_mut() {
             obj.insert("source".into(), serde_json::Value::String(src));
@@ -712,12 +1302,6 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         mare_shared::schema::OutputSchema::compile(schema.clone())
             .map_err(|e| StartError::coded("invalid_arguments", format!("invalid output_schema: {e}")))?;
     }
-    if spec.get("_fork_origin").is_some()
-        && let Some(effort) = spec.get("_history_effort").filter(|value| !value.is_null())
-        && effort.as_str().is_none_or(str::is_empty)
-    {
-        return Err(StartError::coded("invalid_arguments", "snapshot source effort must be a non-empty string"));
-    }
 
     if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
         && let Some(session) = host.service_table(crate::frontend::SESSION_SERVICE)
@@ -754,7 +1338,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
     let inherits_preset = inherits_parent_preset(&spec);
     let trust = resolve_child_trust(lua, &cwd);
     let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec)?;
-    let history_model = validate_and_resolve_history_model(lua, &spec)?;
+    let (history_model, history_effort) = validate_and_resolve_history_model(lua, &spec, seed.as_ref())?;
 
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::SESSION_LOG_CAPACITY);
     let (res_tx, res_rx) = watch::channel(None);
@@ -767,9 +1351,11 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
             &parent.id,
             &cwd,
             &spec,
+            seed.as_ref(),
         )?),
         _ => None,
     };
+    let _ = seed.take();
     let session_id = transcript.as_ref().map(|t| t.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let child_bindings = lua.app_data_ref::<ChildBindings>().map(|b| b.clone());
     if let (Some(parent), Some(bindings)) = (&parent_session, &child_bindings) {
@@ -860,6 +1446,7 @@ fn start_with_spec(lua: &Lua, mut spec: serde_json::Value) -> Result<(AgentHandl
         spec,
         config,
         history_model,
+        history_effort,
         parent_policy,
         carried,
         scope: scope.clone(),
@@ -1073,7 +1660,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         mare_shared::lua_error::wrap_coded(
             lua,
             "@subagent/wrap",
-            reg::sync_fn(lua, "mare.subagent.start", start_raw)?,
+            reg::async_fn(lua, "mare.subagent.start", start_raw)?,
         )?,
     )?;
     reg::set_sync_fn(lua, &t, "mare.subagent", "tool_allowed", |lua, (name, source): (String, Option<String>)| {
@@ -1442,8 +2029,8 @@ mod tests {
         assert!(neg_err.contains("timeout_ms"), "{neg_err}");
     }
 
-    #[test]
-    fn mare_subagent_start_emits_structured_error_codes_in_deterministic_order() {
+    #[tokio::test]
+    async fn mare_subagent_start_emits_structured_error_codes_in_deterministic_order() {
         let setup = |config: serde_json::Value| {
             let lua = Lua::new();
             let mare = lua.create_table().unwrap();
@@ -1452,17 +2039,22 @@ mod tests {
             install(&lua, &mare).unwrap();
             lua
         };
-        let call_code = |lua: &Lua, expr: &str| -> (String, String) {
-            lua.load(format!(
-                r#"
-                local ok, err = pcall(function() return {expr} end)
-                assert(not ok, "expected refusal for: {expr}")
-                assert(type(err) == "table", "expected structured mare.Error table, got: " .. type(err) .. " (" .. tostring(err) .. ")")
-                return err.code, tostring(err)
-                "#
-            ))
-            .eval()
-            .unwrap()
+        let call_code = |lua: &Lua, expr: &str| {
+            let lua = lua.clone();
+            let expr = expr.to_owned();
+            async move {
+                lua.load(format!(
+                    r#"
+                    local ok, err = pcall(function() return {expr} end)
+                    assert(not ok, "expected refusal for: {expr}")
+                    assert(type(err) == "table", "expected structured mare.Error table, got: " .. type(err) .. " (" .. tostring(err) .. ")")
+                    return err.code, tostring(err)
+                    "#
+                ))
+                .eval_async::<(String, String)>()
+                .await
+                .unwrap()
+            }
         };
 
         // Surface exposes `start` and not `spawn`.
@@ -1481,32 +2073,34 @@ mod tests {
             "mare.subagent.start({ prompt = 'hi', tools = { 1 } })",
             "mare.subagent.start({ prompt = 'hi', name = 42 })",
             "mare.subagent.start({ prompt = 'hi', output_schema = { type = 123 } })",
+            "mare.subagent.start({ prompt = 'hi', fork = 0 })",
+            "mare.subagent.start({ prompt = 'hi', fork = 'all', messages = {} })",
         ] {
-            let (code, text) = call_code(&lua, expr);
+            let (code, text) = call_code(&lua, expr).await;
             assert_eq!(code, "invalid_arguments", "{expr}: {text}");
         }
 
         // Capacity limit returns `subagent.limit_reached`.
-        let (cap_code, cap_text) = call_code(&lua, "mare.subagent.start({ prompt = 'over-cap' })");
+        let (cap_code, cap_text) = call_code(&lua, "mare.subagent.start({ prompt = 'over-cap' })").await;
         assert_eq!(cap_code, "subagent.limit_reached", "{cap_text}");
 
         // Depth limit returns `subagent.limit_reached`.
         let depth_lua = setup(serde_json::json!({ "agents": { "max_active": 4, "max_depth": 0 } }));
-        let (depth_code, depth_text) = call_code(&depth_lua, "mare.subagent.start({ prompt = 'too-deep' })");
+        let (depth_code, depth_text) = call_code(&depth_lua, "mare.subagent.start({ prompt = 'too-deep' })").await;
         assert_eq!(depth_code, "subagent.limit_reached", "{depth_text}");
 
         // Duplicate name returns `subagent.duplicate_name` and takes precedence over capacity limits.
         let dup_lua = setup(serde_json::json!({ "agents": { "max_active": 4 } }));
         let reg = dup_lua.app_data_ref::<AgentRegistry>().unwrap().clone();
         let _held = reg.reserve_name(Some("worker")).unwrap();
-        let (dup_code, dup_text) = call_code(&dup_lua, "mare.subagent.start({ prompt = 'hi', name = 'worker' })");
+        let (dup_code, dup_text) = call_code(&dup_lua, "mare.subagent.start({ prompt = 'hi', name = 'worker' })").await;
         assert_eq!(dup_code, "subagent.duplicate_name", "{dup_text}");
 
         let dup_over_cap = setup(serde_json::json!({ "agents": { "max_active": 0 } }));
         let cap_reg = dup_over_cap.app_data_ref::<AgentRegistry>().unwrap().clone();
         let _held_cap = cap_reg.reserve_name(Some("worker")).unwrap();
         let (dup_cap_code, dup_cap_text) =
-            call_code(&dup_over_cap, "mare.subagent.start({ prompt = 'hi', name = 'worker' })");
+            call_code(&dup_over_cap, "mare.subagent.start({ prompt = 'hi', name = 'worker' })").await;
         assert_eq!(dup_cap_code, "subagent.duplicate_name", "{dup_cap_text}");
 
         // Closed/draining tree returns `subagent.tree_closed`, while invalid arguments still win first.
@@ -1515,9 +2109,10 @@ mod tests {
             let scope = closed_lua.app_data_ref::<SessionScope>().unwrap();
             scope.0.lock().unwrap().draining = true;
         }
-        let (drain_code, drain_text) = call_code(&closed_lua, "mare.subagent.start({ prompt = 'while-draining' })");
+        let (drain_code, drain_text) =
+            call_code(&closed_lua, "mare.subagent.start({ prompt = 'while-draining' })").await;
         assert_eq!(drain_code, "subagent.tree_closed", "{drain_text}");
-        let (inv_first, inv_text) = call_code(&closed_lua, "mare.subagent.start({})");
+        let (inv_first, inv_text) = call_code(&closed_lua, "mare.subagent.start({})").await;
         assert_eq!(inv_first, "invalid_arguments", "{inv_text}");
 
         let cancelled_lua = setup(serde_json::json!({ "agents": { "max_active": 4 } }));
@@ -1525,7 +2120,8 @@ mod tests {
             let scope = cancelled_lua.app_data_ref::<SessionScope>().unwrap();
             scope.0.lock().unwrap().active.cancel_as("host");
         }
-        let (cancel_code, cancel_text) = call_code(&cancelled_lua, "mare.subagent.start({ prompt = 'after-cancel' })");
+        let (cancel_code, cancel_text) =
+            call_code(&cancelled_lua, "mare.subagent.start({ prompt = 'after-cancel' })").await;
         assert_eq!(cancel_code, "subagent.tree_closed", "{cancel_text}");
     }
 
@@ -1606,5 +2202,353 @@ mod tests {
             .await
             .expect("drain must succeed after stubborn reservation drops");
         assert!(shared.lock().unwrap().pending_drains.is_empty(), "drained scopes must be pruned");
+    }
+
+    #[tokio::test]
+    async fn snap_cleanup_guard_stays_armed_when_cleanup_future_is_dropped_mid_await() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let deleted_for_lua = deleted.clone();
+                let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                let notify_for_lua = notify.clone();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+                let delete_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, (_, id): (Table, String)| {
+                    let deleted_for_lua = deleted_for_lua.clone();
+                    let notify_for_lua = notify_for_lua.clone();
+                    async move {
+                        tokio::task::yield_now().await;
+                        deleted_for_lua.lock().unwrap().push(id);
+                        notify_for_lua.notify_one();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                session_svc.set("delete", delete_fn).unwrap();
+
+                let mut guard = SnapCleanupGuard {
+                    lua: lua.clone(),
+                    host: std::sync::Arc::downgrade(&host),
+                    snap_id: Some("snap-drop-test".to_string()),
+                };
+                {
+                    let mut fut = std::pin::pin!(guard.cleanup_now());
+                    let waker = std::task::Waker::noop();
+                    let mut cx = std::task::Context::from_waker(waker);
+                    // First poll enters `delete_snapshot_via_session` and yields before completion.
+                    assert!(fut.as_mut().poll(&mut cx).is_pending());
+                }
+                // `snap_id` must still be armed so Drop schedules fallback cleanup.
+                assert_eq!(guard.snap_id.as_deref(), Some("snap-drop-test"));
+                drop(guard);
+                tokio::time::timeout(std::time::Duration::from_secs(2), notify.notified())
+                    .await
+                    .expect("Drop fallback cleanup must run when cleanup_now was cancelled mid-await");
+                assert_eq!(deleted.lock().unwrap().as_slice(), &["snap-drop-test"]);
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_signal_fires_on_exec_or_run_cancel_during_prepare_fork() {
+        let exec_tok = CancellationToken::new();
+        let run_tok = CancellationToken::new();
+        let exec_clone = exec_tok.clone();
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            exec_clone.cancel();
+        });
+        let hit = tokio::select! {
+            biased;
+            _ = cancel_signal(Some(&exec_tok), Some(&run_tok)) => true,
+            _ = std::future::pending::<()>() => false,
+        };
+        assert!(hit);
+        assert!(is_fork_cancelled(Some(&exec_tok), Some(&run_tok)));
+    }
+
+    #[tokio::test]
+    async fn pending_snapshot_guard_cleans_snapshot_created_during_in_flight_cancel() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let deleted_for_lua = deleted.clone();
+                let delete_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                let delete_notify_lua = delete_notify.clone();
+                let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+                let entered_lua = entered.clone();
+                let release = std::sync::Arc::new(tokio::sync::Notify::new());
+                let release_lua = release.clone();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+
+                let snap_fn = mare_shared::lua::reg::test_async_fn(&lua, move |lua, (_, _opts): (Table, Value)| {
+                    let entered_lua = entered_lua.clone();
+                    let release_lua = release_lua.clone();
+                    async move {
+                        entered_lua.notify_one();
+                        release_lua.notified().await;
+                        let res = lua.create_table()?;
+                        res.set("session_id", "snap-in-flight-1")?;
+                        Ok(res)
+                    }
+                })
+                .unwrap();
+                let delete_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, (_, id): (Table, String)| {
+                    let deleted_for_lua = deleted_for_lua.clone();
+                    let delete_notify_lua = delete_notify_lua.clone();
+                    async move {
+                        deleted_for_lua.lock().unwrap().push(id);
+                        delete_notify_lua.notify_one();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                session_svc.set("snapshot", snap_fn).unwrap();
+                session_svc.set("delete", delete_fn).unwrap();
+
+                let exec_tok = CancellationToken::new();
+                let exec_tok_cancel = exec_tok.clone();
+                tokio::task::spawn_local(async move {
+                    entered.notified().await;
+                    exec_tok_cancel.cancel();
+                    tokio::task::yield_now().await;
+                    release.notify_one();
+                });
+
+                let lua_for_snap = lua.clone();
+                let host_for_snap = std::sync::Arc::clone(&host);
+                let mut pending = PendingSnapshotGuard::new(
+                    lua.clone(),
+                    std::sync::Arc::downgrade(&host),
+                    tokio::task::spawn_local(async move {
+                        call_session_with_options(
+                            &lua_for_snap,
+                            &host_for_snap,
+                            "snapshot",
+                            serde_json::json!({ "session_id": "parent-1" }),
+                        )
+                        .await
+                    }),
+                );
+                let cancelled = tokio::select! {
+                    biased;
+                    _ = cancel_signal(Some(&exec_tok), None) => {
+                        pending.finish_and_cleanup().await;
+                        true
+                    }
+                    _ = pending.task.as_mut().unwrap() => {
+                        pending.task = None;
+                        false
+                    }
+                };
+                assert!(cancelled, "cancel_signal should win while snapshot call awaits completion");
+                assert_eq!(
+                    deleted.lock().unwrap().as_slice(),
+                    &["snap-in-flight-1"],
+                    "snapshot committed just as cancel fired must be deleted before finish_and_cleanup returns"
+                );
+                let _ = delete_notify;
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_snapshot_guard_finish_and_cleanup_dropped_while_waiting_spawns_fallback_cleanup() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let deleted_for_lua = deleted.clone();
+                let delete_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                let delete_notify_lua = delete_notify.clone();
+                let release = std::sync::Arc::new(tokio::sync::Notify::new());
+                let release_lua = release.clone();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+
+                let snap_fn = mare_shared::lua::reg::test_async_fn(&lua, move |lua, (_, _opts): (Table, Value)| {
+                    let release_lua = release_lua.clone();
+                    async move {
+                        release_lua.notified().await;
+                        let res = lua.create_table()?;
+                        res.set("session_id", "snap-drop-wait-1")?;
+                        Ok(res)
+                    }
+                })
+                .unwrap();
+                let delete_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, (_, id): (Table, String)| {
+                    let deleted_for_lua = deleted_for_lua.clone();
+                    let delete_notify_lua = delete_notify_lua.clone();
+                    async move {
+                        deleted_for_lua.lock().unwrap().push(id);
+                        delete_notify_lua.notify_one();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                session_svc.set("snapshot", snap_fn).unwrap();
+                session_svc.set("delete", delete_fn).unwrap();
+
+                let lua_for_snap = lua.clone();
+                let host_for_snap = std::sync::Arc::clone(&host);
+                let mut pending = PendingSnapshotGuard::new(
+                    lua.clone(),
+                    std::sync::Arc::downgrade(&host),
+                    tokio::task::spawn_local(async move {
+                        call_session_with_options(
+                            &lua_for_snap,
+                            &host_for_snap,
+                            "snapshot",
+                            serde_json::json!({ "session_id": "parent-wait" }),
+                        )
+                        .await
+                    }),
+                );
+                {
+                    let mut fut = std::pin::pin!(pending.finish_and_cleanup());
+                    let waker = std::task::Waker::noop();
+                    let mut cx = std::task::Context::from_waker(waker);
+                    assert!(fut.as_mut().poll(&mut cx).is_pending());
+                }
+                assert!(pending.task.is_some(), "task must stay armed when finish_and_cleanup is dropped mid-wait");
+                drop(pending);
+                release.notify_one();
+                tokio::time::timeout(std::time::Duration::from_secs(2), delete_notify.notified())
+                    .await
+                    .expect("Drop fallback must spawn cleanup when finish_and_cleanup is dropped while waiting");
+                assert_eq!(deleted.lock().unwrap().as_slice(), &["snap-drop-wait-1"]);
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_snapshot_guard_finish_and_cleanup_dropped_during_delete_spawns_fallback_cleanup() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let deleted_for_lua = deleted.clone();
+                let delete_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+                let delete_entered_lua = delete_entered.clone();
+                let delete_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                let delete_notify_lua = delete_notify.clone();
+                let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+
+                let snap_fn =
+                    mare_shared::lua::reg::test_async_fn(&lua, move |lua, (_, _opts): (Table, Value)| async move {
+                        let res = lua.create_table()?;
+                        res.set("session_id", "snap-drop-del-1")?;
+                        Ok(res)
+                    })
+                    .unwrap();
+                let delete_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, (_, id): (Table, String)| {
+                    let deleted_for_lua = deleted_for_lua.clone();
+                    let delete_entered_lua = delete_entered_lua.clone();
+                    let delete_notify_lua = delete_notify_lua.clone();
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        delete_entered_lua.notify_one();
+                        let _ = release_rx.wait_for(|&v| v).await;
+                        deleted_for_lua.lock().unwrap().push(id);
+                        delete_notify_lua.notify_one();
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                session_svc.set("snapshot", snap_fn).unwrap();
+                session_svc.set("delete", delete_fn).unwrap();
+
+                let lua_for_snap = lua.clone();
+                let host_for_snap = std::sync::Arc::clone(&host);
+                let mut pending = PendingSnapshotGuard::new(
+                    lua.clone(),
+                    std::sync::Arc::downgrade(&host),
+                    tokio::task::spawn_local(async move {
+                        call_session_with_options(
+                            &lua_for_snap,
+                            &host_for_snap,
+                            "snapshot",
+                            serde_json::json!({ "session_id": "parent-del" }),
+                        )
+                        .await
+                    }),
+                );
+                // Let the spawned snapshot task finish, then run finish_and_cleanup until delete suspends.
+                tokio::task::yield_now().await;
+                {
+                    let finish = pending.finish_and_cleanup();
+                    tokio::select! {
+                        biased;
+                        _ = finish => panic!("finish_and_cleanup should suspend while delete awaits release"),
+                        _ = delete_entered.notified() => {}
+                    }
+                }
+                assert_eq!(
+                    pending.cleanup_guard.snap_id.as_deref(),
+                    Some("snap-drop-del-1"),
+                    "cleanup_guard must stay armed when finish_and_cleanup is dropped mid-delete"
+                );
+                drop(pending);
+                let _ = release_tx.send(true);
+                tokio::time::timeout(std::time::Duration::from_secs(2), delete_notify.notified())
+                    .await
+                    .expect("Drop fallback must delete snapshot when finish_and_cleanup is dropped mid-delete");
+                assert_eq!(deleted.lock().unwrap().as_slice(), &["snap-drop-del-1"]);
+                let _ = host.shutdown().await;
+            })
+            .await;
     }
 }

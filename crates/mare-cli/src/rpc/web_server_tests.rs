@@ -543,6 +543,8 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             assert!(!has_op("ui", "update_editor"), "services.list must hide ui.update_editor");
             assert!(!has_op("ui", "call_keymap"), "services.list must hide ui.call_keymap");
             assert!(!has_op("ui", "set_external_editor"), "services.list must hide ui.set_external_editor");
+            assert!(!has_op("ui", "claim_draft"), "services.list must hide ui.claim_draft");
+            assert!(!has_op("ui", "settle_draft"), "services.list must hide ui.settle_draft");
             assert!(!has_op("ui", "set_keymap"), "services.list must hide ui.set_keymap");
             assert!(!has_op("ui", "delete_keymap"), "services.list must hide ui.delete_keymap");
             assert!(!has_op("commands", "register"), "services.list must hide commands.register");
@@ -558,6 +560,8 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                 (8, "ui.update_editor", json!({ "text": "! echo pwn" })),
                 (9, "ui.call_keymap", json!({ "context": "editor", "action": "editor.submit" })),
                 (10, "ui.set_external_editor", json!({ "action": "start" })),
+                (14, "ui.claim_draft", json!({ "draft_id": "draft-1" })),
+                (15, "ui.settle_draft", json!({ "draft_id": "draft-1", "action": "discard" })),
                 (11, "commands.register", json!({ "name": "evil", "description": "x" })),
                 (12, "mcp.connect", json!({ "name": "evil" })),
                 (13, "web.register_fetch", json!({ "id": "evil" })),

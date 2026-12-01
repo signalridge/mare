@@ -401,12 +401,43 @@ pub(super) fn apply_inheritance(
     Ok((parent_policy, config, carried))
 }
 
-/// Validate `spec.output_schema` if present and resolve `history_model` for forked histories.
-pub(super) fn validate_and_resolve_history_model(lua: &Lua, spec: &serde_json::Value) -> mlua::Result<Option<String>> {
+/// Validate `spec.output_schema` if present and resolve `(history_model, history_effort)` for
+/// forked or pre-populated histories.
+pub(super) fn validate_and_resolve_history_model(
+    lua: &Lua,
+    spec: &serde_json::Value,
+    seed: Option<&super::ForkSeed>,
+) -> mlua::Result<(Option<String>, Option<String>)> {
     // Forked history must be priced before the child switches from its source model.
     if let Some(schema) = spec.get("output_schema").filter(|v| !v.is_null()) {
         mare_shared::schema::OutputSchema::compile(schema.clone())
             .map_err(|e| rt_err(format!("invalid output_schema: {e}")))?;
+    }
+    if let Some(seed) = seed {
+        if let Some(effort) = seed.source_effort.as_deref()
+            && effort.is_empty()
+        {
+            return Err(rt_err("snapshot source effort must be a non-empty string"));
+        }
+        if seed.messages.is_empty() {
+            return Ok((None, None));
+        }
+        let host = lua
+            .app_data_ref::<ParentHost>()
+            .and_then(|p| p.0.upgrade())
+            .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
+        let svc = host
+            .service_table(mare_shared::LLM_SERVICE_NAME)
+            .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
+        let source = seed
+            .source_model
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| rt_err("cannot identify the snapshot's source model"))?;
+        let resolve: Function = svc.get("resolve")?;
+        let resolved: Option<Table> = resolve.call((svc, source))?;
+        let model = resolved.ok_or_else(|| rt_err("snapshot source model is unavailable"))?;
+        return Ok((Some(model.get::<String>("ref")?), seed.source_effort.clone()));
     }
     // This is runtime state: the parent may have selected a session-only model.
     if spec.get("messages").and_then(serde_json::Value::as_array).is_some_and(|messages| !messages.is_empty()) {
@@ -417,27 +448,11 @@ pub(super) fn validate_and_resolve_history_model(lua: &Lua, spec: &serde_json::V
         let svc = host
             .service_table(mare_shared::LLM_SERVICE_NAME)
             .ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
-        if spec.get("_fork_origin").is_some() {
-            if let Some(effort) = spec.get("_history_effort").filter(|value| !value.is_null())
-                && effort.as_str().is_none_or(str::is_empty)
-            {
-                return Err(rt_err("snapshot source effort must be a non-empty string"));
-            }
-            let source = spec
-                .get("_history_model")
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| rt_err("cannot identify the snapshot's source model"))?;
-            let resolve: Function = svc.get("resolve")?;
-            let resolved: Option<Table> = resolve.call((svc, source))?;
-            let model = resolved.ok_or_else(|| rt_err("snapshot source model is unavailable"))?;
-            return Ok(Some(model.get::<String>("ref")?));
-        }
         let current: Function = svc.get("current")?;
         let model: Table = current.call(svc)?;
-        Ok(Some(model.get::<String>("ref")?))
+        Ok((Some(model.get::<String>("ref")?), None))
     } else {
-        Ok(None)
+        Ok((None, None))
     }
 }
 
@@ -459,13 +474,29 @@ mod tests {
         let bad_schema = validate_and_resolve_history_model(
             &lua,
             &serde_json::json!({ "output_schema": { "type": "not_a_json_schema_type" } }),
+            None,
         );
         assert!(bad_schema.is_err());
 
         let no_host = validate_and_resolve_history_model(
             &lua,
             &serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+            None,
         );
         assert!(no_host.is_err());
+
+        let bad_effort = validate_and_resolve_history_model(
+            &lua,
+            &serde_json::json!({}),
+            Some(&super::super::ForkSeed {
+                source_session_id: "p".into(),
+                source_leaf_entry_id: "l".into(),
+                messages: vec![serde_json::json!({"role":"user","content":"hi"})],
+                completed_turn_ends: vec![],
+                source_model: Some("faux/echo".into()),
+                source_effort: Some(String::new()),
+            }),
+        );
+        assert!(bad_effort.is_err());
     }
 }
