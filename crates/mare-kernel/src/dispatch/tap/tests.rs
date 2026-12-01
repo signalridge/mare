@@ -1492,3 +1492,63 @@ async fn wire_cursor_preserves_unknown_fields_validates_protocol_and_reuses_pree
     assert!(w2.protocol_error.is_some(), "missing required `status` must record protocol_error");
     assert!(w2.wire_json.contains("\"seq\":2"));
 }
+
+#[tokio::test]
+async fn set_limits_shrink_rebounds_pending_and_retained_and_retained_does_not_pin_wire_buffer() {
+    let kernel = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+    let log = &kernel.0.event_log;
+    log.set_limits(EventLogLimits { capacity: 16, max_bytes: 600, max_event_bytes: 2048, ..EventLogLimits::default() });
+    log.set_session(Some("sess".into()));
+    let (_handle, mut cursor) =
+        kernel.open_headless_cursor(Arc::new(|_| Some(HeadlessSelection { required: true, selected: true })));
+
+    // 1. Retained event whose `pre_encoded` wire buffer is cleared when stored in `st.retained`:
+    //    evicting the ring entry must drop the wire Arc<str> (only cursor's delivered copy remains).
+    let retain_msg = "r".repeat(250);
+    log.admit_json("status/changed", serde_json::json!({ "state": "idle", "message": retain_msg, "session": {} }))
+        .await
+        .unwrap();
+    let HeadlessRecord::Event(retained_ev) = cursor.try_recv().unwrap().record else { panic!("expected status") };
+    let ring_wire_weak = Arc::downgrade(&retained_ev.wire_json);
+    drop(retained_ev);
+
+    // Pin the ring nearly full (`max_bytes: 600`) so the next retained event sits in `pending_retained`
+    // AND evicts the earlier status/changed entry from `st.entries`.
+    let big_pin = "p".repeat(380);
+    log.admit_json("host/pin", serde_json::json!({ "text": big_pin })).await.unwrap();
+    let _ = cursor.try_recv().unwrap();
+    assert_eq!(ring_wire_weak.strong_count(), 0, "st.retained must not pin evicted wire_json Arc<str>");
+
+    // Admit a retained event under generous `max_event_bytes: 2048` that cannot fit remaining bytes (600),
+    // so it buffers in `pending_retained` with `pre_encoded` sized for 2048.
+    let deferred_msg = "d".repeat(520);
+    log.admit_json("status/changed", serde_json::json!({ "state": "busy", "message": deferred_msg, "session": {} }))
+        .await
+        .unwrap();
+
+    // 2. Shrink `max_event_bytes` to 320 via `set_limits` while `pending_retained` and `st.retained` hold entries,
+    //    and free ring space by bumping `max_bytes` so pending_retained flushes cleanly.
+    log.set_limits(EventLogLimits { capacity: 16, max_bytes: 4096, max_event_bytes: 320, ..EventLogLimits::default() });
+    log.admit_json("host/flush", serde_json::json!({ "ok": true })).await.unwrap();
+
+    let mut flushed_status = None;
+    while let Some(rec) = cursor.try_recv() {
+        if let HeadlessRecord::Event(ev) = rec.record
+            && ev.name == "status/changed"
+        {
+            flushed_status = Some(ev);
+        }
+    }
+    let flushed_status = flushed_status.expect("pending retained event must flush under shrunk max_event_bytes");
+    assert!(
+        flushed_status.wire_json.len() <= 320,
+        "flushed wire_json exceeded shrunk limit: {}",
+        flushed_status.wire_json.len()
+    );
+    assert_eq!(flushed_status.payload["truncated"], true);
+
+    // Baseline collection must also re-bound `st.retained` to the shrunk `max_event_bytes`.
+    let retained = log::collect_retained_locked(&mut log.lock(), &|_| true);
+    let snap = retained.get("status/changed").expect("retained status present");
+    assert_eq!(snap["truncated"], true, "collect_retained_locked must re-bound retained snapshot: {snap}");
+}

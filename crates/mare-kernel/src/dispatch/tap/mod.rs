@@ -271,6 +271,21 @@ impl EventLog {
 
     pub fn set_limits(&self, limits: EventLogLimits) {
         let mut st = self.lock();
+        if limits.max_event_bytes != st.limits.max_event_bytes {
+            for pending in &mut st.pending_retained {
+                pending.projected.invalidate_wire_bounds();
+            }
+            for retained in st.retained.values_mut() {
+                match retained {
+                    log::RetainedPayload::Last(cached) => cached.invalidate_wire_bounds(),
+                    log::RetainedPayload::Keyed(values) => {
+                        for cached in values.values_mut() {
+                            cached.invalidate_wire_bounds();
+                        }
+                    }
+                }
+            }
+        }
         st.limits = limits;
         drop(st);
         self.inner.space_wake.notify_waiters();

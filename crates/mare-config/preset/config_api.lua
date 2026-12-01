@@ -998,6 +998,11 @@ local function sources_at(path)
 	return out
 end
 
+local function bump_write_seq(key)
+	state.write_seq = state.write_seq or {}
+	state.write_seq[key] = (state.write_seq[key] or 0) + 1
+end
+
 --- mare.config_clear(path): clear one layer's override (`nil` cannot say
 --- "clear"). In a config file: the value at `path` (any depth) and its sources go, so the default or
 --- a later layer applies. At runtime: the runtime write of an option (`name` or
@@ -1035,6 +1040,7 @@ function mare.config_clear(path)
 		return -- nothing was written at runtime
 	end
 	state.runtime_base[path] = nil
+	bump_write_seq(path)
 	if base.existed then
 		C[path] = deepcopy(base.value)
 	else
@@ -1215,7 +1221,12 @@ option_proxy = function(name, path)
 			for _, seg in ipairs(path) do
 				key = key .. "." .. tostring(seg)
 			end
-			record(key .. "." .. tostring(k), state.layer_runtime or nil, where())
+			local full_key = key .. "." .. tostring(k)
+			record(full_key, state.layer_runtime or nil, where())
+			bump_write_seq(full_key)
+			if #path > 0 then
+				bump_write_seq(name)
+			end
 			if state.option_changed then
 				state.option_changed(name, C[name])
 			end
@@ -1266,6 +1277,7 @@ mare.o = setmetatable({}, {
 		end
 		C[name] = sanitized
 		record(name, state.layer_runtime or nil, where())
+		bump_write_seq(name)
 		if state.option_changed then
 			state.option_changed(name, sanitized)
 		end

@@ -47,11 +47,34 @@ fn normalize_path(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Extract `(owner, source)` paths from a `mare-luac-v2` cache file header.
+fn decode_luac_path(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+        Some(PathBuf::from(OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt as _;
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(PathBuf::from(OsString::from_wide(&wide)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::str::from_utf8(bytes).ok().map(PathBuf::from)
+    }
+}
+
+/// Extract `(owner, source)` paths from a `mare-luac-v3` cache file header.
 fn luac_header_paths(data: &[u8]) -> Option<(PathBuf, PathBuf)> {
     let end = data.iter().position(|&b| b == b'\n')?;
     let fields: Vec<&str> = std::str::from_utf8(&data[..end]).ok()?.split(' ').collect();
-    if fields.len() != 9 || fields[0] != "mare-luac-v2" {
+    if fields.len() != 9 || fields[0] != "mare-luac-v3" {
         return None;
     }
     let owner_len: usize = fields[5].parse().ok()?;
@@ -59,7 +82,7 @@ fn luac_header_paths(data: &[u8]) -> Option<(PathBuf, PathBuf)> {
     let payload = &data[end + 1..];
     let (owner, rest) = payload.split_at_checked(owner_len)?;
     let (source, _) = rest.split_at_checked(source_len)?;
-    Some((PathBuf::from(std::str::from_utf8(owner).ok()?), PathBuf::from(std::str::from_utf8(source).ok()?)))
+    Some((decode_luac_path(owner)?, decode_luac_path(source)?))
 }
 
 /// Built-in plugins and built-in `lua/` modules are precompiled in release builds and must never

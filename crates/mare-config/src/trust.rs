@@ -804,7 +804,7 @@ mod tests {
         units_a.push(0xD800);
         let mut units_b: Vec<u16> = r"C:\proj-".encode_utf16().collect();
         units_b.push(0xD801);
-        let rep = r"C:\proj-\u{FFFD}".to_string();
+        let rep = "C:\\proj-\u{FFFD}".to_string();
 
         let key_a = encode_utf16_units_lossless(&units_a);
         let key_b = encode_utf16_units_lossless(&units_b);

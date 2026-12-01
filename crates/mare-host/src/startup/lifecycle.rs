@@ -341,20 +341,17 @@ impl Host {
         // stay out too (`mare.plugins.dirs` returns nothing)
         mare.set("no_user_plugins", opts.no_user_plugins)?;
         // per-callback limit for Lua that never yields: `watchdog_ms` (default 10s)
-        let watchdog_ms = opts
-            .config
-            .get("watchdog_ms")
-            .and_then(|v| v.as_u64())
-            .or_else(|| std::env::var("MARE_WATCHDOG_MS").ok().and_then(|v| v.parse().ok()))
-            .unwrap_or(10_000);
+        let parse_nonneg_i64_json =
+            |key: &str| opts.config.get(key).and_then(|v| v.as_u64()).filter(|&n| i64::try_from(n).is_ok());
+        let parse_nonneg_i64_env = |var: &str| {
+            std::env::var(var).ok().and_then(|v| v.trim().parse::<i64>().ok()).filter(|&n| n >= 0).map(|n| n as u64)
+        };
+        let watchdog_ms =
+            parse_nonneg_i64_json("watchdog_ms").or_else(|| parse_nonneg_i64_env("MARE_WATCHDOG_MS")).unwrap_or(10_000);
         let _watchdog = mare_kernel::install_watchdog(&lua, std::time::Duration::from_millis(watchdog_ms))?;
-        if let Some(mb) = opts
-            .config
-            .get("lua_memory_mb")
-            .and_then(|v| v.as_u64())
-            .or_else(|| std::env::var("MARE_LUA_MEMORY_MB").ok().and_then(|v| v.parse().ok()))
+        if let Some(mb) = parse_nonneg_i64_json("lua_memory_mb").or_else(|| parse_nonneg_i64_env("MARE_LUA_MEMORY_MB"))
         {
-            mare_plugin::set_memory_limit_mb(&lua, mb as usize)?;
+            mare_plugin::set_memory_limit_mb(&lua, usize::try_from(mb).unwrap_or(usize::MAX))?;
         }
         // init.lua runs in the host VM (like Neovim) so closures — keymaps, component overrides,
         // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.

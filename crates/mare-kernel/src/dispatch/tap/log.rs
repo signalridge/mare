@@ -124,6 +124,11 @@ impl ProjectedPayload {
         self.projected.as_ref().unwrap_or(&self.raw)
     }
 
+    pub(super) fn invalidate_wire_bounds(&mut self) {
+        self.bounded = false;
+        self.pre_encoded = None;
+    }
+
     pub(super) fn encode_bounded(
         &mut self,
         identity: &super::EventIdentity,
@@ -366,16 +371,20 @@ pub(super) fn record_retained_locked(
         return;
     }
     st.retained_order.insert(order_key, admit_gen);
+    let mut retained_payload = payload.clone();
+    // Retained snapshots only serve raw/projected values (`collect_retained_locked`) and must
+    // never keep pre-encoded wire buffers alive after ring eviction.
+    retained_payload.pre_encoded = None;
     if let Some(key) = key {
         let retained =
             st.retained.entry(event.to_string()).or_insert_with(|| RetainedPayload::Keyed(Default::default()));
         if let RetainedPayload::Keyed(values) = retained {
-            values.insert(key.clone(), payload.clone());
+            values.insert(key.clone(), retained_payload);
         } else {
-            *retained = RetainedPayload::Keyed([(key.clone(), payload.clone())].into_iter().collect());
+            *retained = RetainedPayload::Keyed([(key.clone(), retained_payload)].into_iter().collect());
         }
     } else {
-        st.retained.insert(event.to_string(), RetainedPayload::Last(Box::new(payload.clone())));
+        st.retained.insert(event.to_string(), RetainedPayload::Last(Box::new(retained_payload)));
     }
 }
 
@@ -529,6 +538,7 @@ pub(super) fn commit_entry_locked(
         && cached.bounded
         && let Some(pre) = cached.pre_encoded.as_ref()
         && pre.seq == seq
+        && pre.wire_json.len() <= max_event_bytes
     {
         (Arc::clone(&pre.wire_json), pre.turn_id.clone(), pre.protocol_error.clone())
     } else {

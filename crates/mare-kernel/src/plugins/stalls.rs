@@ -83,12 +83,12 @@ struct StallWatch(CancellationToken);
 
 impl Kernel {
     /// `stall_ms` from the config; `None` when it is 0 (the report is off).
-    fn stall_threshold(&self) -> Option<Duration> {
+    pub fn stall_threshold(&self) -> Option<Duration> {
         let cfg = self.0.config.lock().unwrap_or_else(|e| e.into_inner());
-        match cfg.get("stall_ms").and_then(|v| v.as_f64()) {
-            Some(ms) if ms.is_finite() && ms <= 0.0 => None,
-            Some(ms) if ms.is_finite() => Duration::try_from_secs_f64(ms / 1000.0).ok(),
-            _ => Some(DEFAULT_STALL),
+        match cfg.get("stall_ms").and_then(|v| v.as_u64()) {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+            None => Some(DEFAULT_STALL),
         }
     }
 
@@ -204,5 +204,21 @@ mod tests {
             s("PENDING", &[], &["llm", "tools"]).message(),
             "plugin foo still waiting after 12s for llm, tools: it starts once that is provided"
         );
+    }
+
+    #[test]
+    fn stall_threshold_reads_non_negative_u64_without_float_overflow() {
+        let lua = mlua::Lua::new();
+        let k = crate::Kernel::new(lua, serde_json::json!({})).unwrap();
+        assert_eq!(k.stall_threshold(), Some(super::DEFAULT_STALL));
+
+        k.set_config(serde_json::json!({ "stall_ms": 0 }));
+        assert_eq!(k.stall_threshold(), None);
+
+        k.set_config(serde_json::json!({ "stall_ms": i64::MAX }));
+        assert_eq!(k.stall_threshold(), Some(std::time::Duration::from_millis(i64::MAX as u64)));
+
+        k.set_config(serde_json::json!({ "stall_ms": 1e30 }));
+        assert_eq!(k.stall_threshold(), Some(super::DEFAULT_STALL));
     }
 }

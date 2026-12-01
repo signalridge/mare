@@ -180,6 +180,7 @@ pub struct KernelInner {
     /// number of reloads in progress: tool calls wait until it drops to 0
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
+    options_write_gate: Arc<tokio::sync::Mutex<()>>,
     reload_generation: AtomicU64,
     policy_epoch: AtomicU64,
     measure_apply: std::sync::atomic::AtomicBool,
@@ -212,6 +213,7 @@ impl Kernel {
             baselines: Mutex::new(Default::default()),
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(mare_shared::profile::startup_profile_enabled()),
@@ -253,6 +255,7 @@ impl Kernel {
             baselines: Mutex::new(Default::default()),
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(false),
@@ -341,6 +344,10 @@ impl Kernel {
 
     pub fn shared_config(&self) -> Arc<Mutex<serde_json::Value>> {
         self.0.config.clone()
+    }
+
+    pub fn options_write_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.0.options_write_gate)
     }
 
     pub(crate) fn measure_apply_enabled(&self) -> bool {

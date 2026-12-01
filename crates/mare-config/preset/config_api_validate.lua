@@ -353,7 +353,7 @@ return function(mare, deps)
 		if (want == "number" or want == "integer") and not is_finite_number(v) then
 			return say(("%s expects a finite %s, got %s"):format(label, want, tostring(v)))
 		end
-		if want == "integer" and math.type(v) ~= "integer" and v ~= math.floor(v) then
+		if want == "integer" and math.type(v) ~= "integer" then
 			return say(("%s expects an integer, got %s"):format(label, tostring(v)))
 		end
 		if want == "number" or want == "integer" then
