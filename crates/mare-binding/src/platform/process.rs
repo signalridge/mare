@@ -121,7 +121,7 @@ pub(crate) fn signal_tree_verified(
         if !verify_still_ours() {
             return Ok(());
         }
-        let session_result = super::session_tree::signal(pid, s);
+        let session_result = super::session_tree::signal(pid, s, &verify_still_ours);
         if leader_ok {
             return Ok(());
         }
@@ -131,7 +131,7 @@ pub(crate) fn signal_tree_verified(
     if !verify_still_ours() {
         return Ok(());
     }
-    let session_result = super::session_tree::signal_other_groups(pid, s);
+    let session_result = super::session_tree::signal_other_groups(pid, s, &verify_still_ours);
     if !verify_still_ours() {
         return Ok(());
     }

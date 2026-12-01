@@ -93,7 +93,8 @@ pub(crate) fn attach_monitor(
     let pid = child.id();
     attach_monitor_with(monitor, pid, tree_id, || {
         let _ = child.start_kill();
-        loop {
+        let deadline = std::time::Instant::now() + REAP_TIMEOUT;
+        while std::time::Instant::now() < deadline {
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 _ => std::thread::sleep(Duration::from_millis(10)),
@@ -1221,13 +1222,22 @@ mod which_tests {
         assert!(exited);
 
         let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
-        // Without calling is_alive() first, wait() alone has already finished the process;
-        // verify p:kill('KILL') is safe on the reaped Process before swapping in a recycled PID.
-        lua.load("p:kill('KILL')").exec().unwrap();
+        // Check sealed state right after wait() succeeds before calling kill() or is_alive(),
+        // proving wait() itself sealed the identity.
+        assert!(
+            p_ud.borrow::<crate::proc::Process>()
+                .unwrap()
+                ._tree
+                .identity()
+                .is_some_and(crate::trees::TreeIdentity::is_confirmed_dead_for_test),
+            "p:wait() itself must seal TreeIdentity before p:kill() is called"
+        );
         assert!(
             !p_ud.borrow::<crate::proc::Process>().unwrap()._tree.is_alive(),
-            "empty reaped process tree must be dead"
+            "empty reaped process tree must be dead immediately after wait()"
         );
+        // Verify p:kill('KILL') is safe on the reaped Process before swapping in a recycled PID.
+        lua.load("p:kill('KILL')").exec().unwrap();
 
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])

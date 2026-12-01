@@ -1388,10 +1388,11 @@ mod tests {
                 ("IFS=,;printf${IFS}%s${IFS}'a*b?c[d]'", "a*b?c[d]"),
                 ("IFS=,;printf${IFS}%s${IFS}x{1,2}", "x1printf%sx2"),
                 ("(IFS=,;printf${IFS}%s${IFS}paren)", "paren"),
-                ("@echo;~user", ""),
+                ("@echo", ""),
+                ("~user", ""),
             ] {
-                if script == "@echo;~user" {
-                    // Assert env transport is selected for unquoted leading `@` / `~` without failing on missing commands.
+                if matches!(script, "@echo" | "~user") {
+                    // Assert env transport is selected for unquoted leading `@` / `~` independently without failing on missing commands.
                     let c = script_command(
                         &bash.path,
                         bash.kind,
@@ -1425,25 +1426,49 @@ mod tests {
                 assert_eq!(stdout, expected, "flag={flag} script={script:?} stderr={stderr:?}");
                 assert!(!stderr.contains("eval: -x"), "flag={flag} script={script:?} stderr={stderr:?}");
             }
-            // Verify unquoted `@` and `~` tokens actually roundtrip cleanly through MSYS2/Git Bash without `@file` expansion.
-            let unquoted_ok = "printf %s @literal";
-            let c = script_command(
+            // Verify unquoted `@` and `~` tokens actually roundtrip/expand cleanly through MSYS2/Git Bash.
+            let at_cmd = script_command(
                 &bash.path,
                 bash.kind,
                 &[flag.to_string()],
                 bash.transport,
                 bash.argv_limit,
-                unquoted_ok,
+                "printf %s @literal",
             )
             .unwrap();
-            let out = std::process::Command::new(&bash.path)
-                .args(&c.args)
-                .envs(c.env.iter().map(|(k, v)| (k, v)))
+            let at_out = std::process::Command::new(&bash.path)
+                .args(&at_cmd.args)
+                .envs(at_cmd.env.iter().map(|(k, v)| (k, v)))
                 .stdin(std::process::Stdio::null())
                 .output()
                 .unwrap();
-            assert!(out.status.success());
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "@literal");
+            assert!(at_out.status.success(), "{flag} failed for @literal: {:?}", at_out.status);
+            assert_eq!(String::from_utf8_lossy(&at_out.stdout), "@literal");
+
+            let tilde_script = "~;IFS=,;p=~;printf$IFS%s=%s$IFS$p$IFS$HOME";
+            let tilde_cmd = script_command(
+                &bash.path,
+                bash.kind,
+                &[flag.to_string()],
+                bash.transport,
+                bash.argv_limit,
+                tilde_script,
+            )
+            .unwrap();
+            assert!(!tilde_cmd.env.is_empty(), "{}: expected env transport for {tilde_script:?}", bash.path);
+            let tilde_out = std::process::Command::new(&bash.path)
+                .args(&tilde_cmd.args)
+                .envs(tilde_cmd.env.iter().map(|(k, v)| (k, v)))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(tilde_out.status.success(), "{flag} failed for {tilde_script:?}: {:?}", tilde_out.status);
+            let tilde_stdout = String::from_utf8_lossy(&tilde_out.stdout);
+            let (expanded, home) = tilde_stdout
+                .split_once('=')
+                .unwrap_or_else(|| panic!("expected '<expanded>=<$HOME>', got {tilde_stdout:?}"));
+            assert!(!expanded.is_empty() && expanded != "~", "expected `~` to expand, got {expanded:?}");
+            assert_eq!(expanded, home, "expected `~` to expand to $HOME ({home:?}), got {expanded:?}");
         }
     }
 }

@@ -244,6 +244,7 @@ impl TreeIdentity {
             let alive = job.is_alive();
             if !alive {
                 self.confirmed_dead.store(true, Ordering::Release);
+                platform::prune_job_if_same(self.pid, job);
             }
             alive
         }
@@ -310,6 +311,11 @@ impl TreeIdentity {
         }
         #[cfg(not(any(unix, windows)))]
         let _ = sig;
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn is_confirmed_dead_for_test(&self) -> bool {
+        self.confirmed_dead.load(Ordering::Acquire)
     }
 
     #[cfg(all(test, unix))]

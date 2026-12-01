@@ -234,18 +234,23 @@ pub fn adopt(pid: u32, process: HANDLE, main_thread: Option<HANDLE>) -> io::Resu
     }
 }
 
+/// Remove `pid` from the registry only if it still maps to this exact [`JobHandle`].
+pub(crate) fn prune_if_same(pid: u32, job: &Arc<JobHandle>) {
+    let mut g = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = g.as_mut()
+        && m.get(&pid).is_some_and(|cur| Arc::ptr_eq(cur, job))
+    {
+        m.remove(&pid);
+    }
+}
+
 /// Whether the job of `pid` still has active processes. `terminate` keeps the job handle until
 /// the tree is gone (TerminateJobObject is asynchronous), so this can confirm the stop.
 pub fn alive(pid: u32) -> bool {
     let Some(job) = job_handle(pid) else { return false };
     let alive = job.is_alive();
     if !alive {
-        let mut g = JOBS.lock().unwrap();
-        if let Some(m) = g.as_mut()
-            && m.get(&pid).is_some_and(|cur| Arc::ptr_eq(cur, &job))
-        {
-            m.remove(&pid);
-        }
+        prune_if_same(pid, &job);
     }
     alive
 }
