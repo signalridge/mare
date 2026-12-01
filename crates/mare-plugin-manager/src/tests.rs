@@ -1536,3 +1536,115 @@ fn clean_uses_pre_delete_refs_snapshot_when_symlinked_mare_home_hides_deleted_ca
     assert!(!canon_refs.exists(), "pre_delete_refs snapshot must remove `canon_refs` cleanly");
     assert!(crate::lock::read_lock_at(&own_lock).unwrap().packages.contains_key("other/pkg"));
 }
+
+#[test]
+fn fallback_cleanup_does_not_reuse_stale_lock_cache_across_checkout_locks() {
+    use sha2::{Digest, Sha256};
+
+    struct HookReset;
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            *crate::lock::BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+    let _reset = HookReset;
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj_a = tempfile::tempdir().unwrap();
+    let proj_l = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let dir_a = crate::checkout_dir("https://github.com/org/repo-a.git");
+    let url_b = "https://github.com/org/repo-b.git";
+    let dir_b = crate::checkout_dir(url_b);
+    let own_lock = proj_a.path().join(".mare/mare-lock.json");
+    let lock_l = proj_l.path().join(".mare/mare-lock.json");
+    crate::lock::write_lock(&own_lock, &crate::LockFile::default()).unwrap();
+    crate::lock::write_lock(&lock_l, &crate::LockFile::default()).unwrap();
+
+    let make_lf_b = || {
+        let mut lf = crate::LockFile::default();
+        lf.packages.insert(
+            "org/repo-b".into(),
+            crate::LockEntry {
+                url: url_b.into(),
+                commit: "7".repeat(40),
+                rev: Some("main".into()),
+                branch: Some("main".into()),
+                hash: None,
+            },
+        );
+        lf
+    };
+
+    let locks_dir = mare_shared::paths::packages_dir().join(".locks");
+    let canon_b_refs = crate::lock::checkout_lock_path(&dir_b).with_extension("refs");
+    let x_refs = locks_dir.join("0000stale-x.refs");
+    assert!(x_refs < canon_b_refs, "sorted fallback scan must visit X before B");
+    let l_hex = hex::encode(Sha256::digest(lock_l.to_string_lossy().as_bytes()));
+    let seed_x = || {
+        std::fs::create_dir_all(&x_refs).unwrap();
+        std::fs::write(
+            x_refs.join(&l_hex),
+            serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": lock_l }).to_string(),
+        )
+        .unwrap();
+    };
+    let count_b_refs = || std::fs::read_dir(&canon_b_refs).map(|it| it.count()).unwrap_or(0);
+
+    // Part 1: `remove_all_checkout_references_with` scans X (caching empty `lock_l`), then B
+    // finishes committing `lf_b` and releases its lock before A acquires `canon_b_refs`'s lock.
+    seed_x();
+    let mut b_guard = Some(crate::lock::checkout_lock(&dir_b).unwrap());
+    crate::lock::register_checkout_reference(&dir_b, &lock_l).unwrap();
+    let target_b_refs = canon_b_refs.clone();
+    let target_lock_l = lock_l.clone();
+    let commit_b = make_lf_b();
+    *crate::lock::BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |other| {
+        if other == target_b_refs
+            && let Some(guard) = b_guard.take()
+        {
+            crate::lock::write_lock(&target_lock_l, &commit_b).unwrap();
+            drop(guard);
+        }
+    }));
+
+    crate::lock::remove_all_checkout_references_with(&dir_a, &[]);
+    assert!(!x_refs.exists(), "stale directory X must be scanned and pruned first");
+    assert!(canon_b_refs.is_dir(), "B canonical `.refs` must remain after fresh lock read");
+    assert_eq!(count_b_refs(), 1, "B's committed `.refs` entry must survive");
+
+    // Part 2: `unregister_checkout_reference_if_unused` must similarly discard any cached empty
+    // `lock_l` from X before evaluating `canon_b_refs` under B's checkout lock.
+    *crate::lock::BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::lock::write_lock(&lock_l, &crate::LockFile::default()).unwrap();
+    seed_x();
+    let own_hex =
+        hex::encode(Sha256::digest(crate::lock::lockfile_identity_key(&own_lock).to_string_lossy().as_bytes()));
+    std::fs::write(
+        x_refs.join(&own_hex),
+        serde_json::json!({ "version": crate::lock::CHECKOUT_REFERENCE_VERSION, "lockfile": own_lock }).to_string(),
+    )
+    .unwrap();
+    let mut b_guard2 = Some(crate::lock::checkout_lock(&dir_b).unwrap());
+    crate::lock::register_checkout_reference(&dir_b, &own_lock).unwrap();
+    crate::lock::register_checkout_reference(&dir_b, &lock_l).unwrap();
+    assert_eq!(count_b_refs(), 2);
+
+    let target_b_refs2 = canon_b_refs.clone();
+    let target_lock_l2 = lock_l.clone();
+    let commit_b2 = make_lf_b();
+    *crate::lock::BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |other| {
+        if other == target_b_refs2
+            && let Some(guard) = b_guard2.take()
+        {
+            crate::lock::write_lock(&target_lock_l2, &commit_b2).unwrap();
+            drop(guard);
+        }
+    }));
+
+    crate::lock::unregister_checkout_reference_if_unused(&dir_a, &own_lock).unwrap();
+    assert!(!x_refs.join(&own_hex).exists(), "X must be scanned and `own_lock` pruned before B");
+    assert!(x_refs.join(&l_hex).exists(), "unrelated `lock_l` entry in X stays untouched");
+    assert_eq!(count_b_refs(), 2, "canonical B `.refs` dir must not be mutated during A unregister");
+}

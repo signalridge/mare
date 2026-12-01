@@ -269,6 +269,13 @@ pub(crate) fn checkout_reference_dirs(checkout_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(test)]
+pub(crate) type BeforeFallbackRefLockHook = Box<dyn FnMut(&Path) + Send>;
+
+#[cfg(test)]
+pub(crate) static BEFORE_FALLBACK_REF_LOCK: std::sync::Mutex<Option<BeforeFallbackRefLockHook>> =
+    std::sync::Mutex::new(None);
+
 fn fallback_ref_dirs(known: &[PathBuf]) -> Vec<PathBuf> {
     let locks_dir = mare_shared::paths::packages_dir().join(".locks");
     let mut out = Vec::new();
@@ -284,6 +291,7 @@ fn fallback_ref_dirs(known: &[PathBuf]) -> Vec<PathBuf> {
             out.push(path);
         }
     }
+    out.sort();
     out
 }
 
@@ -402,14 +410,18 @@ pub(crate) fn unregister_checkout_reference(checkout: &Path, lockfile: &Path) {
         let _ = std::fs::remove_dir(refs);
     }
     // Check fallback `.locks/*.refs` dirs for any historical pre-upgrade raw alias of `checkout`.
-    let mut lock_cache = std::collections::HashMap::new();
     for other in fallback_ref_dirs(&known) {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            hook(&other);
+        }
         let Some(_other_lock) = try_checkout_lock_for_refs(&other) else {
             continue;
         };
         let Ok(entries) = std::fs::read_dir(&other) else {
             continue;
         };
+        let mut lock_cache = std::collections::HashMap::new();
         let mut canonical_for_other = false;
         let mut to_remove = Vec::new();
         for entry in entries.flatten() {
@@ -469,14 +481,18 @@ pub(crate) fn remove_all_checkout_references_with(checkout: &Path, pre_delete_di
     for refs in &known {
         let _ = std::fs::remove_dir_all(refs);
     }
-    let mut lock_cache = std::collections::HashMap::new();
     for other in fallback_ref_dirs(&known) {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FALLBACK_REF_LOCK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            hook(&other);
+        }
         let Some(_other_lock) = try_checkout_lock_for_refs(&other) else {
             continue;
         };
         let Ok(entries) = std::fs::read_dir(&other) else {
             continue;
         };
+        let mut lock_cache = std::collections::HashMap::new();
         let mut canonical_for_other = false;
         let mut to_remove = Vec::new();
         for entry in entries.flatten() {
