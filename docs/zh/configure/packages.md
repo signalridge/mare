@@ -146,4 +146,4 @@ mare.setup {
 | `themes/` | 主题文件。见[外观](ui.md)。 |
 | `types/` | LuaLS 定义，会为你的编辑器镜像一份。 |
 
-根目录中可选的 `mare-plugin.toml` 可以设置 `requires = ">=0.4"`（需要更新 mare 的包不会加载）、`dependencies`、`name`、`description` 和 `version`。要发布你自己的包，推送一个包含这些目录的仓库，并用 `v1.0.0` 这样的 semver 标签给版本打标签。[编写插件](../extend/writing-a-plugin.md)展示了目录布局。
+根目录中可选的 `mare-plugin.toml` 可以设置 `requires = ">=0.4"`（需要更新 mare 的包不会加载）、`dependencies`、`name`、`description`、`version`，以及声明静态 Web 资源与面板的 `[web]`（`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`）。声明了 `build_manifest` 的包会依据 `web-build.json`（`mare-dist-v1`）及 git 锁定/标签信息在 `webserver.list_assets` 中计算 `provenance_status`。要发布你自己的包，推送一个包含这些目录的仓库，并用 `v1.0.0` 这样的 semver 标签给版本打标签。[编写插件](../extend/writing-a-plugin.md)展示了目录布局。

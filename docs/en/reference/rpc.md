@@ -2807,7 +2807,30 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `object[]` | yes |  |
+| `data` | `mare.WebAssetInfo[]` | yes |  |
+
+`data[]` (`mare.WebAssetInfo`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `asset_epoch` | `string` | yes |  |
+| `asset_id` | `string` | yes |  |
+| `branch` | `string` |  |  |
+| `commit` | `string` |  |  |
+| `content_hash` | `string` |  |  |
+| `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | yes |  |
+| `dir` | `string` | yes |  |
+| `dirty` | `boolean` |  |  |
+| `dist_digest` | `string` |  |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `local` | `boolean` |  |  |
+| `locked_commit` | `string` |  |  |
+| `plugin` | `string` |  |  |
+| `prefix` | `string` | yes |  |
+| `provenance_status` | `"release_verified" \| "commit_pin" \| "local_dev" \| "unverified" \| "mismatch"` | yes |  |
+| `release_tag` | `string` |  |  |
+| `source_commit` | `string` |  |  |
 
 #### `webserver.list_routes`
 

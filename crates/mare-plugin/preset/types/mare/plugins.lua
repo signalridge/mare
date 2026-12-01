@@ -110,6 +110,7 @@ function mare.plugins.clear_problem(plugin, key) end
 ---@field deps? {required: string[], optional: string[]}
 ---@field conflicts? string[]
 ---@field plugins? string[]
+---@field web? {dir: string, prefix?: string, index?: string, fallback?: string, build_manifest?: string, panels?: mare.PanelSpecV1[]}
 
 --- Package manager for `/plugins`; the same operations as `mare plugin …`.
 ---@async

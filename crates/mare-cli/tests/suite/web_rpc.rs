@@ -898,11 +898,49 @@ return {
     )
     .unwrap();
 
-    // Also add a local package with mare-plugin.toml `[web]` + `[[web.panels]]` to verify `plugins.list` projection.
+    // Also add a local package with mare-plugin.toml `[web]` + `[[web.panels]]` and verified `web-build.json`
+    // to verify `plugins.list` projection and `webserver.list_assets`.
     let local_pkg = env.work.path().join("local-web-pkg");
     std::fs::create_dir_all(local_pkg.join("dist/panels")).unwrap();
-    std::fs::write(local_pkg.join("dist/index.html"), "<html>pkg</html>").unwrap();
-    std::fs::write(local_pkg.join("dist/panels/overview.html"), "<html>pkg-panel</html>").unwrap();
+    let pkg_index = b"<html>pkg</html>";
+    let pkg_panel = b"<html>pkg-panel</html>";
+    std::fs::write(local_pkg.join("dist/index.html"), pkg_index).unwrap();
+    std::fs::write(local_pkg.join("dist/panels/overview.html"), pkg_panel).unwrap();
+    let idx_raw: [u8; 32] = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(pkg_index).into()
+    };
+    let panel_raw: [u8; 32] = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(pkg_panel).into()
+    };
+    let local_dist_digest = mare_host::web_assets::compute_dist_digest([
+        ("index.html", pkg_index.len() as u64, &idx_raw),
+        ("panels/overview.html", pkg_panel.len() as u64, &panel_raw),
+    ]);
+    let local_dist_hex = local_dist_digest.strip_prefix("sha256:").unwrap().to_string();
+    std::fs::write(
+        local_pkg.join("web-build.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "plugin": "local-web-pkg",
+            "dist_digest": local_dist_digest,
+            "files": [
+                {
+                    "path": "index.html",
+                    "size": pkg_index.len(),
+                    "sha256": format!("sha256:{}", hex::encode(idx_raw)),
+                },
+                {
+                    "path": "panels/overview.html",
+                    "size": pkg_panel.len(),
+                    "sha256": format!("sha256:{}", hex::encode(panel_raw)),
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         local_pkg.join("mare-plugin.toml"),
         r#"
@@ -1014,7 +1052,8 @@ order = 10
         })
         .expect("Set-Cookie header on 303");
 
-    // 3. Use exchanged cookie to fetch static panel HTML asset (no ?token= needed).
+    // 3. Use exchanged cookie to fetch static panel HTML asset (no ?token= needed), plus immutable `/_mare/assets/v1/`,
+    //    and verify protocol-relative `//evil.example/?token=` returns 400 (no open redirect).
     let asset_resp = raw_http_request(
         addr,
         &format!("GET /ui/panels/overview.html HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"),
@@ -1023,7 +1062,33 @@ order = 10
     assert!(asset_resp.starts_with("HTTP/1.1 200"), "cookie-auth panel fetch failed: {asset_resp}");
     assert!(asset_resp.contains("<html>overview</html>"), "{asset_resp}");
 
-    // 4. Connect WS RPC -> initialize -> check `plugins.list` manifest.web projection and `webserver.list_assets`!
+    let immut_resp = raw_http_request(
+        addr,
+        &format!(
+            "GET /_mare/assets/v1/{local_dist_hex}/panels/overview.html HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(immut_resp.starts_with("HTTP/1.1 200"), "immutable panel fetch failed: {immut_resp}");
+    assert!(immut_resp.contains("<html>pkg-panel</html>"), "{immut_resp}");
+    assert!(
+        immut_resp.to_ascii_lowercase().contains(&format!("mare-dist-digest: {local_dist_digest}")),
+        "missing Mare-Dist-Digest: {immut_resp}"
+    );
+    assert!(
+        immut_resp.to_ascii_lowercase().contains("cache-control: no-store"),
+        "immutable panel entry must set Cache-Control: no-store: {immut_resp}"
+    );
+
+    let bad_redir = raw_http_request(
+        addr,
+        &format!("GET //evil.example/?token={token} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(bad_redir.starts_with("HTTP/1.1 400"), "protocol-relative redirect must return 400: {bad_redir}");
+    assert!(!bad_redir.to_ascii_lowercase().contains("\nlocation:"), "400 must not emit Location: {bad_redir}");
+
+    // 4. Connect WS RPC -> initialize -> check `plugins.list` manifest.web projection, `webserver.get`, and `webserver.list_assets`.
     let ws_url = format!("ws://{host_port}/rpc?token={token}");
     let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
     ws.send(Message::Text(
@@ -1055,6 +1120,27 @@ order = 10
     .unwrap();
     let ws_get: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert!(!ws_get["result"].to_string().contains(&token), "webserver.get must never expose token: {ws_get}");
+
+    ws.send(Message::Text(
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "webserver.list_assets", "params": {} }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let assets_msg: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let asset_rows = assets_msg["result"]["data"].as_array().expect("webserver.list_assets data array");
+    let local_asset =
+        asset_rows.iter().find(|row| row["plugin"] == "local-web-pkg").expect("local-web-pkg in webserver.list_assets");
+    assert_eq!(local_asset["prefix"], "/packages/local-web-pkg");
+    assert_eq!(local_asset["index"], "index.html");
+    assert_eq!(local_asset["dist_digest"], local_dist_digest);
+    assert_eq!(local_asset["provenance_status"], "local_dev");
+    assert_eq!(local_asset["content_hash_status"], "absent");
+    assert_eq!(local_asset["local"], true);
+    assert!(
+        local_asset["asset_epoch"].as_str().is_some_and(|s| !s.is_empty()),
+        "asset_epoch must be populated: {local_asset}"
+    );
+    assert!(local_asset["integrity_error"].is_null(), "unexpected integrity_error: {local_asset}");
 
     drop(ws);
     drop(_stdout);

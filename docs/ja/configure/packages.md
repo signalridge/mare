@@ -146,4 +146,4 @@ mare.setup {
 | `themes/` | テーマファイル。[外観](ui.md) を参照。 |
 | `types/` | LuaLS の定義。エディター向けにミラーされます。 |
 
-ルートの任意の `mare-plugin.toml` では、`requires = ">=0.4"` (より新しい mare を必要とするパッケージは読み込まれません)、`dependencies`、`name`、`description`、`version` を設定できます。自作のパッケージを公開するには、これらのディレクトリを持つリポジトリをプッシュし、`v1.0.0` のような semver タグでリリースにタグを付けます。レイアウトは [プラグインを書く](../extend/writing-a-plugin.md) に示されています。
+ルートの任意の `mare-plugin.toml` では、`requires = ">=0.4"` (より新しい mare を必要とするパッケージは読み込まれません)、`dependencies`、`name`、`description`、`version`、および静的 Web アセット・パネルを宣言する `[web]` (`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`) を設定できます。`build_manifest` を指定したパッケージは `web-build.json` (`mare-dist-v1`) と git ロック・タグ情報に基づいて `webserver.list_assets` の `provenance_status` が検証されます。自作のパッケージを公開するには、これらのディレクトリを持つリポジトリをプッシュし、`v1.0.0` のような semver タグでリリースにタグを付けます。レイアウトは [プラグインを書く](../extend/writing-a-plugin.md) に示されています。

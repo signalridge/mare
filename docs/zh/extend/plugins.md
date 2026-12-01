@@ -69,6 +69,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `tags` | 字符串列表 | 插件的种类，无需运行即可读取。`"provider"` 标记模型 provider。 |
 | `wires` | 字符串列表 | 它向 `llm` 服务注册的协议格式。 |
 | `providers` | 字符串列表 | 它向 `llm` 服务注册的模型 provider 名称（即使插件被禁用也会被读取，用于状态展示与归因）。 |
+| `web` | 表 | 静态 Web 资源挂载与声明式面板：`{ dir, prefix?, index?, fallback?, build_manifest?, panels? }`。每个 `panels` 项包含 `panel_id`、`title`、`slot`、`entry`、`icon?`、`scope?`（`"session"` \| `"host"`）、`requires_services?`、`requires_remote_admin?`、`order?`（见[本地 Web 服务](../use/web.md)）。 |
 
 `cfg` 是 `config_schema` 的默认值与用户在 `plugins.<name>` 中设置的内容合并后的副本，表会递归合并。`mare.plugin("hello", { greeting = "hi" })` 会改变 `cfg.greeting`；未知的键或错误的类型会产生带“你是不是想写”提示的警告，所以请在 `config_schema` 中声明每一个选项。
 

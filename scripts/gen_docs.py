@@ -728,7 +728,14 @@ def rpc_fields(catalog: dict, schema: dict, lang: str) -> list[str]:
     return out
 
 
-def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> list[str]:
+def rpc_entry(
+    catalog: dict,
+    name: str,
+    spec: dict,
+    lang: str,
+    level: str,
+    direct_result_titles: set[str] | None = None,
+) -> list[str]:
     params = spec.get("params", spec)
     out = [f"{level} `{name}`", ""]
     desc = rpc_resolve(catalog, params).get("description", "")
@@ -756,6 +763,19 @@ def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> li
             else:
                 out += [f"{STRINGS['rpc.result'][lang]}:", ""]
             out += rpc_fields(catalog, result, lang)
+            if direct_result_titles is not None:
+                for fname, fprop in (resolved.get("properties") or {}).items():
+                    f_resolved = rpc_resolve(catalog, fprop) if isinstance(fprop, dict) else {}
+                    if f_resolved.get("type") == "array" and isinstance(f_resolved.get("items"), dict):
+                        item_schema = rpc_resolve(catalog, f_resolved["items"])
+                        item_title = item_schema.get("title") if isinstance(item_schema, dict) else None
+                        if (
+                            isinstance(item_title, str)
+                            and item_schema.get("properties")
+                            and item_title not in direct_result_titles
+                        ):
+                            out += [f"`{fname}[]` (`{cell(item_title)}`):", ""]
+                            out += rpc_fields(catalog, item_schema, lang)
         else:
             label = (
                 rpc_type(result)
@@ -802,16 +822,23 @@ def gen_rpc(catalog: dict, lang: str) -> str:
     out = header(lang, "rpc")
     out += [f"{STRINGS['rpc.version'][lang]}: **{catalog['protocol_version']}**", ""]
     out += [f"## {STRINGS['rpc.methods'][lang]}", ""]
+    direct_result_titles: set[str] = set()
+    for mspec in catalog["methods"].values():
+        res = mspec.get("result")
+        if isinstance(res, dict):
+            resolved_res = rpc_resolve(catalog, res)
+            if isinstance(resolved_res, dict) and isinstance(resolved_res.get("title"), str):
+                direct_result_titles.add(resolved_res["title"])
     families: dict[str, list[str]] = {}
     for name in sorted(catalog["methods"]):
         families.setdefault(name.split(".", 1)[0], []).append(name)
     for family, names in families.items():
         if names == [family]:
-            out += rpc_entry(catalog, family, catalog["methods"][family], lang, "###")
+            out += rpc_entry(catalog, family, catalog["methods"][family], lang, "###", direct_result_titles)
             continue
         out += [f"### {family}", ""]
         for name in names:
-            out += rpc_entry(catalog, name, catalog["methods"][name], lang, "####")
+            out += rpc_entry(catalog, name, catalog["methods"][name], lang, "####", direct_result_titles)
     for key, section in (
         ("notifications", "rpc.notifications"),
         ("client_notifications", "rpc.client_notifications"),

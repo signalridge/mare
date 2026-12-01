@@ -2512,6 +2512,31 @@ entry = "panels/clash.html"
             assert_eq!(published_ids, vec!["same"], "conflicting panel must not be published");
             assert!(!snap.iter().any(|a| a.plugin.as_deref() == Some("untrusted-ui")));
 
+            // Conflicting build_manifest declarations from same source also emit webserver.panel_conflict.
+            let bm_dir = dir.path().join(".mare/plugins/bm-clash");
+            std::fs::create_dir_all(bm_dir.join("dist")).unwrap();
+            std::fs::write(bm_dir.join("dist/index.html"), "<html>bm</html>").unwrap();
+            std::fs::write(
+                bm_dir.join("init.lua"),
+                r#"return { name = "bm-clash", web = { dir = "dist", build_manifest = "a.json" }, apply = function() end }"#,
+            )
+            .unwrap();
+            std::fs::write(
+                bm_dir.join("mare-plugin.toml"),
+                "name = \"bm-clash\"\n[web]\ndir = \"dist\"\nbuild_manifest = \"b.json\"\n",
+            )
+            .unwrap();
+            let manager_bm = mare_host::HostManager::new();
+            let _rt_bm = manager_bm.create_session(opts).await.unwrap();
+            let bm_conflicts = manager_bm.web().panel_conflicts();
+            assert!(
+                bm_conflicts
+                    .iter()
+                    .any(|c| c.code == "webserver.panel_conflict" && c.plugin == "bm-clash" && c.panel_id == "*"),
+                "conflicting build_manifest must emit webserver.panel_conflict: {bm_conflicts:?}"
+            );
+            let _ = manager_bm.shutdown_all().await;
+
             let opts_untrusted = HostOptions {
                 cwd: untrusted_dir.path().to_owned(),
                 mode: mare_plugin::Mode::Rpc,
@@ -2562,7 +2587,7 @@ async fn provenance_and_list_assets_states_and_build_manifest_verification() {
 
             let source_commit = "0123456789abcdef0123456789abcdef01234567";
 
-            // 1. Release-verified git package (tagged v1.0.0)
+            // 1. Release-verified git package (tagged v1.0.0) with a TOML-only subplugin
             let rel_repo = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(rel_repo.path().join("dist/panels")).unwrap();
             std::fs::write(rel_repo.path().join("dist/index.html"), "<html>rel</html>").unwrap();
@@ -2572,10 +2597,25 @@ async fn provenance_and_list_assets_states_and_build_manifest_verification() {
                 build_manifest_for_dir("me/rel-ui", &rel_repo.path().join("dist"), Some(source_commit), Some("v1.0.0")),
             )
             .unwrap();
+            let sub_dir = rel_repo.path().join("plugins/sub-ui");
+            std::fs::create_dir_all(sub_dir.join("dist")).unwrap();
+            std::fs::write(sub_dir.join("dist/index.html"), "<html>sub</html>").unwrap();
+            std::fs::write(
+                sub_dir.join("web-build.json"),
+                build_manifest_for_dir("sub-ui", &sub_dir.join("dist"), Some(source_commit), Some("v1.0.0")),
+            )
+            .unwrap();
+            std::fs::write(sub_dir.join("init.lua"), "return { name = \"sub-ui\", apply = function() end }\n").unwrap();
+            std::fs::write(
+                sub_dir.join("mare-plugin.toml"),
+                "name = \"sub-ui\"\n[web]\ndir = \"dist\"\nbuild_manifest = \"web-build.json\"\n",
+            )
+            .unwrap();
             std::fs::write(
                 rel_repo.path().join("mare-plugin.toml"),
                 r#"
 name = "rel-ui"
+plugins = ["plugins/sub-ui"]
 [web]
 dir = "dist"
 build_manifest = "web-build.json"
@@ -2679,6 +2719,15 @@ entry = "panels/overview.html"
             assert_eq!(rel_a["release_tag"], "v1.0.0", "{rel_a}");
             assert!(rel_a["dist_digest"].as_str().is_some_and(|s| s.starts_with("sha256:")), "{rel_a}");
             assert!(rel_a["asset_epoch"].as_str().is_some_and(|s| !s.is_empty()), "{rel_a}");
+
+            // Subplugin mare-plugin.toml inside installed git package must inherit package provenance, not local_dev.
+            let sub_a = by_plugin("sub-ui");
+            assert_eq!(sub_a["provenance_status"], "release_verified", "{sub_a}");
+            assert_eq!(sub_a["content_hash_status"], "matched", "{sub_a}");
+            assert_eq!(sub_a["commit"], rel_head, "{sub_a}");
+            assert_eq!(sub_a["locked_commit"], rel_head, "{sub_a}");
+            assert_eq!(sub_a["local"], false, "{sub_a}");
+            assert_eq!(sub_a["release_tag"], "v1.0.0", "{sub_a}");
 
             let pin_a = by_plugin("me/pin-ui");
             assert_eq!(pin_a["provenance_status"], "commit_pin", "{pin_a}");
@@ -2932,6 +2981,53 @@ return {
             assert_eq!(header_value(&cond_head, "etag").as_deref(), Some(js_etag.as_str()));
             assert_eq!(header_value(&cond_head, "cache-control").as_deref(), Some("private, no-cache"));
 
+            // HEAD with matching ETag -> 304; weak W/ ETag or mismatched ETag -> 200 with body.
+            let head_cond = raw_http(
+                addr,
+                &format!(
+                    "HEAD /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: {js_etag}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(head_cond.starts_with("HTTP/1.1 304"), "{head_cond}");
+
+            let weak_etag_req = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: W/{js_etag}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            let (weak_head, weak_body) = split_http_head_body(&weak_etag_req);
+            assert!(weak_head.starts_with("HTTP/1.1 200"), "weak ETag must not 304: {weak_head}");
+            assert_eq!(weak_body, "console.log(1);");
+
+            let mismatch_etag_req = raw_http(
+                addr,
+                &format!(
+                    "GET /plugins/media-ui/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nIf-None-Match: \"sha256-0000\"\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(mismatch_etag_req.starts_with("HTTP/1.1 200"), "{mismatch_etag_req}");
+
+            // Invalid decoded paths on mutable prefix (`.`, `//`, `:`, control char) return 400.
+            for bad_asset_path in [
+                "/plugins/media-ui/./index.html",
+                "/plugins/media-ui/assets//app.12345.js",
+                "/plugins/media-ui/foo:bar",
+                "/plugins/media-ui/foo%0abar",
+            ] {
+                let bad_resp = raw_http(
+                    addr,
+                    &format!(
+                        "GET {bad_asset_path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                    ),
+                )
+                .await;
+                assert!(bad_resp.starts_with("HTTP/1.1 400"), "{bad_asset_path}: {bad_resp}");
+            }
+
             let unauth_cond = raw_http(
                 addr,
                 &format!(
@@ -3029,6 +3125,31 @@ return {
             assert!(
                 tls_panel_resp.starts_with("HTTP/1.1 200"),
                 "non-loopback TLS listener must allow panel entry: {tls_panel_resp}"
+            );
+
+            // 9. Mid-read reload/eviction guard via `before_next_asset_read` on immutable `/_mare/assets/v1/`:
+            //    if asset_epoch / dist_digest changes while resolve is in flight, return 404 (never stale bytes).
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            crate::web::before_next_asset_read(move || {
+                let _ = entered_tx.send(());
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            let immut_race_req = format!(
+                "GET /_mare/assets/v1/{dist_hex}/assets/app.12345.js HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            );
+            let race_fut = tokio::task::spawn_local(async move { raw_http(addr, &immut_race_req).await });
+            tokio::time::timeout(Duration::from_secs(3), entered_rx).await.unwrap().unwrap();
+            // Evict the old dist_digest by changing index.html + rewriting web-build.json and syncing plugins again.
+            std::fs::write(dist_dir.join("index.html"), "<html>reloaded</html>").unwrap();
+            let updated_manifest = build_manifest_for_dir("media-ui", &dist_dir, None, None);
+            std::fs::write(plugin_dir.join("web-build.json"), updated_manifest).unwrap();
+            rt.host.sync_web_assets();
+            release_tx.send(()).unwrap();
+            let raced_immut = tokio::time::timeout(Duration::from_secs(3), race_fut).await.unwrap().unwrap();
+            assert!(
+                raced_immut.starts_with("HTTP/1.1 404"),
+                "mid-read epoch/digest eviction must return 404, got: {raced_immut}"
             );
 
             tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();

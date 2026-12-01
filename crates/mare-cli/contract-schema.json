@@ -11004,6 +11004,7 @@
               "content_hash_status",
               "provenance_status"
             ],
+            "title": "mare.WebAssetInfo",
             "type": "object"
           },
           "type": "array"

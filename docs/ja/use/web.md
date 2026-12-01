@@ -113,12 +113,27 @@ mare.setup {
 
 ## プラグインのアセットとルートの提供
 
-プラグインは自身の定義テーブルの `web` フィールドで静的ディレクトリを公開したり、`webserver` サービスからハンドラーを登録したりできます。
+プラグインは自身の定義テーブルの `web` フィールド (または `mare-plugin.toml` の `[web]`) で静的ディレクトリ、`build_manifest` (例: `web-build.json`)、宣言的な `panels` を公開したり、`webserver` サービスからハンドラーを登録したりできます。
 
 ```lua
 return {
   name = "my-panel",
-  web = { dir = "dist", prefix = "/panel", index = "index.html", fallback = "index.html" },
+  web = {
+    dir = "dist",
+    prefix = "/panel",
+    index = "index.html",
+    fallback = "index.html",
+    build_manifest = "web-build.json",
+    panels = {
+      {
+        panel_id = "overview",
+        title = "Overview",
+        slot = "sidebar",
+        entry = "panels/overview.html",
+        scope = "session",
+      },
+    },
+  },
   inject = { "webserver" },
   apply = function(ctx)
     ctx.webserver:register_route("/api/ping", {
@@ -130,6 +145,11 @@ return {
   end,
 }
 ```
+
+- **検証済みアセットインデックス (`web-build.json`) とキャッシュ制御**: `build_manifest` (`schema_version = 1`、正規ダイジェスト `mare-dist-v1`) が有効なアセットはメモリ上で検証され、`/_mare/assets/v1/<dist-hex>/<path>` の不変 URL から配信されます。この不変パスの非 HTML アセットには `Cache-Control: private, max-age=31536000, immutable` が付与され、HTML・パネルエントリ・SPA フォールバックは常に `Cache-Control: no-store` を返します。同一ソース・同一アセットルートで正規化仕様が衝突したパネルは `webserver.panel_conflict` を報告して公開を停止します。
+- **来歴状態 (`provenance_status`)**: `webserver.list_assets` は各マウントの `dist_digest`、`asset_epoch`、`content_hash_status` (`matched` / `mismatch` / `skipped` / `absent`)、`provenance_status` (`release_verified` / `commit_pin` / `local_dev` / `unverified` / `mismatch`) を返します。`web-build.json` の検証に失敗したマウントはファイルを配信しません。
+- **パネルエントリのトランスポート制約**: 非ループバックの平文 HTTP (`plain_http = true`) では、可変プレフィックスおよび `/_mare/assets/v1/` のいずれでも宣言済みパネルエントリへのリクエストは `403` で拒否されます（ループバックまたは TLS が必須です）。
+- **予約済み名前空間**: 動的ルートやアセットの `prefix` で `/_mare` 配下を登録することはできません。
 
 登録されたマウントとルートは `HostManager` 全体で有効になり、所有するプラグインまたはセッションが破棄されると自動で解除されます。
 

@@ -97,6 +97,7 @@ pub struct ManifestDiagnostic {
 
 /// `[web]` table in `mare-plugin.toml`: pre-built static assets served by the host webserver.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct WebManifest {
     pub dir: String,
     pub prefix: Option<String>,
@@ -225,6 +226,18 @@ panel_id = "overview"
 title = "B"
 slot = "main"
 entry = "b.html"
+"#,
+        )
+        .unwrap();
+        assert!(manifest(dir.path()).is_err());
+
+        // Reject unknown fields in [web]
+        std::fs::write(
+            dir.path().join("mare-plugin.toml"),
+            r#"
+[web]
+dir = "dist"
+unexpected_key = true
 "#,
         )
         .unwrap();

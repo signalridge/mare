@@ -2807,7 +2807,30 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `object[]` | はい |  |
+| `data` | `mare.WebAssetInfo[]` | はい |  |
+
+`data[]` (`mare.WebAssetInfo`):
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `asset_epoch` | `string` | はい |  |
+| `asset_id` | `string` | はい |  |
+| `branch` | `string` |  |  |
+| `commit` | `string` |  |  |
+| `content_hash` | `string` |  |  |
+| `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | はい |  |
+| `dir` | `string` | はい |  |
+| `dirty` | `boolean` |  |  |
+| `dist_digest` | `string` |  |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `local` | `boolean` |  |  |
+| `locked_commit` | `string` |  |  |
+| `plugin` | `string` |  |  |
+| `prefix` | `string` | はい |  |
+| `provenance_status` | `"release_verified" \| "commit_pin" \| "local_dev" \| "unverified" \| "mismatch"` | はい |  |
+| `release_tag` | `string` |  |  |
+| `source_commit` | `string` |  |  |
 
 #### `webserver.list_routes`
 

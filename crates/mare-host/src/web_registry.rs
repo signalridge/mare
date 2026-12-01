@@ -248,12 +248,6 @@ impl WebRegistry {
         self.listener.borrow().clone()
     }
 
-    /// Whether the active listener allows publishing/opening panel entries (loopback or TLS).
-    pub fn listener_allows_panel_entries(&self) -> bool {
-        let info = self.listener.borrow();
-        !info.running || info.is_loopback || info.tls
-    }
-
     /// Snapshot of declarative panel conflicts observed during the latest sync.
     pub fn panel_conflicts(&self) -> Vec<PanelConflictDiagnostic> {
         self.panel_conflicts.borrow().clone()
@@ -619,7 +613,7 @@ impl WebRegistry {
                                             fallback: web.fallback,
                                             build_manifest: web.build_manifest,
                                             panels: web.panels,
-                                            package_name: None,
+                                            package_name: owning_pkg.as_ref().map(|(pkg, _)| pkg.name.clone()),
                                             from_lua: false,
                                         });
                                     }
@@ -944,8 +938,17 @@ fn merge_same_source_candidates(
             match (&merged.build_manifest, &other.build_manifest) {
                 (None, Some(bm)) => merged.build_manifest = Some(bm.clone()),
                 (Some(a), Some(b)) if a != b => {
-                    merged.build_manifest_conflict =
-                        Some(format!("conflicting build_manifest declarations (`{a}` vs `{b}`)"));
+                    let msg = format!(
+                        "plugin `{}` has conflicting build_manifest declarations (`{a}` vs `{b}`)",
+                        merged.plugin_name
+                    );
+                    merged.build_manifest_conflict = Some(msg.clone());
+                    conflicts.push(PanelConflictDiagnostic {
+                        code: "webserver.panel_conflict".to_string(),
+                        plugin: merged.plugin_name.clone(),
+                        panel_id: "*".to_string(),
+                        message: msg,
+                    });
                 }
                 _ => {}
             }
@@ -1255,6 +1258,9 @@ impl WebRegistry {
             }
             let assets = self.assets.borrow();
             let Some((mount, entry)) = assets.iter().find_map(|a| {
+                if a.integrity_error.is_some() {
+                    return None;
+                }
                 a.verified_index
                     .as_ref()
                     .filter(|idx| idx.dist_hex == dist_hex)
@@ -1262,7 +1268,12 @@ impl WebRegistry {
             }) else {
                 return Err(AssetResolve::NotFound);
             };
-            let is_panel_entry = mount.panels.iter().any(|p| p.entry == rel_path);
+            let is_panel_entry = assets
+                .iter()
+                .filter(|a| {
+                    a.integrity_error.is_none() && a.verified_index.as_ref().is_some_and(|idx| idx.dist_hex == dist_hex)
+                })
+                .any(|a| a.panels.iter().any(|p| p.entry == rel_path));
             let is_html = entry.content_type == "text/html; charset=utf-8";
             let cache_control = if is_html || is_panel_entry {
                 AssetCachePolicy::NoStore.as_header_value()
@@ -1530,15 +1541,19 @@ fn percent_decode_path(raw: &str) -> Result<String, &'static str> {
 }
 
 fn safe_relative_subpath(rel: &str) -> Option<PathBuf> {
-    if rel.is_empty() || rel.contains('\\') || rel.contains('\0') {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel.chars().any(|c| c.is_control())
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return None;
     }
     let mut out = PathBuf::new();
     for comp in Path::new(rel).components() {
         match comp {
             Component::Normal(seg) => out.push(seg),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
     }
     (!out.as_os_str().is_empty()).then_some(out)

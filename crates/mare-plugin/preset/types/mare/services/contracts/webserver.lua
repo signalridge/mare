@@ -35,6 +35,7 @@ local asset_info = object({
 		enum = { "release_verified", "commit_pin", "local_dev", "unverified", "mismatch" },
 	},
 }, { "asset_id", "asset_epoch", "prefix", "dir", "content_hash_status", "provenance_status" })
+asset_info.title = "mare.WebAssetInfo"
 
 local http_method = {
 	type = "string",
@@ -49,6 +50,11 @@ return {
 				class = "mare.PanelSpecV1",
 				schema = S.panel_spec_v1,
 				required = { "panel_id", "title", "slot", "entry" },
+			},
+			web_asset_info = {
+				class = "mare.WebAssetInfo",
+				schema = asset_info,
+				required = { "asset_id", "asset_epoch", "prefix", "dir", "content_hash_status", "provenance_status" },
 			},
 		},
 		errors = {

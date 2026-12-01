@@ -1,0 +1,23 @@
+---@meta _
+-- GENERATED from types/mare/services/contracts/webserver.lua (service `webserver`, type `web_asset_info`): do not edit.
+-- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
+
+---@class mare.WebAssetInfo
+---@field asset_id string
+---@field asset_epoch string
+---@field prefix string
+---@field dir string
+---@field content_hash_status "matched"|"mismatch"|"skipped"|"absent"
+---@field provenance_status "release_verified"|"commit_pin"|"local_dev"|"unverified"|"mismatch"
+---@field branch? string
+---@field commit? string
+---@field content_hash? string
+---@field dirty? boolean
+---@field dist_digest? string
+---@field fallback? string
+---@field index? string
+---@field local? boolean
+---@field locked_commit? string
+---@field plugin? string
+---@field release_tag? string
+---@field source_commit? string

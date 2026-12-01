@@ -2807,7 +2807,30 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `object[]` | 是 |  |
+| `data` | `mare.WebAssetInfo[]` | 是 |  |
+
+`data[]` (`mare.WebAssetInfo`):
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `asset_epoch` | `string` | 是 |  |
+| `asset_id` | `string` | 是 |  |
+| `branch` | `string` |  |  |
+| `commit` | `string` |  |  |
+| `content_hash` | `string` |  |  |
+| `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | 是 |  |
+| `dir` | `string` | 是 |  |
+| `dirty` | `boolean` |  |  |
+| `dist_digest` | `string` |  |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `local` | `boolean` |  |  |
+| `locked_commit` | `string` |  |  |
+| `plugin` | `string` |  |  |
+| `prefix` | `string` | 是 |  |
+| `provenance_status` | `"release_verified" \| "commit_pin" \| "local_dev" \| "unverified" \| "mismatch"` | 是 |  |
+| `release_tag` | `string` |  |  |
+| `source_commit` | `string` |  |  |
 
 #### `webserver.list_routes`
 
