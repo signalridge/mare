@@ -32,7 +32,7 @@ async fn http_errors_preserve_server_request_id() {
     .await
 }
 
-/// PROV-E1 review #1: Minute rate limit 429 ("Token usage per minute exceeds the limit of 10000")
+/// Minute rate limit 429 ("Token usage per minute exceeds the limit of 10000")
 /// must retry as rate_limit and succeed WITHOUT triggering agent compaction.
 #[tokio::test]
 async fn minute_rate_limit_429_retries_without_compaction() {
@@ -77,7 +77,7 @@ async fn minute_rate_limit_429_retries_without_compaction() {
     .await
 }
 
-/// PROV-E1 review #4: OpenAI Responses route (HTTP and in-stream error paths) wires
+/// OpenAI Responses route (HTTP and in-stream error paths) wires
 /// parse_reply_left and retries with max_output_tokens = remaining room.
 #[tokio::test]
 async fn responses_route_retries_with_remaining_reply_room() {
@@ -120,10 +120,10 @@ async fn responses_route_retries_with_remaining_reply_room() {
     .await
 }
 
-/// PROV-E1 review #6: Budget-adjusted reply_left retry must run on_attempt (stopping on
-/// persistence failure) and emit llm/retry with reset = true when partial output was streamed.
+/// Budget-adjusted reply_left retry must run `before_retry` (stopping on
+/// persistence failure) and emit `llm/retry` with `reset = true` when partial output was streamed.
 #[tokio::test]
-async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
+async fn budget_adjusted_retry_runs_before_retry_and_emits_retry_reset() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -136,9 +136,9 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
         server.route(
             "/compat",
             vec![
-                // Case 1: on_attempt fails -> no second call
+                // Case 1: before_retry fails -> no second call
                 Resp::status(400, json!({"error": {"message": err_msg}}).to_string()),
-                // Case 2: partial output then error -> on_attempt succeeds, llm/retry emitted with reset=true
+                // Case 2: partial output then error -> before_retry succeeds, llm/retry emitted with reset=true
                 Resp::sse(partial_then_err),
                 Resp::sse(fixture("openai-compat.sse")),
             ],
@@ -146,7 +146,7 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
         let h = provider_host(&mut env, &server, json!({})).await;
         expose(&h);
 
-        // Case 1: on_attempt returns false -> must fail with kind="persist" and NOT make a 2nd request
+        // Case 1: before_retry returns false -> must fail with kind="persist" and NOT make a 2nd request
         let m_persist: Value = mare_shared::lua::lua_to_json(
             h.lua(),
             h.lua()
@@ -156,7 +156,8 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                     return LLM:stream({
                         model = m,
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
-                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
+                    }, nil, {
+                        before_retry = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
                     })"#,
                 )
                 .call_async::<mlua::Value>(())
@@ -164,9 +165,9 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(m_persist["error_kind"], "persist", "on_attempt failure must surface as persist: {m_persist}");
+        assert_eq!(m_persist["error_kind"], "persist", "before_retry failure must surface as persist: {m_persist}");
         assert_eq!(eval::<i64>(&h, "return ON_ATTEMPT_CALLS").await, 1);
-        assert_eq!(server.count("/compat"), 1, "on_attempt failure must prevent second provider call");
+        assert_eq!(server.count("/compat"), 1, "before_retry failure must prevent second provider call");
 
         // Case 2: partial output before error -> llm/retry emitted with reset = true
         let m_reset: Value = mare_shared::lua::lua_to_json(
@@ -182,7 +183,8 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                         turn_id = "turn-1",
                         step_id = "step-1",
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
-                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
+                    }, nil, {
+                        before_retry = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
                     })"#,
                 )
                 .call_async::<mlua::Value>(())

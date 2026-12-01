@@ -3,8 +3,9 @@ return function(D)
 	local ctx, llm, lib = D.ctx, D.llm, D.lib
 
 	return function(spec, endpoint_arg, req, sink)
-		local endpoint, wire, state, method, guard_tools, err_opts, label
+		local endpoint, wire, state, method, guard_tools, err_opts, label, last_selected_names
 		local function encode_and_prepare()
+			last_selected_names = nil
 			local resolved = type(endpoint_arg) == "function" and endpoint_arg(req) or endpoint_arg
 			-- Give the encoder a request-local view of configuration; it must not read changing
 			-- process configuration while encoding a request.
@@ -32,15 +33,16 @@ return function(D)
 				}
 				local filtered = spec.filter_tools(req.tools, req, meta)
 				if type(filtered) == "table" then
-					local kept = {}
+					local kept_names = {}
 					for _, tool in ipairs(filtered) do
 						if type(tool) == "table" and type(tool.name) == "string" then
-							kept[tool.name] = true
+							kept_names[#kept_names + 1] = tool.name
 						end
 					end
-					if type(req._on_wire_tools_filtered) == "function" then
-						req._on_wire_tools_filtered(kept)
+					if type(sink) == "function" then
+						sink({ type = "tools_selected", names = kept_names })
 					end
+					last_selected_names = kept_names
 					local copy = {}
 					for k, v in pairs(req) do
 						copy[k] = v
@@ -105,9 +107,10 @@ return function(D)
 			if spec.finalize then
 				spec.finalize(req, endpoint, wire, state)
 			end
+			local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
 			-- A reply-room retry reuses the overlay, but must honor the server's lower cap.
-			if req._reply_cap then
-				D.params.cap_output(wire.body, req._reply_cap)
+			if active_meta and active_meta.reply_cap then
+				D.params.cap_output(wire.body, active_meta.reply_cap)
 			end
 			wire = ctx.bus:waterfall("provider/request", wire) or wire
 			wire._config_headers_applied = nil
@@ -156,6 +159,7 @@ return function(D)
 			end
 			local idle_ms = req.idle_timeout_ms or endpoint.idle_timeout_ms
 			local has_progress = type(spec.is_progress) == "function"
+			local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
 			local ok, response = pcall(mare.http.request, {
 				method = wire.method or method,
 				url = wire.url,
@@ -169,7 +173,7 @@ return function(D)
 				header_timeout_ms = req.header_timeout_ms,
 				first_event_timeout_ms = req.first_event_timeout_ms
 					or endpoint.first_event_timeout_ms
-					or req._default_first_event_timeout_ms
+					or (active_meta and active_meta.default_first_event_timeout_ms)
 					or idle_ms,
 				manual_progress = has_progress or nil,
 				progress_idle_cap_ms = (has_progress and idle_ms and idle_ms > 0) and (idle_ms * 3) or nil,
@@ -192,6 +196,19 @@ return function(D)
 				wire = wire,
 			})
 			if should_retry then
+				local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
+				if
+					active_meta
+					and active_meta.before_resend
+					and not active_meta.before_resend(
+						"auth",
+						{ status = response.status, message = "unauthorized" },
+						true
+					)
+				then
+					pcall(D.with_response, response, function() end)
+					error({ message = "session write failed before a retry", kind = "persist", _classified = true }, 0)
+				end
 				pcall(D.with_response, response, function() end)
 				encode_and_prepare()
 				response = dispatch()
@@ -200,6 +217,15 @@ return function(D)
 		if not response.ok then
 			local err = llm.http_error(nil, nil, label, response, err_opts)
 			if spec.retry and spec.retry(wire, err) then
+				local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
+				if
+					active_meta
+					and active_meta.before_resend
+					and not active_meta.before_resend(err.kind or "retry", err, false, last_selected_names)
+				then
+					pcall(D.with_response, response, function() end)
+					error({ message = "session write failed before a retry", kind = "persist", _classified = true }, 0)
+				end
 				pcall(D.with_response, response, function() end)
 				response = dispatch()
 			else

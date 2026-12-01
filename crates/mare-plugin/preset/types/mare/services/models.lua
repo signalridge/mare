@@ -79,12 +79,14 @@
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier (default "short")
 ---@field session_id? string
 ---@field request_id? string
+---@field turn? integer
+---@field turn_id? string
+---@field step_id? string
 ---@field no_fallback? boolean
 ---@field no_images? boolean
 ---@field purpose? string
 ---@field subagent? string
 ---@field attempt? integer
----@field on_attempt? fun(attempt: integer): boolean|nil
 ---@field header_timeout_ms? integer
 ---@field idle_timeout_ms? integer
 ---@field first_event_timeout_ms? integer
@@ -92,11 +94,18 @@
 ---@field sse_max_line_bytes? integer
 ---@field fresh_connection? boolean
 
+---@class (exact) mare.LlmStreamControl
+---@field prepare_fallback? async fun(req: mare.LlmRequest): mare.LlmRequest
+---@field tools_selected? fun(names: string[])
+---@field before_retry? async fun(attempt: integer): boolean
+---@field reset? fun(status: string)
+
 ---@class mare.StreamEvent
----@field type "text_delta"|"reasoning_delta"|"tool_call_start"|"tool_call_delta"|"hosted_tool_start"|"hosted_tool_update"|"hosted_tool_done"|"annotation"|string
+---@field type "text_delta"|"reasoning_delta"|"tool_call_start"|"tool_call_delta"|"hosted_tool_start"|"hosted_tool_update"|"hosted_tool_done"|"annotation"|"tools_selected"|string
 ---@field delta? string
 ---@field tool_call_id? string
 ---@field name? string
+---@field names? string[]
 ---@field id? string
 ---@field status? string
 ---@field action? table
@@ -517,3 +526,8 @@
 ---@field unconfined? boolean
 ---@field available? fun(model?:table):boolean
 ---@field fetch async fun(request:{url:string},ctx:mare.WebCallContext):mare.WebFetchResult
+
+---@class (exact) mare.RegistrationContext
+---@field id string kernel-assigned registration identifier
+---@field on_abort fun(self: mare.RegistrationContext, fn: fun(): (async fun()?)) register a synchronous callback invoked if provider setup fails, throws, or cancels before commit (or immediately if already aborted); if `fn` returns a cleanup function, the kernel spawns it asynchronously (`spawn_local`) so abort completion does not wait for the spawned async cleanup
+---@field on_commit fun(self: mare.RegistrationContext, fn: fun()) register a synchronous callback invoked once registration commit succeeds (or immediately if already committed); throwing during initial commit rolls back and disposes the registration, whereas errors from callbacks registered after commit propagate from `on_commit` without rollback

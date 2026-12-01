@@ -335,6 +335,10 @@ return {
 			ensure_history()
 			require("llm.api_errors")(D)
 		end, { extra_target = D, extra_fields = { "with_response" } })
+		D.constrained_requests = setmetatable({}, { __mode = "k" })
+		function D.is_tools_constrained(req)
+			return type(req) == "table" and D.constrained_requests[req] == true
+		end
 		lib.lazy_group(llm, { "constrain_tools" }, function()
 			D.constrain_tools = require("llm.tool_constraints")(D)
 		end, { extra_target = D, extra_fields = { "constrain_tools" } })

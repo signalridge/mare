@@ -460,7 +460,7 @@ impl Kernel {
                 turn_id: turn_id_from_args(args),
             };
         }
-        let payload = match project_tap_arg(self.lua(), args) {
+        let payload = match project_tap_arg(self, event, args) {
             Ok(payload) => payload,
             Err(err) => {
                 self.0.event_log.record_refusal_drop(event, &identity);

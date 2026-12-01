@@ -94,6 +94,8 @@ A service is checked against its contract before it is published. With no contra
 
 A contract can also describe each method, which publishes it to callers outside Lua. Instead of the `required` list, give `methods`: per method a `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`. The kernel checks arguments and results against the schemas and derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`.
 
+For a registration method (`registration = true`), you can also set `registration_context = true` in the contract so the kernel passes a `mare.RegistrationContext` (`id`, `on_abort`, `on_commit`) after the declared parameters. Registering `on_abort` lets a provider clean up initialized resources if setup fails or is cancelled before commit (any cleanup function returned by `on_abort` is spawned asynchronously via `spawn_local`, so abort completion does not wait for it), while `on_commit` runs once the registration commits (throwing during initial commit rolls back and disposes the registration; callbacks registered after commit run immediately and propagate errors without rollback).
+
 ### Replace a built-in service
 
 A service has one provider. A second plugin that declares the same name in `provide` is refused before it runs, the error names both files, and the first keeps the service. Nothing falls back: when the provider goes away, the service is gone until a plugin provides it again.

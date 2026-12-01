@@ -162,11 +162,22 @@ pub(super) async fn start_watch(lua: &Lua, cwd: &Path, raw_path: &str, on_change
     let weak_lua = lua.weak();
     let cwd_owned = cwd.to_path_buf();
     let initial_truncated = initial.truncated;
+    let guard = WatchDropGuard::new();
     let task = tokio::task::spawn_local(async move {
-        let _guard = WatchDropGuard::new();
+        let _guard = guard;
         let mut prev = initial.entries;
-        // Report initial truncation on the first poll tick after `_bind_id` and the RPC reply complete.
-        let mut prev_truncated = false;
+        let mut prev_truncated = initial_truncated;
+        if initial_truncated
+            && let Some(lua) = weak_lua.try_upgrade()
+            && let Ok(ev) = lua.create_table()
+            && let Ok(paths) = lua.create_sequence_from(Vec::<String>::new())
+            && ev.set("changed_paths", paths).is_ok()
+            && ev.set("truncated", true).is_ok()
+            && let Err(err) = on_change.call_async::<()>(ev).await
+        {
+            tracing::warn!("fs.watch initial callback error: {err}");
+            return;
+        }
         let mut ticker = tokio::time::interval(WATCH_POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;

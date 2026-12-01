@@ -196,7 +196,7 @@
 | `ctx.fs:list(path)` | List directory entries filtered by the active sandbox read policy. |
 | `ctx.fs:read(path, opts)` | Read a file as base64, bounded by active sandbox policy and optional max_bytes. |
 | `ctx.fs:stat(path)` | Inspect file metadata within the active sandbox read policy. |
-| `ctx.fs:watch(path)` | Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`). |
+| `ctx.fs:watch(path)` | Watch a workspace path for policy-filtered filesystem changes (returns `(dispose, registration_id)` in Lua or `{ registration_id }` over RPC; providers receive `mare.RegistrationContext` with `id`, `on_abort` sync/async cleanup, and `on_commit` hooks; initial events flush only after registration commit and RPC reply queuing, and release runs via `dispose()` or `registrations.release`). |
 | `ctx.fs:write(path, data_base64, opts)` | Write base64 bytes to a file within writable sandbox roots and protected-path exclusions. |
 
 ## ctx.hooks
@@ -347,7 +347,7 @@
 | `ctx.llm:set_param(name, value, opts)` | Set a parameter of the current model for this session; returns `used, err`. |
 | `ctx.llm:side_requests_pending(session_id)` | Optional lifecycle extension: whether auxiliary LLM requests are still pending for `session_id`. |
 | `ctx.llm:status_lines()` | Format one credential status line per provider plus warnings for overridden sources. |
-| `ctx.llm:stream(req, sink)` | Execute a streaming LLM request with retries, idle watchdog, and fallback handling, returning the final `mare.Message`. |
+| `ctx.llm:stream(req, sink, control)` | Execute a streaming LLM request with retries, idle watchdog, and fallback handling, returning the final `mare.Message`. |
 | `ctx.llm:stream_error(label, e, opts)` | Build a classified error table from a provider's mid-stream error event. |
 | `ctx.llm:subagent_params(model_ref)` | Return the resolved parameter layer a sub-agent on `model_ref` starts with, or nil. |
 | `ctx.llm:supports_remote_compact(model)` | Whether `compact_remote` is supported for `model` (default: current model). |
@@ -820,6 +820,16 @@
 | `mare.date(fmt, ms)` |  |
 | `mare.error(code, message, data)` | A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares (`<service>.<name>`), with data its declaration describes. It keeps its fields through service proxies and mare.exec.run. |
 | `mare.shared(name)` | One table per name for the life of the Lua VM, the same for every plugin and kept across plugin reloads and provider replacement: state the providers of one contract share (e.g. `mare.shared("my.state")`). |
+
+## mare.RegistrationContext
+
+定義元 `types/mare/services/models.lua`.
+
+| | |
+|---|---|
+| `registration.id` | `string` — kernel-assigned registration identifier |
+| `registration:on_abort(fn)` | register a synchronous callback invoked if provider setup fails, throws, or cancels before commit (or immediately if already aborted); if `fn` returns a cleanup function, the kernel spawns it asynchronously (`spawn_local`) so abort completion does not wait for the spawned async cleanup |
+| `registration:on_commit(fn)` | register a synchronous callback invoked once registration commit succeeds (or immediately if already committed); throwing during initial commit rolls back and disposes the registration, whereas errors from callbacks registered after commit propagate from `on_commit` without rollback |
 
 ## mare.Service
 

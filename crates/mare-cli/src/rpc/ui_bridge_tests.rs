@@ -1942,6 +1942,7 @@ async fn rekey_session_migrates_suppressed_subscriptions_and_global_registration
                             release_on: mare_kernel::contracts::ReleaseOn::UiDetach,
                         },
                         active_session_instances: instances,
+                        confirmed: true,
                     },
                 );
             }

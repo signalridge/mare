@@ -148,6 +148,7 @@ return {
 				doc = "Post-process the assembled system prompt text.",
 				mode = "waterfall",
 				expose = "process",
+				projection = { codec = "llm/model_field" },
 				data = object(
 					{ text = string, model = { type = "object", additionalProperties = true } },
 					{ "text" },
@@ -160,6 +161,7 @@ return {
 				mode = "waterfall",
 				expose = "process",
 				emitters = { "agent" },
+				projection = { codec = "llm/model_field" },
 				data = object({
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 					model = { type = "object", additionalProperties = true },

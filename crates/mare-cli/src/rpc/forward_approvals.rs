@@ -125,7 +125,7 @@ fn subscribe_approvals_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>, c
                     return vote("deny", Some(format!("{kind} approval accepts at most 1 arguments")), None);
                 }
                 let event = format!("{kind}/approval");
-                let projected = match mare_kernel::project_event_args(&lua, &event, args) {
+                let projected = match mare_kernel::project_event_args_on(&host.kernel, &event, args) {
                     Ok(projected) => projected,
                     Err(e) => {
                         return vote("deny", Some(format!("approval argument conversion failed: {e}")), None);

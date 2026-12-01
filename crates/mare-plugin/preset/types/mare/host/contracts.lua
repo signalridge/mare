@@ -47,11 +47,42 @@ function Contracts.guard_handle(handle) end
 ---@return mare.host.MethodGuard?
 function Contracts.method_guard(guard_handle, method) end
 
+---@class mare.host.PendingRegistration
+
 ---@class mare.host.MethodGuard
 ---@field passthrough boolean
+---@field keep_extra? boolean
+---@field registration_context? boolean
+---@field registration_arg_index? integer
+---@field rpc_reg_slots? table<thread, mare.RegistrationContext>
 ---@field enter? fun(...): table? an error value, or nil to proceed
 ---@field leave? fun(packed: table): any, table? the value, or nil and an error value
 ---@field fail fun(err: any): table the error value a caller catches
+
+--- Allocate a kernel registration context (and pending slot when `owner` is live) before calling a
+--- `registration_context` provider.
+---@param owner? integer
+---@return mare.RegistrationContext reg_ctx, mare.host.PendingRegistration pending
+function Contracts.begin_registration(owner) end
+
+--- Commit a pending registration's disposer and run registered post-commit hooks.
+---@async
+---@param pending mare.host.PendingRegistration?
+---@param dispose fun()
+---@param reg_id string
+---@return fun() dispose, string registration_id
+function Contracts.commit_registration(pending, dispose, reg_id) end
+
+--- Abort an uncommitted pending registration and run any registered init-abort cleanup hooks.
+---@param pending mare.host.PendingRegistration?
+function Contracts.abort_registration(pending) end
+
+--- Release a committed Lua-caller registration through the kernel's serialized release state machine.
+---@async
+---@param owner integer?
+---@param id string
+---@return boolean released
+function Contracts.release_registration(owner, id) end
 
 --- The contract's `registration = true` methods (before `export`).
 ---@param handle mare.host.ContractHandle

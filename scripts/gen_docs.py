@@ -485,10 +485,56 @@ def gen_options(lua: str, lang: str) -> str:
 
 FUNC = re.compile(r"^function ((?:mare|ui)(?:\.\w+)*[.:]\w+)\((.*?)\) end")
 METHOD = re.compile(r"^function (\w+):(\w+)\((.*?)\) end")
-CLASS = re.compile(r"^---@class ([\w.]+)")
+CLASS = re.compile(r"^---@class (?:\(exact\) )?([\w.]+)")
 LOCAL = re.compile(r"^local (\w+) = \{\}")
 SERVICE_FIELD = re.compile(r"^---@field ([\w-]+) ([\w.]+)", re.M)
-METHOD_FIELD = re.compile(r"^---@field (\w+) fun\(self: ([\w.]+)(?:,\s*(.*?))?\)(?::\s*(.*))?$")
+
+
+def _parse_method_field(line: str) -> tuple[str, str, str, str] | None:
+    m = re.match(r"^---@field (\w+)\s+fun\(", line)
+    if not m:
+        return None
+    name = m.group(1)
+    idx = m.end() - 1
+    depth = 0
+    end_paren = -1
+    for i in range(idx, len(line)):
+        ch = line[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end_paren = i
+                break
+    if end_paren < 0:
+        return None
+    params_str = line[idx + 1 : end_paren].strip()
+    self_m = re.match(r"^self:\s*([\w.]+)(?:,\s*(.*))?$", params_str)
+    if not self_m:
+        return None
+    cls = self_m.group(1)
+    raw_params = (self_m.group(2) or "").strip()
+    rest = line[end_paren + 1 :].strip()
+    desc = ""
+    if rest.startswith(":"):
+        bdepth = 0
+        pos = 1
+        while pos < len(rest) and rest[pos].isspace():
+            pos += 1
+        while pos < len(rest):
+            ch = rest[pos]
+            if ch in "([{<":
+                bdepth += 1
+            elif ch in ")]}>":
+                bdepth = max(0, bdepth - 1)
+            elif ch.isspace() and bdepth == 0:
+                desc = rest[pos:].strip()
+                break
+            pos += 1
+    else:
+        desc = rest
+    return name, cls, raw_params, desc
 
 
 def service_fields(types: Path) -> dict[str, str]:
@@ -504,6 +550,8 @@ def service_fields(types: Path) -> dict[str, str]:
 def gen_lua_api(lang: str) -> str:
     types = PRESET / "types"
     services = service_fields(types)
+    field_method_targets = dict(services)
+    field_method_targets["mare.RegistrationContext"] = "mare.RegistrationContext"
     groups: dict[str, list[tuple[str, str, str]]] = {}
     for path in sorted(types.rglob("*.lua")):
         rel = path.relative_to(types).as_posix()
@@ -529,11 +577,10 @@ def gen_lua_api(lang: str) -> str:
             elif not line.startswith("---"):
                 pending = None
             if line.startswith("---"):
-                mf = METHOD_FIELD.match(line)
-                if mf and mf.group(2) in services:
-                    field_ns = services[mf.group(2)]
-                    mname = mf.group(1)
-                    raw_params = mf.group(3) or ""
+                mf = _parse_method_field(line)
+                if mf and mf[1] in field_method_targets:
+                    mname, cls_name, raw_params, inline_desc = mf
+                    field_ns = field_method_targets[cls_name]
                     # strip LuaLS type annotations from param list (`names: string[], fn: fun(...)` -> `names, fn`)
                     pnames: list[str] = []
                     depth = 0
@@ -556,8 +603,9 @@ def gen_lua_api(lang: str) -> str:
                         tok = "".join(cur).strip().split(":", 1)[0].strip()
                         if tok:
                             pnames.append(tok)
-                    sig = f"{field_ns}:{mname}({', '.join(pnames)})"
-                    summary = " ".join(doc).strip()
+                    receiver = "registration" if cls_name == "mare.RegistrationContext" else field_ns
+                    sig = f"{receiver}:{mname}({', '.join(pnames)})"
+                    summary = " ".join(doc + ([inline_desc] if inline_desc else [])).strip()
                     entries = groups.setdefault(field_ns, [])
                     dup = next((i for i, e in enumerate(entries) if e[0] == sig), None)
                     if dup is None:
@@ -566,6 +614,18 @@ def gen_lua_api(lang: str) -> str:
                         entries[dup] = (sig, summary, rel)
                     doc = []
                     continue
+                if pending == "mare.RegistrationContext":
+                    dm = re.match(r"^---@field\s+(\w+)\s+(\S+)\s+(.+)$", line)
+                    if dm:
+                        fname, ftype, fdesc = dm.groups()
+                        field_ns = field_method_targets[pending]
+                        sig = f"registration.{fname}"
+                        summary = f"`{ftype}` — {fdesc.strip()}"
+                        entries = groups.setdefault(field_ns, [])
+                        if all(e[0] != sig for e in entries):
+                            entries.append((sig, summary, rel))
+                        doc = []
+                        continue
                 body = line[3:].strip()
                 if not body.startswith("@"):
                     doc.append(body)

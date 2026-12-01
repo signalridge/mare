@@ -31,12 +31,269 @@ fn validate_service_result(
 
 // A connection may hold registrations in several independent Host kernels, and release is
 // routed to all of them. Per-kernel counters would let one release remove another Host's entry.
-fn next_registration_id() -> String {
+pub fn next_registration_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("registration id space exhausted");
     format!("registration-{id}")
+}
+
+tokio::task_local! {
+    static ACTIVE_RELEASE_SLOTS: RefCell<Vec<usize>>;
+}
+
+pub(crate) enum RegistrationPhase {
+    Pending,
+    Committed(Function),
+    Releasing { dispose: Function, done: Rc<tokio::sync::Notify> },
+    Released,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReleaseOutcome {
+    Released,
+    AlreadyReleased,
+    Pending,
+    Reentrant,
+}
+
+pub(crate) struct RegistrationSlot {
+    phase: RegistrationPhase,
+}
+
+impl RegistrationSlot {
+    pub(crate) fn new(initial: Option<Function>) -> Self {
+        Self {
+            phase: match initial {
+                Some(dispose) => RegistrationPhase::Committed(dispose),
+                None => RegistrationPhase::Pending,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RegHooksState {
+    committed: bool,
+    aborted: bool,
+    on_abort: Vec<Function>,
+    on_commit: Vec<Function>,
+}
+
+pub(crate) type RegistrationHooks = Rc<RefCell<RegHooksState>>;
+
+pub(crate) fn build_registration_context_table(lua: &Lua, id: &str, hooks: &RegistrationHooks) -> mlua::Result<Table> {
+    let tbl = lua.create_table()?;
+    tbl.set("id", id)?;
+    let hooks_abort = Rc::clone(hooks);
+    tbl.set(
+        "on_abort",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (_self, cb): (Value, Value)| {
+            let Value::Function(cb) = normalize_callable(lua, cb)? else {
+                return Err(mlua::Error::runtime("registration:on_abort expects a function"));
+            };
+            let run_now = {
+                let mut st = hooks_abort.borrow_mut();
+                if st.aborted {
+                    true
+                } else if st.committed {
+                    false
+                } else {
+                    st.on_abort.push(cb.clone());
+                    false
+                }
+            };
+            if run_now && let Some(async_cleanup) = cb.call::<Option<Function>>(())? {
+                let lua_async = lua.clone();
+                tokio::task::spawn_local(async move {
+                    let _ = release_disposer(&lua_async, async_cleanup).await;
+                });
+            }
+            Ok(())
+        })?,
+    )?;
+    let hooks_commit = Rc::clone(hooks);
+    tbl.set(
+        "on_commit",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (_self, cb): (Value, Value)| {
+            let Value::Function(cb) = normalize_callable(lua, cb)? else {
+                return Err(mlua::Error::runtime("registration:on_commit expects a function"));
+            };
+            let run_now = {
+                let mut st = hooks_commit.borrow_mut();
+                if st.committed {
+                    true
+                } else if st.aborted {
+                    false
+                } else {
+                    st.on_commit.push(cb.clone());
+                    false
+                }
+            };
+            if run_now {
+                cb.call::<()>(())?;
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(tbl)
+}
+
+pub(crate) fn fire_commit_hooks(hooks: &RegistrationHooks) -> mlua::Result<()> {
+    let cbs = {
+        let mut st = hooks.borrow_mut();
+        st.committed = true;
+        st.on_abort.clear();
+        std::mem::take(&mut st.on_commit)
+    };
+    for cb in cbs {
+        cb.call::<()>(())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn fire_abort_hooks(lua: &Lua, kernel: Option<&Kernel>, hooks: &RegistrationHooks) {
+    let cbs = {
+        let mut st = hooks.borrow_mut();
+        if st.committed || st.aborted {
+            return;
+        }
+        st.aborted = true;
+        st.on_commit.clear();
+        std::mem::take(&mut st.on_abort)
+    };
+    for cb in cbs {
+        match cb.call::<Option<Function>>(()) {
+            Ok(Some(async_cleanup)) => {
+                let lua_async = lua.clone();
+                let k = kernel.cloned();
+                tokio::task::spawn_local(async move {
+                    if let Err(err) = release_disposer(&lua_async, async_cleanup).await
+                        && let Some(kernel) = k
+                    {
+                        kernel.notify_error("registration", "registration abort cleanup", &err.to_string());
+                    }
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                if let Some(kernel) = kernel {
+                    kernel.notify_error("registration", "registration abort cleanup", &err.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// A pre-allocated kernel registration slot held until committed with a disposer or dropped.
+pub struct PendingRegistration {
+    kernel: Kernel,
+    caller: Option<u64>,
+    id: String,
+    slot: crate::Registration,
+    hooks: RegistrationHooks,
+    committed: bool,
+}
+
+impl PendingRegistration {
+    /// The kernel-assigned registration identifier reserved by this handle.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Construct the provider-facing `mare.RegistrationContext` table wired to this pending
+    /// registration's abort and commit lifecycle hooks.
+    pub(crate) fn registration_context(&self) -> mlua::Result<Table> {
+        build_registration_context_table(self.kernel.lua(), &self.id, &self.hooks)
+    }
+
+    fn remove_reserved_slot_if_matching(&self) {
+        let mut state = self.kernel.st();
+        match self.caller {
+            Some(caller) => {
+                if let Some(ctx) = state.ctxs.get_mut(&caller)
+                    && ctx.registrations.get(&self.id).is_some_and(|existing| Rc::ptr_eq(existing, &self.slot))
+                {
+                    ctx.registrations.remove(&self.id);
+                }
+            }
+            None => {
+                if state.local_registrations.get(&self.id).is_some_and(|existing| Rc::ptr_eq(existing, &self.slot)) {
+                    state.local_registrations.remove(&self.id);
+                }
+            }
+        }
+    }
+
+    /// Commit the disposer into the reserved slot; if the caller was already disposed while the
+    /// registration was pending, queues & releases the disposer immediately (retaining failures
+    /// or cancellations in `pending_releases` for `retry_releases`) and returns `CallerDisposed`.
+    /// If a commit hook throws, rolls back and disposes the slot before returning the error.
+    pub async fn commit(mut self, dispose: Value) -> Result<String, ServiceCallError> {
+        let value =
+            normalize_callable(self.kernel.lua(), dispose).map_err(|e| ServiceCallError::Result(e.to_string()))?;
+        let Value::Function(dispose) = value else {
+            return Err(ServiceCallError::Result("registration did not return a disposer".into()));
+        };
+        let still_live = {
+            let state = self.kernel.st();
+            match self.caller {
+                Some(caller) => state
+                    .ctxs
+                    .get(&caller)
+                    .filter(|ctx| !ctx.disposed)
+                    .and_then(|ctx| ctx.registrations.get(&self.id))
+                    .is_some_and(|existing| Rc::ptr_eq(existing, &self.slot)),
+                None => {
+                    state.local_registrations.get(&self.id).is_some_and(|existing| Rc::ptr_eq(existing, &self.slot))
+                }
+            }
+        };
+        self.slot.borrow_mut().phase = RegistrationPhase::Committed(dispose);
+        if !still_live {
+            self.committed = true;
+            {
+                let mut st = self.hooks.borrow_mut();
+                st.aborted = true;
+                st.on_commit.clear();
+                st.on_abort.clear();
+            }
+            self.kernel.end_callbacks(&self.id);
+            // Queue before awaiting release so future cancellation never drops retry ownership.
+            self.kernel.queue_pending_release("registration", &self.slot);
+            let _ = self.kernel.release_slot_and_prune("registration", &self.slot).await;
+            return Err(ServiceCallError::CallerDisposed);
+        }
+        if let Err(err) = fire_commit_hooks(&self.hooks) {
+            self.committed = true;
+            self.kernel.end_callbacks(&self.id);
+            self.remove_reserved_slot_if_matching();
+            self.kernel.queue_pending_release("registration", &self.slot);
+            let _ = self.kernel.release_slot_and_prune("registration", &self.slot).await;
+            return Err(ServiceCallError::Result(err.to_string()));
+        }
+        self.committed = true;
+        Ok(self.id.clone())
+    }
+}
+
+impl Drop for PendingRegistration {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        {
+            let mut slot = self.slot.borrow_mut();
+            if matches!(slot.phase, RegistrationPhase::Pending) {
+                slot.phase = RegistrationPhase::Released;
+            }
+        }
+        self.kernel.end_callbacks(&self.id);
+        self.remove_reserved_slot_if_matching();
+        self.kernel.st().pending_releases.retain(|(_, queued)| !Rc::ptr_eq(queued, &self.slot));
+        fire_abort_hooks(self.kernel.lua(), Some(&self.kernel), &self.hooks);
+    }
 }
 
 #[derive(Default)]
@@ -275,8 +532,22 @@ fn cached_lua_fn(lua: &Lua, key: &str, name: &str, source: &str) -> mlua::Result
     Ok(func)
 }
 
-const SERVICE_INVOKE: &str =
-    "local bind,handler,implementation,arguments=...;bind();return pcall(handler,implementation,arguments)";
+const SERVICE_INVOKE: &str = "local bind,handler,implementation,arguments,registration_ctx=...;bind();return pcall(handler,implementation,arguments,registration_ctx)";
+
+/// Weak-keyed map (`coroutine -> registration_ctx`) populated around `ADAPTER` invocations so
+/// `service.lua` `guarded` wrappers distinguish RPC-injected `registration_ctx` from Lua calls.
+fn rpc_registration_slots(lua: &Lua) -> mlua::Result<Table> {
+    const KEY: &str = "mare.rpc_registration_ctx";
+    if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
+        return Ok(t);
+    }
+    let t = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.set("__mode", "k")?;
+    t.set_metatable(Some(mt))?;
+    lua.set_named_registry_value(KEY, &t)?;
+    Ok(t)
+}
 
 impl ServiceExports {
     /// Prepare lazy export and guard derivation for a contract. The schemas were validated when
@@ -314,8 +585,15 @@ impl ServiceExports {
         let response = mare_shared::schema::Schema::compile_contract(super::contracts::result_wrapper(&spec.result))
             .map_err(invalid)?;
         let order = lua.create_sequence_from(spec.order.iter().map(String::as_str))?;
-        let handler: Function =
-            adapter_factory.call((method, order, spec.rest, super::contracts::allows_null(&spec.result), settle))?;
+        let rpc_reg_slots = rpc_registration_slots(lua)?;
+        let handler: Function = adapter_factory.call((
+            method,
+            order,
+            spec.rest,
+            super::contracts::allows_null(&spec.result),
+            settle,
+            rpc_reg_slots,
+        ))?;
         let built = ServiceMethod { spec: std::sync::Arc::new(spec.clone()), arguments, response, handler, invoke };
         let mut cache = self.methods.borrow_mut();
         Ok(Some(cache.entry(method.to_owned()).or_insert_with(|| built).clone()))
@@ -395,6 +673,11 @@ fn guard(
     let unchecked_registration = spec.lua_unchecked && spec.registration;
     if unchecked_registration {
         guard.set("keep_extra", true)?;
+    }
+    if spec.registration && spec.registration_context {
+        guard.set("registration_context", true)?;
+        guard.set("registration_arg_index", spec.order.len() + usize::from(spec.rest) + 1)?;
+        guard.set("rpc_reg_slots", rpc_registration_slots(lua)?)?;
     }
     let label = format!("{service}.{method}");
     let errors = Rc::new(super::contracts::method_errors(contract, method));
@@ -495,14 +778,7 @@ fn guard(
                     // a cordis EffectDisposer is a callable table: normalized here, once, to the
                     // function every later consumer (the Lua release, the JSON hold) expects. A Lua
                     // closure, so a cleanup that waits (I/O) can yield through it
-                    let bind_id = match &value {
-                        Value::Table(table) => table.get::<Option<Function>>("_bind_id").ok().flatten(),
-                        _ => None,
-                    };
                     let value = normalize_callable(lua, value)?;
-                    if let (Some(bind_id), Value::Function(func)) = (bind_id, &value) {
-                        store_bind_id(lua, func, bind_id)?;
-                    }
                     return match value {
                         Value::Function(_) => Ok((value, Value::Nil)),
                         _ => Ok((
@@ -756,6 +1032,21 @@ impl Kernel {
         let implementation = self.export_receiver(name, implementation, reader)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)
             .map_err(|e| ServiceCallError::Arguments(e.to_string()))?;
+        let pending = if definition.spec.registration {
+            Some(self.reserve_registration(caller, registration_id.clone())?)
+        } else {
+            None
+        };
+        let reg_id = pending.as_ref().map(|p| p.id().to_owned()).or(registration_id);
+        let reg_ctx = if definition.spec.registration && definition.spec.registration_context {
+            let p = pending.as_ref().ok_or_else(|| ServiceCallError::Internal {
+                label: "registration_context".into(),
+                detail: "missing pending registration".into(),
+            })?;
+            Value::Table(p.registration_context()?)
+        } else {
+            Value::Nil
+        };
         let mut lifetime = None;
         // A call that does not end in a held registration cancels its callbacks' lifetime on exit.
         let mut lifetime_guard = CancelOnDrop(None);
@@ -763,7 +1054,7 @@ impl Kernel {
             let channel = self.st().callback_channels.get(&caller).cloned().ok_or_else(|| {
                 ServiceCallError::coded("unsupported", "this connection does not answer callback.call")
             })?;
-            let id = registration_id.clone().unwrap_or_else(next_registration_id);
+            let id = reg_id.clone().unwrap_or_else(next_registration_id);
             // Decouple from `caller_cancel` once held so `dispose_ctx_inner` cancels this only
             // after `release_all` finishes running the registration's disposer.
             let token = CancellationToken::new();
@@ -812,7 +1103,7 @@ impl Kernel {
                     mare_shared::lua::call_async::<(bool, Value)>(
                         self.lua(),
                         &definition.invoke,
-                        (bind, definition.handler, implementation, arguments),
+                        (bind, definition.handler, implementation, arguments, reg_ctx),
                     ),
                 ),
             ),
@@ -870,11 +1161,13 @@ impl Kernel {
         };
         if let Some(err) = cancelled {
             self.release_undelivered_registration(name, definition.spec.registration, result).await;
+            drop(pending);
             return Err(err);
         }
+        let mut pending = pending;
         let result = if definition.spec.registration {
-            let reg_id = lifetime.as_ref().map(|(id, _)| id.clone()).or(registration_id);
-            let held = self.hold_registration(caller, name, result, reg_id).await?;
+            let pending = pending.take().expect("registration call always reserves pending registration");
+            let held = self.hold_registration(pending, name, result).await?;
             lifetime_guard.0 = None;
             if let Some((id, token)) = &lifetime {
                 self.st().callback_lifetimes.insert(id.clone(), token.clone());
@@ -1210,43 +1503,75 @@ impl Kernel {
     }
 
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
-    /// calls every disposer it still holds when that ctx is disposed (connection close). If the
-    /// caller already disappeared before insertion, the disposer is released immediately.
+    /// Commit a registration's disposer into a pre-reserved [`PendingRegistration`], so
+    /// `registrations.release` and `dispose_ctx` release it when that ctx is disposed.
     async fn hold_registration(
         &self,
-        caller: u64,
-        plugin: &str,
+        pending: PendingRegistration,
+        _plugin: &str,
         value: Value,
-        id: Option<String>,
     ) -> Result<Json, ServiceCallError> {
-        let mut bind_id: Option<Function> = match &value {
-            Value::Table(table) => table.get("_bind_id").ok().flatten(),
-            _ => None,
-        };
-        let value = normalize_callable(self.lua(), value).map_err(|e| ServiceCallError::Result(e.to_string()))?;
-        let Value::Function(dispose) = value else {
-            return Err(ServiceCallError::Result("registration did not return a disposer".into()));
-        };
-        if bind_id.is_none() {
-            bind_id = take_bind_id(self.lua(), &dispose).ok().flatten();
+        let id = pending.commit(value).await?;
+        Ok(json!({ "registration_id": id }))
+    }
+
+    fn reserve_slot_locked(
+        state: &mut crate::State,
+        caller: Option<u64>,
+        requested_id: Option<String>,
+        initial: Option<Function>,
+    ) -> Result<(String, crate::Registration), ServiceCallError> {
+        if let Some(caller_id) = caller
+            && !state.ctxs.get(&caller_id).is_some_and(|context| !context.disposed)
+        {
+            return Err(ServiceCallError::CallerDisposed);
         }
-        match self.insert_registration(caller, id, dispose.clone()) {
-            Ok(id) => {
-                if let Some(bind) = bind_id
-                    && let Err(bind_err) = bind.call_async::<()>(id.clone()).await
-                {
-                    let _ = self.release_registration(caller, &id).await;
-                    return Err(ServiceCallError::Result(bind_err.to_string()));
-                }
-                Ok(json!({ "registration_id": id }))
+        let id = requested_id.unwrap_or_else(next_registration_id);
+        if state.ctxs.values().any(|ctx| ctx.registrations.contains_key(&id))
+            || state.local_registrations.contains_key(&id)
+            || state.callback_lifetimes.contains_key(&id)
+        {
+            return Err(ServiceCallError::Arguments(format!("duplicate registration `{id}`")));
+        }
+        let slot = Rc::new(RefCell::new(RegistrationSlot::new(initial)));
+        match caller {
+            Some(caller_id) => {
+                let context = state.ctxs.get_mut(&caller_id).expect("checked non-disposed caller above");
+                context.registrations.insert(id.clone(), Rc::clone(&slot));
             }
-            Err(err) => {
-                if let Err(release_err) = release_disposer(self.lua(), dispose).await {
-                    self.notify_error(plugin, "registration release", &release_err.to_string());
-                }
-                Err(err)
+            None => {
+                state.local_registrations.insert(id.clone(), Rc::clone(&slot));
             }
         }
+        Ok((id, slot))
+    }
+
+    pub(crate) fn reserve_registration_optional(
+        &self,
+        caller: Option<u64>,
+        requested_id: Option<String>,
+    ) -> Result<PendingRegistration, ServiceCallError> {
+        let mut state = self.st();
+        let (id, slot) = Self::reserve_slot_locked(&mut state, caller, requested_id, None)?;
+        Ok(PendingRegistration {
+            kernel: self.clone(),
+            caller,
+            id,
+            slot,
+            hooks: Rc::new(RefCell::new(RegHooksState::default())),
+            committed: false,
+        })
+    }
+
+    /// Reserve a registration slot for `caller` ahead of provider execution; dropping the
+    /// returned [`PendingRegistration`] without calling [`PendingRegistration::commit`]
+    /// runs abort hooks, releases the reservation, and cancels any associated callback lifetime.
+    pub fn reserve_registration(
+        &self,
+        caller: u64,
+        requested_id: Option<String>,
+    ) -> Result<PendingRegistration, ServiceCallError> {
+        self.reserve_registration_optional(Some(caller), requested_id)
     }
 
     /// Register a connection-owned disposer in the kernel's unified registration table so
@@ -1262,9 +1587,10 @@ impl Kernel {
         let Value::Function(dispose) = value else {
             return Err(ServiceCallError::Result("registration did not return a disposer".into()));
         };
-        let id = self.insert_registration(caller, id, dispose)?;
+        let mut state = self.st();
+        let (id, _) = Self::reserve_slot_locked(&mut state, Some(caller), id, Some(dispose))?;
         if let Some(token) = cancel {
-            self.st().callback_lifetimes.insert(id.clone(), token);
+            state.callback_lifetimes.insert(id.clone(), token);
         }
         Ok(id)
     }
@@ -1281,60 +1607,229 @@ impl Kernel {
             .unwrap_or_default()
     }
 
-    fn insert_registration(
-        &self,
-        caller: u64,
-        id: Option<String>,
-        dispose: Function,
-    ) -> Result<String, ServiceCallError> {
-        let mut state = self.st();
-        if !state.ctxs.get(&caller).is_some_and(|context| !context.disposed) {
-            return Err(ServiceCallError::CallerDisposed);
+    async fn release_slot(&self, handle: &crate::Registration) -> mlua::Result<ReleaseOutcome> {
+        let slot_ptr = Rc::as_ptr(handle) as usize;
+        if ACTIVE_RELEASE_SLOTS.try_with(|active| active.borrow().contains(&slot_ptr)).unwrap_or(false) {
+            return Ok(ReleaseOutcome::Reentrant);
         }
-        let id = id.unwrap_or_else(next_registration_id);
-        let context = state.ctxs.get_mut(&caller).expect("checked non-disposed caller above");
-        context.registrations.insert(id.clone(), std::rc::Rc::new(tokio::sync::Mutex::new(Some(dispose))));
-        Ok(id)
+
+        struct ReleaseGuard<'a> {
+            handle: &'a crate::Registration,
+            done: Rc<tokio::sync::Notify>,
+            armed: bool,
+        }
+        impl Drop for ReleaseGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut slot = self.handle.borrow_mut();
+                if let RegistrationPhase::Releasing { dispose, .. } =
+                    std::mem::replace(&mut slot.phase, RegistrationPhase::Released)
+                {
+                    slot.phase = RegistrationPhase::Committed(dispose);
+                }
+                drop(slot);
+                self.done.notify_waiters();
+            }
+        }
+
+        struct ActiveSlotPop(usize);
+        impl Drop for ActiveSlotPop {
+            fn drop(&mut self) {
+                let _ = ACTIVE_RELEASE_SLOTS.try_with(|active| {
+                    let mut stack = active.borrow_mut();
+                    if let Some(pos) = stack.iter().rposition(|p| *p == self.0) {
+                        stack.remove(pos);
+                    }
+                });
+            }
+        }
+
+        enum Step {
+            Return(ReleaseOutcome),
+            Wait(Rc<tokio::sync::Notify>),
+            Run(Function, Rc<tokio::sync::Notify>),
+        }
+
+        loop {
+            let step = {
+                let mut slot = handle.borrow_mut();
+                match std::mem::replace(&mut slot.phase, RegistrationPhase::Released) {
+                    RegistrationPhase::Pending => {
+                        slot.phase = RegistrationPhase::Pending;
+                        Step::Return(ReleaseOutcome::Pending)
+                    }
+                    RegistrationPhase::Released => Step::Return(ReleaseOutcome::AlreadyReleased),
+                    RegistrationPhase::Releasing { dispose, done } => {
+                        let wait = Rc::clone(&done);
+                        slot.phase = RegistrationPhase::Releasing { dispose, done };
+                        Step::Wait(wait)
+                    }
+                    RegistrationPhase::Committed(dispose) => {
+                        let done = Rc::new(tokio::sync::Notify::new());
+                        slot.phase = RegistrationPhase::Releasing { dispose: dispose.clone(), done: Rc::clone(&done) };
+                        Step::Run(dispose, done)
+                    }
+                }
+            };
+            let (dispose, done) = match step {
+                Step::Return(outcome) => return Ok(outcome),
+                Step::Wait(wait) => {
+                    wait.notified().await;
+                    continue;
+                }
+                Step::Run(dispose, done) => (dispose, done),
+            };
+
+            let mut guard = ReleaseGuard { handle, done: Rc::clone(&done), armed: true };
+            let in_scope = ACTIVE_RELEASE_SLOTS
+                .try_with(|active| {
+                    active.borrow_mut().push(slot_ptr);
+                })
+                .is_ok();
+            let res = if in_scope {
+                let _pop = ActiveSlotPop(slot_ptr);
+                release_disposer(self.lua(), dispose).await
+            } else {
+                ACTIVE_RELEASE_SLOTS.scope(RefCell::new(vec![slot_ptr]), release_disposer(self.lua(), dispose)).await
+            };
+            guard.armed = false;
+            match res {
+                Ok(()) => {
+                    handle.borrow_mut().phase = RegistrationPhase::Released;
+                    done.notify_waiters();
+                    return Ok(ReleaseOutcome::Released);
+                }
+                Err(err) => {
+                    let mut slot = handle.borrow_mut();
+                    if let RegistrationPhase::Releasing { dispose, .. } =
+                        std::mem::replace(&mut slot.phase, RegistrationPhase::Released)
+                    {
+                        slot.phase = RegistrationPhase::Committed(dispose);
+                    }
+                    drop(slot);
+                    done.notify_waiters();
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    async fn release_slot_and_prune(&self, plugin: &str, handle: &crate::Registration) -> mlua::Result<ReleaseOutcome> {
+        match self.release_slot(handle).await {
+            Ok(outcome) => {
+                if matches!(outcome, ReleaseOutcome::Released | ReleaseOutcome::AlreadyReleased) {
+                    self.st().pending_releases.retain(|(_, queued)| !Rc::ptr_eq(queued, handle));
+                }
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.notify_error(plugin, "registration release", &error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    async fn release_registration_inner(
+        &self,
+        caller: Option<u64>,
+        id: &str,
+        ignore_disposed_caller: bool,
+    ) -> Result<bool, ServiceCallError> {
+        let (owner, handle) = match caller {
+            Some(caller_id) => {
+                let owner = match self.service_caller(caller_id) {
+                    Ok((owner, _)) => owner,
+                    Err(ServiceCallError::CallerDisposed) if ignore_disposed_caller => return Ok(false),
+                    Err(err) => return Err(err),
+                };
+                let handle = self.st().ctxs.get(&owner).and_then(|context| context.registrations.get(id).cloned());
+                (Some(owner), handle)
+            }
+            None => (None, self.st().local_registrations.get(id).cloned()),
+        };
+        let Some(handle) = handle else { return Ok(false) };
+        self.end_callbacks(id);
+        let released = self.release_slot(&handle).await? == ReleaseOutcome::Released;
+        if released {
+            let mut state = self.st();
+            match owner {
+                Some(owner_id) => {
+                    if let Some(context) = state.ctxs.get_mut(&owner_id)
+                        && context.registrations.get(id).is_some_and(|existing| Rc::ptr_eq(existing, &handle))
+                    {
+                        context.registrations.remove(id);
+                    }
+                }
+                None => {
+                    if state.local_registrations.get(id).is_some_and(|existing| Rc::ptr_eq(existing, &handle)) {
+                        state.local_registrations.remove(id);
+                    }
+                }
+            }
+        }
+        Ok(released)
     }
 
     /// Release one registration held for `caller`. Unknown, foreign or already released ids
-    /// return false. Releases of one registration are serialized (with each other and with the
-    /// owner's disposal); the disposer is dropped only after it succeeded, so a failed release
-    /// can be retried and a concurrent one never runs it twice.
+    /// return false. Independent concurrent releases wait on the in-flight release while reentrant
+    /// calls from inside the same disposer return `Ok(false)` without self-deadlock; failures and
+    /// mid-await cancellations revert to `Committed` so callers or `retry_releases` can retry.
     pub async fn release_registration(&self, caller: u64, id: &str) -> Result<bool, ServiceCallError> {
-        let (owner, _) = self.service_caller(caller)?;
-        let handle = self.st().ctxs.get(&owner).and_then(|context| context.registrations.get(id).cloned());
-        let Some(handle) = handle else { return Ok(false) };
-        self.end_callbacks(id);
-        let mut held = handle.lock().await;
-        let Some(dispose) = held.clone() else { return Ok(false) };
-        release_disposer(self.lua(), dispose).await?;
-        *held = None;
-        drop(held);
-        if let Some(context) = self.st().ctxs.get_mut(&owner) {
-            context.registrations.remove(id);
-        }
-        Ok(true)
+        self.release_registration_inner(Some(caller), id, false).await
     }
 
-    /// Release every registration a disposed ctx still holds, each under its lock. A disposer
-    /// that fails keeps its handle in the kernel's pending list, retried by
-    /// [`Kernel::retry_releases`] (each later disposal, and shutdown).
+    /// Release a Lua-caller registration (owner-scoped or ownerless/local) through the unified
+    /// kernel release state machine.
+    pub(crate) async fn release_registration_for_lua(
+        &self,
+        owner: Option<u64>,
+        id: &str,
+    ) -> Result<bool, ServiceCallError> {
+        self.release_registration_inner(owner, id, true).await
+    }
+
+    /// Move an undelivered/aborted registration into `pending_releases` before awaiting release so
+    /// even mid-await cancellation or disposer failure preserves retryable ownership for
+    /// [`Kernel::retry_releases`].
+    pub async fn release_or_queue_registration(&self, caller: u64, id: &str) {
+        let moved = {
+            let mut state = self.st();
+            let popped = state.ctxs.get_mut(&caller).and_then(|ctx| {
+                let handle = ctx.registrations.remove(id)?;
+                let plugin = if ctx.plugin.is_empty() { String::from("registration") } else { ctx.plugin.clone() };
+                Some((plugin, handle))
+            });
+            if let Some((ref plugin, ref handle)) = popped {
+                drop(state);
+                self.queue_pending_release(plugin, handle);
+            } else {
+                drop(state);
+            }
+            popped
+        };
+        if let Some((plugin, handle)) = moved {
+            self.end_callbacks(id);
+            let _ = self.release_slot_and_prune(&plugin, &handle).await;
+        }
+    }
+
+    fn queue_pending_release(&self, plugin: &str, handle: &crate::Registration) {
+        let mut st = self.st();
+        if !st.pending_releases.iter().any(|(_, queued)| Rc::ptr_eq(queued, handle)) {
+            st.pending_releases.push((plugin.to_owned(), Rc::clone(handle)));
+        }
+    }
+
     /// Release `held` for `plugin`. Every handle is queued first and leaves the queue only once
     /// released, so a release cancelled midway (a shutdown deadline) loses none: the next
-    /// retry_releases picks them up.
+    /// `retry_releases` picks them up.
     pub(crate) async fn release_all(&self, plugin: &str, held: Vec<crate::Registration>) {
-        self.st().pending_releases.extend(held.into_iter().map(|handle| (plugin.to_owned(), handle)));
-        self.retry_releases().await;
-    }
-
-    async fn release_held(&self, handle: &crate::Registration) -> mlua::Result<()> {
-        let mut held = handle.lock().await;
-        if let Some(dispose) = held.clone() {
-            release_disposer(self.lua(), dispose).await?;
-            *held = None;
+        for handle in held {
+            self.queue_pending_release(plugin, &handle);
         }
-        Ok(())
+        self.retry_releases().await;
     }
 
     /// Retry the releases that failed when their owners were disposed; returns how many are
@@ -1343,10 +1838,7 @@ impl Kernel {
         // a snapshot to walk; each handle stays queued until its release succeeds
         let pending: Vec<(String, crate::Registration)> = self.st().pending_releases.clone();
         for (plugin, handle) in pending {
-            match self.release_held(&handle).await {
-                Ok(()) => self.st().pending_releases.retain(|(_, queued)| !std::rc::Rc::ptr_eq(queued, &handle)),
-                Err(error) => self.notify_error(&plugin, "registration release", &error.to_string()),
-            }
+            let _ = self.release_slot_and_prune(&plugin, &handle).await;
         }
         self.st().pending_releases.len()
     }
@@ -1374,30 +1866,6 @@ fn forward_callable(lua: &Lua) -> mlua::Result<Function> {
         .eval()?;
     lua.set_named_registry_value(KEY, &f)?;
     Ok(f)
-}
-
-fn bind_id_table(lua: &Lua) -> mlua::Result<Table> {
-    const KEY: &str = "mare.registration_bind_ids";
-    if let Ok(t) = lua.named_registry_value::<Table>(KEY) {
-        return Ok(t);
-    }
-    let t = lua.create_table()?;
-    let mt = lua.create_table()?;
-    mt.set("__mode", "k")?;
-    t.set_metatable(Some(mt))?;
-    lua.set_named_registry_value(KEY, &t)?;
-    Ok(t)
-}
-
-fn store_bind_id(lua: &Lua, dispose: &Function, bind_id: Function) -> mlua::Result<()> {
-    bind_id_table(lua)?.set(dispose.clone(), bind_id)
-}
-
-fn take_bind_id(lua: &Lua, dispose: &Function) -> mlua::Result<Option<Function>> {
-    let t = bind_id_table(lua)?;
-    let bind: Option<Function> = t.get(dispose.clone())?;
-    t.set(dispose.clone(), Value::Nil)?;
-    Ok(bind)
 }
 
 /// Cancels a callbacks lifetime unless forgotten when the registration is held.
@@ -1656,6 +2124,8 @@ mod tests {
             .run_until(async {
                 let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
                 let owner = k.open_owner("gone-caller", "user").unwrap();
+                let pending_disposer = k.reserve_registration(owner, None).unwrap();
+                let pending_failing = k.reserve_registration(owner, None).unwrap();
                 k.dispose_ctx(owner).await;
 
                 // Missing/disposed owner runs the callable-table disposer immediately instead of keeping it.
@@ -1664,13 +2134,13 @@ mod tests {
                     .load("RELEASED = 0; return setmetatable({}, { __call = function() RELEASED = RELEASED + 1 end })")
                     .eval()
                     .unwrap();
-                let err = k.hold_registration(owner, "svc", disposer, None).await.unwrap_err();
+                let err = k.hold_registration(pending_disposer, "svc", disposer).await.unwrap_err();
                 assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
                 assert_eq!(k.lua().load("return RELEASED").eval::<i64>().unwrap(), 1);
 
                 // Disposer failure on undelivered cleanup is reported via notify_error, not swallowed.
                 let failing: Value = k.lua().load("return function() error('UNDELIVERED-BOOM') end").eval().unwrap();
-                let err = k.hold_registration(owner, "svc", failing, None).await.unwrap_err();
+                let err = k.hold_registration(pending_failing, "svc", failing).await.unwrap_err();
                 assert!(matches!(err, ServiceCallError::CallerDisposed), "{err}");
                 let problems = k.problems().join("\n");
                 assert!(problems.contains("UNDELIVERED-BOOM"), "{problems}");
@@ -2735,6 +3205,861 @@ mod tests {
 
                 assert!(rev_rx.has_changed().unwrap(), "disposing a plain Cordis provider must bump service_revision");
                 assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_err());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn registration_context_injects_unspoofable_id_for_lua_and_rpc() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let provider = k.open_owner("reg_ctx_provider", "user").unwrap();
+                let rpc_caller = k.open_owner("reg_ctx_rpc_caller", "user").unwrap();
+                let options_tbl: Table = lua
+                    .load(
+                        r#"return {
+                            contract = {
+                                methods = {
+                                    watch = {
+                                        doc = "watch with kernel registration context",
+                                        expose = "both",
+                                        registration = true,
+                                        registration_context = true,
+                                        params = {
+                                            type = "object",
+                                            properties = { path = { type = "string" } },
+                                            required = { "path" },
+                                            additionalProperties = false,
+                                        },
+                                        order = { "path" },
+                                    },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let seen_ids = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+                let seen_for_impl = seen_ids.clone();
+                let dispose_runs = std::rc::Rc::new(Cell::new(0usize));
+                let dispose_runs_impl = dispose_runs.clone();
+                let gate = std::rc::Rc::new(tokio::sync::Notify::new());
+                let gate_impl = gate.clone();
+                let impl_tbl = lua.create_table().unwrap();
+                impl_tbl
+                    .set(
+                        "watch",
+                        mare_shared::lua::reg::test_sync_fn(
+                            lua,
+                            move |lua, (_self, path, reg): (Value, String, Value)| {
+                                assert_eq!(path, "src");
+                                let reg_tbl = reg.as_table().expect("expected registration context table");
+                                let id: String = reg_tbl.get("id").expect("expected registration.id string");
+                                seen_for_impl.borrow_mut().push(id);
+                                let runs = dispose_runs_impl.clone();
+                                let g = gate_impl.clone();
+                                mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                                    let runs = runs.clone();
+                                    let g = g.clone();
+                                    async move {
+                                        runs.set(runs.get() + 1);
+                                        g.notified().await;
+                                        Ok(())
+                                    }
+                                })
+                            },
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let val = Value::Table(impl_tbl);
+                let admitted = k.admit_service(provider, "reg_ctx_svc", &val, Some(options_tbl), false).unwrap();
+                k.register_admitted(provider, "reg_ctx_svc", val, admitted).unwrap();
+
+                // 1. RPC path: unspoofable ID injected as trailing RegistrationContext.
+                let res = k
+                    .call_service_export_with_id(
+                        rpc_caller,
+                        None,
+                        "reg_ctx_svc",
+                        "watch",
+                        json!({ "path": "src" }),
+                        CancellationToken::new(),
+                        Some("reserved-watch-1".to_string()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res, json!({ "registration_id": "reserved-watch-1" }));
+                assert_eq!(&*seen_ids.borrow(), &["reserved-watch-1"]);
+                gate.notify_waiters();
+                let rel_task = k.release_registration(rpc_caller, "reserved-watch-1");
+                tokio::pin!(rel_task);
+                tokio::select! {
+                    biased;
+                    r = &mut rel_task => assert!(r.unwrap()),
+                    _ = async { tokio::task::yield_now().await; gate.notify_waiters(); } => {
+                        assert!(rel_task.await.unwrap());
+                    }
+                }
+                assert_eq!(dispose_runs.get(), 1);
+
+                // 2. Lua caller path via real `mare.Service` plugin + consumer plugin:
+                // receives `(dispose, registration_id)`, fires `on_commit` only after commit completes,
+                // and serializes concurrent `dispose()` calls through kernel `release_registration_for_lua`.
+                let k2 = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua2 = k2.lua();
+                let mare_tbl = lua2.create_table().unwrap();
+                let task_tbl = lua2.create_table().unwrap();
+                task_tbl
+                    .set(
+                        "token",
+                        mare_shared::lua::reg::test_sync_fn(lua2, |_, ()| {
+                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                task_tbl.set("clock", mare_shared::lua::reg::test_sync_fn(lua2, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                mare_tbl.set("task", task_tbl).unwrap();
+                mare_tbl
+                    .set("log", mare_shared::lua::reg::test_sync_fn(lua2, |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
+
+                let trace2 = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+                let disp_runs2 = std::rc::Rc::new(Cell::new(0usize));
+                let fail_once2 = std::rc::Rc::new(Cell::new(true));
+                let gate2 = std::rc::Rc::new(tokio::sync::Notify::new());
+                let trace_prov = trace2.clone();
+                let runs_prov = disp_runs2.clone();
+                let fail_prov = fail_once2.clone();
+                let g2 = gate2.clone();
+                let probe_tbl = lua2.create_table().unwrap();
+                probe_tbl
+                    .set(
+                        "push_trace",
+                        mare_shared::lua::reg::test_sync_fn(lua2, move |_, (_self, s): (Value, String)| {
+                            trace_prov.borrow_mut().push(s);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                probe_tbl
+                    .set(
+                        "wait_dispose",
+                        mare_shared::lua::reg::test_async_fn(lua2, move |_, _self: Value| {
+                            let runs = runs_prov.clone();
+                            let fail = fail_prov.clone();
+                            let g = g2.clone();
+                            async move {
+                                runs.set(runs.get() + 1);
+                                if fail.get() {
+                                    g.notified().await;
+                                    fail.set(false);
+                                    return Err(mlua::Error::runtime("disposer failed once"));
+                                }
+                                Ok(())
+                            }
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let saved_dispose: std::rc::Rc<RefCell<Option<Function>>> = std::rc::Rc::new(RefCell::new(None));
+                let saved_disp_set = saved_dispose.clone();
+                probe_tbl
+                    .set(
+                        "save_dispose",
+                        mare_shared::lua::reg::test_sync_fn(lua2, move |_, (_self, f): (Value, Function)| {
+                            *saved_disp_set.borrow_mut() = Some(f);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                mare_tbl.set("_PROBE", probe_tbl).unwrap();
+                lua2.globals().set("mare", mare_tbl).unwrap();
+
+                let prov_src = crate::PluginSource {
+                    name_hint: "reg_ctx_prov".into(),
+                    origin: crate::Origin::Builtin,
+                    path: None,
+                    code: Some(
+                        br#"return {
+                            name = "reg_ctx_prov",
+                            provide = { "watch_svc" },
+                            contracts = {
+                                watch_svc = {
+                                    methods = {
+                                        watch = {
+                                            doc = "watch with registration_context",
+                                            expose = "both",
+                                            registration = true,
+                                            registration_context = true,
+                                            params = {
+                                                type = "object",
+                                                properties = { path = { type = "string" } },
+                                                required = { "path" },
+                                                additionalProperties = false,
+                                            },
+                                            order = { "path" },
+                                        },
+                                    },
+                                },
+                            },
+                            apply = function(c)
+                                local Svc = require("cordis").class("WatchSvc", mare.Service)
+                                function Svc:constructor(owner)
+                                    Svc.super.constructor(self, owner, "watch_svc")
+                                end
+                                function Svc:watch(path, registration)
+                                    assert(path == "src")
+                                    assert(type(registration) == "table" and type(registration.id) == "string")
+                                    mare._PROBE:push_trace("provider:" .. registration.id)
+                                    registration:on_commit(function()
+                                        mare._PROBE:push_trace("on_commit:" .. registration.id)
+                                    end)
+                                    return function()
+                                        mare._PROBE:wait_dispose()
+                                    end
+                                end
+                                c:plugin(Svc)
+                            end,
+                        }"#,
+                    ),
+                };
+                let cons_src = crate::PluginSource {
+                    name_hint: "reg_ctx_cons".into(),
+                    origin: crate::Origin::Builtin,
+                    path: None,
+                    code: Some(
+                        br#"return {
+                            name = "reg_ctx_cons",
+                            provide = { "cons_runner" },
+                            inject = { "watch_svc" },
+                            contracts = {
+                                cons_runner = {
+                                    methods = {
+                                        run = {
+                                            doc = "run watch probe",
+                                            expose = "both",
+                                            params = { type = "object", additionalProperties = false },
+                                            result = { type = "string" },
+                                        },
+                                    },
+                                },
+                            },
+                            apply = function(c)
+                                local Runner = require("cordis").class("ConsRunner", mare.Service)
+                                function Runner:constructor(owner)
+                                    Runner.super.constructor(self, owner, "cons_runner")
+                                end
+                                function Runner:run()
+                                    local ok_spoof = pcall(function()
+                                        return c.watch_svc:watch("src", { id = "spoofed-id" })
+                                    end)
+                                    assert(not ok_spoof, "caller must not spoof trailing registration_context arg")
+                                    local dispose, reg_id = c.watch_svc:watch("src")
+                                    assert(type(dispose) == "function" and type(reg_id) == "string" and reg_id ~= "spoofed-id")
+                                    mare._PROBE:push_trace("returned:" .. reg_id)
+                                    mare._PROBE:save_dispose(dispose)
+                                    return reg_id
+                                end
+                                c:plugin(Runner)
+                            end,
+                        }"#,
+                    ),
+                };
+                let d_prov = k2.load_def(&prov_src).unwrap();
+                let d_cons = k2.load_def(&cons_src).unwrap();
+                k2.set_defs(vec![d_prov, d_cons]);
+                k2.start().await.unwrap();
+                assert!(
+                    k2.problems().iter().all(|p| p.contains("hooks")),
+                    "unexpected k2 problems: {:?}",
+                    k2.problems()
+                );
+
+                let runner_caller = k2.open_owner("runner_caller", "user").unwrap();
+                let out = k2
+                    .call_service_export(runner_caller, None, "cons_runner", "run", json!({}), CancellationToken::new())
+                    .await
+                    .unwrap();
+                let reg_id = out.as_str().unwrap().to_owned();
+                assert_eq!(
+                    &*trace2.borrow(),
+                    &[
+                        format!("provider:{reg_id}"),
+                        format!("on_commit:{reg_id}"),
+                        format!("returned:{reg_id}"),
+                    ]
+                );
+
+                // Concurrent Lua dispose calls synchronize on the kernel mutex: first attempt fails
+                // and keeps slot for retry; retry succeeds and runs disposer cleanly once more.
+                let dispose_fn = saved_dispose.borrow_mut().take().unwrap();
+                let f1 = tokio::task::spawn_local({
+                    let f = dispose_fn.clone();
+                    async move { f.call_async::<()>(()).await }
+                });
+                let f2 = tokio::task::spawn_local({
+                    let f = dispose_fn.clone();
+                    async move { f.call_async::<()>(()).await }
+                });
+                tokio::task::yield_now().await;
+                gate2.notify_waiters();
+                let (res1, res2) = tokio::join!(f1, f2);
+                assert!(res1.unwrap().is_err(), "first failing disposer must raise");
+                assert!(res2.unwrap().is_ok(), "serialized second caller must retry retained slot and succeed");
+                assert_eq!(disp_runs2.get(), 2);
+                // Third call is now a silent idempotent no-op.
+                dispose_fn.call_async::<()>(()).await.unwrap();
+                assert_eq!(disp_runs2.get(), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reserve_registration_commit_and_drop_lifecycle() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let caller = k.open_owner("reserve_caller", "user").unwrap();
+                let caller_other = k.open_owner("reserve_caller_other", "user").unwrap();
+
+                // 1. Reserving an explicit ID blocks duplicate reservation across both callers,
+                // `insert_connection_registration`, and `callback_lifetimes` until dropped.
+                let pending_a = k.reserve_registration(caller, Some("custom-id-1".into())).unwrap();
+                assert_eq!(pending_a.id(), "custom-id-1");
+                let aborted_hook_ran = std::rc::Rc::new(Cell::new(false));
+                let committed_hook_ran = std::rc::Rc::new(Cell::new(false));
+                let reg_ctx_a = pending_a.registration_context().unwrap();
+                let abort_flag = aborted_hook_ran.clone();
+                let commit_flag = committed_hook_ran.clone();
+                reg_ctx_a
+                    .get::<Function>("on_abort")
+                    .unwrap()
+                    .call::<()>((
+                        reg_ctx_a.clone(),
+                        mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                            abort_flag.set(true);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap();
+                reg_ctx_a
+                    .get::<Function>("on_commit")
+                    .unwrap()
+                    .call::<()>((
+                        reg_ctx_a,
+                        mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                            commit_flag.set(true);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap();
+                let token = CancellationToken::new();
+                k.st().callback_lifetimes.insert("custom-id-1".into(), token.clone());
+                let dup_err = match k.reserve_registration(caller_other, Some("custom-id-1".into())) {
+                    Ok(_) => panic!("duplicate registration ID across callers must fail"),
+                    Err(e) => e,
+                };
+                assert!(matches!(dup_err, ServiceCallError::Arguments(_)), "{dup_err:?}");
+                let dup_conn = k
+                    .insert_connection_registration(
+                        caller_other,
+                        Some("custom-id-1".into()),
+                        Value::Function(mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(())).unwrap()),
+                        None,
+                    )
+                    .unwrap_err();
+                assert!(matches!(dup_conn, ServiceCallError::Arguments(_)), "{dup_conn:?}");
+
+                // Dropping without commit frees the ID reservation, fires on_abort (not on_commit), and cancels callbacks.
+                drop(pending_a);
+                assert!(token.is_cancelled(), "dropping uncommitted reservation must cancel callbacks");
+                assert!(aborted_hook_ran.get(), "on_abort must run on uncommitted drop");
+                assert!(!committed_hook_ran.get(), "on_commit must NOT run on uncommitted drop");
+
+                // 2. Re-reserving and committing fires on_commit strictly at commit and activates `release_registration`.
+                let pending_b = k.reserve_registration(caller, Some("custom-id-1".into())).unwrap();
+                let commit_b = std::rc::Rc::new(Cell::new(false));
+                let commit_b_flag = commit_b.clone();
+                let reg_ctx_b = pending_b.registration_context().unwrap();
+                reg_ctx_b
+                    .get::<Function>("on_commit")
+                    .unwrap()
+                    .call::<()>((
+                        reg_ctx_b,
+                        mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                            commit_b_flag.set(true);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap();
+                let released = std::rc::Rc::new(Cell::new(0usize));
+                let released_fn = released.clone();
+                let disposer = mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                    released_fn.set(released_fn.get() + 1);
+                    Ok(())
+                })
+                .unwrap();
+                assert!(!commit_b.get());
+                let id = pending_b.commit(Value::Function(disposer)).await.unwrap();
+                assert_eq!(id, "custom-id-1");
+                assert!(commit_b.get(), "on_commit must fire when commit completes");
+                assert_eq!(released.get(), 0);
+                assert!(k.release_registration(caller, &id).await.unwrap());
+                assert_eq!(released.get(), 1);
+
+                // 3. Committing after caller disposal runs disposer immediately; if disposer fails,
+                // retains it in `pending_releases` so `retry_releases` cleans it up once recovered.
+                let caller2 = k.open_owner("reserve_caller_disposed", "user").unwrap();
+                let pending_c = k.reserve_registration(caller2, None).unwrap();
+                let commit_c = std::rc::Rc::new(Cell::new(false));
+                let commit_c_flag = commit_c.clone();
+                let reg_ctx_c = pending_c.registration_context().unwrap();
+                reg_ctx_c
+                    .get::<Function>("on_commit")
+                    .unwrap()
+                    .call::<()>((
+                        reg_ctx_c,
+                        mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                            commit_c_flag.set(true);
+                            Ok(())
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap();
+                let _ = k.dispose_ctx_defer_callbacks(caller2).await;
+                let should_fail = std::rc::Rc::new(Cell::new(true));
+                let fail_flag = should_fail.clone();
+                let disposed_called = std::rc::Rc::new(Cell::new(0usize));
+                let disposed_fn = disposed_called.clone();
+                let flaky_late_disposer = mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                    disposed_fn.set(disposed_fn.get() + 1);
+                    if fail_flag.get() {
+                        return Err(mlua::Error::runtime("temporary cleanup failure"));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                let err = pending_c.commit(Value::Function(flaky_late_disposer)).await.unwrap_err();
+                assert!(matches!(err, ServiceCallError::CallerDisposed), "{err:?}");
+                assert!(!commit_c.get(), "on_commit must NOT fire after CallerDisposed");
+                assert_eq!(disposed_called.get(), 1);
+                // Because first release failed, disposer must be retained in pending_releases and retried!
+                should_fail.set(false);
+                assert_eq!(k.retry_releases().await, 0, "retry_releases must resolve retained late-commit disposer");
+                assert_eq!(disposed_called.get(), 2, "retried late-commit disposer must run once recovered");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn late_commit_cancelled_mid_release_retains_disposer_for_retry_releases() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let caller = k.open_owner("late_cancel_caller", "user").unwrap();
+                let pending = k.reserve_registration(caller, None).unwrap();
+                let _ = k.dispose_ctx_defer_callbacks(caller).await;
+
+                let started = Rc::new(tokio::sync::Notify::new());
+                let release_gate = Rc::new(tokio::sync::Notify::new());
+                let runs = Rc::new(Cell::new(0usize));
+                let started_fn = started.clone();
+                let gate_fn = release_gate.clone();
+                let runs_fn = runs.clone();
+                let async_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                    let started_fn = started_fn.clone();
+                    let gate_fn = gate_fn.clone();
+                    let runs_fn = runs_fn.clone();
+                    async move {
+                        runs_fn.set(runs_fn.get() + 1);
+                        if runs_fn.get() == 1 {
+                            started_fn.notify_one();
+                            gate_fn.notified().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+
+                let mut completed = false;
+                {
+                    let commit_fut = pending.commit(Value::Function(async_disposer));
+                    tokio::pin!(commit_fut);
+                    tokio::select! {
+                        _ = &mut commit_fut => {
+                            completed = true;
+                        }
+                        _ = started.notified() => {}
+                    }
+                }
+                assert!(!completed, "commit must be cancelled while release_held awaits");
+                assert_eq!(runs.get(), 1);
+                // Slot must already sit in `pending_releases` and recover cleanly on retry_releases().
+                assert_eq!(k.retry_releases().await, 0, "retry_releases must run cancelled late-commit disposer");
+                assert_eq!(runs.get(), 2, "cancelled late-commit disposer must run again on retry");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn commit_hook_failure_rolls_back_and_disposes_for_owned_and_local_registrations() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let caller = k.open_owner("commit_hook_fail_caller", "user").unwrap();
+
+                for owner in [Some(caller), None] {
+                    let pending = k.reserve_registration_optional(owner, None).unwrap();
+                    let reg_id = pending.id().to_owned();
+                    let reg_ctx = pending.registration_context().unwrap();
+                    reg_ctx
+                        .get::<Function>("on_commit")
+                        .unwrap()
+                        .call::<()>((
+                            reg_ctx.clone(),
+                            mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(())).unwrap(),
+                        ))
+                        .unwrap();
+                    reg_ctx
+                        .get::<Function>("on_commit")
+                        .unwrap()
+                        .call::<()>((
+                            reg_ctx,
+                            mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
+                                Err::<(), _>(mlua::Error::runtime("boom in commit hook"))
+                            })
+                            .unwrap(),
+                        ))
+                        .unwrap();
+
+                    let should_fail = Rc::new(Cell::new(true));
+                    let fail_flag = should_fail.clone();
+                    let disposed = Rc::new(Cell::new(0usize));
+                    let disposed_fn = disposed.clone();
+                    let disposer = mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                        disposed_fn.set(disposed_fn.get() + 1);
+                        if fail_flag.get() {
+                            return Err(mlua::Error::runtime("rollback cleanup failed"));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+
+                    let err = pending.commit(Value::Function(disposer)).await.unwrap_err();
+                    assert!(
+                        matches!(err, ServiceCallError::Result(ref m) if m.contains("boom in commit hook")),
+                        "{err:?}"
+                    );
+                    assert!(k.owner_registrations_matching(caller, "").is_empty());
+                    assert!(!k.st().local_registrations.contains_key(&reg_id));
+                    assert_eq!(disposed.get(), 1, "rollback cleanup must execute immediately on hook failure");
+                    should_fail.set(false);
+                    assert_eq!(k.retry_releases().await, 0, "failed rollback disposer must recover on retry");
+                    assert_eq!(disposed.get(), 2);
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reentrant_concurrent_and_cancelled_release_for_owned_and_local_registrations() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let caller = k.open_owner("reentrant_caller", "user").unwrap();
+
+                // 1. Reentrant release inside disposer (A -> release(A)) does not deadlock and executes once.
+                for owner in [Some(caller), None] {
+                    let pending = k.reserve_registration_optional(owner, None).unwrap();
+                    let reg_id = pending.id().to_owned();
+                    let runs = Rc::new(Cell::new(0usize));
+                    let inner_res = Rc::new(Cell::new(None::<bool>));
+                    let k_inner = k.clone();
+                    let id_inner = reg_id.clone();
+                    let runs_fn = runs.clone();
+                    let inner_res_fn = inner_res.clone();
+                    let reentrant_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                        let k_inner = k_inner.clone();
+                        let id_inner = id_inner.clone();
+                        let runs_fn = runs_fn.clone();
+                        let inner_res_fn = inner_res_fn.clone();
+                        async move {
+                            runs_fn.set(runs_fn.get() + 1);
+                            let nested = k_inner
+                                .release_registration_for_lua(owner, &id_inner)
+                                .await
+                                .map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                            inner_res_fn.set(Some(nested));
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                    pending.commit(Value::Function(reentrant_disposer)).await.unwrap();
+                    assert!(k.release_registration_for_lua(owner, &reg_id).await.unwrap());
+                    assert_eq!(runs.get(), 1);
+                    assert_eq!(inner_res.get(), Some(false), "reentrant release must return false cleanly");
+                    assert!(!k.release_registration_for_lua(owner, &reg_id).await.unwrap());
+                }
+
+                // 2. Cancelled mid-release restores Committed state and wakes concurrent waiter cleanly.
+                for owner in [Some(caller), None] {
+                    let pending = k.reserve_registration_optional(owner, None).unwrap();
+                    let reg_id = pending.id().to_owned();
+                    let started = Rc::new(tokio::sync::Notify::new());
+                    let gate = Rc::new(tokio::sync::Notify::new());
+                    let runs = Rc::new(Cell::new(0usize));
+                    let started_fn = started.clone();
+                    let gate_fn = gate.clone();
+                    let runs_fn = runs.clone();
+                    let cancellable_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                        let started_fn = started_fn.clone();
+                        let gate_fn = gate_fn.clone();
+                        let runs_fn = runs_fn.clone();
+                        async move {
+                            let attempt = runs_fn.get() + 1;
+                            runs_fn.set(attempt);
+                            if attempt == 1 {
+                                started_fn.notify_one();
+                                gate_fn.notified().await;
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap();
+                    pending.commit(Value::Function(cancellable_disposer)).await.unwrap();
+
+                    let k1 = k.clone();
+                    let id1 = reg_id.clone();
+                    let mut fut1 = Box::pin(k1.release_registration_for_lua(owner, &id1));
+                    let mut fut2 = Box::pin(k.release_registration_for_lua(owner, &reg_id));
+
+                    // Drive fut1 until disposer starts awaiting `gate`, then register fut2 on `done.notified()`.
+                    tokio::select! {
+                        r = &mut fut1 => panic!("fut1 should remain pending at gate: {r:?}"),
+                        _ = started.notified() => {}
+                    }
+                    std::future::poll_fn(|cx| {
+                        assert!(fut2.as_mut().poll(cx).is_pending(), "concurrent release must await first release");
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    assert_eq!(runs.get(), 1);
+
+                    // Cancel fut1; ReleaseGuard must restore Committed and wake fut2 to finish releasing!
+                    drop(fut1);
+                    assert!(
+                        fut2.await.unwrap(),
+                        "concurrent waiter must recover and release after first release cancels"
+                    );
+                    assert_eq!(runs.get(), 2);
+                    assert!(!k.release_registration_for_lua(owner, &reg_id).await.unwrap());
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reentrant_retry_releases_inside_pending_disposer_preserves_queue_ownership_on_failure_and_cancel() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+                let caller = k.open_owner("pending_reentrant_caller", "user").unwrap();
+
+                // 1. Disposer queued via `release_or_queue_registration` calls `retry_releases()`
+                // reentrantly and then errors. `pending_releases` must keep the entry until retry succeeds.
+                let pending_err = k.reserve_registration_optional(Some(caller), None).unwrap();
+                let err_id = pending_err.id().to_owned();
+                let err_runs = Rc::new(Cell::new(0usize));
+                let reentrant_seen_pending = Rc::new(Cell::new(0usize));
+                let k_err = k.clone();
+                let err_runs_fn = err_runs.clone();
+                let seen_pending_fn = reentrant_seen_pending.clone();
+                let failing_reentrant_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                    let k_err = k_err.clone();
+                    let err_runs_fn = err_runs_fn.clone();
+                    let seen_pending_fn = seen_pending_fn.clone();
+                    async move {
+                        let attempt = err_runs_fn.get() + 1;
+                        err_runs_fn.set(attempt);
+                        let remaining = k_err.retry_releases().await;
+                        seen_pending_fn.set(remaining);
+                        if attempt == 1 {
+                            return Err(mlua::Error::runtime("disposer failed after reentrant retry"));
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                pending_err.commit(Value::Function(failing_reentrant_disposer)).await.unwrap();
+
+                k.release_or_queue_registration(caller, &err_id).await;
+                assert_eq!(err_runs.get(), 1);
+                assert_eq!(
+                    reentrant_seen_pending.get(),
+                    1,
+                    "reentrant retry_releases must not prune the actively releasing handle"
+                );
+                assert_eq!(
+                    k.st().pending_releases.len(),
+                    1,
+                    "failing disposer after reentrant retry_releases must keep pending_releases ownership"
+                );
+                assert_eq!(k.retry_releases().await, 0);
+                assert_eq!(err_runs.get(), 2);
+
+                // 2. Disposer queued via `release_or_queue_registration` calls `retry_releases()`
+                // reentrantly and is then cancelled mid-await. `pending_releases` must retain it.
+                let pending_cancel = k.reserve_registration_optional(Some(caller), None).unwrap();
+                let cancel_id = pending_cancel.id().to_owned();
+                let cancel_runs = Rc::new(Cell::new(0usize));
+                let cancel_reentrant_seen = Rc::new(Cell::new(0usize));
+                let started = Rc::new(tokio::sync::Notify::new());
+                let gate = Rc::new(tokio::sync::Notify::new());
+                let k_cancel = k.clone();
+                let cancel_runs_fn = cancel_runs.clone();
+                let cancel_seen_fn = cancel_reentrant_seen.clone();
+                let started_fn = started.clone();
+                let gate_fn = gate.clone();
+                let cancellable_reentrant_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                    let k_cancel = k_cancel.clone();
+                    let cancel_runs_fn = cancel_runs_fn.clone();
+                    let cancel_seen_fn = cancel_seen_fn.clone();
+                    let started_fn = started_fn.clone();
+                    let gate_fn = gate_fn.clone();
+                    async move {
+                        let attempt = cancel_runs_fn.get() + 1;
+                        cancel_runs_fn.set(attempt);
+                        let remaining = k_cancel.retry_releases().await;
+                        cancel_seen_fn.set(remaining);
+                        if attempt == 1 {
+                            started_fn.notify_one();
+                            gate_fn.notified().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                pending_cancel.commit(Value::Function(cancellable_reentrant_disposer)).await.unwrap();
+
+                {
+                    let release_fut = k.release_or_queue_registration(caller, &cancel_id);
+                    tokio::pin!(release_fut);
+                    tokio::select! {
+                        _ = &mut release_fut => panic!("release_or_queue_registration must suspend at gate"),
+                        _ = started.notified() => {}
+                    }
+                }
+                assert_eq!(cancel_runs.get(), 1);
+                assert_eq!(
+                    cancel_reentrant_seen.get(),
+                    1,
+                    "reentrant retry_releases must not prune actively releasing slot"
+                );
+                assert_eq!(
+                    k.st().pending_releases.len(),
+                    1,
+                    "cancelled disposer after reentrant retry_releases must remain queued in pending_releases"
+                );
+                assert_eq!(k.retry_releases().await, 0);
+                assert_eq!(cancel_runs.get(), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pending_registration_remains_in_pending_releases_until_committed_or_aborted() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = k.lua();
+
+                // 1. Caller disposed while registration is still `Pending`: `Pending` stays in
+                // `pending_releases` across `retry_releases()`, then `commit()` transitions to
+                // `Committed` and removes it once released (including retry after first failure).
+                let caller1 = k.open_owner("pending_commit_after_dispose", "user").unwrap();
+                let pending1 = k.reserve_registration_optional(Some(caller1), None).unwrap();
+                k.dispose_ctx(caller1).await;
+                assert_eq!(k.st().pending_releases.len(), 1, "pending slot must stay queued on dispose");
+                assert_eq!(
+                    k.retry_releases().await,
+                    1,
+                    "ReleaseOutcome::Pending must NOT prune pending_releases prematurely"
+                );
+
+                let runs = Rc::new(Cell::new(0usize));
+                let runs_fn = runs.clone();
+                let fail_once_disposer = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                    let runs_fn = runs_fn.clone();
+                    async move {
+                        let attempt = runs_fn.get() + 1;
+                        runs_fn.set(attempt);
+                        if attempt == 1 {
+                            return Err(mlua::Error::runtime("transient late dispose error"));
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+                let commit_err = pending1.commit(Value::Function(fail_once_disposer)).await;
+                assert!(matches!(commit_err, Err(ServiceCallError::CallerDisposed)), "{commit_err:?}");
+                assert_eq!(runs.get(), 1);
+                assert_eq!(
+                    k.st().pending_releases.len(),
+                    1,
+                    "failed late commit dispose must keep a single pending_releases entry without duplicating"
+                );
+                assert_eq!(k.retry_releases().await, 0);
+                assert_eq!(runs.get(), 2);
+
+                // 2. Caller disposed while registration is `Pending`, then `PendingRegistration`
+                // drops (aborts before commit): `Drop` runs `on_abort`, transitions slot phase to
+                // `Released`, and prunes the aborted slot from `pending_releases`.
+                let caller2 = k.open_owner("pending_abort_after_dispose", "user").unwrap();
+                let pending2 = k.reserve_registration_optional(Some(caller2), None).unwrap();
+                let reg_ctx2 = pending2.registration_context().unwrap();
+                let aborted = Rc::new(Cell::new(false));
+                let aborted_fn = aborted.clone();
+                let on_abort_fn: Function = reg_ctx2.get("on_abort").unwrap();
+                let hook = mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| {
+                    aborted_fn.set(true);
+                    Ok(Value::Nil)
+                })
+                .unwrap();
+                on_abort_fn.call::<()>((reg_ctx2, hook)).unwrap();
+
+                k.dispose_ctx(caller2).await;
+                assert_eq!(k.st().pending_releases.len(), 1);
+                assert_eq!(k.retry_releases().await, 1);
+
+                let slot_ref = Rc::clone(&pending2.slot);
+                drop(pending2);
+                assert!(aborted.get(), "PendingRegistration::drop must fire on_abort");
+                assert!(matches!(slot_ref.borrow().phase, RegistrationPhase::Released));
+                assert_eq!(
+                    k.st().pending_releases.len(),
+                    0,
+                    "aborted pending slot must not remain stuck in pending_releases"
+                );
+                assert_eq!(k.retry_releases().await, 0);
             })
             .await;
     }

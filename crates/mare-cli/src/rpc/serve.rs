@@ -260,6 +260,7 @@ pub(crate) async fn serve_with_io<R>(
         explicit_sessions: RefCell::new(std::collections::HashSet::new()),
         suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
         deferred_subscriptions: RefCell::new(HashMap::new()),
+        pending_registration_notes: RefCell::new(HashMap::new()),
         subscriptions: RefCell::new(HashMap::new()),
         tracking_failures: RefCell::new(HashMap::new()),
         sub_wake: Arc::new(tokio::sync::Notify::new()),
@@ -278,6 +279,10 @@ pub(crate) async fn serve_with_io<R>(
         principal,
         remote_transport,
         peer_pid,
+        #[cfg(test)]
+        test_flush_barrier: RefCell::new(None),
+        #[cfg(test)]
+        test_disconnect_barrier: RefCell::new(None),
     });
     rpc.connections.borrow_mut().insert(conn.id, Rc::downgrade(&conn));
     for rt in rpc.active_sessions() {
@@ -516,25 +521,87 @@ pub(crate) async fn serve_with_io<R>(
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
                     // whole Host::reload_all holds it); cancelling the request ends the wait.
                     let settled = envelope::reload_settled(&c, &method, &params, cancel.clone());
-                    let request = REQUEST_CANCEL.scope(cancel, async {
+                    let request = REQUEST_CANCEL.scope(cancel.clone(), async {
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (mut outcome, activations) = match request.await {
+                    let (mut outcome, mut activations) = match request.await {
                         Ok((res, acts)) => (res, acts),
                         Err(e) => (Err(e), Vec::new()),
                     };
                     if !c.closed.get() && c.flush_events().await {
-                        c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
-                        trace.finish(&outcome, activations.len());
-                        let reply = match outcome {
-                            Ok(v) => Message::response(id.clone(), v),
-                            Err(e) => Message::rpc_error(Some(id.clone()), e),
-                        };
-                        c.send(&reply);
-                        c.activate_subscriptions(activations);
+                        let has_pending_registration =
+                            activations.iter().any(|act| matches!(act, PendingActivation::RegistrationNotes(_)));
+                        let needs_reg_gate = outcome.is_ok()
+                            && activations.iter().any(|act| match act {
+                                PendingActivation::RegistrationNotes(d) => d.needs_reg_finalize(),
+                                _ => false,
+                            });
+                        if cancel.is_cancelled() && has_pending_registration {
+                            c.abort_activations(activations).await;
+                            let cancel_err = proto::RpcError::core(proto::ErrorCode::Cancelled, "request cancelled");
+                            trace.finish(&Err(cancel_err.clone()), 0);
+                            let _ = c.send(&Message::rpc_error(Some(id.clone()), cancel_err));
+                        } else {
+                            let mut _reg_permit = None;
+                            let mut abort_pre_send_cancel = false;
+                            let mut gate_closed_err: Option<proto::RpcError> = None;
+                            if needs_reg_gate {
+                                match c.reg_gate.acquire().await {
+                                    Ok(permit) => {
+                                        _reg_permit = Some(permit);
+                                        if cancel.is_cancelled() {
+                                            abort_pre_send_cancel = true;
+                                        } else {
+                                            c.prepare_scoped_registrations(&mut activations).await;
+                                            if cancel.is_cancelled() {
+                                                abort_pre_send_cancel = true;
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        gate_closed_err = Some(proto::RpcError::core(
+                                            proto::ErrorCode::Internal,
+                                            "registration gate closed",
+                                        ));
+                                    }
+                                }
+                            }
+                            if abort_pre_send_cancel {
+                                c.abort_activations(activations).await;
+                                let cancel_err =
+                                    proto::RpcError::core(proto::ErrorCode::Cancelled, "request cancelled");
+                                trace.finish(&Err(cancel_err.clone()), 0);
+                                let _ = c.send(&Message::rpc_error(Some(id.clone()), cancel_err));
+                            } else if let Some(err) = gate_closed_err {
+                                c.abort_activations(activations).await;
+                                trace.finish(&Err(err.clone()), 0);
+                                let _ = c.send(&Message::rpc_error(Some(id.clone()), err));
+                            } else if !c.closed.get() {
+                                c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                                trace.finish(&outcome, activations.len());
+                                let reply_ok = outcome.is_ok();
+                                let reply = match outcome {
+                                    Ok(v) => Message::response(id.clone(), v),
+                                    Err(e) => Message::rpc_error(Some(id.clone()), e),
+                                };
+                                let queued = c.send(&reply);
+                                if reply_ok && queued {
+                                    let activated_regs = c.activate_subscriptions(activations);
+                                    if !activated_regs.is_empty() {
+                                        c.release_superseded_registrations(activated_regs).await;
+                                    }
+                                } else {
+                                    c.abort_activations(activations).await;
+                                }
+                            } else {
+                                c.abort_activations(activations).await;
+                                trace.finish(&outcome, 0);
+                            }
+                        }
                     } else {
-                        trace.finish(&outcome, activations.len());
+                        c.abort_activations(activations).await;
+                        trace.finish(&outcome, 0);
                     }
                     if is_shutdown {
                         c.shutdown.set(true);
@@ -593,6 +660,14 @@ pub(crate) async fn serve_with_io<R>(
     #[cfg(test)]
     if input_closed {
         tests::notify_test_input_eof();
+    }
+    #[cfg(test)]
+    {
+        let barrier = conn.test_disconnect_barrier.borrow().clone();
+        if let Some((entered, release)) = barrier {
+            entered.notify_one();
+            release.notified().await;
+        }
     }
     // Withdraw registrations/hooks and dispose each session's kernel ctx before waking any
     // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot

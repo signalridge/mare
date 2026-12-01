@@ -32,11 +32,16 @@ pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
 pub use dispatch::remote::RemoteChannel;
-pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
+pub use dispatch::runtime_fields::{
+    EventCodec, ProjectedEventArgs, ProjectedTokens, answer_to_lua, copy_table_with_overrides, extract_cancel_arg,
+    is_task_token, project_event_args, project_event_args_on, project_event_args_with, restore_declared_token_fields,
+    restore_event_result, strip_declared_token_fields,
+};
 pub use dispatch::service_rpc::{
-    CallbackChannel, CallerAccess, CallerAuthorizer, CallerPathAuthorizer, ErrorValue, ProviderReloadGuard,
-    SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, allow_provider_reload, current_export_caller, internal_error,
-    is_direct_host_export_call, mark_host_service_call_committed, mark_service_call_committed, release_disposer,
+    CallbackChannel, CallerAccess, CallerAuthorizer, CallerPathAuthorizer, ErrorValue, PendingRegistration,
+    ProviderReloadGuard, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, allow_provider_reload, current_export_caller,
+    internal_error, is_direct_host_export_call, mark_host_service_call_committed, mark_service_call_committed,
+    next_registration_id, release_disposer,
 };
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
@@ -92,8 +97,8 @@ struct ServiceEntry {
     implemented: std::collections::BTreeSet<String>,
 }
 
-/// A held disposer; `None` once released.
-type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
+/// A held registration slot managed by the unified kernel release state machine.
+type Registration = std::rc::Rc<std::cell::RefCell<dispatch::service_rpc::RegistrationSlot>>;
 
 struct CtxState {
     plugin: String,
@@ -142,6 +147,8 @@ struct State {
     /// (plugin, what failed) with a problem line: every handler error is notified (
     /// part five); the line keeps the latest one
     handler_errors: std::collections::HashSet<(String, String)>,
+    /// Active registrations for ownerless/local Lua callers using the same release state machine.
+    local_registrations: std::collections::BTreeMap<String, Registration>,
     /// JSON callers' registrations whose disposer failed when their owner was disposed:
     /// retried on the next disposal and at shutdown until released
     pending_releases: Vec<(String, Registration)>,
@@ -153,6 +160,8 @@ struct State {
     caller_remote_admin: HashMap<u64, crate::dispatch::service_rpc::CallerPathAuthorizer>,
     /// the lifetime of each registration whose callbacks cross the wire: cancelled on release
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
+    /// contract-selected event projection/restoration codecs registered by domain adapters
+    event_codecs: HashMap<String, Arc<dyn dispatch::runtime_fields::EventCodec>>,
 }
 
 pub struct KernelInner {
@@ -225,8 +234,11 @@ impl Kernel {
         let lua = self.lua().clone();
         let log = EventLog::new();
         log.set_wire_projector_slot(mare_shared::wire_projection::hook_slot(&lua));
-        let contracts = self.st().contracts.clone();
-        let mut state = State { next_id: 1, contracts, ..Default::default() };
+        let (contracts, event_codecs) = {
+            let st = self.st();
+            (st.contracts.clone(), st.event_codecs.clone())
+        };
+        let mut state = State { next_id: 1, contracts, event_codecs, ..Default::default() };
         Self::rebuild_event_catalog_locked(&mut state);
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {

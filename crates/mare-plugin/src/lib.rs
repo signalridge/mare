@@ -8,6 +8,7 @@ mod contract_files;
 pub mod engines;
 pub mod flags;
 pub mod install;
+pub mod llm_codec;
 pub mod loader;
 mod lua_cov;
 pub mod pkg_binding;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use mlua::{Lua, Table};
 
+pub use llm_codec::install_event_codecs;
 pub use mare_shared::ui::Mode;
 
 /// Built-in subagent global table and service namespace (`mare.subagent` / `contracts/subagent.lua`).
@@ -456,6 +458,7 @@ mod static_contracts {
         pub result: u32,
         pub lua_result: Option<&'static [&'static str]>,
         pub registration: bool,
+        pub registration_context: bool,
         pub optional: bool,
         pub callbacks: &'static [(&'static str, &'static str)],
         pub remote_callbacks: &'static [(&'static str, StaticCallbackSpec)],
@@ -474,6 +477,12 @@ mod static_contracts {
         pub history_result: bool,
         pub lua_kind_errors: bool,
         pub lua_async: bool,
+    }
+
+    pub(super) struct StaticEventProjection {
+        pub codec: Option<&'static str>,
+        pub token_fields: &'static [&'static str],
+        pub cancel_arg: Option<usize>,
     }
 
     pub(super) struct StaticEventSpec {
@@ -497,6 +506,7 @@ mod static_contracts {
         pub example: Option<u32>,
         pub result: Option<u32>,
         pub emitters: &'static [&'static str],
+        pub projection: StaticEventProjection,
     }
 
     pub(super) struct StaticServiceContract {
@@ -585,6 +595,7 @@ mod static_contracts {
                             result: to_json(m.result),
                             lua_result: m.lua_result.map(str_vec),
                             registration: m.registration,
+                            registration_context: m.registration_context,
                             optional: m.optional,
                             callbacks,
                             remote_callbacks,
@@ -644,6 +655,11 @@ mod static_contracts {
                             example: ev.example.map(to_json),
                             result: ev.result.map(to_json),
                             emitters: str_vec(ev.emitters),
+                            projection: mare_kernel::contracts::EventProjection {
+                                codec: ev.projection.codec.map(str::to_owned),
+                                token_fields: str_vec(ev.projection.token_fields),
+                                cancel_arg: ev.projection.cancel_arg,
+                            },
                         },
                     )
                 })

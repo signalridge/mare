@@ -15,7 +15,6 @@ return {
 		local base64_decode = mare.crypto.base64_decode
 		local json_array = mare.json.array
 		local watches_by_owner = {}
-		local next_lua_watch = 0
 
 		local Fs = require("cordis").class("FsService", mare.Service)
 		function Fs:constructor(owner)
@@ -130,17 +129,28 @@ return {
 			}
 		end
 
-		function Fs:watch(path)
+		function Fs:watch(path, registration)
+			local watch_id = type(registration) == "table" and registration.id
+			if type(watch_id) ~= "string" or watch_id == "" then
+				lib.fail("invalid_arguments", "fs.watch requires a kernel registration context")
+			end
 			local caller_id = lib.caller_id(self.ctx) or lib.caller_id(ctx) or 0
 			local count = watches_by_owner[caller_id] or 0
 			if count >= 32 then
 				lib.fail("busy", "too many active filesystem watches (32 max per connection); release one first")
 			end
 			watches_by_owner[caller_id] = count + 1
-			next_lua_watch = next_lua_watch + 1
-			local watch_id = "lua-watch-" .. tostring(next_lua_watch)
 			local disposed = false
+			local committed = false
+			local ready = false
+			local counted = true
+			local buffered = {}
+			local handle = nil
 			local function dec_count()
+				if not counted then
+					return
+				end
+				counted = false
 				local cur = watches_by_owner[caller_id] or 0
 				if cur <= 1 then
 					watches_by_owner[caller_id] = nil
@@ -148,36 +158,99 @@ return {
 					watches_by_owner[caller_id] = cur - 1
 				end
 			end
-			local ok, handle = pcall(mare.fs.watch, path, function(ev)
+			local function abort_cleanup()
+				if disposed or committed then
+					return nil
+				end
+				disposed = true
+				buffered = {}
+				dec_count()
+				if handle then
+					return handle.stop
+				end
+				return nil
+			end
+			local _init_guard <close> = lib.guard(function()
+				if not committed and not disposed then
+					local stop_fn = abort_cleanup()
+					if stop_fn then
+						pcall(stop_fn)
+					end
+				end
+			end)
+			if type(registration.on_abort) == "function" then
+				registration:on_abort(abort_cleanup)
+			end
+			if type(registration.on_commit) == "function" then
+				registration:on_commit(function()
+					if disposed or committed then
+						return
+					end
+					committed = true
+					ready = true
+					local pending = buffered
+					buffered = {}
+					if pending and #pending > 0 then
+						for _, payload in ipairs(pending) do
+							if disposed then
+								break
+							end
+							ctx.bus:emit("fs/watch-event", payload)
+						end
+					end
+				end)
+			end
+			local ok, watch_handle = pcall(mare.fs.watch, path, function(ev)
 				if disposed then
 					return
 				end
-				ctx.bus:emit("fs/watch-event", {
+				local payload = {
 					owner = caller_id,
 					watch_id = watch_id,
 					changed_paths = json_array(ev.changed_paths or {}),
 					truncated = ev.truncated == true,
-				})
+				}
+				if not ready then
+					buffered[#buffered + 1] = payload
+					return
+				end
+				ctx.bus:emit("fs/watch-event", payload)
 			end)
-			if not ok or not handle then
-				dec_count()
-				lib.fail("invalid_arguments", tostring(handle))
+			if not ok or not watch_handle then
+				local stop_fn = abort_cleanup()
+				if stop_fn then
+					pcall(stop_fn)
+				end
+				lib.fail("invalid_arguments", tostring(watch_handle))
 			end
+			handle = watch_handle
+			-- Ownership transitions cleanly from Fs:watch init to the kernel PendingRegistration
+			-- (`on_abort` / `on_commit`) before returning `dispose`.
+			_init_guard:disarm()
 			local function dispose()
 				if disposed then
 					return
 				end
 				disposed = true
+				buffered = {}
 				dec_count()
 				handle.stop()
 			end
-			return setmetatable({
-				_bind_id = function(reg_id)
-					watch_id = reg_id
-				end,
-			}, {
-				__call = dispose,
-			})
+			if type(registration.on_commit) ~= "function" then
+				committed = true
+				ready = true
+				local pending = buffered
+				buffered = {}
+				if pending and #pending > 0 then
+					for _, payload in ipairs(pending) do
+						if disposed then
+							break
+						end
+						ctx.bus:emit("fs/watch-event", payload)
+					end
+				end
+			end
+			return dispose
 		end
 
 		ctx:plugin(Fs)

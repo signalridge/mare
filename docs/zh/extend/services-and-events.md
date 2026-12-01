@@ -94,6 +94,8 @@ return {
 
 契约也可以逐个描述方法，从而把方法发布给 Lua 之外的调用方。不写 `required` 列表，而是给出 `methods`：每个方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`。内核按这些 Schema 检查参数和结果，并按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。
 
+对于注册方法（`registration = true`），还可以在契约中设置 `registration_context = true`，让内核在已声明参数之后传入 `mare.RegistrationContext`（包含 `id`、`on_abort`、`on_commit`）。注册 `on_abort` 后，若初始化在提交前失败或被取消，提供方可以回收已分配资源（返回的异步清理函数会通过 `spawn_local` 异步调度，中止完成不会等待其结束）；`on_commit` 则在注册提交成功后执行，若在首次提交阶段抛出异常，内核会回滚并销毁该注册（若在提交之后追加注册，则立即执行且错误仅向上传播而不触发回滚）。
+
 ### 替换内置服务
 
 一个服务只有一个提供者。另一个插件在 `provide` 中声明同一名称时，会在运行前被拒绝，错误中写明两个文件，先前的插件保留该服务。不会回退：提供者消失后，该服务就不存在，直到有插件再次提供它。

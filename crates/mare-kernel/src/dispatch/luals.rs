@@ -164,6 +164,9 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             }
         } else if spec.registration {
             out.push_str("---@return fun() dispose releases this registration\n");
+            if spec.registration_context {
+                out.push_str("---@return string registration_id kernel registration identifier\n");
+            }
         } else {
             let _ = writeln!(out, "---@return {}", luals_type(&spec.result));
         }
@@ -171,6 +174,69 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             out.push_str("---@async\n");
         }
         let _ = writeln!(out, "function M:{method}({}) end", names.join(", "));
+    }
+    let reg_ctx_methods: Vec<_> = contract
+        .methods
+        .iter()
+        .filter(|(_, s)| matches!(s.expose, Expose::Lua | Expose::Both) && s.registration && s.registration_context)
+        .collect();
+    if !reg_ctx_methods.is_empty() {
+        let _ = write!(
+            out,
+            "\n--- Provider implementation interface for `{service}` methods receiving a kernel `mare.RegistrationContext`.\n\
+             ---@class {class}Provider\nlocal P = {{}}\n"
+        );
+        for (method, spec) in reg_ctx_methods {
+            out.push('\n');
+            for line in spec.doc.lines().filter(|l| !l.is_empty()) {
+                let _ = writeln!(out, "--- {line}");
+            }
+            let properties = spec.params.get("properties").and_then(Json::as_object);
+            let required: BTreeSet<&str> = spec
+                .params
+                .get("required")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect();
+            let mut names = vec![];
+            for name in &spec.order {
+                if let Some(kind) = spec.callbacks.get(name) {
+                    let (kind, optional) = kind.strip_suffix('?').map_or((kind.as_str(), ""), |k| (k, "?"));
+                    let _ = writeln!(out, "---@param {name}{optional} {kind}");
+                    names.push(name.clone());
+                    continue;
+                }
+                let schema = properties.and_then(|p| p.get(name)).cloned().unwrap_or(Json::Null);
+                let optional = if required.contains(name.as_str()) { "" } else { "?" };
+                let _ = writeln!(out, "---@param {name}{optional} {}", luals_type(&schema));
+                names.push(name.clone());
+            }
+            if spec.rest {
+                let mut rest: serde_json::Map<String, Json> = properties
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !spec.order.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
+                    rest.insert(name.clone(), json!({ "luals": kind }));
+                }
+                let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
+                let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
+                if let Some(extra) = spec.params.get("additionalProperties") {
+                    schema["additionalProperties"] = extra.clone();
+                }
+                let optional = if rest_required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
+                names.push("opts".to_owned());
+            }
+            out.push_str("---@param registration mare.RegistrationContext kernel registration context\n");
+            names.push("registration".to_owned());
+            out.push_str("---@return fun() dispose releases this registration\n");
+            let _ = writeln!(out, "function P:{method}({}) end", names.join(", "));
+        }
     }
     out
 }

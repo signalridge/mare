@@ -730,6 +730,7 @@ return {
 				doc = "Policy admission gate checked before accepting direct or queued input into a turn.",
 				mode = "policy",
 				expose = "lua",
+				projection = { token_fields = { "cancel" } },
 				data = object({
 					input_id = { type = "string", description = "Stable input identifier." },
 					attempt_id = { type = "string", description = "Unique attempt identifier for this admission vote." },
@@ -760,6 +761,7 @@ return {
 				mode = "bail",
 				expose = "process",
 				scope = "turn",
+				projection = { token_fields = { "cancel" } },
 				data = object({
 					message = { type = "object", additionalProperties = true },
 					turn = integer,

@@ -220,7 +220,17 @@ async fn handle(
     }
     match method {
         methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
-            super::services::handle(conn, method, p).await
+            let (result, pending) = super::services::REQUEST_ACTIVATIONS
+                .scope(RefCell::new(Vec::new()), async {
+                    let res = super::services::handle(conn, method, p).await;
+                    let pending =
+                        super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+                    (res, pending)
+                })
+                .await;
+            let value = result?;
+            activations.extend(pending);
+            Ok(value)
         }
         methods::INITIALIZE => {
             if conn.handshake.get() != HandshakeState::Uninitialized {

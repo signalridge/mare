@@ -85,6 +85,7 @@ pub struct EventDefinition {
     pub data_schema: fn() -> Value,
     pub result_schema: Option<fn() -> Value>,
     pub example: fn() -> Value,
+    pub projection_codec: Option<&'static str>,
 }
 
 impl EventDefinition {
@@ -206,6 +207,7 @@ macro_rules! protocol_events {
                 on_error: $on_error:ident,
                 doc: $doc:expr,
                 $(host_emitted: $host_emitted:expr,)?
+                $(projection_codec: $projection_codec:expr,)?
                 example: $example:expr $(,)?
             }
         ),* $(,)?
@@ -239,6 +241,7 @@ macro_rules! protocol_events {
                     data_schema: crate::schema::s::<$payload> as fn() -> Value,
                     result_schema: opt_result_schema!($($result)?),
                     example: || $example,
+                    projection_codec: opt_str!($($projection_codec)?),
                 },
             )*
         ];
@@ -277,6 +280,7 @@ protocol_events! {
         retain: false,
         on_error: Continue,
         doc: "Model step started within a turn.",
+        projection_codec: "llm/model_field",
         example: json!({"turn_id": "t-1", "step_id": "s-1", "turn": 1, "attempt": 0}),
     },
     "step/completed" => StepCompleted(events::StepCompleted) {

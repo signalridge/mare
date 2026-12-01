@@ -106,6 +106,9 @@ pub struct MethodSpec {
     pub lua_result: Option<Vec<String>>,
     /// Lua returns a disposer; JSON callers get `{registration_id}`.
     pub registration: bool,
+    /// Kernel reserves a registration ID ahead of invocation and injects `{ id = registration_id }`
+    /// as the provider method's trailing `mare.RegistrationContext` argument.
+    pub registration_context: bool,
     pub optional: bool,
     /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`), each
     /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
@@ -570,6 +573,7 @@ fn parse_method_json_owned(
                 | "history_result"
                 | "lua_kind_errors"
                 | "async"
+                | "registration_context"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -642,6 +646,13 @@ fn parse_method_json_owned(
         Scope::Host,
     )?;
     let registration = bool_attr(service, method, &table, "registration")?;
+    let registration_context = bool_attr(service, method, &table, "registration_context")?;
+    if registration_context && !registration {
+        return Err(error(
+            service,
+            format!("`{method}`: `registration_context = true` requires `registration = true`"),
+        ));
+    }
     let optional = bool_attr(service, method, &table, "optional")?;
     let admin = bool_attr(service, method, &table, "admin")?;
     let confined = bool_attr(service, method, &table, "confined")?;
@@ -945,6 +956,7 @@ fn parse_method_json_owned(
         result,
         lua_result,
         registration,
+        registration_context,
         optional,
         callbacks,
         remote_callbacks,
@@ -1645,12 +1657,12 @@ return r[1]
 /// Parameters named by `order` are positional; with `...` the remaining ones form the opts
 /// table. The provider's results are settled by [`SETTLE`].
 pub(crate) const ADAPTER: &str = r#"
-local name, order, rest, nullable, settle = ...
+local name, order, rest, nullable, settle, rpc_reg_slots = ...
 local n, member = #order, {}
 for i = 1, n do member[order[i]] = true end
 -- a mare.Service's method takes its arguments after self; the caller is the ctx the service was
 -- read through (`self.ctx`)
-return function(impl, args)
+return function(impl, args, registration_ctx)
   local values, count = {}, n
   for i = 1, n do values[i] = args[order[i]] end
   if rest then
@@ -1661,6 +1673,17 @@ return function(impl, args)
     count = n + 1
     values[count] = opts
   end
+  local co = registration_ctx ~= nil and coroutine.running() or nil
+  if registration_ctx ~= nil then
+    count = n + (rest and 1 or 0) + 1
+    values[count] = registration_ctx
+    if co ~= nil and rpc_reg_slots ~= nil then
+      rpc_reg_slots[co] = registration_ctx
+    end
+  end
+  local _clear <close> = (co ~= nil and rpc_reg_slots ~= nil) and setmetatable({}, {
+    __close = function() rpc_reg_slots[co] = nil end
+  }) or nil
   while count > 0 and values[count] == nil do count = count - 1 end
   -- a traced method is a callable table
   local f = impl[name]
@@ -1670,8 +1693,8 @@ end
 "#;
 
 pub use super::contract_events::{
-    CORE_ONLY_EVENT_ROOTS, EventRetain, EventScope, EventSpec, is_host_only_contract, is_protocol_reserved_event_root,
-    valid_event_kebab_name,
+    CORE_ONLY_EVENT_ROOTS, EventProjection, EventRetain, EventScope, EventSpec, is_host_only_contract,
+    is_protocol_reserved_event_root, valid_event_kebab_name,
 };
 pub use super::luals::{luals_events, luals_named_type, luals_named_types, luals_schema_type, luals_types};
 
@@ -2151,5 +2174,32 @@ mod tests {
                 assert!(json_byte_len_exceeds(&sample, exact - 1), "limit {} should fail for {sample}", exact - 1);
             }
         }
+    }
+
+    #[test]
+    fn registration_context_requires_registration_method() {
+        let lua = Lua::new();
+        let value: Value = lua
+            .load(
+                r#"return {
+                    watcher = {
+                        methods = {
+                            ping = {
+                                doc = "invalid registration_context on non-registration",
+                                expose = "both",
+                                registration = false,
+                                registration_context = true,
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let err = parse_contracts(&lua, value).unwrap_err().to_string();
+        assert!(err.contains("registration_context"), "unexpected error: {err}");
     }
 }

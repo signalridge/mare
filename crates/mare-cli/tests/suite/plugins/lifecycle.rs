@@ -474,9 +474,9 @@ async fn llm_apply_defers_cold_submodules_until_first_use() {
         assert!(!kind.is_empty());
         assert!(h.kernel.is_module_loaded("llm", "llm.api_errors"));
 
-        let constrained: bool =
-            eval(&h, r#"local r = L:constrain_request({ tools = {} }); return r._tools_constrained == true"#).await;
-        assert!(constrained);
+        let no_private_flag: bool =
+            eval(&h, r#"local r = L:constrain_request({ tools = {} }); return type(r) == "table" and r._tools_constrained == nil"#).await;
+        assert!(no_private_flag);
         assert!(h.kernel.is_module_loaded("llm", "llm.tool_constraints"));
 
         let missing_auth: bool = eval(&h, r#"return L:auth_get("nonexistent-provider") == nil"#).await;

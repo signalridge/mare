@@ -177,23 +177,37 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if lib.callable(llm.constrain_request) then
 			req = llm:constrain_request(req)
 		end
-		local bound, wire = {}, {}
+		local base_bound, wire = {}, {}
 		if tools and lib.callable(tools.bind_declarations) then
-			bound, wire = tools:bind_declarations(req.tools or {})
+			base_bound, wire = tools:bind_declarations(req.tools or {})
 		end
+		local bound = base_bound
 		req.tools = wire
-		req._on_wire_tools_filtered = function(kept)
-			local narrowed = {}
-			for name, binding in pairs(bound) do
-				if kept[name] then
-					narrowed[name] = binding
+		local control = {
+			tools_selected = function(names)
+				local kept = {}
+				for _, name in ipairs(names or {}) do
+					kept[name] = true
 				end
-			end
-			bound = narrowed
-		end
+				local narrowed = {}
+				for name, binding in pairs(base_bound) do
+					if kept[name] then
+						narrowed[name] = binding
+					end
+				end
+				bound = narrowed
+			end,
+			before_retry = function()
+				bound = base_bound
+				return true
+			end,
+			reset = function()
+				bound = base_bound
+			end,
+		}
 		local ok_stream, response = pcall(llm.stream, llm, req, function(ev)
 			draw(ev)
-		end)
+		end, control)
 		if not ok_stream then
 			return {
 				text = answer,

@@ -55,12 +55,62 @@ return function(prims)
 		return function(svc, ...)
 			p.barrier(name, method)
 			refuse_stale(svc, name, method, live, registration)
-			if guard.enter then
+			local reg_ctx, reg_pending, reg_owner, is_rpc_reg
+			local args
+			if guard.registration_context then
+				local co = coroutine.running()
+				local slots = guard.rpc_reg_slots
+				local rpc_reg = (co and slots) and slots[co] or nil
+				if rpc_reg ~= nil then
+					slots[co] = nil
+					is_rpc_reg = true
+					args = table.pack(...)
+					if guard.enter then
+						local caller_count = guard.registration_arg_index - 1
+						local err = guard.enter(table.unpack(args, 1, caller_count))
+						if err ~= nil then
+							error(err, 2)
+						end
+					end
+					args[guard.registration_arg_index] = rpc_reg
+					if args.n < guard.registration_arg_index then
+						args.n = guard.registration_arg_index
+					end
+				else
+					if guard.enter then
+						local err = guard.enter(...)
+						if err ~= nil then
+							error(err, 2)
+						end
+					end
+					local ctx = type(svc) == "table" and svc.ctx or nil
+					local fiber = calls.caller_fiber(ctx)
+					local conn_id, resolved_owner = calls.resolve_caller(fiber)
+					reg_owner = conn_id or resolved_owner
+					reg_ctx, reg_pending = p.contracts.begin_registration(reg_owner)
+					args = table.pack(...)
+					local reg_index = guard.registration_arg_index
+					args[reg_index] = reg_ctx
+					if args.n < reg_index then
+						args.n = reg_index
+					end
+				end
+			elseif guard.enter then
 				local err = guard.enter(...)
 				if err ~= nil then
 					error(err, 2)
 				end
 			end
+			local _reg_abort <close> = reg_pending
+					and setmetatable({}, {
+						__close = function()
+							if reg_pending then
+								p.contracts.abort_registration(reg_pending)
+								reg_pending = nil
+							end
+						end,
+					})
+				or nil
 			local results
 			if is_host then
 				local ok_fn, host_fn, is_async = pcall(p.contracts.host_method, name, method)
@@ -99,12 +149,23 @@ return function(prims)
 			elseif owner ~= nil then
 				-- caught inside the owner switch: a raised value (a coded table) crossing the Rust
 				-- call would arrive as its string
-				local ok, inner = pcall(p.owner.enter, owner, function(...)
-					return table.pack(pcall(impl, ...))
-				end, svc, ...)
+				local ok, inner
+				if args then
+					ok, inner = pcall(p.owner.enter, owner, function()
+						return table.pack(pcall(impl, svc, table.unpack(args, 1, args.n)))
+					end)
+				else
+					ok, inner = pcall(p.owner.enter, owner, function(...)
+						return table.pack(pcall(impl, ...))
+					end, svc, ...)
+				end
 				results = ok and inner or table.pack(false, inner)
 			else
-				results = table.pack(pcall(impl, svc, ...))
+				if args then
+					results = table.pack(pcall(impl, svc, table.unpack(args, 1, args.n)))
+				else
+					results = table.pack(pcall(impl, svc, ...))
+				end
 			end
 			if not results[1] then
 				error(guard.fail and guard.fail(results[2]) or results[2], 2)
@@ -115,6 +176,15 @@ return function(prims)
 			local value, failure = guard.leave(table.pack(table.unpack(results, 2, results.n)))
 			if failure ~= nil then
 				error(failure, 2)
+			end
+			if guard.registration_context and not is_rpc_reg and value ~= nil then
+				local pending = reg_pending
+				reg_pending = nil
+				local _, reg_id = p.contracts.commit_registration(pending, value, reg_ctx.id)
+				local committed = function()
+					p.contracts.release_registration(reg_owner, reg_id)
+				end
+				return committed, reg_id
 			end
 			if guard.keep_extra and results.n > 2 then
 				return value, table.unpack(results, 3, results.n)

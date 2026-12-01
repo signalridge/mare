@@ -487,8 +487,9 @@ function M:status_lines() end
 --- Execute a streaming LLM request with retries, idle watchdog, and fallback handling, returning the final `mare.Message`.
 ---@param req mare.LlmRequest
 ---@param sink? fun(ev: mare.StreamEvent)
+---@param control? mare.LlmStreamControl
 ---@return mare.Message
-function M:stream(req, sink) end
+function M:stream(req, sink, control) end
 
 --- Build a classified error table from a provider's mid-stream error event.
 ---@param label string

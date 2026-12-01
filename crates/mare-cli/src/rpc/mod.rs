@@ -659,18 +659,21 @@ impl RpcRuntime {
             if !conn.is_ready() || conn.closed.get() {
                 continue;
             }
+            let Some((live_rt, live_sid)) = live_session_for_host(conn, rt) else {
+                break;
+            };
             // identity/lease: only the owner connection holds answerer/UI/callback leases across sessions
             if is_creator && conn.is_owner() {
                 let caps = conn.caps.borrow().clone();
-                let _ = apply_capabilities_on_session(conn, &rt.session_id, &rt.host, &caps).await;
+                let _ = apply_capabilities_on_session(conn, &live_sid, &live_rt.host, &caps).await;
             } else if !is_creator
                 && conn.is_owner()
                 && conn.caps.borrow().callbacks
-                && let Ok(ctx_id) = conn.ensure_session_ctx(&rt.session_id, &rt.host).await
+                && let Ok(ctx_id) = conn.ensure_session_ctx(&live_sid, &live_rt.host).await
             {
-                rt.host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(conn, &rt.session_id)));
+                live_rt.host.kernel.set_callback_channel(ctx_id, Some(services::callback_channel(conn, &live_sid)));
             }
-            inject_global_registrations_on(conn, rt).await;
+            inject_global_registrations_on(conn, &live_rt).await;
         }
         // Fallback for sessions opened from Lua (`creator = None`) or by a non-admin remote owner:
         // if no connection holds the answerer lease yet, grant it to the earliest ready owner
@@ -681,13 +684,16 @@ impl RpcRuntime {
                     continue;
                 }
                 let Ok(_permit) = conn.cap_gate.acquire().await else { continue };
-                if !conn.is_ready() || conn.closed.get() || rt.host.answerer.holder().is_some() {
+                let Some((live_rt, live_sid)) = live_session_for_host(conn, rt) else {
+                    break;
+                };
+                if !conn.is_ready() || conn.closed.get() || live_rt.host.answerer.holder().is_some() {
                     continue;
                 }
                 let caps = conn.caps.borrow().clone();
                 let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
-                if wants_answerer && access::authorize(conn, &rt.host, access::Op::Answerer).is_allowed() {
-                    let _ = apply_capabilities_on_session(conn, &rt.session_id, &rt.host, &caps).await;
+                if wants_answerer && access::authorize(conn, &live_rt.host, access::Op::Answerer).is_allowed() {
+                    let _ = apply_capabilities_on_session(conn, &live_sid, &live_rt.host, &caps).await;
                     break;
                 }
             }
@@ -733,6 +739,7 @@ pub(super) struct GlobalRegistrationRecord {
     pub kind: GlobalRegistrationKind,
     pub scope: ResolvedRegistrationScope,
     pub active_session_instances: std::collections::BTreeSet<String>,
+    pub confirmed: bool,
 }
 
 #[derive(Default)]
@@ -824,7 +831,7 @@ impl GlobalRegistrations {
             .filter_map(|gid| {
                 self.by_id
                     .get(gid)
-                    .filter(|rec| matches!(rec.scope, ResolvedRegistrationScope::All))
+                    .filter(|rec| rec.confirmed && matches!(rec.scope, ResolvedRegistrationScope::All))
                     .map(|rec| (gid.clone(), rec.clone()))
             })
             .collect()
@@ -882,6 +889,9 @@ struct Conn {
     /// sessions whose subscription activation is currently deferred in an in-flight request's
     /// `REQUEST_ACTIVATIONS` scope (prevents `stream_pump` from auto-subscribing before reply)
     deferred_subscriptions: RefCell<HashMap<String, usize>>,
+    /// notifications emitted during an in-flight `registration_context` service call, buffered
+    /// by registration ID until `PendingActivation::RegistrationNotes` flushes after the reply
+    pending_registration_notes: RefCell<HashMap<String, Vec<(String, J)>>>,
     /// per-session event stream cursors (`session_id` -> cursor + filter + failure watch)
     subscriptions: RefCell<HashMap<String, SubscriptionSlot>>,
     /// failure watches for internal per-session `status/changed` tracking cursors
@@ -912,6 +922,10 @@ struct Conn {
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
     /// LOCAL_PEERPID), when the platform reports one
     peer_pid: Option<u32>,
+    #[cfg(test)]
+    test_flush_barrier: RefCell<Option<(Rc<tokio::sync::Notify>, Rc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
+    test_disconnect_barrier: RefCell<Option<(Rc<tokio::sync::Notify>, Rc<tokio::sync::Notify>)>>,
 }
 
 #[derive(Clone, Default)]
@@ -958,7 +972,7 @@ impl Drop for DeferredSubscriptionGuard {
 
 /// Queued cursor replacement/addition or filter update activated strictly *after* the JSON-RPC
 /// response line is sent so replay/snapshot records never precede the reply frame.
-pub(super) enum PendingActivation {
+enum PendingActivation {
     Cursor {
         session_id: String,
         slot: Box<SubscriptionSlot>,
@@ -974,6 +988,111 @@ pub(super) enum PendingActivation {
         narrow_to_session: Option<String>,
     },
     UiReady(Arc<Host>),
+    RegistrationNotes(PendingRegistrationDelivery),
+}
+
+/// Owns a pending registration + buffered initial notifications from pre-invocation through reply
+/// delivery: if the call cancels, fails, or drops before the reply is queued, removes buffered
+/// notes and immediately releases any committed registration.
+struct PendingRegistrationDelivery {
+    conn: std::rc::Weak<Conn>,
+    targets: Vec<(Arc<Host>, u64)>,
+    id: Option<String>,
+    scoped: bool,
+    superseded: Vec<(String, bool)>,
+    delivered: bool,
+}
+
+pub(super) struct ActivatedRegistration {
+    id: String,
+    targets: Vec<(Arc<Host>, u64)>,
+    superseded: Vec<(String, bool)>,
+}
+
+fn push_unique_target(targets: &mut Vec<(Arc<Host>, u64)>, host: Arc<Host>, ctx_id: u64) {
+    if !targets.iter().any(|(h, cid)| *cid == ctx_id && Arc::ptr_eq(h, &host)) {
+        targets.push((host, ctx_id));
+    }
+}
+
+impl PendingRegistrationDelivery {
+    fn new(conn: &Rc<Conn>, host: Arc<Host>, ctx_id: u64, id: String) -> Self {
+        conn.pending_registration_notes.borrow_mut().insert(id.clone(), Vec::new());
+        Self {
+            conn: Rc::downgrade(conn),
+            targets: vec![(host, ctx_id)],
+            id: Some(id),
+            scoped: false,
+            superseded: Vec::new(),
+            delivered: false,
+        }
+    }
+
+    fn new_scoped(
+        conn: &Rc<Conn>,
+        targets: Vec<(Arc<Host>, u64)>,
+        id: String,
+        superseded: Vec<(String, bool)>,
+    ) -> Self {
+        Self { conn: Rc::downgrade(conn), targets, id: Some(id), scoped: true, superseded, delivered: false }
+    }
+
+    fn needs_reg_finalize(&self) -> bool {
+        self.scoped || !self.superseded.is_empty()
+    }
+
+    fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    fn mark_delivered_and_take_id(&mut self) -> Option<String> {
+        self.delivered = true;
+        self.id.take()
+    }
+
+    async fn abort_now(&mut self) {
+        let Some(id) = self.id.clone() else { return };
+        let mut targets = std::mem::take(&mut self.targets);
+        if let Some(conn) = self.conn.upgrade() {
+            conn.pending_registration_notes.borrow_mut().remove(&id);
+            conn.global_registrations.borrow_mut().remove(&id);
+            if self.scoped {
+                for (host, ctx_id) in conn.all_host_ctxs() {
+                    push_unique_target(&mut targets, host, ctx_id);
+                }
+            }
+        }
+        if !self.delivered {
+            for (host, ctx_id) in targets {
+                host.kernel.release_or_queue_registration(ctx_id, &id).await;
+            }
+        }
+        self.id = None;
+    }
+}
+
+impl Drop for PendingRegistrationDelivery {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut targets = std::mem::take(&mut self.targets);
+            if let Some(conn) = self.conn.upgrade() {
+                conn.pending_registration_notes.borrow_mut().remove(&id);
+                conn.global_registrations.borrow_mut().remove(&id);
+                if self.scoped {
+                    for (host, ctx_id) in conn.all_host_ctxs() {
+                        push_unique_target(&mut targets, host, ctx_id);
+                    }
+                }
+            }
+            if !self.delivered && !targets.is_empty() {
+                tokio::task::spawn_local(async move {
+                    for (host, ctx_id) in targets {
+                        host.kernel.release_or_queue_registration(ctx_id, &id).await;
+                    }
+                });
+            }
+        }
+    }
 }
 
 fn event_selected_for_config(
@@ -1211,6 +1330,10 @@ impl Conn {
         self.sub_wake.notify_one();
     }
 
+    pub(super) fn live_session_for_host(&self, rt: &Rc<SessionRuntime>) -> Option<(Rc<SessionRuntime>, String)> {
+        live_session_for_host(self, rt)
+    }
+
     pub(super) fn remove_session_ctx_if_host(&self, session_id: &str, host: &Arc<Host>) {
         let matched = {
             let mut ctxs = self.session_ctxs.borrow_mut();
@@ -1446,11 +1569,13 @@ impl Conn {
         }
     }
 
-    pub(super) fn activate_subscriptions(&self, activations: Vec<PendingActivation>) {
+    pub(super) fn activate_subscriptions(&self, activations: Vec<PendingActivation>) -> Vec<ActivatedRegistration> {
         if activations.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut snapshots = Vec::new();
+        let mut registration_notes = Vec::new();
+        let mut activated_regs = Vec::new();
         let mut touched_hosts: Vec<Arc<Host>> = Vec::new();
         {
             let mut subs = self.subscriptions.borrow_mut();
@@ -1533,8 +1658,26 @@ impl Conn {
                             host.emit_ui_ready_once().await;
                         });
                     }
+                    PendingActivation::RegistrationNotes(mut delivery) => {
+                        let superseded = std::mem::take(&mut delivery.superseded);
+                        let targets = std::mem::take(&mut delivery.targets);
+                        if let Some(reg_id) = delivery.mark_delivered_and_take_id() {
+                            if let Some(notes) = self.pending_registration_notes.borrow_mut().remove(&reg_id) {
+                                registration_notes.extend(notes);
+                            }
+                            if let Some(rec) = self.global_registrations.borrow_mut().by_id.get_mut(&reg_id) {
+                                rec.confirmed = true;
+                            }
+                            if !superseded.is_empty() {
+                                activated_regs.push(ActivatedRegistration { id: reg_id, targets, superseded });
+                            }
+                        }
+                    }
                 }
             }
+        }
+        for (method, params) in registration_notes {
+            self.notify(&method, params);
         }
         for h in touched_hosts {
             h.kernel.taps_changed();
@@ -1543,6 +1686,128 @@ impl Conn {
             self.send_snapshot_on(&host, ctx_id, snap);
         }
         self.sub_wake.notify_one();
+        activated_regs
+    }
+
+    /// Must be called while holding `self.reg_gate` BEFORE sending the registration `Ok` reply
+    /// so any concurrently opened sessions already observe confirmed scoped registrations.
+    async fn prepare_scoped_registrations(self: &Rc<Self>, activations: &mut [PendingActivation]) {
+        if self.closed.get() {
+            return;
+        }
+        for act in activations {
+            let PendingActivation::RegistrationNotes(delivery) = act else {
+                continue;
+            };
+            if !delivery.scoped {
+                continue;
+            }
+            let Some(reg_id) = delivery.id.clone() else {
+                continue;
+            };
+            let Some(rec) = self.global_registrations.borrow().by_id.get(&reg_id).cloned() else {
+                continue;
+            };
+            if !matches!(rec.scope, ResolvedRegistrationScope::All) {
+                continue;
+            }
+            for rt in self.rpc.active_sessions() {
+                if self.closed.get() {
+                    return;
+                }
+                let Some((live_rt, live_sid)) = live_session_for_host(self, &rt) else {
+                    continue;
+                };
+                let Some((kind, already_installed)) = self
+                    .global_registrations
+                    .borrow()
+                    .by_id
+                    .get(&reg_id)
+                    .filter(|r| matches!(r.scope, ResolvedRegistrationScope::All))
+                    .map(|r| (r.kind.clone(), r.active_session_instances.contains(&live_sid)))
+                else {
+                    break;
+                };
+                if already_installed {
+                    continue;
+                }
+                if !access::authorize(self, &live_rt.host, access::Op::GlobalRegistrations).is_allowed() {
+                    continue;
+                }
+                if inject_one_global_registration(self, &live_rt, &live_sid, &reg_id, &kind).await {
+                    if self.closed.get() {
+                        return;
+                    }
+                    if let Some((_, post_sid)) = live_session_for_host(self, &live_rt) {
+                        let ctx_opt = self.session_ctxs.borrow().values().find_map(|(w, cid)| {
+                            w.upgrade().filter(|h| Arc::ptr_eq(h, &live_rt.host)).map(|h| (h, *cid))
+                        });
+                        if let Some((h, cid)) = ctx_opt {
+                            push_unique_target(&mut delivery.targets, h, cid);
+                        }
+                        if let Some(live) = self.global_registrations.borrow_mut().by_id.get_mut(&reg_id) {
+                            live.active_session_instances.insert(post_sid);
+                        }
+                    } else if let Some((h, cid)) = prune_session_ctx_for_host(self, &live_rt.host) {
+                        h.kernel.release_or_queue_registration(cid, &reg_id).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Must be called while still holding `self.reg_gate` right after `activate_subscriptions`
+    /// so superseded `old_id`s are released before any subsequent `registrations.release`.
+    async fn release_superseded_registrations(self: &Rc<Self>, activated: Vec<ActivatedRegistration>) {
+        for reg in activated {
+            let live_sids: std::collections::BTreeSet<String> = self
+                .global_registrations
+                .borrow()
+                .by_id
+                .get(&reg.id)
+                .map(|r| r.active_session_instances.clone())
+                .unwrap_or_default();
+            for (old_id, fully_replaced) in reg.superseded {
+                if fully_replaced {
+                    for (host, cid) in self.all_host_ctxs() {
+                        let _ = host.kernel.release_registration(cid, &old_id).await;
+                    }
+                    self.global_registrations.borrow_mut().remove(&old_id);
+                } else {
+                    let mut released_sids = live_sids.clone();
+                    for (sid, host, cid) in self.all_session_host_ctxs() {
+                        let matched = reg.targets.iter().any(|(h, c)| *c == cid && Arc::ptr_eq(h, &host))
+                            || released_sids.contains(&sid);
+                        if matched {
+                            let _ = host.kernel.release_registration(cid, &old_id).await;
+                            released_sids.insert(sid);
+                            if let Some(post_sid) = live_sid_for_host(self, &host) {
+                                released_sids.insert(post_sid);
+                            }
+                        }
+                    }
+                    for (host, cid) in &reg.targets {
+                        let _ = host.kernel.release_registration(*cid, &old_id).await;
+                        if let Some(post_sid) = live_sid_for_host(self, host) {
+                            released_sids.insert(post_sid);
+                        }
+                    }
+                    if let Some(old_rec) = self.global_registrations.borrow_mut().by_id.get_mut(&old_id) {
+                        for sid in &released_sids {
+                            old_rec.active_session_instances.remove(sid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn abort_activations(&self, activations: Vec<PendingActivation>) {
+        for act in activations {
+            if let PendingActivation::RegistrationNotes(mut delivery) = act {
+                delivery.abort_now().await;
+            }
+        }
     }
 
     fn send_snapshot_on(&self, host: &Host, ctx_id: u64, mut snap: proto::BaselineSnapshotParams) {
@@ -1617,12 +1882,12 @@ impl Conn {
         out
     }
 
-    fn send(&self, m: &Message) {
+    fn send(&self, m: &Message) -> bool {
         if self.has_tap_failure() {
             self.fail_stream();
         }
         if self.overflowed.get() {
-            return;
+            return false;
         }
         let projectors = self.active_projectors();
         let projected;
@@ -1634,11 +1899,13 @@ impl Conn {
         };
         let Ok(s) = serde_json::to_string(outbound) else {
             self.fail_stream();
-            return;
+            return false;
         };
         if !self.queue_line(s) {
             self.fail_stream();
+            return false;
         }
+        true
     }
 
     fn send_raw_event(&self, params_json: &str) {
@@ -1695,6 +1962,14 @@ impl Conn {
         if !delivered {
             self.fail_stream();
             return false;
+        }
+        #[cfg(test)]
+        {
+            let barrier = self.test_flush_barrier.borrow().clone();
+            if let Some((entered, release)) = barrier {
+                entered.notify_one();
+                release.notified().await;
+            }
         }
         true
     }
@@ -2446,8 +2721,92 @@ fn queue_ui_ready_active(conn: &Conn, activations: &mut Vec<PendingActivation>) 
     }
 }
 
+async fn inject_one_global_registration(
+    conn: &Rc<Conn>,
+    rt: &Rc<SessionRuntime>,
+    session_id: &str,
+    id: &str,
+    kind: &GlobalRegistrationKind,
+) -> bool {
+    let outcome = match kind {
+        GlobalRegistrationKind::Contract { service, method, validated_arguments, callback_names, .. } => {
+            services::inject_global_contract_on(
+                conn,
+                rt,
+                session_id,
+                id,
+                service,
+                method,
+                validated_arguments,
+                callback_names,
+            )
+            .await
+        }
+        GlobalRegistrationKind::Service { definition } => {
+            services::inject_global_service_on(conn, rt, session_id, id, definition).await
+        }
+    };
+    match outcome {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("rpc global registration `{id}` inject into {session_id}: {err}");
+            let plugin_label = match kind {
+                GlobalRegistrationKind::Contract { service, .. } => service.as_str(),
+                GlobalRegistrationKind::Service { definition } => definition.name.as_str(),
+            };
+            rt.host.kernel.notify_error(
+                plugin_label,
+                &format!("global registration `{id}` inject into {session_id}"),
+                &err,
+            );
+            false
+        }
+    }
+}
+
+fn prune_session_ctx_for_host(conn: &Conn, host: &Arc<Host>) -> Option<(Arc<Host>, u64)> {
+    let mut removed = None;
+    conn.session_ctxs.borrow_mut().retain(|_, (w, cid)| {
+        if removed.is_none()
+            && let Some(h) = w.upgrade()
+            && Arc::ptr_eq(&h, host)
+        {
+            removed = Some((h, *cid));
+            return false;
+        }
+        true
+    });
+    removed
+}
+
+fn live_session_for_host(conn: &Conn, rt: &Rc<SessionRuntime>) -> Option<(Rc<SessionRuntime>, String)> {
+    if rt.cancel.is_cancelled() {
+        return None;
+    }
+    let live_rt = conn.rpc.active_sessions().into_iter().find(|cur| Arc::ptr_eq(&cur.host, &rt.host))?;
+    if live_rt.cancel.is_cancelled() {
+        return None;
+    }
+    let live_sid = conn
+        .session_ctxs
+        .borrow()
+        .iter()
+        .find_map(|(sid, (w, _))| w.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &rt.host)).then(|| sid.clone()))
+        .or_else(|| rt.host.kernel.event_log().session_identity().0.filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| live_rt.session_id.clone());
+    Some((live_rt, live_sid))
+}
+
+fn live_sid_for_host(conn: &Conn, host: &Arc<Host>) -> Option<String> {
+    let cur_rt = conn.rpc.active_sessions().into_iter().find(|cur| Arc::ptr_eq(&cur.host, host))?;
+    live_session_for_host(conn, &cur_rt).map(|(_, sid)| sid)
+}
+
 async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>) {
-    if !access::authorize(conn, &rt.host, access::Op::GlobalRegistrations).is_allowed() {
+    let Some((live_rt, _)) = live_session_for_host(conn, rt) else {
+        return;
+    };
+    if !access::authorize(conn, &live_rt.host, access::Op::GlobalRegistrations).is_allowed() {
         return;
     }
     let Ok(_reg_permit) = conn.reg_gate.acquire().await else {
@@ -2456,40 +2815,42 @@ async fn inject_global_registrations_on(conn: &Rc<Conn>, rt: &Rc<SessionRuntime>
     if !conn.is_ready() || conn.closed.get() {
         return;
     }
+    if live_session_for_host(conn, rt).is_none() {
+        return;
+    }
     let entries = conn.global_registrations.borrow().all_scoped_entries();
     if entries.is_empty() {
         return;
     }
     for (id, record) in entries {
-        if !conn.global_registrations.borrow().by_id.contains_key(&id) {
+        if !conn.is_ready() || conn.closed.get() {
+            return;
+        }
+        let Some((cur_rt, cur_sid)) = live_session_for_host(conn, rt) else {
+            return;
+        };
+        if !conn
+            .global_registrations
+            .borrow()
+            .by_id
+            .get(&id)
+            .is_some_and(|r| r.confirmed && !r.active_session_instances.contains(&cur_sid))
+        {
             continue;
         }
-        let outcome = match &record.kind {
-            GlobalRegistrationKind::Contract { service, method, validated_arguments, callback_names, .. } => {
-                services::inject_global_contract_on(conn, rt, &id, service, method, validated_arguments, callback_names)
-                    .await
+        if inject_one_global_registration(conn, &cur_rt, &cur_sid, &id, &record.kind).await {
+            if conn.closed.get() {
+                return;
             }
-            GlobalRegistrationKind::Service { definition } => {
-                services::inject_global_service_on(conn, rt, &id, definition).await
-            }
-        };
-        match outcome {
-            Ok(()) => {
+            if let Some((_, post_sid)) = live_session_for_host(conn, rt) {
                 if let Some(rec) = conn.global_registrations.borrow_mut().by_id.get_mut(&id) {
-                    rec.active_session_instances.insert(rt.session_id.clone());
+                    rec.active_session_instances.insert(post_sid);
                 }
-            }
-            Err(err) => {
-                tracing::warn!("rpc global registration `{id}` inject into {}: {err}", rt.session_id);
-                let plugin_label = match &record.kind {
-                    GlobalRegistrationKind::Contract { service, .. } => service.as_str(),
-                    GlobalRegistrationKind::Service { definition } => definition.name.as_str(),
-                };
-                rt.host.kernel.notify_error(
-                    plugin_label,
-                    &format!("global registration `{id}` inject into {}", rt.session_id),
-                    &err,
-                );
+            } else {
+                if let Some((h, cid)) = prune_session_ctx_for_host(conn, &cur_rt.host) {
+                    h.kernel.release_or_queue_registration(cid, &id).await;
+                }
+                return;
             }
         }
     }

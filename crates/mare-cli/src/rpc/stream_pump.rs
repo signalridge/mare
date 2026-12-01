@@ -54,7 +54,14 @@ pub(super) fn attach_connection_listeners_on(
                 .unwrap_or_default();
             let truncated = ev_json.get("truncated").and_then(J::as_bool).unwrap_or(false);
             let note = proto::FsChangedNotification { watch_id: watch_id.to_string(), changed_paths, truncated };
-            conn.notify(methods::FS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            let params = serde_json::to_value(note).unwrap_or(J::Null);
+            let mut pending = conn.pending_registration_notes.borrow_mut();
+            if let Some(buf) = pending.get_mut(watch_id) {
+                buf.push((methods::FS_CHANGED.to_owned(), params));
+            } else {
+                drop(pending);
+                conn.notify(methods::FS_CHANGED, params);
+            }
         }
         Ok(())
     }) && let Err(error) =

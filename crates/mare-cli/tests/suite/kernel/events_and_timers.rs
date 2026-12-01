@@ -464,7 +464,12 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
                     request = {
                         owner = "agent",
                         events = {
-                            prepare = { doc = "prepare", mode = "serial", expose = "lua" },
+                            prepare = {
+                                doc = "prepare",
+                                mode = "serial",
+                                expose = "lua",
+                                projection = { token_fields = { "cancel" } },
+                            },
                         },
                     },
                 }"#,
@@ -545,7 +550,12 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
                             request = {
                                 owner = "req_probe",
                                 events = {
-                                    build = { doc = "build", mode = "emit", expose = "lua" },
+                                    build = {
+                                        doc = "build",
+                                        mode = "emit",
+                                        expose = "lua",
+                                        projection = { token_fields = { "cancel" } },
+                                    },
                                 },
                             },
                         },
@@ -570,7 +580,6 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
                         model = { provider = "faux", id = "echo" },
                         messages = messages,
                         cancel = mare.task.token(),
-                        _rebuild_tool_declarations = function(r) return r end,
                     }
                     "#,
                 )
@@ -587,7 +596,6 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
             assert_eq!(ev.name, "request/build");
             assert_eq!(ev.payload["messages"].as_array().map(|a| a.len()), Some(2500));
             assert!(ev.payload.get("cancel").is_none());
-            assert!(ev.payload.get("_rebuild_tool_declarations").is_none());
             assert!(k.problems().is_empty(), "unexpected tap problems: {:?}", k.problems());
         })
         .await;

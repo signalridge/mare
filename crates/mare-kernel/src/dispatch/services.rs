@@ -147,6 +147,31 @@ impl Kernel {
         contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).cloned()
     }
 
+    /// Register a named domain [`crate::EventCodec`] invoked by event contracts that declare
+    /// `projection = { codec = "<name>" }`.
+    pub fn register_event_codec(&self, name: impl Into<String>, codec: Arc<dyn crate::EventCodec>) {
+        self.st().event_codecs.insert(name.into(), codec);
+    }
+
+    /// Look up a previously registered [`crate::EventCodec`] by contract name.
+    pub fn event_codec(&self, name: &str) -> Option<Arc<dyn crate::EventCodec>> {
+        self.st().event_codecs.get(name).cloned()
+    }
+
+    /// Resolve the active projection codec for `event` from loaded contract and protocol
+    /// declarations (empty/strict when the event declares no runtime projection fields).
+    pub fn event_projection(&self, event: &str) -> super::contracts::EventProjection {
+        if let Some(spec) = self.event_spec(event) {
+            return spec.projection;
+        }
+        if let Some(def) = mare_protocol::event_registry::find(event)
+            && let Some(codec) = def.projection_codec
+        {
+            return super::contracts::EventProjection { codec: Some(codec.to_owned()), ..Default::default() };
+        }
+        super::contracts::EventProjection::default()
+    }
+
     /// Whether `event` is declared `expose = "process"` in any active contract.
     pub fn is_process_event(&self, event: &str) -> bool {
         self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::EventReach::Process)
@@ -796,13 +821,10 @@ mod tests {
             }
         })
         .unwrap();
-        kernel
-            .st()
-            .ctxs
-            .get_mut(&owner)
-            .unwrap()
-            .registrations
-            .insert("held".into(), Rc::new(tokio::sync::Mutex::new(Some(disposer))));
+        kernel.st().ctxs.get_mut(&owner).unwrap().registrations.insert(
+            "held".into(),
+            Rc::new(RefCell::new(crate::dispatch::service_rpc::RegistrationSlot::new(Some(disposer)))),
+        );
         (entered_rx, release_tx)
     }
 

@@ -304,7 +304,7 @@ return function(D)
 			local sink, flush, is_message_started, get_id, reset_id =
 				request.create_stream_sink(req.model, reservation.id)
 			active_reset_id = reset_id
-			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id)
+			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
 			local started = is_message_started()
 			if request.try_recover_response(S, msg, started, get_id(), reset_id) == "retry" then
 				emit_step_completed({

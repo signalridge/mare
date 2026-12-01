@@ -45,6 +45,10 @@ class LuaApiPageTests(unittest.TestCase):
         )
         self.assertIn("## ctx.theme", page)
         self.assertIn("| `ctx:get(name)` |", page)
+        self.assertIn("## mare.RegistrationContext", page)
+        self.assertIn("| `registration.id` |", page)
+        self.assertIn("| `registration:on_abort(fn)` |", page)
+        self.assertIn("| `registration:on_commit(fn)` |", page)
         self.assertEqual(gen_docs.stale_pages({PAGE: page}), [])
 
     def test_a_changed_method_doc_makes_the_page_stale(self):

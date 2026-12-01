@@ -555,7 +555,7 @@ async fn a_full_contract_refuses_a_class_method_it_does_not_declare() {
 /// `---@class C` directly followed (after its own `---` lines) by `local X = {}`, and the
 /// `function X:method(` declared on that local.
 fn luals_methods(dir: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let class = regex::Regex::new(r"^---@class ([\w.]+)").unwrap();
+    let class = regex::Regex::new(r"^---@class (?:\(exact\) )?([\w.]+)").unwrap();
     let local = regex::Regex::new(r"^local (\w+) = \{\}").unwrap();
     let method = regex::Regex::new(r"^function (\w+):(\w+)\(").unwrap();
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1098,7 +1098,7 @@ type ClassFields = BTreeMap<String, BTreeMap<String, (bool, String)>>;
 /// The `---@field` lines of every class in `types/`.
 fn class_fields() -> ClassFields {
     let field = regex::Regex::new(r"^---@field (\w+)(\??) (\S+)").unwrap();
-    let class = regex::Regex::new(r"^---@class ([\w.]+)").unwrap();
+    let class = regex::Regex::new(r"^---@class (?:\(exact\) )?([\w.]+)").unwrap();
     let mut fields = ClassFields::new();
     for (_, text) in read_all("types") {
         let mut current = None;

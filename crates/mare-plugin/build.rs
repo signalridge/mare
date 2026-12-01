@@ -380,6 +380,7 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             let _ = writeln!(contracts_code, "                result: {result_id},");
             let _ = writeln!(contracts_code, "                lua_result: {},", fmt_opt_str_slice(&m.lua_result));
             let _ = writeln!(contracts_code, "                registration: {},", m.registration);
+            let _ = writeln!(contracts_code, "                registration_context: {},", m.registration_context);
             let _ = writeln!(contracts_code, "                optional: {},", m.optional);
             contracts_code.push_str("                callbacks: &[");
             for (i, (ck, cv)) in m.callbacks.iter().enumerate() {
@@ -507,6 +508,15 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             let _ = writeln!(contracts_code, "                example: {},", fmt_opt_u32(example_id));
             let _ = writeln!(contracts_code, "                result: {},", fmt_opt_u32(result_id));
             let _ = writeln!(contracts_code, "                emitters: {},", fmt_str_slice(&ev.emitters));
+            let _ = writeln!(contracts_code, "                projection: StaticEventProjection {{");
+            let _ = writeln!(contracts_code, "                    codec: {},", fmt_opt_str(&ev.projection.codec));
+            let _ = writeln!(
+                contracts_code,
+                "                    token_fields: {},",
+                fmt_str_slice(&ev.projection.token_fields)
+            );
+            let _ = writeln!(contracts_code, "                    cancel_arg: {:?},", ev.projection.cancel_arg);
+            contracts_code.push_str("                },\n");
             contracts_code.push_str("            }),\n");
         }
         contracts_code.push_str("        ],\n");

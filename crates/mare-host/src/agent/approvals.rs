@@ -47,11 +47,13 @@ pub(super) fn bridge_approvals(
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
+    let kernel = host.kernel.clone();
     let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
         let tx = tx.clone();
         let origin = origin.clone();
         let permission_grants = permission_grants.clone();
         let child_approvals = child_approvals.clone();
+        let kernel = kernel.clone();
         async move {
             let deny_reason = |reason: String| async {
                 let t = lua.create_table()?;
@@ -61,7 +63,7 @@ pub(super) fn bridge_approvals(
             };
             let event_name = "tool/approval";
             let args = mare_kernel::strip_event_envelope(args);
-            let projected = match mare_kernel::project_event_args(&lua, event_name, args) {
+            let projected = match mare_kernel::project_event_args_on(&kernel, event_name, args) {
                 Ok(projected) => projected,
                 Err(e) => {
                     return deny_reason(format!("approval argument conversion failed: {e}")).await;

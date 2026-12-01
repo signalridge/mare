@@ -557,8 +557,8 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
         .await;
 }
 
-/// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token and
-/// `_rebuild_tool_declarations` function). Both RPC `request/build` hooks (including return-value
+/// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token) without
+/// attaching private callback fields onto `req`. Both RPC `request/build` hooks (including return-value
 /// restoration of runtime fields and `model` identity) and ordinary `tap` must succeed end-to-end.
 #[tokio::test]
 async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
@@ -647,8 +647,10 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                         assert!(req.get("cancel").is_none(), "cancel token must be projected out: {req}");
                         assert!(
                             req.get("_rebuild_tool_declarations").is_none(),
-                            "_rebuild_tool_declarations must be projected out: {req}"
+                            "_rebuild_tool_declarations must never appear on request/build: {req}"
                         );
+                        assert!(req.get("on_attempt").is_none(), "on_attempt must never appear on request/build: {req}");
+                        assert!(req.get("on_reset").is_none(), "on_reset must never appear on request/build: {req}");
                         let provider = req["model"]["provider"].as_str().unwrap_or("").to_string();
                         req["system"] = json!(format!("rpc-edited-{provider}"));
                         seen_providers.push(provider);

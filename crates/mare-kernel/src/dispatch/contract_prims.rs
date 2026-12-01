@@ -47,6 +47,10 @@ struct GuardHandle(Option<std::rc::Rc<super::service_rpc::ServiceExports>>);
 
 impl UserData for GuardHandle {}
 
+struct PendingRegistrationCell(RefCell<Option<crate::PendingRegistration>>);
+
+impl UserData for PendingRegistrationCell {}
+
 pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let gone = || mlua::Error::runtime("kernel is gone");
@@ -243,6 +247,68 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
                 }
             }
             Ok(())
+        })?,
+    )?;
+    let k_begin = kernel.clone();
+    t.set(
+        "begin_registration",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, owner: Option<u64>| {
+            let kernel = Kernel::from_weak(&k_begin).ok_or_else(gone)?;
+            let pending = kernel.reserve_registration_optional(owner, None).map_err(|err| {
+                mlua::Error::external(mare_shared::errors::Coded { code: "inactive_ctx", message: err.to_string() })
+            })?;
+            let reg_ctx = pending.registration_context()?;
+            let cell = lua.create_userdata(PendingRegistrationCell(RefCell::new(Some(pending))))?;
+            Ok((reg_ctx, Value::UserData(cell)))
+        })?,
+    )?;
+    t.set(
+        "commit_registration",
+        mare_shared::lua::reg::internal_async_fn(
+            lua,
+            move |_, (pending, dispose, reg_id): (Option<AnyUserData>, Value, String)| async move {
+                let Some(ud) = pending else {
+                    return Ok((dispose, reg_id));
+                };
+                let Some(pending) = ud.borrow::<PendingRegistrationCell>()?.0.borrow_mut().take() else {
+                    return Err(mlua::Error::runtime("registration already consumed"));
+                };
+                let id = pending.commit(dispose.clone()).await.map_err(|err| {
+                    let code = match err {
+                        crate::ServiceCallError::CallerDisposed => "inactive_ctx",
+                        _ => "invalid_result",
+                    };
+                    mlua::Error::external(mare_shared::errors::Coded { code, message: err.to_string() })
+                })?;
+                Ok((dispose, id))
+            },
+        )?,
+    )?;
+    t.set(
+        "abort_registration",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, pending: Option<AnyUserData>| {
+            if let Some(ud) = pending
+                && let Ok(cell) = ud.borrow::<PendingRegistrationCell>()
+            {
+                let _ = cell.0.borrow_mut().take();
+            }
+            Ok(())
+        })?,
+    )?;
+    let k_release = kernel.clone();
+    t.set(
+        "release_registration",
+        mare_shared::lua::reg::internal_async_fn(lua, move |_, (owner, id): (Option<u64>, String)| {
+            let k_release = k_release.clone();
+            async move {
+                let kernel = Kernel::from_weak(&k_release).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                kernel.release_registration_for_lua(owner, &id).await.map_err(|err| {
+                    mlua::Error::external(mare_shared::errors::Coded {
+                        code: "release_failed",
+                        message: err.to_string(),
+                    })
+                })
+            }
         })?,
     )?;
     t.set(

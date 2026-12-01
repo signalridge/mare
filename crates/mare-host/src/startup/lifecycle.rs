@@ -425,6 +425,7 @@ impl Host {
             let _ = super::session_identity::write_session_identity(&kernel, &identity, None, id, false);
         }
         kernel.install_parsed_service_contracts(parsed_contracts)?;
+        mare_plugin::install_event_codecs(&kernel);
         // Essential and explicitly required failures block requests; other failures warn.
         let mut failures: Vec<PluginFailure> = vec![];
         for (file, e) in config_errors {

@@ -121,11 +121,12 @@ return {
 				errors = { "not_found", "io_failed" },
 			},
 			watch = {
-				doc = "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+				doc = "Watch a workspace path for policy-filtered filesystem changes (returns `(dispose, registration_id)` in Lua or `{ registration_id }` over RPC; providers receive `mare.RegistrationContext` with `id`, `on_abort` sync/async cleanup, and `on_commit` hooks; initial events flush only after registration commit and RPC reply queuing, and release runs via `dispose()` or `registrations.release`).",
 				expose = "both",
 				confined = true,
 				access = "primary",
 				registration = true,
+				registration_context = true,
 				host_local = true,
 				params = object({ path = string }, { "path" }),
 				order = { "path" },

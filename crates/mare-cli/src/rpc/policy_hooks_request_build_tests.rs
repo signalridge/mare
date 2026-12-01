@@ -419,11 +419,11 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
         .await;
 }
 
-/// A checked waterfall over a model table (function-valued parameter
-/// rules) through an RPC hook (request/build, the protocol's remote waterfall). Returned as is
-/// (`{ next = true, value = M }`), the next listener and the caller get the original table,
-/// functions included; changed, the waterfall fails instead of passing on a model that silently
-/// lost its functions.
+/// A checked waterfall over a request carrying a model table (function-valued parameter
+/// rules) through an RPC hook (`request/build`). Returned as is (`{ next = true, value = req }`),
+/// the next listener and the caller get the original model table, functions included; changed, the
+/// waterfall fails instead of passing on a model that silently lost its functions. Also verifies
+/// `request/build` rejects a bare model table without inferring shape from `{id, provider}`.
 #[tokio::test]
 async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
     tokio::task::LocalSet::new()
@@ -437,7 +437,7 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
                     if msg["method"] == methods::CALLBACK_CALL {
                         let mut value = msg["params"]["arguments"]["args"][0].clone();
                         if rename.get() {
-                            value["name"] = json!("renamed");
+                            value["model"]["name"] = json!("renamed");
                         }
                         rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"next":true,"value":value}}))
                             .await;
@@ -448,9 +448,9 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
             host.lua()
                 .load(
                     r#"NEXT_SAW = nil
-                    rb_ctx:on("request/build", function(m, next)
-                        NEXT_SAW = type(m.params.custom.wire.responses) == "function"
-                        return next(m)
+                    rb_ctx:on("request/build", function(r, next)
+                        NEXT_SAW = type(r.model.params.custom.wire.responses) == "function"
+                        return next(r)
                     end)"#,
                 )
                 .exec()
@@ -459,9 +459,10 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
                 NEXT_SAW = nil
                 local M = { id = "m", provider = "p", name = "M",
                     params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }
-                local ok, out = pcall(function() return rb_ctx:get("bus"):waterfall_checked("request/build", M) end)
+                local req = { model = M }
+                local ok, out = pcall(function() return rb_ctx:get("bus"):waterfall_checked("request/build", req) end)
                 if not ok then return "error: " .. tostring(out) end
-                return (out == M and type(out.params.custom.wire.responses) == "function") and "same" or "changed"
+                return (out.model == M and type(out.model.params.custom.wire.responses) == "function") and "same" or "changed"
             "#;
             let same: String = host.lua().load(run).eval_async().await.unwrap();
             assert_eq!(same, "same", "returned as is: the original model");
@@ -470,6 +471,21 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
             change.set(true);
             let changed: String = host.lua().load(run).eval_async().await.unwrap();
             assert!(changed.starts_with("error:") && changed.contains("functions"), "{changed}");
+            let bare_err: String = host
+                .lua()
+                .load(
+                    r#"
+                local M = { id = "m", provider = "p", name = "M",
+                    params = { custom = { wire = { responses = function() end } } } }
+                local ok, err = pcall(function() return rb_ctx:get("bus"):waterfall_checked("request/build", M) end)
+                assert(not ok, "bare model holding functions must not bypass request/build contract")
+                return tostring(err)
+            "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(bare_err.contains("unsupported JSON value"), "{bare_err}");
             client.abort();
             finish(host, server).await;
         })

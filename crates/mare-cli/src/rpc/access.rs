@@ -749,6 +749,7 @@ pub(super) mod tests {
                         explicit_sessions: RefCell::new(std::collections::HashSet::new()),
                         suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
                         deferred_subscriptions: RefCell::new(HashMap::new()),
+                        pending_registration_notes: RefCell::new(HashMap::new()),
                         subscriptions: RefCell::new(HashMap::new()),
                         tracking_failures: RefCell::new(HashMap::new()),
                         sub_wake: Arc::new(tokio::sync::Notify::new()),
@@ -767,6 +768,8 @@ pub(super) mod tests {
                         principal,
                         remote_transport: !principal.is_remote_admin(),
                         peer_pid: None,
+                        test_flush_barrier: RefCell::new(None),
+                        test_disconnect_barrier: RefCell::new(None),
                     }
                 };
 

@@ -780,8 +780,9 @@ return {
 				lua = {
 					req = "mare.LlmRequest",
 					sink = "fun(ev: mare.StreamEvent)?",
+					control = "mare.LlmStreamControl?",
 				},
-				order = { "req", "sink" },
+				order = { "req", "sink", "control" },
 				result = { type = "object", additionalProperties = true },
 				lua_result = "mare.Message",
 			},
@@ -1261,6 +1262,7 @@ return {
 				mode = "emit",
 				expose = "process",
 				retain = "last",
+				projection = { codec = "llm/model_field" },
 				data = object({
 					model = model,
 					effort = string,
@@ -1287,6 +1289,7 @@ return {
 				mode = "emit",
 				expose = "process",
 				retain = "last",
+				projection = { codec = "llm/model_field" },
 				data = object({
 					model = model,
 					param = string,

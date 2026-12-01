@@ -161,17 +161,21 @@ return function(D)
 		req.purpose = req.purpose or "agent"
 		req = ctx.llm:constrain_request(req)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
-		local decl_holder = { tools = declared_tools }
+		local decl_holder = { base = declared_tools, tools = declared_tools }
 		req.tools = request_tools
 		local active_auto = auto_system
 		if auto_prefix and context then
 			active_auto = context:system_prompt(model, agent, { tools = request_tools })
 			req.system = auto_prefix .. active_auto .. auto_suffix
 		end
-		local function narrow_declarations(kept)
-			local current = decl_holder.tools
+		local function narrow_declarations(names)
+			local current = decl_holder.base
 			if type(current) ~= "table" then
 				return
+			end
+			local kept = {}
+			for _, name in ipairs(names or {}) do
+				kept[name] = true
 			end
 			local narrowed = {}
 			for name, binding in pairs(current) do
@@ -299,20 +303,19 @@ return function(D)
 			return out
 		end
 		local request_base = copy_request(req)
-		-- This internal callback is consumed by llm/send after request/build hooks. Keep it out of
-		-- the fallback rebuild base so public RPC request/build hooks only receive serializable data.
-		req._on_wire_tools_filtered = narrow_declarations
 		-- A fallback is a new provider request and may enable different tools or produce a
 		-- different dynamic schema. Bind its actual declarations to its response, not to
 		-- the primary model's request.
-		req._rebuild_tool_declarations = function(fallback_req)
-			local fallback_model = model_snapshot.copy(fallback_req.model)
+		decl_holder.narrow = narrow_declarations
+		decl_holder.prepare_fallback = function(fallback_req)
+			local target_model = fallback_req.model
+			local fallback_model = model_snapshot.copy(target_model)
 			local frozen_fallback_model = model_snapshot.copy(fallback_model)
 			local fallback_history = lib.copy_deep(A.messages)
 			local incoming = fallback_req
 			fallback_req = copy_request(request_base)
 			fallback_req.params_overlay = nil
-			for _, key in ipairs({ "request_id", "attempt", "on_attempt", "no_fallback", "_rebuild_tool_declarations" }) do
+			for _, key in ipairs({ "request_id", "attempt", "no_fallback" }) do
 				fallback_req[key] = incoming[key]
 			end
 			fallback_req.model = fallback_model
@@ -330,12 +333,11 @@ return function(D)
 				fallback_req.effort = ctx.llm:clamp_effort(fallback_model, fallback_req.effort)
 			end
 			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
-			fallback_req.tools, decl_holder.tools = wire, bound
+			fallback_req.tools, decl_holder.base, decl_holder.tools = wire, bound, bound
 			if fb_prefix and context then
 				local fb_auto = context:system_prompt(fallback_model, agent, { tools = wire })
 				fallback_req.system = fb_prefix .. fb_auto .. fb_suffix
 			end
-			fallback_req._on_wire_tools_filtered = narrow_declarations
 			if prepare(fallback_req, fallback_history) then
 				local start = lib.find_history(request_base.messages, fallback_history)
 				if start then
@@ -481,7 +483,7 @@ return function(D)
 		return sink, flush, is_message_started, get_id, reset_id
 	end
 
-	local function execute_request(S, req, request_lease, sink, flush, reset_id)
+	local function execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
 		-- request marker: a stable id, generated on the first submission
 		-- and reused by network retries (llm) and crash retries (resume); written durably
 		-- before the request is sent. Only the marker — never streamed partial replies.
@@ -496,20 +498,33 @@ return function(D)
 		-- on their own (they would repeat what already happened while
 		-- the record is stale); llm reads `no_fallback` once the request has ended
 		req.no_fallback = A.persist_error ~= nil or nil
-		req.on_reset = reset_id
-		req.on_attempt = function(n)
-			-- no automatic retry during a persistence fault
-			if A.persist_error then
-				req.no_fallback = true
-				return false
-			end
-			local ok = persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
-				== true
-			if not ok then
-				req.no_fallback = true
-			end
-			return ok
-		end
+		local control = {
+			prepare_fallback = decl_holder and decl_holder.prepare_fallback or nil,
+			tools_selected = decl_holder and decl_holder.narrow or nil,
+			reset = function(status)
+				if decl_holder then
+					decl_holder.tools = decl_holder.base
+				end
+				if reset_id then
+					reset_id(status)
+				end
+			end,
+			before_retry = function(n)
+				-- no automatic retry during a persistence fault
+				if A.persist_error then
+					req.no_fallback = true
+					return false
+				end
+				local ok = persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
+					== true
+				if not ok then
+					req.no_fallback = true
+				elseif decl_holder then
+					decl_holder.tools = decl_holder.base
+				end
+				return ok
+			end,
+		}
 		local off_fallback = ctx:on("llm/fallback", function() end)
 		local _cleanup <close> = setmetatable({}, {
 			__close = function()
@@ -517,7 +532,7 @@ return function(D)
 			end,
 		})
 		D.activity.request(req)
-		local msg = ctx.llm:stream(req, sink)
+		local msg = ctx.llm:stream(req, sink, control)
 		D.activity.settled()
 		request_lease:release()
 		flush()

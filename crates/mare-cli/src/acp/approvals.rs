@@ -325,12 +325,14 @@ pub(super) fn install(
         let host_cwd = host.cwd.clone();
         let session_cancel = session_cancel.clone();
         let projector = projector.clone();
+        let kernel = host.kernel.clone();
         let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
             let conn = conn.clone();
             let sid = sid.clone();
             let host_cwd = host_cwd.clone();
             let session_cancel = session_cancel.clone();
             let projector = projector.clone();
+            let kernel = kernel.clone();
             async move {
                 let vote = |decision: &str,
                             grant: Option<&str>,
@@ -362,7 +364,7 @@ pub(super) fn install(
                 };
                 let event_name = format!("{kind}/approval");
                 let args = mare_kernel::strip_event_envelope(args);
-                let projected = match mare_kernel::project_event_args(&lua, &event_name, args) {
+                let projected = match mare_kernel::project_event_args_on(&kernel, &event_name, args) {
                     Ok(projected) => projected,
                     Err(e) => {
                         return vote(
