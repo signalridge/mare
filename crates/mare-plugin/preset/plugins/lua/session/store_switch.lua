@@ -190,7 +190,11 @@ end
 
 -- Child sessions use the host-assigned public session id when initialized.
 local function new_session_id()
-	return (mare.mode == "child" and mare.args and mare.args.session_id) or mare.crypto.uuid()
+	local child_id = mare.mode == "child" and mare.args and mare.args.session_id or nil
+	if type(child_id) == "string" and child_id ~= "" then
+		return child_id
+	end
+	return mare.crypto.uuid()
 end
 
 -- A detached state for a pending load. No live session or agent state is touched.
@@ -465,6 +469,9 @@ local function publish(st, lease, snapshot, rev, messages)
 		for k, v in pairs(snapshot) do
 			st.S[k] = v
 		end
+		if st.rotate_owner_secret then
+			st.rotate_owner_secret()
+		end
 		lease.committed = true
 		if st.ctx and st.ctx.kernel and st.ctx.kernel.mark_call_committed then
 			st.ctx.kernel:mark_call_committed()
@@ -600,6 +607,7 @@ return function(opts)
 		checked_call = opts.checked_call,
 		close_file = opts.close_file,
 		is_retired = opts.is_retired,
+		rotate_owner_secret = opts.rotate_owner_secret,
 		has_active_writes = opts.has_active_writes,
 		ctx = D.ctx,
 		S = D.S,

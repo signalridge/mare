@@ -2976,6 +2976,9 @@
         "also_global": {
           "type": "boolean"
         },
+        "correlation_id": {
+          "type": "string"
+        },
         "effort": {
           "type": "string"
         },
@@ -2983,6 +2986,9 @@
           "type": "boolean"
         },
         "scope_name": {
+          "type": "string"
+        },
+        "source": {
           "type": "string"
         },
         "target": {
@@ -3016,11 +3022,17 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "correlation_id": {
+          "type": "string"
+        },
         "ref": {
           "type": "string"
         },
         "save": {
           "type": "boolean"
+        },
+        "source": {
+          "type": "string"
         },
         "target": {
           "enum": [

@@ -61,16 +61,16 @@ return function(D)
 		opts = opts or {}
 		local ext_id
 		for key, value in pairs(opts) do
-			if key == "session_id" or key == "session_epoch" then
-				if type(value) ~= "string" then
-					lib.fail("invalid_arguments", "session identity must be strings")
+			if key == "owner" then
+				if type(value) ~= "string" or value == "" then
+					lib.fail("invalid_arguments", "session owner must be a non-empty string")
 				end
 			elseif key == "entry_id" then
 				ext_id = value
 			elseif (key ~= "persist" and key ~= "sync") or type(value) ~= "boolean" then
 				lib.fail(
 					"invalid_arguments",
-					"session.add_record options accept boolean persist/sync and string entry_id/session_id/session_epoch"
+					"session.add_record options accept boolean persist/sync, string entry_id, and owner token"
 				)
 			end
 		end
@@ -117,19 +117,30 @@ return function(D)
 	end
 	--- Commit model-step state and already validated disclosure messages atomically.
 	function session.commit_step(_, _, record, messages, opts)
-		if type(opts) ~= "table" or not mare.task.is_token(opts.cancel) then
-			return nil, "step commit requires cancellation and session ownership"
+		if type(opts) ~= "table" then
+			return nil, "step commit options must be a table", "invalid_arguments"
+		end
+		if opts.session_id ~= nil or opts.session_epoch ~= nil then
+			return nil,
+				"obsolete session_id/session_epoch ownership option; pass owner = session:identity()",
+				"invalid_arguments"
+		end
+		if not mare.task.is_token(opts.cancel) then
+			return nil, "step commit requires cancellation and session ownership", "invalid_arguments"
 		end
 		for key in pairs(opts) do
-			if key ~= "cancel" and key ~= "session_id" and key ~= "session_epoch" and key ~= "persist" then
-				return nil, "unknown step commit option"
+			if key ~= "cancel" and key ~= "owner" and key ~= "persist" then
+				return nil, "unknown step commit option", "invalid_arguments"
 			end
 		end
-		if opts.session_id ~= S.id or opts.session_epoch ~= D.store.current_epoch() then
-			return nil, "stale step commit owner"
+		if type(opts.owner) ~= "string" or opts.owner == "" then
+			return nil, "step commit requires a non-empty owner token", "invalid_arguments"
+		end
+		if opts.owner ~= D.store.current_owner() then
+			return nil, "stale step commit owner", "stale_session"
 		end
 		if type(opts.persist) ~= "boolean" then
-			return nil, "step persist must be boolean"
+			return nil, "step persist must be boolean", "invalid_arguments"
 		end
 		if D.disabled and opts.persist then
 			return nil, "durable session disabled"
@@ -280,15 +291,7 @@ return function(D)
 		if branch ~= nil and branch ~= "current" and branch ~= "all" then
 			lib.fail("invalid_arguments", "branch must be `current` or `all`")
 		end
-		if opts.session_id ~= nil or opts.session_epoch ~= nil then
-			if
-				(opts.session_id ~= nil and type(opts.session_id) ~= "string")
-				or (opts.session_epoch ~= nil and type(opts.session_epoch) ~= "string")
-			then
-				lib.fail("invalid_arguments", "session identity must be strings")
-			end
-			D.store.check_owner(opts, true)
-		end
+		D.store.check_owner(opts, true)
 		local current = branch == "current"
 		local use_pre_tail = S.partial and (current or opts.loaded_only ~= true) and S.pre_tail_custom ~= nil
 		if (current or opts.loaded_only ~= true) and not use_pre_tail then
@@ -471,6 +474,7 @@ return function(D)
 	end
 	-- A successful run is a fork boundary only after its final leaf is durable.
 	function session.record_run_end(_, _, ev)
+		ev = ev == nil and {} or ev
 		if type(ev) ~= "table" then
 			lib.fail("invalid_arguments", "record_run_end requires an options table")
 		end
@@ -515,29 +519,36 @@ return function(D)
 	-- The canonical input transaction commits accepted messages and the remaining inbox in
 	-- one native batch, then publishes both together. Queue notifications are observations.
 	function session.commit(_, _, batch, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			return nil, "commit options must be a table", "invalid_arguments"
+		end
 		opts = opts or {}
 		batch = mare.json.decode(mare.json.encode(batch))
 		if type(batch) ~= "table" or batch.version ~= 1 or type(batch.messages) ~= "table" then
-			return nil, "invalid input commit"
+			return nil, "invalid input commit", "invalid_arguments"
 		end
 		if type(batch.inbox) == "table" then
 			-- Re-project the entire inbox so secrets registered after enqueue never leak into `session/commit-ready`.
 			batch.inbox = require("mare_lib").project_inbox(batch.inbox)
 		end
+		local owner, generation = S.id, S.generation
+		local ok_owner, owner_err, owner_code = D.store.check_owner(opts, false)
+		if not ok_owner then
+			if owner_code == "invalid_arguments" then
+				return nil, owner_err, "invalid_arguments", "pre_commit"
+			end
+			return nil, "input owner changed before commit", "stale_session", "pre_commit"
+		end
 		if S.readonly then
 			return nil, "cannot durably queue input in a read-only session"
-		end
-		local owner, generation, epoch = S.id, S.generation, D.store.current_epoch()
-		if (opts.session_id and opts.session_id ~= owner) or (opts.session_epoch and opts.session_epoch ~= epoch) then
-			return nil, "input owner changed before commit", "stale_session", "pre_commit"
 		end
 		local res, err, c3, c4, c5, c6 = D.store.run_host(function(active)
 			local operation
 			if batch.operation then
-				local op_err
-				operation, op_err = D.operations.prepare(batch.operation)
+				local op_err, op_code
+				operation, op_err, op_code = D.operations.prepare(batch.operation)
 				if not operation then
-					return nil, op_err
+					return nil, op_err, op_code
 				end
 			end
 			local vote = ctx.policy:decide(

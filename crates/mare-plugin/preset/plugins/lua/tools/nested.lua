@@ -14,8 +14,8 @@ return function(D)
 		local alive, sequence, fault = true, 0, nil
 		local parent_route_snapshot = parent_opts and parent_opts.route_snapshot or nil
 		local session = D.svc.session
-		---@type {session_id: string, session_epoch: string, ephemeral?: boolean}|nil
-		local owner = session and session:info() or nil
+		---@type mare.SessionOwner|nil
+		local owner = session and session:identity() or nil
 		local ephemeral = (parent_opts and parent_opts.lifetime == "ephemeral-read-only")
 			or (session and session:info().ephemeral)
 			or (mare.args and mare.args.no_session)
@@ -26,11 +26,11 @@ return function(D)
 			if not session then
 				return nil, "nested execution requires a session provider"
 			end
-			local current = session:info()
-			if not owner or current.session_id ~= owner.session_id or current.session_epoch ~= owner.session_epoch then
+			local current = session:identity()
+			if not owner or current ~= owner then
 				return nil, "session changed during nested execution"
 			end
-			local ok, err = pcall(session.add_record, session, kind, data, { persist = true })
+			local ok, err = pcall(session.add_record, session, kind, data, { persist = true, owner = owner })
 			if not ok then
 				return nil, type(err) == "table" and err.message or tostring(err)
 			end
@@ -113,8 +113,7 @@ return function(D)
 						state = state,
 						side_effect = info.side_effect,
 						idempotent = info.idempotent,
-						session_id = owner.session_id,
-						session_epoch = owner.session_epoch,
+						owner = owner,
 						durable = true,
 						cancel = info.cancel or (execution and execution.cancel),
 					})

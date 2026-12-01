@@ -318,6 +318,7 @@ return function(D)
 				return nil, "session service is unavailable for step state"
 			end
 			local info = session:info()
+			local sess_owner = session:identity()
 			local persistent = not info.ephemeral and not info.readonly and mare.mode ~= "child"
 			local ok, err = session:commit_step(
 				{
@@ -331,8 +332,7 @@ return function(D)
 				{
 					persist = persistent,
 					cancel = cancel,
-					session_id = info.session_id,
-					session_epoch = info.session_epoch,
+					owner = sess_owner,
 				}
 			)
 			if not ok then

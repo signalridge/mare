@@ -21,11 +21,18 @@ return function(D)
 		if type(fingerprint) ~= "string" or #fingerprint ~= 64 or not fingerprint:match("^[a-f0-9]+$") then
 			return nil, "invalid operation fingerprint", "invalid_arguments"
 		end
-		if value.session_id and value.session_id ~= S.id then
-			return nil, "operation owner changed", "stale_session"
+		if value.session_id ~= nil or value.session_epoch ~= nil then
+			return nil,
+				"session_id and session_epoch are no longer accepted; pass `owner = session:identity()`",
+				"invalid_arguments"
 		end
-		if value.session_epoch and value.session_epoch ~= D.store.current_epoch() then
-			return nil, "operation owner changed", "stale_session"
+		if value.owner ~= nil then
+			if type(value.owner) ~= "string" or value.owner == "" then
+				return nil, "invalid operation owner", "invalid_arguments"
+			end
+			if value.owner ~= D.store.current_owner() then
+				return nil, "operation owner changed", "stale_session"
+			end
 		end
 		return { request_id = id, kind = kind, fingerprint = fingerprint, session_id = S.id }
 	end
@@ -161,9 +168,9 @@ return function(D)
 	end
 
 	local function prepare(value)
-		local id, id_err = identity(value)
+		local id, id_err, id_code = identity(value)
 		if not id then
-			error(id_err, 0)
+			return nil, id_err, id_code or "invalid_arguments"
 		end
 		local known, err = receipt_for(id)
 		if err then

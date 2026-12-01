@@ -173,13 +173,13 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function(_, tctx)
-                    local info = C.cordis:get("session"):info()
-                    SOURCE_ID = info.session_id
-                    local res = C.cordis:get("session"):transition({
+                    local sess = C.cordis:get("session")
+                    SOURCE_ID = sess:info().session_id
+                    local res = sess:transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'step 1' }, scope = 'session' } },
                         initial = { kind = 'input', content = { { type = 'text', text = 'execute clean plan' } }, source = 'handoff' }
-                    }, { session_id = info.session_id, session_epoch = info.session_epoch, cancel = tctx.run_cancel, defer = true })
+                    }, { owner = sess:identity(), cancel = tctx.run_cancel, defer = true })
                     assert(res.status == 'deferred', tostring(res.error))
                     return { content = 'handoff scheduled' }
                 end
@@ -273,12 +273,12 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function()
-                    local info = C.cordis:get("session"):info()
-                    SOURCE_ID = info.session_id
-                    local res = C.cordis:get("session"):transition({
+                    local sess = C.cordis:get("session")
+                    SOURCE_ID = sess:info().session_id
+                    local res = sess:transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'aborted' }, scope = 'session' } },
-                    }, { session_id = info.session_id, session_epoch = info.session_epoch, defer = true })
+                    }, { owner = sess:identity(), defer = true })
                     assert(res.status == 'deferred', tostring(res.error))
                     C.cordis:get("agent"):cancel()
                     return { content = 'aborted turn' }
@@ -336,11 +336,11 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
                 return { error = 'provider unavailable', not_sent = true }
             end
 
-            local info = S:info()
+            local owner = S:identity()
             local res = S:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = owner })
 
             A.prompt = orig_prompt
             assert(res.status == 'rejected', tostring(res.status))
@@ -548,7 +548,7 @@ async fn lua_session_transition_does_not_self_cancel_on_session_changed() {
                    mode = "new",
                    records = { { kind = "handoff/lua", data = { n = 7 }, scope = "session" } },
                    initial = { kind = "input", content = "follow-up", source = "handoff" },
-               }, { session_id = cur.session_id, session_epoch = cur.session_epoch })
+               }, { owner = S:identity() })
                assert(err == nil, tostring(err))
                return tr.status == "applied" and tr.target.session_id ~= cur.session_id"#,
         )

@@ -3982,3 +3982,86 @@ function ParityClassB:run() end
     })
     .await;
 }
+
+#[test]
+fn session_owner_token_and_llm_model_changed_provenance_contracts() {
+    use mare_kernel::contracts::Expose;
+
+    let all = contracts();
+    let sess = all.get("session").expect("session contract missing");
+
+    let ident = sess.methods.get("identity").expect("session.identity missing");
+    assert_eq!(ident.expose, Expose::Lua);
+    assert_eq!(ident.poisoned, Some(true));
+    assert_eq!(ident.result.get("type").and_then(Value::as_str), Some("string"));
+    assert_eq!(ident.lua_result.as_deref(), Some(&["mare.SessionOwner".to_owned()][..]));
+
+    let owner_checked_methods = [
+        "add_record",
+        "list_records",
+        "persist_message",
+        "record_tool_state",
+        "record_request",
+        "record_request_end",
+        "record_request_aborted",
+        "record_run_end",
+        "commit",
+        "commit_step",
+        "transition",
+    ];
+    for name in owner_checked_methods {
+        let spec = sess.methods.get(name).unwrap_or_else(|| panic!("session.{name} missing"));
+        let props = spec.params["properties"].as_object().expect("params.properties");
+        assert!(!props.contains_key("session_epoch"), "session.{name} must not declare session_epoch");
+        assert!(!props.contains_key("session_id"), "session.{name} must not declare session_id");
+        assert!(!spec.callbacks.contains_key("session_epoch"), "session.{name} lua must not declare session_epoch");
+        assert!(!spec.callbacks.contains_key("session_id"), "session.{name} lua must not declare session_id");
+        assert_eq!(
+            spec.callbacks.get("owner").map(String::as_str),
+            Some("mare.SessionOwner"),
+            "session.{name} must declare owner: mare.SessionOwner"
+        );
+    }
+
+    let rts = &sess.methods["record_tool_state"];
+    let rts_doc = rts.doc.to_ascii_lowercase();
+    assert!(
+        !rts_doc.contains("synchronously"),
+        "record_tool_state doc must not claim synchronous execution: {}",
+        rts.doc
+    );
+    assert!(
+        rts_doc.contains("yieldable") && rts_doc.contains("read_only") && rts_doc.contains("durable"),
+        "{}",
+        rts.doc
+    );
+
+    let session_gen = std::fs::read_to_string(preset().join("types/mare/services/session.gen.lua")).unwrap();
+    assert!(session_gen.contains("---@return mare.SessionOwner\nfunction M:identity() end"), "{session_gen}");
+    assert!(session_gen.contains("owner?: mare.SessionOwner"), "{session_gen}");
+    assert!(session_gen.contains("owner: mare.SessionOwner"), "{session_gen}");
+
+    let llm = all.get("llm").expect("llm contract missing");
+    for method_name in ["set_model", "set_effort", "set_active_scope", "clear_scope", "set_param"] {
+        let props = llm.methods[method_name].params["properties"].as_object().expect("llm params.properties");
+        assert!(props.contains_key("source"), "llm.{method_name} must declare source");
+        assert!(props.contains_key("correlation_id"), "llm.{method_name} must declare correlation_id");
+    }
+    let set_param_props = llm.methods["set_param"].params["properties"].as_object().expect("set_param props");
+    assert!(set_param_props.contains_key("checked"), "llm.set_param must declare checked");
+
+    let model_changed = llm.events.get("model-changed").expect("llm/model-changed event missing");
+    let mc_props = model_changed.data["properties"].as_object().expect("model-changed properties");
+    for field in ["change_kind", "target_scope", "also_global", "source", "correlation_id"] {
+        assert!(mc_props.contains_key(field), "llm/model-changed missing `{field}`");
+    }
+    let kinds: Vec<&str> =
+        mc_props["change_kind"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(kinds, vec!["model", "restore", "reset", "effort", "active_scope", "clear_scope"]);
+
+    let events_gen = std::fs::read_to_string(preset().join("types/mare/events.gen.lua")).unwrap();
+    assert!(events_gen.contains("---@class mare.event.llm__model_changed"), "{events_gen}");
+    assert!(events_gen.contains("---@field target_scope? string"), "{events_gen}");
+    assert!(events_gen.contains("---@field also_global? boolean"), "{events_gen}");
+    assert!(events_gen.contains("---@field correlation_id? string"), "{events_gen}");
+}

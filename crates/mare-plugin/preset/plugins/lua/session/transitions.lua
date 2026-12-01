@@ -305,13 +305,16 @@ return function(D)
 	end
 
 	function session.transition(_, _, raw_spec, opts)
-		if type(opts) ~= "table" then
+		if type(opts) ~= "table" or opts.owner == nil then
 			return rejected("transition owner is required")
 		end
 		for key in pairs(opts) do
-			if key ~= "session_id" and key ~= "session_epoch" and key ~= "cancel" and key ~= "defer" then
+			if key ~= "owner" and key ~= "cancel" and key ~= "defer" then
 				return rejected("unknown transition option")
 			end
+		end
+		if type(opts.owner) ~= "string" or opts.owner == "" then
+			return rejected("transition owner must be a non-empty string")
 		end
 		if opts.defer ~= nil and type(opts.defer) ~= "boolean" then
 			return rejected("defer must be a boolean")
@@ -319,7 +322,7 @@ return function(D)
 		if not opts.defer and mare.exec.current() then
 			return rejected("transitions are unavailable inside tools without defer=true")
 		end
-		if not owner_matches(opts) then
+		if opts.owner ~= D.store.current_owner() then
 			return { status = "stale" }
 		end
 		local parent = opts.cancel
@@ -348,6 +351,7 @@ return function(D)
 				id = id,
 				spec = spec,
 				source = source,
+				owner = opts.owner,
 				cancel = cancel,
 				turn_id = (parent == nil and ast and ast.busy) and ast.turn_id or nil,
 			}
@@ -393,8 +397,7 @@ return function(D)
 						end,
 					})
 					outcome = session.transition(session, ctx, item.spec, {
-						session_id = item.source.session_id,
-						session_epoch = item.source.session_epoch,
+						owner = item.owner,
 						cancel = item.cancel,
 					})
 				end

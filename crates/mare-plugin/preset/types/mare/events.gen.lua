@@ -486,15 +486,20 @@
 ---@field provider string
 ---@field removed string[]
 
---- In-process model or effort selection changed (carries runtime model object).
+--- In-process model or effort selection changed (carries runtime model object and explicit scope/change provenance).
 --- `llm/model-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class mare.event.llm__model_changed
+---@field also_global? boolean
+---@field change_kind? "model"|"restore"|"reset"|"effort"|"active_scope"|"clear_scope"
+---@field correlation_id? string
 ---@field effort? string
 ---@field global_effort? string
 ---@field model? {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
 ---@field params_only? boolean
 ---@field scope? string
 ---@field scoped_only? boolean
+---@field source? string
+---@field target_scope? string
 
 --- Pre-commit admission gate before changing the session model.
 --- `llm/model-changing` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = abort`)

@@ -230,7 +230,7 @@ return {
 					execution_options["sandbox/" .. key] = nil
 				end,
 			})
-			local sess_owner = session_info()
+			local sess_owner = svc.session and svc.session.identity and svc.session:identity() or nil
 			local call = {
 				id = "sandbox/" .. key,
 				name = "_sandbox_script",
@@ -257,8 +257,7 @@ return {
 					state = phase,
 					side_effect = info.side_effect,
 					idempotent = info.idempotent,
-					session_id = sess_owner.session_id,
-					session_epoch = sess_owner.session_epoch,
+					owner = sess_owner,
 					durable = true,
 					cancel = token,
 				})

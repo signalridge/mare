@@ -526,8 +526,7 @@ return {
 				}, { "kind" }),
 				lua = {
 					entry_id = "string",
-					session_id = "string",
-					session_epoch = "string",
+					owner = "mare.SessionOwner",
 				},
 				order = { "kind", "data", "..." },
 				result = object({ record_id = string, durable = boolean }, { "record_id", "durable" }),
@@ -547,8 +546,7 @@ return {
 					{ "kind" }
 				),
 				lua = {
-					session_id = "string",
-					session_epoch = "string",
+					owner = "mare.SessionOwner",
 					loaded_only = "boolean",
 				},
 				order = { "kind", "..." },
@@ -676,11 +674,11 @@ return {
 					message = { type = "object", additionalProperties = true },
 					entry_id = string,
 					durable = boolean,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 					skip_initial_model_quarantine = boolean,
 				}, { "message" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -694,7 +692,7 @@ return {
 				},
 			},
 			record_tool_state = {
-				doc = "Record one tool execution phase marker synchronously.",
+				doc = "Record one tool execution phase marker and return once acknowledged (returns `{ status = 'read_only', entry_id }` on read-only sessions when `state = 'prepared'` or `side_effect = 'read'`; suspends in yieldable tool contexts until the host writer completes; `durable = true` or `state = 'started'` fsyncs when persisting).",
 				expose = "lua",
 				lua_unchecked = true,
 				params = object({
@@ -705,11 +703,10 @@ return {
 					idempotent = boolean,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "tool_call_id", "name", "state" }, true),
-				lua = { cancel = "mare.Token?" },
+				lua = { owner = "mare.SessionOwner", cancel = "mare.Token?" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -731,10 +728,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -756,10 +753,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -781,10 +778,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -804,10 +801,10 @@ return {
 				params = object({
 					run_id = string,
 					durable = boolean,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, nil, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -933,6 +930,14 @@ return {
 				lua = { spec = "mare.SandboxSpec|false" },
 				order = { "spec" },
 				result = object({}),
+			},
+			identity = {
+				doc = "Return an opaque ownership token for the currently active session and epoch.",
+				poisoned = "allow",
+				params = object({}),
+				order = {},
+				result = string,
+				lua_result = "mare.SessionOwner",
 			},
 			info = {
 				doc = "Return live session identity, path, leaf entry id, message count, and status flags.",
@@ -1091,12 +1096,12 @@ return {
 				lua_unchecked = true,
 				params = object({
 					batch = { type = "object", additionalProperties = true },
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					turn_id = string,
 				}, { "batch" }, true),
 				lua = {
 					batch = "{version: 1, messages: table[], inbox: {steer: table[], follow_up: table[]}}",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token?",
 				},
 				order = { "batch", "..." },
@@ -1146,12 +1151,12 @@ return {
 				lua_unchecked = true,
 				params = object({
 					spec = { type = "object", additionalProperties = true },
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					defer = boolean,
-				}, { "spec", "session_id", "session_epoch" }, true),
+				}, { "spec", "owner" }, true),
 				lua = {
 					spec = "mare.SessionTransitionSpec",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token?",
 				},
 				order = { "spec", "..." },
@@ -1252,11 +1257,11 @@ return {
 					}, { "version", "step_id", "turn_id", "step", "states" }, true),
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 					persist = boolean,
-					session_id = string,
-					session_epoch = string,
-				}, { "record", "messages", "persist", "session_id", "session_epoch" }, true),
+					owner = string,
+				}, { "record", "messages", "persist", "owner" }, true),
 				lua = {
 					messages = "mare.Message[]",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token",
 				},
 				order = { "record", "messages", "..." },

@@ -9,15 +9,16 @@ async fn transition_rejects_reserved_internal_record_kinds() {
         let (err1, err2): (String, String) = eval(
             &h,
             r#"
-            local info = C.cordis:get("session"):info()
-            local r1 = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local owner = sess:identity()
+            local r1 = sess:transition({
                 mode = 'new',
                 records = { { kind = 'permission/preset', data = { preset = 'full-access' } } },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
-            local r2 = C.cordis:get("session"):transition({
+            }, { owner = owner })
+            local r2 = sess:transition({
                 mode = 'new',
                 records = { { kind = 'agent/queue', data = { steer = {}, follow_up = {} } } },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = owner })
             assert(r1.status == 'rejected' and r2.status == 'rejected')
             return tostring(r1.error), tostring(r2.error)
             "#,

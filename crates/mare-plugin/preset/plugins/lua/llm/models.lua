@@ -747,8 +747,14 @@ return function(D)
 
 	--- params_only: the model stays and only its effort / effort scope changed — listeners
 	--- record it, but it is not a model switch (no pruning, re-measuring or switch notes)
-	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only)
+	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only, meta)
 		local emit = opts and opts.checked and ctx.bus.emit_checked or ctx.bus.emit
+		local source = opts and type(opts.source) == "string" and opts.source ~= "" and opts.source or nil
+		local correlation_id = opts
+				and type(opts.correlation_id) == "string"
+				and opts.correlation_id ~= ""
+				and opts.correlation_id
+			or nil
 		emit(ctx.bus, "llm/model-changed", {
 			model = m,
 			effort = self:effort(caller),
@@ -756,8 +762,14 @@ return function(D)
 			scope = state.active_scope,
 			scoped_only = scoped_only or false,
 			params_only = params_only or nil,
+			change_kind = meta and meta.change_kind or nil,
+			target_scope = meta and meta.target_scope or nil,
+			also_global = meta and meta.also_global == true or false,
+			source = source,
+			correlation_id = correlation_id,
 		})
 	end
+	D.emit_model_changed = emit_model_changed
 
 	local function resolve_save(opts, field, label)
 		if opts and opts[field] ~= nil then
@@ -841,7 +853,22 @@ return function(D)
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
 		local checked_restore = opts and opts.restoring and opts.checked
-		emit_model_changed(self, caller, m, { checked = checked_restore }, false)
+		emit_model_changed(
+			self,
+			caller,
+			m,
+			{
+				checked = checked_restore,
+				source = opts and opts.source,
+				correlation_id = opts and opts.correlation_id,
+			},
+			false,
+			nil,
+			{
+				change_kind = (opts and opts.restoring) and "restore" or "model",
+				also_global = false,
+			}
+		)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above. A checked emission goes
 		-- through the host's one entry (ctx.bus).
@@ -857,6 +884,9 @@ return function(D)
 	--- set_model(ref, opts?) -> the detached descriptor of the selected model. The descriptor is
 	--- built before anything changes, so a failure leaves the selection as it was.
 	function llm.set_model(self, caller, ref, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_model options must be a table")
+		end
 		local m, why = resolve_ref_hydrated(caller, ref)
 		if not m then
 			lib.fail("llm.unknown_model", why or ("unknown model: " .. tostring(ref)))
@@ -867,12 +897,13 @@ return function(D)
 		end
 		-- the result is encoded and checked against the contract before anything changes
 		mare.contracts.validate("llm", "set_model", descriptor)
-		select_model(
-			self,
-			caller,
-			ref,
-			opts and { target = opts.target, save = opts.save, source_unknown = opts.source_unknown }
-		)
+		select_model(self, caller, ref, opts and {
+			target = opts.target,
+			save = opts.save,
+			source_unknown = opts.source_unknown,
+			source = opts.source,
+			correlation_id = opts.correlation_id,
+		})
 		return descriptor
 	end
 
@@ -1011,7 +1042,10 @@ return function(D)
 			state.params[m.ref].effort = nil
 		end
 		apply_pinned(ref, m)
-		emit_model_changed(self, caller, m, { checked = true }, false)
+		emit_model_changed(self, caller, m, { checked = true }, false, nil, {
+			change_kind = "reset",
+			also_global = false,
+		})
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
 		ctx.bus:emit_checked("model/changed", { ref = m.ref, provider_id = m.provider, model_id = m.id })
@@ -1074,17 +1108,26 @@ return function(D)
 			end
 		end
 		if not (opts and opts.target_model) or (cur and cur.ref == m.ref) then
-			emit_model_changed(self, caller, m, opts, not updates_global, true)
+			emit_model_changed(self, caller, m, opts, not updates_global, true, {
+				change_kind = (opts and opts.restoring) and "restore" or "effort",
+				target_scope = scope,
+				also_global = scope ~= nil and (opts and opts.also_global == true) or false,
+			})
 		end
 	end
 
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
 	function llm.set_effort(self, caller, e, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_effort options must be a table")
+		end
 		select_effort(self, caller, e, opts and {
 			target = opts.target,
 			scope_name = opts.scope_name,
 			also_global = opts.also_global,
 			save = opts.save,
+			source = opts.source,
+			correlation_id = opts.correlation_id,
 		})
 	end
 
@@ -1130,6 +1173,9 @@ return function(D)
 	end
 
 	function llm.clear_scope(self, caller, scope, model, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "clear_scope options must be a table")
+		end
 		if type(scope) ~= "string" or scope == "" then
 			return
 		end
@@ -1151,20 +1197,32 @@ return function(D)
 		end
 		if state.active_scope == scope then
 			state.active_scope = nil
-			if m then
-				emit_model_changed(self, caller, m, opts, true, true)
+			local cur = self:current(caller)
+			if cur then
+				emit_model_changed(self, caller, cur, opts, true, true, {
+					change_kind = "clear_scope",
+					target_scope = scope,
+					also_global = false,
+				})
 			end
 		end
 	end
 
 	function llm.set_active_scope(self, caller, scope, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_active_scope options must be a table")
+		end
 		if scope ~= nil and (type(scope) ~= "string" or scope == "") then
-			error("active scope must be nil or a non-empty string")
+			lib.fail("invalid_arguments", "active scope must be nil or a non-empty string")
 		end
 		state.active_scope = scope
 		local m = self:current(caller)
 		if m then
-			emit_model_changed(self, caller, m, opts, true, true)
+			emit_model_changed(self, caller, m, opts, true, true, {
+				change_kind = "active_scope",
+				target_scope = scope,
+				also_global = false,
+			})
 		end
 	end
 

@@ -105,8 +105,15 @@ return function(D)
 			messages
 	end
 	local function owner(turn_id)
-		local info = D.follow.session():info()
-		return { session_id = info.session_id, session_epoch = info.session_epoch, turn_id = turn_id }
+		local sess = D.follow.session()
+		local info = sess and sess:info() or nil
+		local sess_owner = sess and sess.identity and sess:identity() or nil
+		return {
+			session_id = info and info.session_id or nil,
+			session_epoch = info and info.session_epoch or nil,
+			owner = sess_owner,
+			turn_id = turn_id,
+		}
 	end
 	local function project_content(value)
 		if type(value) == "table" then
@@ -117,10 +124,14 @@ return function(D)
 		return mare.json.array()
 	end
 	local function try_commit(q, messages, cancel, expected, operation, sess_override)
-		expected.cancel = cancel
+		local commit_opts = {
+			owner = expected and expected.owner or nil,
+			turn_id = expected and expected.turn_id or nil,
+			cancel = cancel,
+		}
 		local sess = sess_override or D.follow.session()
 		local result, err, c3, c4, c5, c6 =
-			sess:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
+			sess:commit({ version = 1, inbox = q, messages = messages, operation = operation }, commit_opts)
 		if not result then
 			local err_code = c3 or c5 or "persist_failed"
 			local commit_phase = c4 or c6 or "pre_commit"
@@ -234,6 +245,7 @@ return function(D)
 				and {
 					session_id = expected_owner.session_id,
 					session_epoch = expected_owner.session_epoch,
+					owner = expected_owner.owner,
 					turn_id = turn_id,
 				}
 			or owner(turn_id)

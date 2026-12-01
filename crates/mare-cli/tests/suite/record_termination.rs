@@ -112,12 +112,12 @@ async fn custom_record_owner_options_reject_stale_session_or_generation() {
         let (wrote_ok, read_len, stale_write, stale_read): (bool, usize, bool, bool) = eval(
             &h,
             r#"
-            local info = S:info()
-            local owner = { session_id = info.session_id, session_epoch = info.session_epoch }
-            assert(S:add_record('owned', { step = 1 }, { persist = true, sync = true, session_id = owner.session_id, session_epoch = owner.session_epoch }))
-            local rows = assert(S:list_records('owned', owner)).data
-            local w_ok, w_err = pcall(S.add_record, S, 'owned', { step = 2 }, { sync = true, session_id = owner.session_id, session_epoch = 'stale' })
-            local r_ok, r_err = pcall(S.list_records, S, 'owned', { session_id = owner.session_id, session_epoch = 'stale' })
+            local owner = S:identity()
+            assert(type(owner) == 'string' and owner ~= '')
+            assert(S:add_record('owned', { step = 1 }, { persist = true, sync = true, owner = owner }))
+            local rows = assert(S:list_records('owned', { owner = owner })).data
+            local w_ok, w_err = pcall(S.add_record, S, 'owned', { step = 2 }, { sync = true, owner = 'stale' })
+            local r_ok, r_err = pcall(S.list_records, S, 'owned', { owner = 'stale' })
             return true, #rows, (not w_ok and w_err ~= nil), (not r_ok and r_err ~= nil)
             "#,
         )
@@ -126,6 +126,317 @@ async fn custom_record_owner_options_reject_stale_session_or_generation() {
         assert_eq!(read_len, 1);
         assert!(stale_write);
         assert!(stale_read);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn session_identity_owner_token_enforces_epoch_isolation_across_owner_checked_methods() {
+    local(async {
+        let env = TestEnv::new().await;
+        let locked_path = env.write_session("locked-ro-rts.jsonl", &[msg("m1", None, "user", "LOCKED")]);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&locked_path))
+            .unwrap();
+        lock.try_lock().unwrap();
+
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        exec(&h, "mare.ui.connected = function() return true end").await;
+        global(&h, "LOCKED_PATH", locked_path.to_string_lossy().to_string());
+
+        let report_raw: String = eval::<String>(
+            &h,
+            r#"
+            local owner1 = S:identity()
+            assert(type(owner1) == "string" and owner1 ~= "", "identity must return opaque non-empty string")
+
+            -- Unowned calls continue to work on optional-owner methods
+            local unowned_msg = S:persist_message({
+                message = { role = "user", content = { { type = "text", text = "unowned" } } },
+                durable = true,
+            })
+            assert(type(unowned_msg) == "string" and unowned_msg ~= "")
+            assert(S:add_record("probe/unowned", { n = 1 }, { persist = true, sync = true }).record_id ~= nil)
+
+            -- Legacy paired fields and invalid non-string owner (e.g. false / 0 / "" / {}) are rejected
+            local sid_now, ep_now = S:info().session_id, S:info().session_epoch
+            local function check_invalid(label, fn)
+                local ok, err = pcall(fn)
+                assert(
+                    not ok and type(err) == "table" and err.code == "invalid_arguments",
+                    label .. " must fail with invalid_arguments, got " .. tostring(err)
+                )
+            end
+            local mare_lib = require("mare_lib")
+            for _, bad_case in ipairs({
+                { label = "legacy_pair", opts = { session_id = sid_now, session_epoch = ep_now } },
+                { label = "legacy_sid_only", opts = { session_id = sid_now } },
+                { label = "legacy_epoch_only", opts = { session_epoch = ep_now } },
+                { label = "owner_false", opts = { owner = false } },
+                { label = "owner_zero", opts = { owner = 0 } },
+                { label = "owner_table", opts = { owner = {} } },
+                { label = "owner_empty", opts = { owner = "" } },
+            }) do
+                local bo = bad_case.opts
+                local p = bad_case.label
+                local function merged(t)
+                    for k, v in pairs(bo) do
+                        t[k] = v
+                    end
+                    return t
+                end
+                check_invalid(p .. ":add_record", function()
+                    S:add_record("probe/legacy", { n = 1 }, merged({ persist = true }))
+                end)
+                check_invalid(p .. ":list_records", function()
+                    S:list_records("probe/unowned", merged({}))
+                end)
+                check_invalid(p .. ":all_records", function()
+                    mare_lib.all_records(S, "probe/unowned", merged({}))
+                end)
+                check_invalid(p .. ":all_records_nil_session", function()
+                    mare_lib.all_records(nil, "probe/unowned", merged({}))
+                end)
+                check_invalid(p .. ":persist_message", function()
+                    S:persist_message(merged({
+                        message = { role = "user", content = { { type = "text", text = "bad" } } },
+                    }))
+                end)
+                check_invalid(p .. ":record_tool_state", function()
+                    S:record_tool_state(merged({
+                        tool_call_id = "bad-ts",
+                        name = "probe",
+                        state = "prepared",
+                    }))
+                end)
+                check_invalid(p .. ":record_request", function()
+                    S:record_request(merged({ request_id = "bad-req", attempt = 1 }))
+                end)
+                check_invalid(p .. ":record_request_end", function()
+                    S:record_request_end(merged({ request_id = "bad-req" }))
+                end)
+                check_invalid(p .. ":record_request_aborted", function()
+                    S:record_request_aborted(merged({ request_id = "bad-req", attempt = 1 }))
+                end)
+                check_invalid(p .. ":record_run_end", function()
+                    S:record_run_end(merged({ run_id = "bad-run" }))
+                end)
+                local c_bad, _, c_bad_code = S:commit({ version = 1, messages = {}, inbox = { steer = {}, follow_up = {} } }, merged({}))
+                assert(c_bad == nil and c_bad_code == "invalid_arguments", p .. ":commit must reject with invalid_arguments")
+                local c_op_bad, _, c_op_bad_code = S:commit({
+                    version = 1,
+                    messages = {},
+                    inbox = { steer = {}, follow_up = {} },
+                    operation = merged({
+                        request_id = "bad-embed-op",
+                        kind = "probe/op",
+                        fingerprint = mare.crypto.sha256("payload"),
+                    }),
+                })
+                assert(
+                    c_op_bad == nil and c_op_bad_code == "invalid_arguments",
+                    p .. ":commit embedded operation must reject with invalid_arguments"
+                )
+                local cs_bad, _, cs_bad_code = S:commit_step({
+                    version = 1,
+                    step_id = "step-bad",
+                    turn_id = "turn-bad",
+                    step = 1,
+                    states = { probe = { ok = true } },
+                }, {}, merged({ persist = true, cancel = mare.task.token() }))
+                assert(cs_bad == nil and cs_bad_code == "invalid_arguments", p .. ":commit_step must reject with invalid_arguments")
+                local tr_bad = S:transition({ mode = "new" }, merged({}))
+                assert(tr_bad.status == "rejected", p .. ":transition must reject")
+                local op_claim, _, op_claim_code = S:claim_operation(merged({
+                    request_id = "bad-op",
+                    kind = "probe/op",
+                    fingerprint = mare.crypto.sha256("payload"),
+                }), mare.task.token())
+                assert(op_claim == nil and op_claim_code == "invalid_arguments", p .. ":claim_operation must reject with invalid_arguments")
+                local op_rec, _, op_rec_code = S:operation_receipt(merged({
+                    request_id = "bad-op",
+                    kind = "probe/op",
+                    fingerprint = mare.crypto.sha256("payload"),
+                }))
+                assert(op_rec == nil and op_rec_code == "invalid_arguments", p .. ":operation_receipt must reject with invalid_arguments")
+            end
+
+            assert(#mare_lib.all_records(nil, "probe/unowned") == 0, "all_records(nil) with omitted opts must return empty list")
+
+            -- Non-table opts (0 / "x" / true) are rejected with invalid_arguments across commit/commit_step/others
+            for _, scalar_opts in ipairs({ 0, "x", true }) do
+                local c_sc, _, c_sc_code = S:commit({ version = 1, messages = {}, inbox = { steer = {}, follow_up = {} } }, scalar_opts)
+                assert(c_sc == nil and c_sc_code == "invalid_arguments", "commit must reject non-table opts")
+                local cs_sc, _, cs_sc_code = S:commit_step({
+                    version = 1,
+                    step_id = "step-scalar",
+                    turn_id = "turn-scalar",
+                    step = 1,
+                    states = { probe = { ok = true } },
+                }, {}, scalar_opts)
+                assert(cs_sc == nil and cs_sc_code == "invalid_arguments", "commit_step must reject non-table opts")
+                check_invalid("scalar:add_record", function() S:add_record("probe/sc", { n = 1 }, scalar_opts) end)
+                check_invalid("scalar:list_records", function() S:list_records("probe/unowned", scalar_opts) end)
+                check_invalid("scalar:all_records", function() mare_lib.all_records(S, "probe/unowned", scalar_opts) end)
+                check_invalid("scalar:record_run_end", function() S:record_run_end(scalar_opts) end)
+            end
+
+            -- Matching owner succeeds across owner-checked methods, including yieldable tool context
+            local start_id = S:record_tool_state({
+                tool_call_id = "tc-owner-1",
+                name = "probe",
+                state = "started",
+                side_effect = "write",
+                durable = true,
+                owner = owner1,
+            })
+            assert(type(start_id) == "string" and start_id ~= "")
+            local tool_ts_id
+            local tool_ok = mare.exec.run({ tool = "probe", tool_call_id = "tc-owner-1" }, function()
+                tool_ts_id = S:record_tool_state({
+                    tool_call_id = "tc-owner-1",
+                    name = "probe",
+                    state = "completed",
+                    side_effect = "write",
+                    durable = true,
+                    owner = owner1,
+                })
+                return true
+            end)
+            assert(tool_ok and type(tool_ts_id) == "string" and tool_ts_id ~= "")
+            assert(S:record_run_end({ run_id = "run-owner-1", owner = owner1 }) == true)
+            assert(S:record_run_end() == true)
+
+            -- Keyed SessionOwner token cannot be decoded/forged from public session_id + session_epoch
+            local raw_forged = mare.crypto.base64url_encode(mare.json.encode_strict({
+                session_id = S:info().session_id,
+                session_epoch = S:info().session_epoch,
+            }))
+            assert(owner1 ~= raw_forged, "owner token must use store-private key instead of plain encoded identity")
+            local dec_ok, decoded_owner = pcall(mare.crypto.base64url_decode, owner1)
+            if dec_ok and type(decoded_owner) == "string" then
+                assert(not decoded_owner:find(S:info().session_id, 1, true), "owner token must not disclose session_id")
+            end
+            local forge_ok, forge_err = pcall(S.add_record, S, "probe/forge", { n = 1 }, {
+                persist = true,
+                owner = raw_forged,
+            })
+            assert(not forge_ok and type(forge_err) == "table" and forge_err.code == "stale_session")
+            local commit_res = S:commit({
+                version = 1,
+                messages = {},
+                inbox = { steer = {}, follow_up = {} },
+            }, { owner = owner1 })
+            assert(type(commit_res) == "table")
+            local step_ok, step_err = S:commit_step({
+                version = 1,
+                step_id = "step-1",
+                turn_id = "turn-1",
+                step = 1,
+                states = { probe = { ok = true } },
+            }, {}, { persist = true, cancel = mare.task.token(), owner = owner1 })
+            assert(step_ok == true, tostring(step_err))
+            local missing_step_ok = S:commit_step({
+                version = 1,
+                step_id = "step-2",
+                turn_id = "turn-1",
+                step = 2,
+                states = { probe = { ok = true } },
+            }, {}, { persist = true, cancel = mare.task.token() })
+            assert(not missing_step_ok, "commit_step must reject missing owner")
+
+            local op_id = {
+                request_id = "op-owner-1",
+                kind = "probe/op",
+                fingerprint = mare.crypto.sha256("payload"),
+                owner = owner1,
+            }
+            local claim = assert(S:claim_operation(op_id, mare.task.token()))
+            assert(claim.status == "claimed")
+            assert(S:release_operation(claim, "done"))
+
+            -- Same-session reload keeps session_id but rotates session_epoch -> owner1 becomes stale
+            local path1 = S:info().path
+            local sid1 = S:info().session_id
+            S:load({ path = path1 })
+            local owner2 = S:identity()
+            assert(S:info().session_id == sid1, "same session reloaded")
+            assert(owner2 ~= owner1, "identity() must rotate across epoch change even for same session_id")
+
+            local stale_checks = {}
+            local function check_stale(label, fn)
+                local ok, err = pcall(fn)
+                stale_checks[label] = (not ok and type(err) == "table" and err.code == "stale_session")
+            end
+            check_stale("add_record", function() S:add_record("probe/stale", { x = 1 }, { persist = true, owner = owner1 }) end)
+            check_stale("list_records", function() S:list_records("probe/unowned", { owner = owner1 }) end)
+            check_stale("persist_message", function()
+                S:persist_message({ message = { role = "user", content = { { type = "text", text = "stale" } } }, owner = owner1 })
+            end)
+            check_stale("record_tool_state", function()
+                S:record_tool_state({ tool_call_id = "tc-stale", name = "probe", state = "started", owner = owner1 })
+            end)
+            check_stale("record_request", function() S:record_request({ request_id = "r-stale", attempt = 1, owner = owner1 }) end)
+            check_stale("record_request_end", function() S:record_request_end({ request_id = "r-stale", owner = owner1 }) end)
+            check_stale("record_request_aborted", function() S:record_request_aborted({ request_id = "r-stale", attempt = 1, owner = owner1 }) end)
+            check_stale("record_run_end", function() S:record_run_end({ run_id = "run-stale", owner = owner1 }) end)
+
+            local c_res, _, c_code = S:commit({ version = 1, messages = {}, inbox = { steer = {}, follow_up = {} } }, { owner = owner1 })
+            stale_checks.commit = (c_res == nil and c_code == "stale_session")
+            local cs_res, _, cs_code = S:commit_step({
+                version = 1,
+                step_id = "step-stale",
+                turn_id = "turn-1",
+                step = 3,
+                states = { probe = { ok = true } },
+            }, {}, { persist = true, cancel = mare.task.token(), owner = owner1 })
+            stale_checks.commit_step = (cs_res == nil and cs_code == "stale_session")
+            local tr_stale = S:transition({ mode = "new" }, { owner = owner1 })
+            stale_checks.transition = (tr_stale.status == "stale")
+            local op_res, _, op_code = S:claim_operation({
+                request_id = "op-stale",
+                kind = "probe/op",
+                fingerprint = mare.crypto.sha256("payload"),
+                owner = owner1,
+            }, mare.task.token())
+            stale_checks.claim_operation = (op_res == nil and op_code == "stale_session")
+            local rec_res, _, rec_code = S:operation_receipt({
+                request_id = "op-stale",
+                kind = "probe/op",
+                fingerprint = mare.crypto.sha256("payload"),
+                owner = owner1,
+            })
+            stale_checks.operation_receipt = (rec_res == nil and rec_code == "stale_session")
+
+            -- Read-only receipt check for record_tool_state
+            mare.ui.select = function() return 2 end
+            S:load({ path = LOCKED_PATH })
+            local ro_owner = S:identity()
+            local ro_ts = S:record_tool_state({
+                tool_call_id = "tc-ro-1",
+                name = "read",
+                state = "prepared",
+                side_effect = "read",
+                owner = ro_owner,
+            })
+            assert(type(ro_ts) == "table" and ro_ts.status == "read_only" and type(ro_ts.entry_id) == "string")
+
+            return mare.json.encode({ stale_checks = stale_checks, stale_count = #S:list_records("probe/stale").data })
+            "#,
+        )
+        .await;
+        let parsed: serde_json::Value = serde_json::from_str(&report_raw).unwrap();
+        let checks = parsed["stale_checks"].as_object().unwrap();
+        assert_eq!(checks.len(), 13, "expected 13 stale_checks: {checks:?}");
+        for (name, ok) in checks {
+            assert_eq!(ok.as_bool(), Some(true), "stale owner check failed for {name}: {checks:?}");
+        }
+        assert_eq!(parsed["stale_count"], 0);
         h.shutdown().await;
     })
     .await;

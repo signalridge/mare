@@ -26,6 +26,9 @@ return function(D)
 			return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
 		end
 		S.id = id
+		if D.store.rotate_owner_secret then
+			D.store.rotate_owner_secret()
+		end
 		S.planned = require("mare_lib").session_file_path(dir, S.id)
 		ctx.agent:set_session_id(S.id)
 		if D.ctx and D.ctx.kernel and D.ctx.kernel.begin_session_switch then
@@ -96,6 +99,9 @@ return function(D)
 			end
 		elseif record.id and not S.path and S.id ~= record.id then
 			S.id = record.id
+			if D.store.rotate_owner_secret then
+				D.store.rotate_owner_secret()
+			end
 			S.planned = require("mare_lib").session_file_path(dir, S.id)
 			ctx.agent:set_session_id(S.id)
 			if D.ctx and D.ctx.kernel and D.ctx.kernel.begin_session_switch then

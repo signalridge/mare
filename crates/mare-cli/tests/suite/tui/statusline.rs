@@ -1933,12 +1933,11 @@ async fn compact_openai_statusline_and_keymap_edge_paths() {
                 )
                 assert(not ok_dup_batch and tostring(err_dup_batch):find("already bound", 1, true), tostring(err_dup_batch))
 
-                -- session.store: stale session_id/generation raises stale_session, and invalid image base64 fails cleanly.
+                -- session.store: stale owner raises stale_session, and invalid image base64 fails cleanly.
                 local ok_st, err_st = pcall(function()
                     return S:persist_message({
                         message = { role = "user", content = { { type = "text", text = "stale" } } },
-                        session_id = "nonexistent-session-id",
-                        generation = "nonexistent-generation-id",
+                        owner = "nonexistent-owner-token",
                     })
                 end)
                 assert(not ok_st and tostring(err_st):find("stale", 1, true), tostring(err_st))

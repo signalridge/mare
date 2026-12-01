@@ -282,15 +282,14 @@ async fn pre_allocated_ids_are_not_leaves_until_committed() {
                     sink({ type = "text_delta", delta = "world" })
                     -- Insert another tree message before this turn commits so commit-time
                     -- parent binding sees the moved leaf rather than the pre-stream leaf.
-                    local info = sess:info()
+                    local owner = sess:identity()
                     interleaved_id = assert(sess:persist_message({
                         message = {
                             role = "user",
                             content = { { type = "text", text = "interleaved" } },
                             timestamp = mare.task.now(),
                         },
-                        session_id = info.session_id,
-                        session_epoch = info.session_epoch,
+                        owner = owner,
                     }))
                     return {
                         role = "assistant",

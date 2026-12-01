@@ -825,9 +825,11 @@ Return redacted config metadata, provenance, and redacted warnings.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
+| `correlation_id` | `string` |  |  |
 | `effort` | `string` | はい |  |
 | `save` | `boolean` |  |  |
 | `scope_name` | `string` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |
@@ -838,8 +840,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `correlation_id` | `string` |  |  |
 | `ref` | `string` | はい |  |
 | `save` | `boolean` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |

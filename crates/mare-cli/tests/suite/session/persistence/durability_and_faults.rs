@@ -74,6 +74,7 @@ async fn third_party_session_providers_can_acknowledge_agent_records_via_spi() {
                  function S:path_to() return {} end
                  function S:children() return {} end
                  function S:list() return { data = {} } end
+                 function S:identity() return cur.session_id .. ':' .. cur.session_epoch end
                  function S:info() return cur end
                  function S:available() return true end
                  function S:switching() return false end
@@ -932,15 +933,14 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             &h,
             r#"
             local sess = C.cordis:get("session")
-            local info = sess:info()
+            local owner = sess:identity()
             local bus_called = false
             C.cordis:on("agent/persist", function() bus_called = true; return true end, { prepend = true })
 
             local msg_id = sess:persist_message({
                 message = { role = "user", content = { { type = "text", text = "spi hello" } } },
                 durable = true,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(type(msg_id) == "string" and msg_id ~= "", "persist_message returns record id")
             assert(sess:leaf() == msg_id, "leaf updates on commit")
@@ -951,8 +951,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
                 state = "started",
                 side_effect = "external",
                 durable = true,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(type(ts_id) == "string" and ts_id ~= "", "record_tool_state returns record id")
             local ran = false
@@ -963,19 +962,16 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
                 request_id = "spi-req-1",
                 attempt = 1,
                 durable = true,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             local req_end_id = sess:record_request_end({
                 request_id = "spi-req-1",
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             local req_abort_id = sess:record_request_aborted({
                 request_id = "spi-req-2",
                 attempt = 2,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(type(req_id) == "string" and type(req_end_id) == "string" and type(req_abort_id) == "string")
 
@@ -992,8 +988,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             -- Stale owner raises M8 stale_session across both persist_message and record_tool_state
             local ok_stale, err_stale = pcall(sess.persist_message, sess, {
                 message = { role = "user", content = { { type = "text", text = "stale" } } },
-                session_id = info.session_id,
-                session_epoch = "wrong-gen",
+                owner = "wrong-owner",
             })
             assert(not ok_stale and type(err_stale) == "table" and err_stale.code == "stale_session",
                 "expected M8 stale_session error: " .. tostring(err_stale))
@@ -1001,8 +996,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
                 tool_call_id = "stale-ts-1",
                 name = "probe",
                 state = "prepared",
-                session_id = info.session_id,
-                session_epoch = "wrong-gen",
+                owner = "wrong-owner",
             })
             assert(not ok_stale_ts and type(err_stale_ts) == "table" and err_stale_ts.code == "stale_session",
                 "expected M8 stale_session error on record_tool_state: " .. tostring(err_stale_ts))
@@ -1011,8 +1005,7 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             local ok_dup, err_dup = pcall(sess.persist_message, sess, {
                 entry_id = msg_id,
                 message = { role = "user", content = { { type = "text", text = "dup" } } },
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(not ok_dup and type(err_dup) == "table" and type(err_dup.code) == "string",
                 "expected M8 error on duplicate id: " .. tostring(err_dup))
@@ -1026,17 +1019,16 @@ async fn persistence_spi_returns_the_record_id_and_raises_on_write_failure() {
             mare.ui.select = function() return 2 end
             sess:load({ path = LOCKED_PATH })
             local ro_info = sess:info()
+            local ro_owner = sess:identity()
             assert(ro_info.readonly == true)
             local ro_msg = sess:persist_message({
                 message = { role = "user", content = { { type = "text", text = "ro" } } },
-                session_id = ro_info.session_id,
-                session_epoch = ro_info.session_epoch,
+                owner = ro_owner,
             })
             local ro_req = sess:record_request({
                 request_id = "ro-req-1",
                 attempt = 0,
-                session_id = ro_info.id,
-                generation = ro_info.generation,
+                owner = ro_owner,
             })
             return mare.json.encode({
                 msg_id = msg_id,
@@ -1304,7 +1296,8 @@ async fn record_run_end_on_readonly_session_appends_in_memory_boundary() {
             mare.ui.select = function() return 2 end
             assert(S:load({ path = TARGET }))
             local info = S:info()
-            local res = S:record_run_end({ run_id = "ro-run-1", session_id = info.session_id, session_epoch = info.session_epoch })
+            local owner = S:identity()
+            local res = S:record_run_end({ run_id = "ro-run-1", owner = owner })
             local found = false
             for _, e in ipairs(S:entries()) do
                 if e.type == "custom" and e.kind == "agent/run-end" and e.data and e.data.run_id == "ro-run-1" then
@@ -1335,12 +1328,11 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
         let (cancelled_rounds, switched_ok, final_leaf, path): (i64, bool, String, String) = eval(
             &h,
             r#"
-            local info = S:info()
+            local owner = S:identity()
             local seed = S:persist_message({
                 message = { role = "user", content = { { type = "text", text = "seed" } } },
                 durable = true,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(type(seed) == "string" and S:leaf() == seed)
             local path = S:info().path
@@ -1361,8 +1353,7 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
                     local ok, res = pcall(S.persist_message, S, {
                         message = { role = "user", content = { { type = "text", text = "w1-" .. r .. "-" .. payload } } },
                         durable = true,
-                        session_id = info.session_id,
-                        session_epoch = info.session_epoch,
+                        owner = owner,
                     })
                     d1_tx:send({ ok = ok, res = res })
                 end)
@@ -1373,8 +1364,7 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
                         local ok, res = pcall(S.persist_message, S, {
                             message = { role = "user", content = { { type = "text", text = "w2-" .. r } } },
                             durable = true,
-                            session_id = info.session_id,
-                            session_epoch = info.session_epoch,
+                            owner = owner,
                         })
                         return ok and "wrote" or ("err:" .. tostring(res))
                     end, function()
@@ -1389,8 +1379,7 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
                     local ok, res = pcall(S.persist_message, S, {
                         message = { role = "user", content = { { type = "text", text = "w3-" .. r } } },
                         durable = true,
-                        session_id = info.session_id,
-                        session_epoch = info.session_epoch,
+                        owner = owner,
                     })
                     d3_tx:send({ ok = ok, res = res })
                 end)
@@ -1453,12 +1442,11 @@ async fn concurrent_session_writes_bind_parent_leaf_under_commit_mutex() {
         let report: serde_json::Value = eval::<String>(
             &h,
             r#"
-            local info = S:info()
+            local owner = S:identity()
             local seed = S:persist_message({
                 message = { role = "user", content = { { type = "text", text = "seed" } } },
                 durable = true,
-                session_id = info.session_id,
-                session_epoch = info.session_epoch,
+                owner = owner,
             })
             assert(type(seed) == "string" and S:leaf() == seed)
             local big = string.rep("z", 131072)
@@ -1472,8 +1460,7 @@ async fn concurrent_session_writes_bind_parent_leaf_under_commit_mutex() {
                     local ok, res = pcall(S.persist_message, S, {
                         message = { role = "user", content = { { type = "text", text = "burst-" .. i .. "-" .. big } } },
                         durable = true,
-                        session_id = info.session_id,
-                        session_epoch = info.session_epoch,
+                        owner = owner,
                     })
                     tx:send({ ok = ok, res = res })
                 end)

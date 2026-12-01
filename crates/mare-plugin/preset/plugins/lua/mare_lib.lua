@@ -476,19 +476,30 @@ end
 
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 function M.all_records(session, kind, opts)
+	if opts ~= nil and type(opts) ~= "table" then
+		M.fail("invalid_arguments", "all_records options must be a table")
+	end
+	local base = opts or {}
+	if base.session_id ~= nil or base.session_epoch ~= nil then
+		M.fail(
+			"invalid_arguments",
+			"session_id and session_epoch are no longer accepted; pass `owner = session:identity()`"
+		)
+	end
+	if base.owner ~= nil and (type(base.owner) ~= "string" or base.owner == "") then
+		M.fail("invalid_arguments", "session owner must be a non-empty string")
+	end
 	if not (session and session.list_records) then
 		return {}
 	end
 	local out, cursor = {}, nil
-	local base = type(opts) == "table" and opts or {}
 	repeat
 		local branch = base.branch or (base.current and "current" or "all")
 		local req = {
 			branch = branch,
 			limit = 200,
 			cursor = cursor,
-			session_id = base.session_id,
-			session_epoch = base.session_epoch,
+			owner = base.owner,
 			loaded_only = type(base.loaded_only) == "boolean" and base.loaded_only or false,
 		}
 		local ok, page, err = pcall(session.list_records, session, kind, req)

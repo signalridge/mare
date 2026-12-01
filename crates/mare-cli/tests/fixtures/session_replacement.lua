@@ -54,6 +54,7 @@ return {
       append_compaction = function() return true end,
       append_prune = function() return true end,
       set_sandbox_mode = function(_, spec) return mare.proc.sandbox.set_current(spec) end,
+      identity = function() return cur.id .. ":" .. cur.id .. "#0:0" end,
       info = function() return { session_id = cur.id, session_epoch = cur.id .. "#0:0", path = cur.path, count = 0 } end,
       available = function() return true end,
       switching = function() return false end,

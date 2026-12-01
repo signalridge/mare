@@ -498,6 +498,7 @@ async fn values_follow_the_layers_and_explain_names_their_source() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
         let verbosity = |h: &Host| {
             let f = h
                 .lua()
@@ -940,6 +941,7 @@ async fn effort_is_remembered_per_model_without_global_fallback() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
         exec(
             &h,
             r#"LLM:set_effort("high")
@@ -1076,6 +1078,7 @@ async fn scoped_effort_overrides_only_while_scope_is_active_and_restores_global_
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
         exec(
             &h,
             r#"
@@ -1283,6 +1286,7 @@ async fn effort_resolves_before_the_config_sources_are_installed() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
         let effort: String = eval(
             &h,
             r#"local saved = mare.config_sources
@@ -1359,6 +1363,238 @@ async fn google_thinking_level_maps_minimal_medium_xhigh_and_clamps_to_model_eff
             vec!["minimal", "low", "medium", "high", "xhigh", "high", "high"],
             "google thinkingLevel must map minimal/low/medium/high/xhigh directly and clamp per model efforts: {levels:?}"
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn llm_model_changed_emits_target_scope_change_kind_and_correlation_metadata() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
+
+        let report: Value = serde_json::from_str(
+            &eval::<String>(
+                &h,
+                r#"
+                local events = {}
+                local off_events = C.cordis:on("llm/model-changed", function(ev)
+                    events[#events + 1] = {
+                        model_ref = ev.model and ev.model.ref or nil,
+                        effort = ev.effort,
+                        global_effort = ev.global_effort,
+                        scope = ev.scope,
+                        scoped_only = ev.scoped_only,
+                        params_only = ev.params_only,
+                        change_kind = ev.change_kind,
+                        target_scope = ev.target_scope,
+                        also_global = ev.also_global,
+                        source = ev.source,
+                        correlation_id = ev.correlation_id,
+                    }
+                end)
+
+                -- 1. Global-only set_effort (active_scope == nil)
+                LLM:set_effort("high", { save = false })
+                -- 2. Scoped-only set_effort while active_scope == nil
+                LLM:set_effort("low", { scope_name = "plan", save = false })
+                -- 3. Scoped + also_global while active_scope == nil (disambiguates from global-only)
+                LLM:set_effort("medium", { scope_name = "plan", also_global = true, save = false })
+                -- 4. Active scope transitions: set_active_scope("plan"), unrelated scope write,
+                --    global write while "plan" active, set_active_scope(nil), and clear_scope("plan")
+                LLM:set_active_scope("plan")
+                LLM:set_effort("xhigh", { scope_name = "other", save = false })
+                LLM:set_effort("high", { save = false })
+                LLM:set_active_scope(nil)
+                LLM:set_active_scope("plan")
+                LLM:clear_scope("plan")
+
+                -- Model switch, set_param("effort"), restore_selection, reset_session_model
+                LLM:set_model("anthropic/claude-sonnet-5-5", { save = false, source = "switcher", correlation_id = "m-1" })
+                LLM:set_param("effort", "low", { save = false, source = "param-ui", correlation_id = "p-1" })
+                LLM:restore_selection({ model = "openai/gpt-6.1-terra", effort = "medium" })
+                LLM:reset_session_model()
+
+                -- clear_scope with an explicit non-active model or unresolvable model emits self:current()
+                LLM:set_active_scope("plan", { source = "s1", correlation_id = "c-1" })
+                LLM:clear_scope("plan", "anthropic/claude-sonnet-5-5", { save = false, source = "s2", correlation_id = "c-2" })
+                LLM:set_active_scope("plan")
+                LLM:clear_scope("plan", "unknown/missing-model", { save = false, source = "s3", correlation_id = "c-3" })
+
+                -- Non-table opts on lua_unchecked setters must fail before mutating state or emitting events
+                LLM:set_effort("high", { save = false })
+                LLM:set_effort("low", { scope_name = "plan", save = false })
+                LLM:set_active_scope("plan")
+                local count_before_invalid = #events
+                local function check_bad_opts(fn)
+                    local ok, err = pcall(fn)
+                    assert(not ok and type(err) == "table" and err.code == "invalid_arguments", tostring(err))
+                end
+                check_bad_opts(function() LLM:set_model("anthropic/claude-sonnet-5-5", "bad-opts") end)
+                check_bad_opts(function() LLM:set_effort("medium", "bad-opts") end)
+                check_bad_opts(function() LLM:set_active_scope("other", "bad-opts") end)
+                check_bad_opts(function() LLM:clear_scope("plan", nil, "bad-opts") end)
+                check_bad_opts(function() LLM:set_param("effort", "medium", "bad-opts") end)
+                assert(LLM:current().ref == "openai/gpt-6.1-terra", "bad opts must not mutate current model")
+                assert(LLM:active_scope() == "plan", "bad opts must not mutate active_scope")
+                assert(LLM:scoped_effort("plan") == "low", "bad opts must not mutate scoped effort")
+                assert(LLM:global_effort() == "high", "bad opts must not mutate global effort")
+                assert(#events == count_before_invalid, "bad opts must not emit llm/model-changed")
+                LLM:clear_scope("plan", nil, { save = false })
+                off_events()
+
+                -- set_param("effort", ..., { checked = true }) uses checked bus emission
+                local off_boom = C.cordis:on("llm/model-changed", function()
+                    error("checked set_param boom")
+                end)
+                local checked_ok, checked_err = pcall(LLM.set_param, LLM, "effort", "medium", { save = false, checked = true })
+                off_boom()
+                assert(not checked_ok and tostring(checked_err):find("checked set_param boom", 1, true), tostring(checked_err))
+
+                -- Concurrent external writes vs a listener's own yielded writes using correlation metadata
+                local seen_during_yield = {}
+                local off
+                local handling = false
+                off = C.cordis:on("llm/model-changed", function(ev)
+                    seen_during_yield[#seen_during_yield + 1] = {
+                        change_kind = ev.change_kind,
+                        target_scope = ev.target_scope,
+                        also_global = ev.also_global,
+                        source = ev.source,
+                        correlation_id = ev.correlation_id,
+                    }
+                    if not handling and ev.source == "trigger" then
+                        handling = true
+                        mare.task.sleep(15)
+                        LLM:set_effort("high", {
+                            scope_name = "plan",
+                            also_global = true,
+                            save = false,
+                            source = "plan-mode",
+                            correlation_id = "own-corr-1",
+                        })
+                    end
+                end)
+                local t1 = mare.task.spawn(function()
+                    LLM:set_active_scope("plan", { source = "trigger", correlation_id = "trig-1" })
+                end)
+                local t2 = mare.task.spawn(function()
+                    mare.task.sleep(5)
+                    LLM:set_effort("low", { save = false, source = "external", correlation_id = "ext-corr-1" })
+                end)
+                t1:wait()
+                t2:wait()
+                off()
+
+                return mare.json.encode({ events = events, seen_during_yield = seen_during_yield })
+                "#,
+            )
+            .await,
+        )
+        .unwrap();
+
+        let events = report["events"].as_array().unwrap();
+        assert_eq!(events.len(), 22, "expected 22 provenance events: {events:#?}");
+
+        // 0: global-only set_effort("high")
+        assert_eq!(events[0]["change_kind"], "effort");
+        assert_eq!(events[0]["target_scope"], Value::Null);
+        assert_eq!(events[0]["also_global"], false);
+        assert_eq!(events[0]["scoped_only"], false);
+        assert_eq!(events[0]["params_only"], true);
+        assert_eq!(events[0]["global_effort"], "high");
+
+        // 1: scoped-only set_effort("low", { scope_name = "plan" })
+        assert_eq!(events[1]["change_kind"], "effort");
+        assert_eq!(events[1]["target_scope"], "plan");
+        assert_eq!(events[1]["also_global"], false);
+        assert_eq!(events[1]["scoped_only"], true);
+        assert_eq!(events[1]["params_only"], true);
+        assert_eq!(events[1]["scope"], Value::Null);
+
+        // 2: scoped + also_global while active_scope == nil
+        assert_eq!(events[2]["change_kind"], "effort");
+        assert_eq!(events[2]["target_scope"], "plan");
+        assert_eq!(events[2]["also_global"], true);
+        assert_eq!(events[2]["scoped_only"], false);
+        assert_eq!(events[2]["params_only"], true);
+        assert_eq!(events[2]["scope"], Value::Null);
+        assert_eq!(events[2]["global_effort"], "medium");
+
+        // 3: set_active_scope("plan")
+        assert_eq!(events[3]["change_kind"], "active_scope");
+        assert_eq!(events[3]["target_scope"], "plan");
+        assert_eq!(events[3]["also_global"], false);
+        assert_eq!(events[3]["scoped_only"], true);
+        assert_eq!(events[3]["params_only"], true);
+        assert_eq!(events[3]["scope"], "plan");
+
+        // 4: unrelated scope write { scope_name = "other" } while "plan" active
+        assert_eq!(events[4]["change_kind"], "effort");
+        assert_eq!(events[4]["target_scope"], "other");
+        assert_eq!(events[4]["also_global"], false);
+        assert_eq!(events[4]["scoped_only"], true);
+        assert_eq!(events[4]["scope"], "plan");
+
+        // 5: global-only write while "plan" active (target_scope is nil, not "plan")
+        assert_eq!(events[5]["change_kind"], "effort");
+        assert_eq!(events[5]["target_scope"], Value::Null);
+        assert_eq!(events[5]["also_global"], false);
+        assert_eq!(events[5]["scoped_only"], false);
+        assert_eq!(events[5]["scope"], "plan");
+        assert_eq!(events[5]["global_effort"], "high");
+
+        // 6: set_active_scope(nil)
+        assert_eq!(events[6]["change_kind"], "active_scope");
+        assert_eq!(events[6]["target_scope"], Value::Null);
+        assert_eq!(events[6]["also_global"], false);
+        assert_eq!(events[6]["scoped_only"], true);
+        assert_eq!(events[6]["scope"], Value::Null);
+
+        // 7 & 8: set_active_scope("plan") then clear_scope("plan")
+        assert_eq!(events[7]["change_kind"], "active_scope");
+        assert_eq!(events[7]["target_scope"], "plan");
+        assert_eq!(events[8]["change_kind"], "clear_scope");
+        assert_eq!(events[8]["target_scope"], "plan");
+        assert_eq!(events[8]["also_global"], false);
+        assert_eq!(events[8]["scoped_only"], true);
+        assert_eq!(events[8]["scope"], Value::Null);
+
+        // 9..13: set_model, set_param, restore_selection (model + effort), reset_session_model
+        assert_eq!(events[9]["change_kind"], "model");
+        assert_eq!(events[9]["source"], "switcher");
+        assert_eq!(events[9]["correlation_id"], "m-1");
+        assert_eq!(events[10]["change_kind"], "effort");
+        assert_eq!(events[10]["source"], "param-ui");
+        assert_eq!(events[10]["correlation_id"], "p-1");
+        assert_eq!(events[11]["change_kind"], "restore");
+        assert_eq!(events[12]["change_kind"], "restore");
+        assert_eq!(events[13]["change_kind"], "reset");
+
+        // 14..17: clear_scope with explicit other/unresolvable model emits current model
+        assert_eq!(events[14]["change_kind"], "active_scope");
+        assert_eq!(events[15]["change_kind"], "clear_scope");
+        assert_eq!(events[15]["target_scope"], "plan");
+        assert_eq!(events[15]["model_ref"], "openai/gpt-6.1-terra");
+        assert_eq!(events[15]["source"], "s2");
+        assert_eq!(events[15]["correlation_id"], "c-2");
+        assert_eq!(events[16]["change_kind"], "active_scope");
+        assert_eq!(events[17]["change_kind"], "clear_scope");
+        assert_eq!(events[17]["target_scope"], "plan");
+        assert_eq!(events[17]["model_ref"], "openai/gpt-6.1-terra");
+        assert_eq!(events[17]["source"], "s3");
+        assert_eq!(events[17]["correlation_id"], "c-3");
+        assert_eq!(events[21]["change_kind"], "clear_scope");
+
+        // Concurrent yield correlation checks
+        let yield_evs = report["seen_during_yield"].as_array().unwrap();
+        assert_eq!(yield_evs.len(), 3, "both own and concurrent external events must arrive: {yield_evs:#?}");
+        assert!(yield_evs.iter().any(|e| e["source"] == "plan-mode" && e["correlation_id"] == "own-corr-1" && e["also_global"] == true));
+        assert!(yield_evs.iter().any(|e| e["source"] == "external" && e["correlation_id"] == "ext-corr-1" && e["also_global"] == false));
+
         h.shutdown().await;
     })
     .await

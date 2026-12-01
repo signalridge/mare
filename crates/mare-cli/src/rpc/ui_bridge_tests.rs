@@ -450,8 +450,7 @@ async fn in_place_new_takeover_cancels_pending_input() {
             let service = rt.host.service_table("session").unwrap();
             rt.host.lua().globals().set("TRANSITION_SVC", service).unwrap();
             let result = rt.host.lua().load(r#"
-                local info = TRANSITION_SVC:info()
-                return TRANSITION_SVC:transition({ mode = "new" }, { session_id = info.session_id, session_epoch = info.session_epoch })
+                return TRANSITION_SVC:transition({ mode = "new" }, { owner = TRANSITION_SVC:identity() })
             "#).call_async::<mlua::Table>(()).await.unwrap();
             assert_eq!(result.get::<String>("status").unwrap(), "applied");
             let new_sid = rpc.manager.active_ids().into_iter().find(|id| id != &old_sid).unwrap();
@@ -557,8 +556,7 @@ async fn in_place_transition_editor_mirror_callbacks_use_live_session_id() {
                 .lua()
                 .load(
                     r#"
-                    local info = TRANSITION_SVC_ED:info()
-                    return TRANSITION_SVC_ED:transition({ mode = "new" }, { session_id = info.session_id, session_epoch = info.session_epoch })
+                    return TRANSITION_SVC_ED:transition({ mode = "new" }, { owner = TRANSITION_SVC_ED:identity() })
                     "#,
                 )
                 .call_async::<mlua::Table>(())
@@ -568,11 +566,7 @@ async fn in_place_transition_editor_mirror_callbacks_use_live_session_id() {
             let new_sid = rpc.manager.active_ids().into_iter().find(|id| id != &old_sid).unwrap();
 
             // Invoke the host's installed `frontend.update_editor` mirror callback after rekey.
-            rt.host
-                .lua()
-                .load(r#"assert(mare.ui.frontend.update_editor("after rekey", {}))"#)
-                .exec()
-                .unwrap();
+            rt.host.lua().load(r#"assert(mare.ui.frontend.update_editor("after rekey", {}))"#).exec().unwrap();
 
             let mut got_sid = None;
             for _ in 0..12 {
@@ -1442,8 +1436,7 @@ async fn in_place_transition_updates_editor_mirror_session_id() {
                 .lua()
                 .load(
                     r#"
-                    local info = TRANSITION_SVC:info()
-                    return TRANSITION_SVC:transition({ mode = "new" }, { session_id = info.session_id, session_epoch = info.session_epoch })
+                    return TRANSITION_SVC:transition({ mode = "new" }, { owner = TRANSITION_SVC:identity() })
                     "#,
                 )
                 .call_async::<mlua::Table>(())

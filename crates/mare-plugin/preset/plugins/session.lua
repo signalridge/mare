@@ -186,6 +186,7 @@ return {
 		local poison_reason = mare.task.session_error
 		local diagnostic = {
 			switching = true,
+			identity = true,
 			info = true,
 			available = true,
 			entries = true,

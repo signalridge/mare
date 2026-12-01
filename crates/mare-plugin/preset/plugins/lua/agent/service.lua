@@ -130,8 +130,7 @@ local function begin_session_op(s, rid, kind, fp, opts, on_error, expected_owner
 		request_id = rid,
 		kind = kind,
 		fingerprint = fp,
-		session_id = expected_owner and expected_owner.session_id or nil,
-		session_epoch = expected_owner and expected_owner.session_epoch or nil,
+		owner = expected_owner and expected_owner.owner or nil,
 	}
 	local claim, claim_err, claim_code = session:claim_operation(identity, op_cancel_token(opts))
 	if not claim then
@@ -1544,6 +1543,12 @@ return function(D)
 				session_epoch = info.session_epoch,
 			}
 		end
+		local sess_owner = sess.identity and sess:identity() or nil
+		local enqueue_owner = {
+			session_id = owner.session_id,
+			session_epoch = owner.session_epoch,
+			owner = sess_owner,
+		}
 		local failure = poison_reason()
 		if failure then
 			return { status = "rejected", durable = false, error = tostring(failure) }
@@ -1626,7 +1631,7 @@ return function(D)
 		local session_op, session_replayed, op_err = begin_session_op(s, rid, "agent.enqueue", fp, {
 			cancel = opts.cancel,
 			return_typed_error = true,
-		}, nil, owner, sess)
+		}, nil, enqueue_owner, sess)
 		if op_err then
 			if op_err.code == "cancelled" then
 				return { status = "cancelled", durable = false, error = "cancelled" }
@@ -1666,7 +1671,7 @@ return function(D)
 			if rid then
 				record_receipt(s.enqueue_receipts, skey, rid, fp, committed_receipt)
 			end
-		end, owner, post_sess)
+		end, enqueue_owner, post_sess)
 		if not input_id then
 			local err_code = type(err) == "table" and err.code or nil
 			local err_phase = type(err) == "table" and err.phase or nil
@@ -1679,8 +1684,7 @@ return function(D)
 					request_id = rid,
 					kind = "agent.enqueue",
 					fingerprint = fp,
-					session_id = owner.session_id,
-					session_epoch = owner.session_epoch,
+					owner = sess_owner,
 				})
 				if
 					ok_rec

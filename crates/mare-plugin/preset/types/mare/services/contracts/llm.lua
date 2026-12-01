@@ -102,10 +102,13 @@ return {
 				expose = "both",
 				access = "peer",
 				scope = "session",
-				params = object(
-					{ ref = string, target = { type = "string", enum = { "session", "global" } }, save = boolean },
-					{ "ref" }
-				),
+				params = object({
+					ref = string,
+					target = { type = "string", enum = { "session", "global" } },
+					save = boolean,
+					source = string,
+					correlation_id = string,
+				}, { "ref" }),
 				lua = {
 					source_unknown = "boolean",
 				},
@@ -126,6 +129,8 @@ return {
 					scope_name = string,
 					also_global = boolean,
 					save = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "effort" }),
 				order = { "effort", "..." },
 				result = object({}),
@@ -652,6 +657,9 @@ return {
 					name = string,
 					value = {},
 					save = boolean,
+					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "name" }, true),
 				order = { "name", "value", "..." },
 				result = {},
@@ -1104,6 +1112,8 @@ return {
 				params = object({
 					scope = { type = { "string", "null" } },
 					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, nil, true),
 				order = { "scope", "..." },
 				result = object({}),
@@ -1115,6 +1125,8 @@ return {
 					scope = string,
 					save = boolean,
 					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "scope" }, true),
 				lua = { model = "(mare.Model|string)?" },
 				order = { "scope", "model", "..." },
@@ -1257,17 +1269,53 @@ return {
 				}, { "provider", "removed" }),
 			},
 			["model-changed"] = {
-				doc = "In-process model or effort selection changed (carries runtime model object).",
+				doc = "In-process model or effort selection changed (carries runtime model object and explicit scope/change provenance).",
 				mode = "emit",
 				expose = "process",
 				retain = "last",
 				data = object({
 					model = model,
-					effort = string,
-					global_effort = string,
-					scope = string,
-					scoped_only = boolean,
-					params_only = boolean,
+					effort = {
+						type = "string",
+						description = "Effective effort for the active model and active scope after the change.",
+					},
+					global_effort = {
+						type = "string",
+						description = "Effective unscoped/global effort for the active model after the change.",
+					},
+					scope = {
+						type = "string",
+						description = "Currently active effort scope after the change (nil when none).",
+					},
+					scoped_only = {
+						type = "boolean",
+						description = "True when neither the model nor global effort changed (scoped effort write or active-scope switch).",
+					},
+					params_only = {
+						type = "boolean",
+						description = "True when the model did not change (effort or effort-scope change only).",
+					},
+					change_kind = {
+						type = "string",
+						enum = { "model", "restore", "reset", "effort", "active_scope", "clear_scope" },
+						description = "Kind of change that emitted the event (`model`, `restore`, `reset`, `effort`, `active_scope`, or `clear_scope`).",
+					},
+					target_scope = {
+						type = "string",
+						description = "Scope name targeted by `set_effort`, `set_active_scope`, or `clear_scope` (nil for global-only writes, model changes, or clearing active scope to nil).",
+					},
+					also_global = {
+						type = "boolean",
+						description = "True when a scoped `set_effort` call also wrote the global effort (`also_global = true`).",
+					},
+					source = {
+						type = "string",
+						description = "Optional caller-supplied source identifier forwarded from the setter options.",
+					},
+					correlation_id = {
+						type = "string",
+						description = "Optional caller-supplied correlation identifier forwarded from the setter options.",
+					},
 				}, nil, true),
 			},
 			["model-changing"] = {

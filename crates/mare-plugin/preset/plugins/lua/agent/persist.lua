@@ -5,13 +5,15 @@ return function(D)
 	local function owner()
 		local session = D.follow.session()
 		local info = session and session:info() or nil
+		local ident = session and session.identity and session:identity() or nil
 		return {
+			owner = ident,
 			session_id = info and info.session_id or A.session_id,
 			session_epoch = info and info.session_epoch or nil,
 		}
 	end
 	local function same_owner(a, b)
-		return a.session_id == b.session_id and a.session_epoch == b.session_epoch
+		return a.owner == b.owner and a.session_id == b.session_id and a.session_epoch == b.session_epoch
 	end
 	local function hold_write()
 		A.persist_inflight = A.persist_inflight + 1
@@ -94,8 +96,7 @@ return function(D)
 		elseif rec.kind == "run-end" then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			ok, err_val = pcall(session.record_run_end, session, p)
 			r = err_val
@@ -104,8 +105,7 @@ return function(D)
 				entry_id = rec.id,
 				message = rec.msg,
 				durable = durable or nil,
-				session_id = record_owner and record_owner.session_id or nil,
-				session_epoch = record_owner and record_owner.session_epoch or nil,
+				owner = record_owner and record_owner.owner or nil,
 				skip_quarantine = skip_q,
 				skip_initial_model_quarantine = skip_init_q,
 			})
@@ -113,8 +113,7 @@ return function(D)
 		elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			local method_name = rec.kind == "request" and "record_request"
 				or (rec.kind == "request-end" and "record_request_end" or "record_request_aborted")
@@ -123,8 +122,7 @@ return function(D)
 		else
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			ok, err_val = pcall(session.record_tool_state, session, p)
 			r = err_val

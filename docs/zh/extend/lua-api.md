@@ -501,6 +501,7 @@
 | `ctx.session:fork(opts)` | Create a new session forked from an active or saved session (optionally before an item). |
 | `ctx.session:get(session_id)` | Fetch one session snapshot by id, unique prefix, or path. |
 | `ctx.session:get_item(opts)` | Read one semantic item by session_id and item_id, inline or UTF-8 chunked, with optional neighbors. |
+| `ctx.session:identity()` | Return an opaque ownership token for the currently active session and epoch. |
 | `ctx.session:info()` | Return live session identity, path, leaf entry id, message count, and status flags. |
 | `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
 | `ctx.session:leaf()` | Return the id of the current session leaf entry, or nil before the first message. |
@@ -520,7 +521,7 @@
 | `ctx.session:record_request_aborted(opts)` | Record an agent/request-aborted marker synchronously. |
 | `ctx.session:record_request_end(opts)` | Record an agent/request-end marker synchronously. |
 | `ctx.session:record_run_end(opts)` | Record an agent/run-end fork boundary marker durably. |
-| `ctx.session:record_tool_state(opts)` | Record one tool execution phase marker synchronously. |
+| `ctx.session:record_tool_state(opts)` | Record one tool execution phase marker and return once acknowledged (returns `{ status = 'read_only', entry_id }` on read-only sessions when `state = 'prepared'` or `side_effect = 'read'`; suspends in yieldable tool contexts until the host writer completes; `durable = true` or `state = 'started'` fsyncs when persisting). |
 | `ctx.session:release_operation(claim, reason)` | Release an uncommitted operation claim and wake duplicate waiters without changing durable state. |
 | `ctx.session:rewind(opts)` | Move the active session leaf back before an item (optionally summarizing or restoring files). |
 | `ctx.session:search(opts)` | Full-text and metadata search across persisted and live sessions in the active workspace. |

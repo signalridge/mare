@@ -540,6 +540,7 @@ mod tests {
             kernel.poisoned_allowed_methods("session"),
             Some(set(&[
                 "switching",
+                "identity",
                 "info",
                 "available",
                 "entries",

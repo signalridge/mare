@@ -2,7 +2,7 @@
 -- cycle, explain) and its persistence (state.json `model_params`); part of the `llm` plugin
 -- (plugins/llm.lua). The engine itself is llm/params.
 return function(D)
-	local ctx, state, llm = D.ctx, D.state, D.llm
+	local ctx, state, llm, lib = D.ctx, D.state, D.llm, D.lib
 	local P = D.params
 
 	--- define_params(rule, layer?) — a plugin's parameters and wire mappings (provider layer by
@@ -156,6 +156,9 @@ return function(D)
 	--- parameter for this session; remembered for the model unless opts.save == false. An
 	--- option the model doesn't offer is adjusted to the nearest one (the result says so).
 	function llm.set_param(self, caller, name, value, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_param options must be a table")
+		end
 		opts = opts or {}
 		local m = self:current(caller)
 		if not m then
@@ -187,14 +190,9 @@ return function(D)
 		end
 		ctx.bus:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
 		if name == "effort" then
-			ctx.bus:emit("llm/model-changed", {
-				model = m,
-				effort = self:effort(caller),
-				global_effort = self.global_effort and self:global_effort(caller, m) or nil,
-				scope = state.active_scope,
-				scoped_only = false,
-				-- the same model with a new effort: recorded (resume restores it), not a switch
-				params_only = true,
+			D.emit_model_changed(self, caller, m, opts, false, true, {
+				change_kind = "effort",
+				also_global = false,
 			})
 		end
 		return used

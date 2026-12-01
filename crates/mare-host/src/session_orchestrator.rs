@@ -3466,6 +3466,7 @@ mod tests {
                 src_opts.args = json!({});
                 let src = orch.create_session(src_opts).await.unwrap();
                 let src_sid = src.session_id.clone();
+                let src_owner = host_call_service_json(&src.host, SESSION_SERVICE, "identity", vec![]).await.unwrap();
                 let _ = host_call_service_json(
                     &src.host,
                     SESSION_SERVICE,
@@ -3473,8 +3474,7 @@ mod tests {
                     vec![json!({
                         "message": { "role": "user", "content": [{ "type": "text", "text": "seed" }] },
                         "durable": true,
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3485,8 +3485,7 @@ mod tests {
                     "record_run_end",
                     vec![json!({
                         "run_id": "run-seed",
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3768,6 +3767,7 @@ mod tests {
                 src_opts.args = json!({});
                 let src = orch.create_session(src_opts).await.unwrap();
                 let src_sid = src.session_id.clone();
+                let src_owner = host_call_service_json(&src.host, SESSION_SERVICE, "identity", vec![]).await.unwrap();
                 let _ = host_call_service_json(
                     &src.host,
                     SESSION_SERVICE,
@@ -3775,8 +3775,7 @@ mod tests {
                     vec![json!({
                         "message": { "role": "user", "content": [{ "type": "text", "text": "seed" }] },
                         "durable": true,
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3787,8 +3786,7 @@ mod tests {
                     "record_run_end",
                     vec![json!({
                         "run_id": "run-seed",
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await

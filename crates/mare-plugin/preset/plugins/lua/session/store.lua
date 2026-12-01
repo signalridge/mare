@@ -57,20 +57,63 @@ return function(D)
 		return true
 	end
 
+	local owner_secret = mare.crypto.random_hex(32)
+
+	local function rotate_owner_secret()
+		owner_secret = mare.crypto.random_hex(32)
+	end
+
 	local function current_epoch()
 		return (ctx.kernel and ctx.kernel.session_epoch and ctx.kernel:session_epoch()) or S.generation
 	end
 
+	local function current_owner()
+		if type(S.id) ~= "string" or S.id == "" then
+			lib.fail("internal", "active session identity is missing")
+		end
+		local epoch = current_epoch()
+		if type(epoch) ~= "string" or epoch == "" then
+			lib.fail("internal", "active session epoch is missing")
+		end
+		local digest = mare.crypto.sha256(mare.json.encode_strict({
+			secret = owner_secret,
+			session_id = S.id,
+			session_epoch = epoch,
+		}))
+		return mare.crypto.base64url_encode(digest)
+	end
+
 	local function check_owner(ev, fail_on_stale)
 		local epoch = current_epoch()
-		if
-			(ev.session_id ~= nil or ev.session_epoch ~= nil)
-			and (ev.session_id ~= S.id or ev.session_epoch ~= epoch)
-		then
-			if fail_on_stale then
-				lib.fail("stale_session", STALE_PERSIST_MSG)
+		if ev ~= nil then
+			if type(ev) ~= "table" then
+				local msg = "session owner options must be a table"
+				if fail_on_stale then
+					lib.fail("invalid_arguments", msg)
+				end
+				return nil, msg, "invalid_arguments"
 			end
-			return nil, "stale session record owner"
+			if ev.session_id ~= nil or ev.session_epoch ~= nil then
+				local msg = "session_id and session_epoch are no longer accepted; pass `owner = session:identity()`"
+				if fail_on_stale then
+					lib.fail("invalid_arguments", msg)
+				end
+				return nil, msg, "invalid_arguments"
+			end
+			if ev.owner ~= nil then
+				if type(ev.owner) ~= "string" or ev.owner == "" then
+					if fail_on_stale then
+						lib.fail("invalid_arguments", "session owner must be a non-empty string")
+					end
+					return nil, "invalid session owner", "invalid_arguments"
+				end
+				if ev.owner ~= current_owner() then
+					if fail_on_stale then
+						lib.fail("stale_session", STALE_PERSIST_MSG)
+					end
+					return nil, "stale session record owner", "stale_session"
+				end
+			end
 		end
 		return { id = S.id, generation = S.generation, session_epoch = epoch }
 	end
@@ -269,6 +312,7 @@ return function(D)
 		checked_call = checked_call,
 		close_file = close_file,
 		is_retired = is_retired,
+		rotate_owner_secret = rotate_owner_secret,
 		has_active_writes = function()
 			return active_writes > 0
 		end,
@@ -314,6 +358,7 @@ return function(D)
 		S.created_at_ms = lib.to_epoch_ms(mare.task.now())
 		S.id = sw.new_session_id()
 		S.generation = mare.crypto.uuid()
+		rotate_owner_secret()
 		S.ids = setmetatable({}, { __mode = "k" })
 		-- the file is created on the first write, but its path is fixed now so session events
 		-- can report it (e.g. for terminal multiplexers that offer `mare -r <id>`)
@@ -1077,6 +1122,8 @@ return function(D)
 		is_tree_entry = is_tree_entry,
 		check_new_id = check_new_id,
 		current_epoch = current_epoch,
+		current_owner = current_owner,
+		rotate_owner_secret = rotate_owner_secret,
 		check_owner = check_owner,
 		stale_result = stale_result,
 		fail_spi = fail_spi,

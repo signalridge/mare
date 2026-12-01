@@ -92,6 +92,10 @@ return function(D)
 		return result
 	end
 
+	function session.identity(_, _)
+		return D.store.current_owner()
+	end
+
 	function session.info(_, _)
 		-- ephemeral: nothing is persisted, no crash recovery
 		return {

@@ -486,6 +486,7 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                                     function Session:constructor(c)
                                         Session.super.constructor(self, c, "session")
                                     end
+                                    function Session:identity(...) return "rpc-test-session:0" end
                                     function Session:info(...) return rpc_test_session_info(...) end
                                     for _, name in ipairs({
                                         "record", "records", "set_sandbox_mode", "available", "switching",

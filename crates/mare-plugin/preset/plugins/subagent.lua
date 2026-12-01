@@ -39,12 +39,10 @@ return {
 				return
 			end
 			local opts
-			if
-				type(owner) == "table"
-				and type(owner.session_id) == "string"
-				and type(owner.session_epoch) == "string"
-			then
-				opts = { session_id = owner.session_id, session_epoch = owner.session_epoch }
+			if type(owner) == "string" and owner ~= "" then
+				opts = { owner = owner }
+			elseif type(owner) == "table" and type(owner.owner) == "string" and owner.owner ~= "" then
+				opts = { owner = owner.owner }
 			end
 			local ok, saved = pcall(session.add_record, session, "subagent", data, opts)
 			if not ok then
@@ -92,12 +90,31 @@ return {
 			end
 			return ("%d tokens"):format(n)
 		end
+		local function capture_owner()
+			local session = svc.session
+			if not session then
+				return nil
+			end
+			local info = session:info()
+			local token = session.identity and session:identity() or nil
+			if not info and not token then
+				return nil
+			end
+			return {
+				session_id = info and info.session_id or nil,
+				session_epoch = info and info.session_epoch or nil,
+				owner = token,
+			}
+		end
 		local function current_owner_matches(owner)
 			local session = svc.session
-			local current = session and session:info()
 			if not owner then
 				return true
 			end
+			if type(owner) == "table" and type(owner.owner) == "string" and session and session.identity then
+				return session:identity() == owner.owner
+			end
+			local current = session and session:info()
 			return current ~= nil
 				and owner.session_id == current.session_id
 				and owner.session_epoch == current.session_epoch
@@ -1051,7 +1068,7 @@ return {
 			owner,
 			already_started
 		)
-			owner = owner or (svc.session and svc.session:info())
+			owner = owner or capture_owner()
 			if not already_started then
 				begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
 			end
@@ -1350,7 +1367,7 @@ return {
 				local handle = handle_or_err
 				local session_id = handle:subagent_id()
 				local info = mare.subagent.get(session_id)
-				local owner = svc.session and svc.session:info()
+				local owner = capture_owner()
 				local label = a.description or a.name
 				local agent_type = info and info.type or a.type
 				local started_at_ms = info and info.started_at_ms or now_ms()

@@ -3923,32 +3923,45 @@ async fn rpc_load_locked_session_cancelled_select_returns_cancelled_not_session_
 
 #[tokio::test]
 async fn approval_started_before_transition_is_not_sent_for_new_session() {
-    tokio::task::LocalSet::new().run_until(async {
-        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, old_sid) = setup_manager_rpc().await;
-        let rt = rpc.manager.session(&old_sid).unwrap();
-        struct GateReset;
-        impl Drop for GateReset {
-            fn drop(&mut self) { super::forward_approvals::tests::clear_flush_gate(); }
-        }
-        let _reset = GateReset;
-        let (entered, release) = super::forward_approvals::tests::arm_flush_gate();
-        let host = rt.host.clone();
-        let approval = tokio::task::spawn_local(async move {
-            let arg = json_to_lua(host.lua(), &json!({"host":"example.com","port":443})).unwrap();
-            host.kernel.policy("net/approval-host", MultiValue::from_vec(vec![arg])).await
-        });
-        tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
-        let svc = rt.host.service_table("session").unwrap();
-        rt.host.lua().globals().set("TRANSITION_SVC", svc).unwrap();
-        rt.host.lua().load(r#"local i=TRANSITION_SVC:info(); return TRANSITION_SVC:transition({mode='new'}, {session_id=i.session_id, session_epoch=i.session_epoch})"#).call_async::<mlua::Table>(()).await.unwrap();
-        assert!(rpc.manager.active_ids().iter().any(|sid| sid != &old_sid));
-        let _ = release.send(());
-        let result = tokio::time::timeout(Duration::from_secs(2), approval).await.expect("old-session approval must fail closed").unwrap().unwrap();
-        assert_eq!(result.get::<String>("decision").unwrap(), "deny");
-        drop((cw, cr));
-        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
-        let _ = rpc.manager.shutdown_all().await;
-    }).await;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, cr, cw, task, old_sid) = setup_manager_rpc().await;
+            let rt = rpc.manager.session(&old_sid).unwrap();
+            struct GateReset;
+            impl Drop for GateReset {
+                fn drop(&mut self) {
+                    super::forward_approvals::tests::clear_flush_gate();
+                }
+            }
+            let _reset = GateReset;
+            let (entered, release) = super::forward_approvals::tests::arm_flush_gate();
+            let host = rt.host.clone();
+            let approval = tokio::task::spawn_local(async move {
+                let arg = json_to_lua(host.lua(), &json!({"host":"example.com","port":443})).unwrap();
+                host.kernel.policy("net/approval-host", MultiValue::from_vec(vec![arg])).await
+            });
+            tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
+            let svc = rt.host.service_table("session").unwrap();
+            rt.host.lua().globals().set("TRANSITION_SVC", svc).unwrap();
+            rt.host
+                .lua()
+                .load(r#"return TRANSITION_SVC:transition({mode='new'}, {owner=TRANSITION_SVC:identity()})"#)
+                .call_async::<mlua::Table>(())
+                .await
+                .unwrap();
+            assert!(rpc.manager.active_ids().iter().any(|sid| sid != &old_sid));
+            let _ = release.send(());
+            let result = tokio::time::timeout(Duration::from_secs(2), approval)
+                .await
+                .expect("old-session approval must fail closed")
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.get::<String>("decision").unwrap(), "deny");
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -3962,7 +3975,7 @@ async fn transition_new_rekeys_registrations_and_elicitation_pending() {
         let registration_id = registered["result"]["registration_id"].as_str().expect("registration succeeds").to_owned();
         let svc = rt.host.service_table("session").unwrap();
         rt.host.lua().globals().set("TRANSITION_SVC", svc).unwrap();
-        rt.host.lua().load(r#"local i = TRANSITION_SVC:info(); return TRANSITION_SVC:transition({mode="new"}, {session_id=i.session_id, session_epoch=i.session_epoch})"#).call_async::<mlua::Table>(()).await.unwrap();
+        rt.host.lua().load(r#"return TRANSITION_SVC:transition({mode="new"}, {owner=TRANSITION_SVC:identity()})"#).call_async::<mlua::Table>(()).await.unwrap();
         let new_sid = rpc.manager.active_ids().into_iter().find(|sid| sid != &old_sid).unwrap();
         {
             let regs = conn.global_registrations.borrow();
@@ -4031,14 +4044,8 @@ async fn rpc_session_in_place_new_transition_updates_host_manager_so_original_re
             .await
             .unwrap();
 
-            let recs_before = call_service(
-                &orig_rt.host,
-                "session",
-                "list_records",
-                vec![json!("ui/card")],
-            )
-            .await
-            .unwrap();
+            let recs_before =
+                call_service(&orig_rt.host, "session", "list_records", vec![json!("ui/card")]).await.unwrap();
             assert_eq!(recs_before["data"].as_array().map(|a| a.len()), Some(1), "{recs_before}");
 
             // Trigger an in-place session:transition({ mode = "new" }) on the same Host.
@@ -4049,8 +4056,7 @@ async fn rpc_session_in_place_new_transition_updates_host_manager_so_original_re
                 .lua()
                 .load(
                     r#"
-                    local info = TRANSITION_SVC:info()
-                    return TRANSITION_SVC:transition({ mode = "new" }, { session_id = info.session_id, session_epoch = info.session_epoch })
+                    return TRANSITION_SVC:transition({ mode = "new" }, { owner = TRANSITION_SVC:identity() })
                     "#,
                 )
                 .call_async::<mlua::Table>(())
@@ -4633,6 +4639,7 @@ async fn user_session_override_still_gets_one_runtime_per_create() {
       append_compaction = function() return true end,
       append_prune = function() return true end,
       set_sandbox_mode = function(_, spec) return mare.proc.sandbox.set_current(spec) end,
+      identity = function() return cur.id .. ":" .. cur.id .. "#0:0" end,
       info = function() return {{ session_id = cur.id, session_epoch = cur.id .. "#0:0", path = cur.path, count = 0 }} end,
       available = function() return true end,
       switching = function() return false end,

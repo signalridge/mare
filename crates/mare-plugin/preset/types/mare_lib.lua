@@ -615,7 +615,7 @@ function M.error_message(err) end
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 ---@param session mare.SessionService|table|nil
 ---@param kind string
----@param opts? {branch?: "current"|"all", current?: boolean, session_id?: string, session_epoch?: string, loaded_only?: boolean}
+---@param opts? {branch?: "current"|"all", current?: boolean, owner?: mare.SessionOwner, loaded_only?: boolean}
 ---@return table[]|nil, string|nil
 function M.all_records(session, kind, opts) end
 

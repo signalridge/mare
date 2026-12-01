@@ -290,6 +290,8 @@
 ---@field created_at_ms integer
 ---@field updated_at_ms integer
 
+---@alias mare.SessionOwner string Opaque active session and epoch ownership token returned by `session:identity()`.
+
 ---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"|"running"|"tui"
 
 ---@class mare.CommandInput
@@ -335,8 +337,7 @@
 ---@field request_id string Stable caller identity, independent of the transport request id.
 ---@field kind string Host-assigned operation kind; never an authorization grant.
 ---@field fingerprint string Canonical input SHA256.
----@field session_id? string Expected actual session owner.
----@field session_epoch? string Expected actual owner session epoch.
+---@field owner? mare.SessionOwner Expected active session ownership token from `session:identity()`.
 
 ---@class mare.OperationReceipt: mare.OperationIdentity
 ---@field version 1

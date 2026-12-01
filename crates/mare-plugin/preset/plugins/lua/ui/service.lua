@@ -608,16 +608,12 @@ return function(D)
 			if
 				not sess
 				or not require("mare_lib").callable(sess.add_record)
-				or not require("mare_lib").callable(sess.info)
+				or not require("mare_lib").callable(sess.identity)
 			then
 				return nil, "ui.card: session service unavailable for persistent card"
 			end
-			local owner = sess:info()
-			if
-				type(owner) ~= "table"
-				or type(owner.session_id) ~= "string"
-				or type(owner.session_epoch) ~= "string"
-			then
+			local owner = sess:identity()
+			if type(owner) ~= "string" or owner == "" then
 				return nil, "ui.card: active session owner unavailable"
 			end
 			if after_entry_id == nil and sess.leaf then
@@ -633,18 +629,13 @@ return function(D)
 			}, {
 				persist = true,
 				sync = true,
-				session_id = owner.session_id,
-				session_epoch = owner.session_epoch,
+				owner = owner,
 			})
 			if not ok then
 				return nil, (type(err) == "table" and err.message) or err or "ui.card: failed to persist card"
 			end
-			local after = sess:info()
-			if
-				type(after) ~= "table"
-				or after.session_id ~= owner.session_id
-				or after.session_epoch ~= owner.session_epoch
-			then
+			local after = sess:identity()
+			if after ~= owner then
 				return nil, "ui.card: session owner changed before card publication"
 			end
 		end

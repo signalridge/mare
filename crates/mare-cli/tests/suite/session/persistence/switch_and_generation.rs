@@ -113,15 +113,16 @@ async fn session_recorder_refuses_records_from_another_generation() {
         h.prompt("OPEN-OLD", json!({})).await.unwrap();
         let old_path: String = eval(&h, "return S:info().path").await;
         let before = std::fs::read(&old_path).unwrap();
-        let errors: String = eval(&h, r#"
-            local info = S:info()
+        let errors: String = eval(
+            &h,
+            r#"
             local errors = {}
             local calls = {
-                { 'persist_message', { session_id=info.session_id, session_epoch='other-epoch', message={role='user',content={}} } },
-                { 'record_tool_state', { session_id=info.session_id, session_epoch='other-epoch', tool_call_id='x', name='probe', state='started' } },
-                { 'record_request', { session_id=info.session_id, session_epoch='other-epoch', request_id='r', attempt=1 } },
-                { 'record_request_end', { session_id=info.session_id, session_epoch='other-epoch', request_id='r' } },
-                { 'record_request_aborted', { session_id=info.session_id, session_epoch='other-epoch', request_id='r', attempt=1 } },
+                { 'persist_message', { owner='other-owner', message={role='user',content={}} } },
+                { 'record_tool_state', { owner='other-owner', tool_call_id='x', name='probe', state='started' } },
+                { 'record_request', { owner='other-owner', request_id='r', attempt=1 } },
+                { 'record_request_end', { owner='other-owner', request_id='r' } },
+                { 'record_request_aborted', { owner='other-owner', request_id='r', attempt=1 } },
             }
             for _, spec in ipairs(calls) do
                 local ok, err = pcall(S[spec[1]], S, spec[2])
@@ -129,11 +130,14 @@ async fn session_recorder_refuses_records_from_another_generation() {
                 errors[#errors + 1] = tostring(err.message)
             end
             return table.concat(errors, '\n')
-        "#).await;
+        "#,
+        )
+        .await;
         assert_eq!(errors.matches("session changed before").count(), 5, "{errors}");
         assert_eq!(std::fs::read(&old_path).unwrap(), before);
         h.shutdown().await;
-    }).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -320,33 +324,30 @@ async fn ordinary_writes_inside_finish_switch_window_are_rejected_without_comple
             local release_tx, release_rx = mare.task.channel()
             local hook_ok = false
             local switching_in_window = false
-            local new_id, new_gen
+            local new_owner
             local off
             off = C.cordis:on("session/loaded", function()
                 off()
                 switching_in_window = S:switching()
-                local info = S:info()
-                new_id, new_gen = info.session_id, info.session_epoch
+                new_owner = S:identity()
                 -- Synchronous completion-task write owns the lease token and succeeds
-                hook_ok = pcall(S.add_record, S, "completion/probe", { ok = true }, { persist = true, session_id = new_id, session_epoch = new_gen })
+                hook_ok = pcall(S.add_record, S, "completion/probe", { ok = true }, { persist = true, owner = new_owner })
                 entered_tx:send(true)
                 release_rx:recv()
             end)
             local done_tx, done_rx = mare.task.channel()
             mare.task.spawn(function()
                 entered_rx:recv()
-                local r_ok, r_err = pcall(S.add_record, S, "ordinary/probe", { x = 1 }, { persist = true, session_id = new_id, session_epoch = new_gen })
+                local r_ok, r_err = pcall(S.add_record, S, "ordinary/probe", { x = 1 }, { persist = true, owner = new_owner })
                 local p_ok, p_err = pcall(S.persist_message, S, {
                     message = { role = "user", content = { { type = "text", text = "intruder" } } },
-                    session_id = new_id,
-                    session_epoch = new_gen,
+                    owner = new_owner,
                 })
                 local t_ok, t_err = pcall(S.record_tool_state, S, {
                     tool_call_id = "intruder-ts",
                     name = "probe",
                     state = "prepared",
-                    session_id = new_id,
-                    session_epoch = new_gen,
+                    owner = new_owner,
                 })
                 release_tx:send(true)
                 done_tx:send({
@@ -376,6 +377,43 @@ async fn ordinary_writes_inside_finish_switch_window_are_rejected_without_comple
             "record_tool_state rejected: {ts_err}"
         );
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cross_session_owner_tokens_are_distinct_and_isolated_across_hosts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h1 = env.host().faux(json!([{ "text": "one" }])).build().await;
+        let h2 = env.host().faux(json!([{ "text": "two" }])).build().await;
+        expose(&h1);
+        expose(&h2);
+        let owner1: String = eval(&h1, "return S:identity()").await;
+        let owner2: String = eval(&h2, "return S:identity()").await;
+        assert_ne!(owner1, owner2, "distinct sessions must produce distinct identity tokens");
+
+        global(&h2, "FOREIGN_OWNER", owner1);
+        let (add_code, ts_code, tr_status): (String, String, String) = eval(
+            &h2,
+            r#"
+            local ok_add, err_add = pcall(S.add_record, S, "probe/cross", { x = 1 }, { persist = true, owner = FOREIGN_OWNER })
+            local ok_ts, err_ts = pcall(S.record_tool_state, S, {
+                tool_call_id = "cross-ts",
+                name = "probe",
+                state = "prepared",
+                owner = FOREIGN_OWNER,
+            })
+            local tr = S:transition({ mode = "new" }, { owner = FOREIGN_OWNER })
+            return tostring(not ok_add and err_add.code), tostring(not ok_ts and err_ts.code), tostring(tr.status)
+            "#,
+        )
+        .await;
+        assert_eq!(add_code, "stale_session");
+        assert_eq!(ts_code, "stale_session");
+        assert_eq!(tr_status, "stale");
+        h1.shutdown().await;
+        h2.shutdown().await;
     })
     .await
 }

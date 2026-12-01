@@ -27,11 +27,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, a, b, c, d)
             end
 
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local res = sess:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             S.add_record = orig_record
 
             assert(res.status == 'rejected', tostring(res.status))
@@ -122,11 +122,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, a, b, c, d)
             end
 
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local res = sess:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'retryable plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             S.add_record = orig_record
 
             assert(res.status == 'rejected', tostring(res.status))
@@ -217,11 +217,11 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
                     assert(not r.error, tostring(r.error))
                 end
             end)
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local res = sess:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'run handoff', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             assert(res.status == 'applied' and res.initial_status == 'settled', mare.json.encode(res))
             local msgs = C.cordis:get("agent"):list_messages().data
             return #msgs == 4

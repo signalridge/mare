@@ -94,7 +94,7 @@ function M:classify(err, cancelled) end
 --- Clear a scoped effort override (`save = false` hides it for this session only).
 ---@param scope string
 ---@param model? (mare.Model|string)
----@param opts? {checked?: boolean, save?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, save?: boolean, source?: string, [string]: any}
 ---@return table
 function M:clear_scope(scope, model, opts) end
 
@@ -451,26 +451,26 @@ function M:scoped_effort(scope, model) end
 
 --- Set or clear the active effort scope name.
 ---@param scope? string|nil
----@param opts? {checked?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, source?: string, [string]: any}
 ---@return table
 function M:set_active_scope(scope, opts) end
 
 --- Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.
 ---@param effort string
----@param opts? {also_global?: boolean, save?: boolean, scope_name?: string, target?: "session"|"global"}
+---@param opts? {also_global?: boolean, correlation_id?: string, save?: boolean, scope_name?: string, source?: string, target?: "session"|"global"}
 ---@return table
 function M:set_effort(effort, opts) end
 
 --- Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection.
 ---@param ref string
----@param opts? {save?: boolean, target?: "session"|"global", source_unknown?: boolean}
+---@param opts? {correlation_id?: string, save?: boolean, source?: string, target?: "session"|"global", source_unknown?: boolean}
 ---@return {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
 function M:set_model(ref, opts) end
 
 --- Set a parameter of the current model for this session; returns `used, err`.
 ---@param name string
 ---@param value? any
----@param opts? {save?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, save?: boolean, source?: string, [string]: any}
 ---@return any|nil
 ---@return string|nil
 function M:set_param(name, value, opts) end

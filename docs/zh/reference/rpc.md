@@ -825,9 +825,11 @@ Return redacted config metadata, provenance, and redacted warnings.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
+| `correlation_id` | `string` |  |  |
 | `effort` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
 | `scope_name` | `string` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
@@ -838,8 +840,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `correlation_id` | `string` |  |  |
 | `ref` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |

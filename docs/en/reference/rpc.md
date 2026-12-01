@@ -825,9 +825,11 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
+| `correlation_id` | `string` |  |  |
 | `effort` | `string` | yes |  |
 | `save` | `boolean` |  |  |
 | `scope_name` | `string` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
@@ -838,8 +840,10 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `correlation_id` | `string` |  |  |
 | `ref` | `string` | yes |  |
 | `save` | `boolean` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
