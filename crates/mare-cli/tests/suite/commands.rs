@@ -1983,6 +1983,8 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 end
                 return orig_list(dir)
             end
+            local orig_os = mare.os
+            mare.os = "linux"
             local items = mare.ui.completion.collect({
                 token = "~/",
                 start = 5,
@@ -1997,7 +1999,6 @@ async fn tilde_completion_uses_native_home_when_home_env_unset() {
                 text = "open ~",
                 force = true,
             })
-            local orig_os = mare.os
             mare.os = "windows"
             local win_items = mare.ui.completion.collect({
                 token = "~\\",

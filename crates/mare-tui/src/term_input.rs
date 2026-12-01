@@ -13,11 +13,9 @@ pub const MAX_PROBE_HANDOFF_BYTES: usize = EscJoin::MAX_SEQ_LEN;
 pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let st_end = |i: usize, allow_bel: bool| -> Option<usize> {
         let bel = allow_bel.then(|| buf[i..].iter().position(|&b| b == 0x07).map(|p| i + p + 1)).flatten();
+        let cancel = buf[i..].iter().position(|&b| b == 0x18 || b == 0x1a).map(|p| i + p + 1);
         let st = buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2);
-        match (bel, st) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [bel, cancel, st].into_iter().flatten().min()
     };
     let is_csi_reply = |params: &[u8], fin_byte: u8| -> bool {
         (params.first() == Some(&b'?')
@@ -1102,6 +1100,8 @@ mod tests {
         assert_eq!(strip_replies_with_tail(b"\x1b\x1b[?2026;2$y"), (b"\x1b".to_vec(), Vec::new()));
         assert_eq!(strip_replies_with_tail(b"\x1b\x1b[1;5R"), (b"\x1b".to_vec(), Vec::new()));
         assert_eq!(strip_replies_with_tail(b"\x1b\x1b[A"), (b"\x1b\x1b[A".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1bP>|partial\x18typed\x1b[?62;22c"), (b"typed".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b]11;part\x1aok\x1b[?62;22c"), (b"ok".to_vec(), Vec::new()));
         let mut overlong = b"\x1bP>|".to_vec();
         overlong.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'x');
         let (typed, tail) = strip_replies_with_tail(&overlong);

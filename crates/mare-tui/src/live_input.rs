@@ -415,6 +415,13 @@ impl LiveDecoder {
                                 continue;
                             }
                             ctrl.trailing_esc = None;
+                            if ctrl.overflowed {
+                                if b == 0x18 || b == 0x1a || (is_osc && b == 0x07) {
+                                    terminated_cleanly = true;
+                                    break;
+                                }
+                                continue;
+                            }
                             aborted_into_esc = true;
                             i -= 1;
                             break;
@@ -1050,6 +1057,39 @@ mod tests {
                 Event::Key(KeyEvent::new(KeyCode::Char('b'), Modifiers::NONE)),
             ]
         );
+
+        // 5) ESC + non-`\` while overflowed stays in discard mode until ST (`\x1b\\`).
+        let mut dec_esc = LiveDecoder::default();
+        let mut out_esc = Vec::new();
+        let mut overlong_osc = b"\x1b]0;".to_vec();
+        overlong_osc.resize(MAX_CONTROL_LEN + 20, b'A');
+        overlong_osc.extend_from_slice(b"\x1bXleaked\x1b\\done");
+        dec_esc.feed_at(&overlong_osc, false, t0, &mut out_esc);
+        assert_eq!(
+            out_esc,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('d'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('o'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('n'), Modifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('e'), Modifiers::NONE)),
+            ]
+        );
+
+        // 6) Cross-handoff SUB (`0x1a`) after seeded partial reply cancels cleanly and preserves keys.
+        let (typed_cancel, tail_cancel) =
+            crate::term_input::strip_replies_with_tail(b"\x1bP>|old\x18hi\x1b[?62;22c\x1bP>|Wez");
+        assert_eq!(typed_cancel, b"hi");
+        let mut dec_handoff_cancel = LiveDecoder::default();
+        let mut out_handoff_cancel = Vec::new();
+        dec_handoff_cancel.seed_handoff(&tail_cancel, t0, &mut out_handoff_cancel);
+        assert!(out_handoff_cancel.is_empty());
+        dec_handoff_cancel.feed_at(
+            b"Term\x1a!",
+            false,
+            t0 + std::time::Duration::from_millis(5),
+            &mut out_handoff_cancel,
+        );
+        assert_eq!(out_handoff_cancel, vec![Event::Key(KeyEvent::new(KeyCode::Char('!'), Modifiers::NONE))]);
     }
 
     #[test]
