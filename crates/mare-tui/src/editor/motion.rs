@@ -86,7 +86,7 @@ impl Editor {
     }
 
     pub(super) fn move_vertical(&mut self, dir: i32, allow_history: bool) -> EditorAction {
-        if allow_history && self.history_gate() {
+        if allow_history && self.history_gate(dir) {
             return if dir < 0 { EditorAction::HistoryPrev } else { EditorAction::HistoryNext };
         }
         let w = match self.last_width.get() {

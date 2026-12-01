@@ -239,14 +239,13 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
-| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up (Unix / macOS) |
-| `editor` | `Ctrl+Q` | `follow-up` |  | queue the input as a follow-up (Windows) |
+| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
 | `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
-| `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) |
+| `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) (Unix / macOS) |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |

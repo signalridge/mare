@@ -609,11 +609,21 @@ fn spawn_reader<R: Reader>(
     mut reader: R,
     shared: Arc<Shared>,
     requests: mpsc::Receiver<()>,
+    seed: Vec<u8>,
 ) -> io::Result<std::thread::JoinHandle<()>> {
     let s = shared;
     std::thread::Builder::new().name("mare-input".into()).spawn(move || {
         let mut decoder = crate::live_input::LiveDecoder::default();
         let mut decoded = Vec::new();
+        if !seed.is_empty() {
+            decoder.seed_handoff(&seed, std::time::Instant::now(), &mut decoded);
+            if !decoded.is_empty() {
+                let at = std::time::Instant::now();
+                let mut batch: Vec<_> =
+                    decoded.drain(..).map(|ev| Ok(TimedEvent { event: normalize_platform_event(ev), at })).collect();
+                s.push_batch(&mut batch);
+            }
+        }
         let mut input = InputBatch::default();
         let read_once = |reader: &mut R,
                          input: &mut InputBatch,
@@ -815,25 +825,36 @@ pub struct Events {
 
 /// The input stream of the open terminal.
 pub fn events() -> io::Result<Events> {
+    events_with_seed(&[])
+}
+
+/// The input stream of the open terminal, seeded with an unfinished escape tail carried across
+/// the startup probe handoff so split replies or sequences finish without leaking characters.
+pub fn events_with_seed(seed: &[u8]) -> io::Result<Events> {
     #[cfg(unix)]
     {
         if term().is_none() {
             return Err(io::Error::other("the terminal is not open"));
         }
-        Events::from_unix_read_fd(open_unix_tty_read()?)
+        Events::from_unix_read_fd_with_seed(open_unix_tty_read()?, seed.to_vec())
     }
     #[cfg(not(unix))]
     {
         if term().is_none() {
             return Err(io::Error::other("the terminal is not open"));
         }
-        Events::from_windows_console()
+        Events::from_windows_console_with_seed(seed.to_vec())
     }
 }
 
 impl Events {
-    #[cfg(unix)]
+    #[cfg(all(unix, test))]
     fn from_unix_read_fd(read_fd: UnixReadFd) -> io::Result<Self> {
+        Self::from_unix_read_fd_with_seed(read_fd, Vec::new())
+    }
+
+    #[cfg(unix)]
+    fn from_unix_read_fd_with_seed(read_fd: UnixReadFd, seed: Vec<u8>) -> io::Result<Self> {
         let (wake_read, wake_write) = std::os::unix::net::UnixStream::pair()?;
         wake_read.set_nonblocking(true)?;
         wake_write.set_nonblocking(true)?;
@@ -844,19 +865,19 @@ impl Events {
         let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
         let reader = UnixReader { read_fd, wake: wake_read, buf: [0u8; 1024] };
-        let thread = spawn_reader(reader, shared.clone(), requests)?;
+        let thread = spawn_reader(reader, shared.clone(), requests, seed)?;
         Ok(Self { wake_reader, sigwinch, shared, wait: Some(wait), thread: Some(thread), done: false })
     }
 
     #[cfg(not(unix))]
-    fn from_windows_console() -> io::Result<Self> {
+    fn from_windows_console_with_seed(seed: Vec<u8>) -> io::Result<Self> {
         let waker = crate::win_input::ConsoleWaker::new()?;
         let wake_reader = waker.clone();
         let console = crate::win_input::ConsoleInput::open()?;
         let shared = Arc::new(Shared::default());
         let (wait, requests) = mpsc::sync_channel::<()>(1);
         let reader = WindowsReader { console, waker };
-        let thread = spawn_reader(reader, shared.clone(), requests)?;
+        let thread = spawn_reader(reader, shared.clone(), requests, seed)?;
         Ok(Self { wake_reader, shared, wait: Some(wait), thread: Some(thread), done: false })
     }
 
@@ -1261,5 +1282,35 @@ mod tests {
         let Event::Key(key) = &events[1].as_ref().unwrap().event else { panic!("expected the CSI-u key") };
         assert_eq!(key.base_layout_key, Some('c'));
         assert!(crate::keys::is_ctrl_c(key));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_reader_joins_delayed_csi_across_reads_and_flushes_standalone_esc_over_pty() {
+        use std::io::Write as _;
+        let (mut master, slave) = open_test_pty();
+        let mut events = Events::from_unix_read_fd(UnixReadFd::Owned(slave)).unwrap();
+        master.write_all(b"\x1b").unwrap();
+        master.flush().unwrap();
+        // Wait 20ms (> old 10ms timeout) before sending the CSI suffix for PageUp.
+        std::thread::sleep(Duration::from_millis(20));
+        master.write_all(b"[5~").unwrap();
+        master.flush().unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out reading delayed CSI from PTY")
+            .expect("stream ended")
+            .expect("read error");
+        assert_eq!(ev.event, Event::Key(KeyEvent::new(KeyCode::PageUp, Modifiers::NONE)));
+
+        // Standalone Escape still resolves promptly.
+        master.write_all(b"\x1b").unwrap();
+        master.flush().unwrap();
+        let esc = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .expect("timed out reading standalone Escape from PTY")
+            .expect("stream ended")
+            .expect("read error");
+        assert_eq!(esc.event, Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)));
     }
 }

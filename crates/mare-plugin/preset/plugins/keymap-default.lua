@@ -17,12 +17,12 @@ return {
 			-- and Alt+Enter are distinct); otherwise Alt+Enter stays newline (Apple Terminal
 			-- encodes Shift+Enter as ESC+CR). Ctrl+Q queues follow-ups as the distinct key.
 			{ "editor", "<M-CR>", "follow-up", { when = { "working", "kitty_keyboard" } } },
+			{ "editor", "<C-q>", "follow-up", { when = { "working" } } },
 			{ "editor", "<C-r>", "history-search" },
 			{ "editor", "<C-g>", "external-editor" },
 			{ "editor", mare.os == "windows" and "<M-v>" or "<C-v>", "paste-image" },
 			{ "editor", "<Tab>", "complete" },
 			{ "editor", "<C-l>", "redraw" },
-			{ "editor", "<C-z>", "suspend" },
 			-- the mouse is the terminal's until asked; then a drag selects live-area text and
 			-- releasing copies it (OSC 52 over SSH)
 			{ "editor", "<M-s>", "select-mode" },
@@ -138,12 +138,8 @@ return {
 			{ "info", { "<End>" }, "info.bottom" },
 			{ "info", { "<Esc>", "<C-[>" }, "info.close" },
 		}
-		-- Windows kept Ctrl+Q follow-up while idle; elsewhere it is the working-state follow-up
-		-- key that stays distinct from Alt+Enter.
-		if mare.os == "windows" then
-			table.insert(bindings, { "editor", "<C-q>", "follow-up" })
-		else
-			table.insert(bindings, { "editor", "<C-q>", "follow-up", { when = { "working" } } })
+		if mare.os ~= "windows" then
+			table.insert(bindings, { "editor", "<C-z>", "suspend" })
 		end
 		local handle = mare.keymap.set_many(bindings)
 		ctx:effect(function()

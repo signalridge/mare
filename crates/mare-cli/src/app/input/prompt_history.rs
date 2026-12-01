@@ -695,7 +695,7 @@ impl PromptHistory {
         Self::load_from(history_path())
     }
 
-    fn load_from(path: std::path::PathBuf) -> Self {
+    pub(in crate::app) fn load_from(path: std::path::PathBuf) -> Self {
         let page = read_tail_page(&path, None, STARTUP_PAGE_ENTRIES, STARTUP_PAGE_BYTES, MAX_SINGLE_ENTRY_SCAN);
         let loaded_len = page.entries.len();
         Self {

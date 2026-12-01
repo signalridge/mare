@@ -3616,3 +3616,96 @@ async fn completion_paging_uses_clipped_height_and_keeps_selection_visible_acros
     })
     .await
 }
+
+#[tokio::test]
+async fn windows_ctrl_z_undoes_text_without_suspending_and_preserves_user_suspend() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            let cfg = env.home.path().join("config");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("init.lua"), "mare.os = 'windows'\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("hello world");
+        t.ctrl('w');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello ");
+
+        // Ctrl+Z on Windows must undo via the default `text.undo` binding, not trigger `suspend`.
+        t.ctrl('z');
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "hello world",
+            "Ctrl+Z on Windows must undo text instead of being consumed by suspend"
+        );
+
+        // User-defined `suspend` bindings are still preserved.
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<F8>", "suspend")"#).await;
+        let bound_action: String =
+            eval(&t.vt.host, r#"return mare.keymap.resolve("editor", "<F8>", {}).candidates[1].action"#).await;
+        assert_eq!(bound_action, "suspend");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn legacy_esc_prefixed_arrow_performs_word_motion_without_dismissing() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("hello world");
+        // Simulate legacy iTerm2 Option+Left (`\x1b\x1b[D`) decoded through `decode_events`:
+        // must move one word left (so inserting `X ` lands before `world`) without interrupting.
+        for ev in mare_tui::term_input::decode_events(b"\x1b\x1b[D") {
+            let mare_tui::tty::Event::Key(k) = ev else { panic!("expected key event, got {ev:?}") };
+            t.vt.key(k);
+        }
+        t.vt.type_str("new ");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hello new world");
+        assert!(!t.screen().contains("Esc again to undo"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn windows_ctrl_q_followup_requires_working_condition() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "busy ctrl q reply" }]), json!({}), json!({}), 80, 24, |env| {
+            let cfg = env.home.path().join("config");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("init.lua"), "mare.os = 'windows'\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        let when_json: String = eval(
+            &t.vt.host,
+            r#"
+            for _, b in ipairs(mare.keymap.list()) do
+                if b.context == "editor" and b.key == "ctrl+q" and b.action == "follow-up" then
+                    return mare.json.encode(b.when or {})
+                end
+            end
+            return "missing"
+            "#,
+        )
+        .await;
+        assert_eq!(when_json, r#"["working"]"#, "Windows <C-q> follow-up must require when=['working']");
+
+        // Pressing Ctrl+Q while idle must NOT clear or submit the draft.
+        t.vt.type_str("idle windows draft");
+        t.ctrl('q');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "idle windows draft");
+        assert_eq!(t.vt.turns_ended(), 0);
+    })
+    .await
+}

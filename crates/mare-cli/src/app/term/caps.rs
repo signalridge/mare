@@ -225,16 +225,18 @@ fn read_probe_with(
         }
     }
     let rgb = parse_osc11(&String::from_utf8_lossy(&buf));
-    (rgb, mare_tui::term_input::parse_probe(&buf), strip_replies(&buf))
+    let (typed, tail) = mare_tui::term_input::strip_replies_with_tail(&buf);
+    (rgb, mare_tui::term_input::parse_probe(&buf), typed, tail)
 }
 
 #[cfg(not(unix))]
 pub(in crate::app) fn read_probe() -> ProbeReply {
-    (None, Default::default(), vec![])
+    (None, Default::default(), vec![], vec![])
 }
 
-/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile.
-pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>);
+/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile, and any
+/// unfinished escape tail to hand off to the live input decoder.
+pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>, Vec<u8>);
 
 /// OSC 8 hyperlinks by environment: only terminals known
 /// to render them; unknown ones get `text (url)` so the URL never disappears.
@@ -304,11 +306,12 @@ mod tests {
 
         let (reader, mut writer) = UnixStream::pair().unwrap();
         writer.write_all(b"h\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\i\x1b[12;1R\x1b[?62;22c").unwrap();
-        let (rgb, probe, typed) = read_probe_from_fd(reader.as_raw_fd());
+        let (rgb, probe, typed, tail) = read_probe_from_fd(reader.as_raw_fd());
         assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.cursor_row, Some(12));
         assert_eq!(probe.da1, vec![62, 22]);
         assert_eq!(typed, b"hi");
+        assert!(tail.is_empty());
     }
 
     #[cfg(unix)]
@@ -316,7 +319,7 @@ mod tests {
     fn probe_retries_interrupted_select_and_read_preserving_partial_reply() {
         let mut selects = 0;
         let mut reads = 0;
-        let (rgb, probe, typed) = read_probe_with(
+        let (rgb, probe, typed, tail) = read_probe_with(
             |_| {
                 selects += 1;
                 if selects == 2 { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(true) }
@@ -335,20 +338,21 @@ mod tests {
         assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.da1, vec![62, 22]);
         assert_eq!(typed, b"hi");
+        assert!(tail.is_empty());
     }
 
     #[cfg(unix)]
     #[test]
     fn probe_stops_cleanly_on_select_timeout_or_read_eof_and_image_protocol_respects_config() {
-        let (rgb, probe, typed) = read_probe_with(|_| Ok(false), |_| unreachable!("read should not run"));
-        assert_eq!((rgb, probe.da1.len(), typed.len()), (None, 0, 0));
+        let (rgb, probe, typed, tail) = read_probe_with(|_| Ok(false), |_| unreachable!("read should not run"));
+        assert_eq!((rgb, probe.da1.len(), typed.len(), tail.len()), (None, 0, 0, 0));
 
-        let (rgb2, probe2, typed2) = read_probe_with(|_| Ok(true), |_| Ok(0));
-        assert_eq!((rgb2, probe2.da1.len(), typed2.len()), (None, 0, 0));
+        let (rgb2, probe2, typed2, tail2) = read_probe_with(|_| Ok(true), |_| Ok(0));
+        assert_eq!((rgb2, probe2.da1.len(), typed2.len(), tail2.len()), (None, 0, 0, 0));
 
-        let (rgb3, probe3, typed3) =
+        let (rgb3, probe3, typed3, tail3) =
             read_probe_with(|_| Ok(true), |_| Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
-        assert_eq!((rgb3, probe3.da1.len(), typed3.len()), (None, 0, 0));
+        assert_eq!((rgb3, probe3.da1.len(), typed3.len(), tail3.len()), (None, 0, 0, 0));
 
         let proto = image_protocol(&serde_json::json!({ "images_protocol": "kitty" }), &|_| None, None);
         assert_eq!(proto, mare_tui::image::Protocol::Kitty);

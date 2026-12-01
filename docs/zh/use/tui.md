@@ -57,7 +57,7 @@ mare.setup { editor = "nvim" }
 | `Ctrl+O` | 在紧凑和展开的工具输出与思考内容之间切换。 |
 | `Ctrl+T` | 打开对话记录视图。 |
 | `Ctrl+S` | 把输入送入正在运行的这一轮（引导）。 |
-| `Alt+Enter` | 把输入作为后续消息排队（支持 Kitty keyboard 的终端）。不支持该协议的终端（如 Apple Terminal）请使用 `Ctrl+Q`；Windows 在空闲时也可使用 `Ctrl+Q`。 |
+| `Alt+Enter` | 把输入作为后续消息排队（支持 Kitty keyboard 的终端）。不支持该协议的终端（如 Apple Terminal、Windows）请使用 `Ctrl+Q`。 |
 | `Ctrl+V` | 粘贴剪贴板中的图片。在 Windows 上该键是 `Alt+V`。 |
 | `Ctrl+B` | 把正在运行的 shell 命令移到后台；没有运行中的命令时，光标左移。 |
 | `Ctrl+L` | 重绘屏幕。 |

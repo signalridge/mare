@@ -2264,3 +2264,26 @@ fn pty_resize_reflow_combines_history_and_live_area_in_single_sync_update() {
         s.contains("PTY_HISTORY_MARKER") && s.contains("LIVE_PTY_DRAFT")
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn startup_probe_handoff_preserves_partial_dcs_reply() {
+    let mut p = MareCmd::new().faux(json!([])).pty(100, 24);
+    p.wait_text("startup probe query", |s| s.contains("\x1b[c"));
+    // DA1 arrives before an incomplete XTVERSION DCS reply in the startup probe read.
+    p.send(b"\x1b[?62;22c\x1bP>|Wez");
+    p.wait_text("main UI ready after probe handoff", |s| s.contains(INPUT_BOX));
+    // sleep-ok: allow probe handoff into tty::Events to complete before sending the rest of DCS + text
+    std::thread::sleep(Duration::from_millis(200));
+    p.send(b"Term 2024\x1b\\hello");
+    p.wait_text("user text reached prompt", |s| screen(s).contains("hello"));
+    let scr = screen(&p.text());
+    assert!(
+        !scr.contains("Term 2024") && !scr.contains("Wez"),
+        "partial DCS continuation leaked into prompt editor across probe handoff:\n{scr}"
+    );
+    p.send(b"\x03");
+    p.wait_text("cleared", |s| !screen(s).contains("hello"));
+    p.send(b"\x04");
+    p.wait_exit(15);
+}

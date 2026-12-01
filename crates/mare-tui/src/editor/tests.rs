@@ -72,13 +72,14 @@ fn history_signals() {
     let mut e = Editor::new();
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
-    // a typed (not recalled) draft: Up/Down move the cursor and never leave the draft
+    // a typed (not recalled) draft: Up moves through lines then to (0, 0), and enters history at (0, 0);
+    // Down stays within the draft.
     e.set_text("one\ntwo");
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
     assert_eq!(e.cursor(), (0, 3));
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
     assert_eq!(e.cursor(), (0, 0), "top row: Up jumps to the start");
-    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None, "draft gate: no history");
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev, "top-start boundary enters history");
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.cursor(), (1, 3), "bottom row: Down jumps to the end");
@@ -140,11 +141,13 @@ fn multiline_history_recall_gate() {
     assert_eq!(e.cursor(), (0, 0));
     // back at the start of the untouched entry: history again
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
-    // an edited entry is a draft: no history even at the edges
+    // an edited entry becomes a draft: Down stays at end, Up jumps to (0, 0) then enters history
     e.recall("abc", false);
     typ(&mut e, "d");
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
-    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.cursor(), (0, 0));
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
     assert_eq!(e.raw_text(), "abcd");
 }
 
@@ -1006,4 +1009,16 @@ fn repro_292_backspace_deletes_thai_nonspacing_mark_individually() {
     assert_eq!(tok.apply(TextOp::DeleteBack), EditorAction::Changed);
     assert_eq!(tok.raw_text(), "before  after");
     assert_eq!(tok.text_with_elements().1.len(), 0);
+}
+
+#[test]
+fn up_at_first_row_boundary_of_draft_enters_history() {
+    let mut e = Editor::new();
+    e.set_text("unsent draft");
+    e.set_cursor(0, 0);
+    assert_eq!(
+        e.handle_key(key(KeyCode::Up)),
+        EditorAction::HistoryPrev,
+        "Up at the top-start boundary of an unsent draft should enter prompt history"
+    );
 }

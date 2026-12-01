@@ -109,12 +109,17 @@ impl App {
         true
     }
 
+    fn dispatch_startup_prompt(&mut self, prompt: String) {
+        self.record_submitted_history(&prompt);
+        self.dispatch(prompt, Vec::new(), Vec::new());
+    }
+
     /// The command-line prompt: sent once startup is ready, in the input box when it's blocked.
     pub(in crate::app) fn startup_prompt(&mut self, prompt: String) {
         if self.startup.starting || self.startup.error.is_some() {
             self.startup.prompt = Some(prompt);
         } else {
-            self.dispatch(prompt, Vec::new(), Vec::new());
+            self.dispatch_startup_prompt(prompt);
         }
     }
 
@@ -122,7 +127,7 @@ impl App {
     pub(in crate::app) fn startup_ready(&mut self) {
         self.startup.starting = false;
         if let Some(prompt) = self.startup.prompt.take() {
-            self.dispatch(prompt, Vec::new(), Vec::new());
+            self.dispatch_startup_prompt(prompt);
         }
     }
 
@@ -173,4 +178,57 @@ pub(in crate::app) async fn finish_startup(h: &mare_host::Host) {
 /// The notice while startup is blocked: what failed and what lifts it (nothing is held).
 fn startup_blocked_notice(error: &str) -> String {
     format!("Startup blocked: {error} — /new, /resume or /reload can fix it; prompts are not sent until then")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn startup_cli_prompt_is_recorded_in_editor_history_for_immediate_and_deferred_dispatch() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let opts = mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Tui,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
+                app.history =
+                    crate::app::input::prompt_history::PromptHistory::load_from(tmp.path().join("history.jsonl"));
+
+                // Deferred startup dispatch: prompt arrives while `starting == true`, then `startup_ready()`.
+                app.startup_prompt("deferred cli prompt".into());
+                app.startup_ready();
+                app.handle_key(KeyEvent::new(KeyCode::Up, Modifiers::NONE));
+                assert_eq!(
+                    app.ed().raw_text(),
+                    "deferred cli prompt",
+                    "Up after an accepted deferred initial CLI prompt must recall it from editor history"
+                );
+
+                // Immediate startup dispatch: prompt arrives after `starting == false`.
+                app.ed().clear();
+                app.history.reset();
+                app.startup_prompt("immediate cli prompt".into());
+                app.handle_key(KeyEvent::new(KeyCode::Up, Modifiers::NONE));
+                assert_eq!(
+                    app.ed().raw_text(),
+                    "immediate cli prompt",
+                    "Up after an accepted immediate initial CLI prompt must recall it from editor history"
+                );
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

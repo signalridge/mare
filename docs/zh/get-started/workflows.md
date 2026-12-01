@@ -149,7 +149,7 @@ mare -c --all            # most recent session in any directory
 | --- | --- |
 | Enter | 把消息排入队列；这一轮结束后发送 |
 | `Ctrl+S` | 引导：把输入送入正在运行的这一轮 |
-| `Alt+Enter` | 明确地作为后续消息排队（不支持 Kitty keyboard 的终端以及 Windows 空闲时为 `Ctrl+Q`） |
+| `Alt+Enter` | 明确地作为后续消息排队（不支持 Kitty keyboard 的终端为 `Ctrl+Q`） |
 | Esc | 中断这一轮 |
 | `Ctrl+C` | 中断，或清空输入；连按两次退出 |
 

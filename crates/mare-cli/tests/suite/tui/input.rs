@@ -179,7 +179,8 @@ async fn bracketed_and_large_pastes_land_in_the_input_box() {
     .await
 }
 
-/// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
+/// Up/Down: moves through multiline drafts, enters history at the top-start boundary while
+/// saving the draft, and restores that draft on Down past the newest entry.
 #[tokio::test]
 async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
     local(async {
@@ -188,13 +189,40 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         t.idle().await;
         t.submit("second prompt").await;
         t.idle().await;
-        // a draft: Up stays in it
+        // single-line draft: first Up moves to col 0 (stays in draft), second Up enters history
+        // while preserving the draft, and Down restores it.
         t.vt.type_str("my draft");
         t.key(KeyCode::Up, Modifiers::NONE);
-        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "my draft");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "first prompt");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "my draft");
+
+        // multiline draft: Up navigates between lines before reaching (0, 0) and entering history.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.type_str("line one");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line two");
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 8)
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 0)
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+        t.key(KeyCode::Up, Modifiers::NONE); // history
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE); // restore multiline draft
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+
         // empty input: Up recalls, and the next Up keeps going back
         t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "");
         t.key(KeyCode::Up, Modifiers::NONE);
@@ -2856,28 +2884,67 @@ async fn legacy_ctrl_q_queues_follow_up_while_working() {
     .await
 }
 
-/// Windows' default keymap binds Ctrl+Q to follow-up unconditionally; while idle it submits.
-/// The binding itself is asserted for Windows by `scripts/test_docs_keymaps.py`.
+/// Windows' default keymap restricts Ctrl+Q follow-up to active (`working`) turns:
+/// pressing Ctrl+Q on an idle draft keeps the draft untouched, while pressing it during an
+/// active turn queues a follow-up.
 #[tokio::test]
-async fn windows_idle_ctrl_q_follow_up_submits() {
+async fn windows_ctrl_q_followup_only_fires_while_working() {
     local(async {
-        let mut t = Term::new(json!([{ "text": "idle ctrl q reply" }]), 80, 24).await;
+        let mut t = Term::build(
+            json!([
+                { "text": "x".repeat(400), "delay_ms": 40 },
+                { "text": "follow up reply" }
+            ]),
+            json!({}),
+            json!({}),
+            80,
+            24,
+            |env| {
+                let cfg = env.home.path().join("config");
+                std::fs::create_dir_all(&cfg).unwrap();
+                std::fs::write(cfg.join("init.lua"), "mare.os = 'windows'\n").unwrap();
+            },
+        )
+        .await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
         t.vt.dismiss_notices();
-        // On Windows the default keymap already has the unconditional binding; elsewhere use
-        // the same shape to exercise the Windows behavior on this platform.
-        #[cfg(not(windows))]
-        exec(&t.vt.host, r#"mare.keymap.set("editor", "<C-q>", "follow-up")"#).await;
-        #[cfg(not(windows))]
-        t.step().await;
 
-        t.vt.type_str("windows idle submit");
-        let ended = t.vt.turns_ended();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // 1. Idle: Ctrl+Q must NOT clear or submit the draft.
+        t.vt.type_str("windows idle draft");
         t.ctrl('q');
-        t.until("idle follow-up started a turn", |s| s.contains("idle ctrl q reply")).await;
-        t.until_vt("turn completed", |t| t.vt.turns_ended() > ended).await;
-        assert!(t.history().contains("windows idle submit"), "{}", t.history());
-        assert!(t.vt.editor_text().is_empty(), "idle Ctrl+Q must submit, not keep the draft");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "windows idle draft");
+        assert_eq!(t.vt.turns_ended(), 0);
+        assert_eq!(eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await, 0);
+
+        // 2. Busy: Ctrl+Q queues a follow-up.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("windows busy followup");
+        t.ctrl('q');
+        t.until("follow-up queued", |s| s.contains("↳ windows busy followup")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await, 1);
+        t.until("follow-up reply rendered", |s| s.contains("follow up reply")).await;
     })
     .await
 }

@@ -152,8 +152,8 @@ pub(in crate::app) fn start_probe(
                 let buf = mare_tui::winprobe::probe(&query, PROBE_TIMEOUT).unwrap_or_default();
                 let rgb = mare_tui::term_input::parse_osc11(&String::from_utf8_lossy(&buf))
                     .or_else(|| if osc11 { mare_tui::winprobe::console_background() } else { None });
-                let typed = mare_tui::term_input::strip_replies(&buf);
-                (rgb, mare_tui::term_input::parse_probe(&buf), typed)
+                let (typed, tail) = mare_tui::term_input::strip_replies_with_tail(&buf);
+                (rgb, mare_tui::term_input::parse_probe(&buf), typed, tail)
             }));
         }
     }
@@ -283,7 +283,7 @@ pub(in crate::app) fn apply_probe_reply(
     guard: &TermGuard,
     reply: ProbeReply,
 ) -> Option<tty::Events> {
-    let (rgb, probe, typed) = reply;
+    let (rgb, probe, typed, tail) = reply;
     let saw_da1 = !probe.da1.is_empty();
     apply_probe_update(app, host, Some(guard), rgb, probe, saw_da1);
     if cfg!(unix) && app.probe_state.kitty.is_none() && mare_tui::termcaps::is_tmux(&|k| std::env::var(k).ok()) {
@@ -298,7 +298,7 @@ pub(in crate::app) fn apply_probe_reply(
             }
         }
     }
-    match tty::events() {
+    match tty::events_with_seed(&tail) {
         Ok(ev) => Some(ev),
         Err(_) => {
             app.quit = true;

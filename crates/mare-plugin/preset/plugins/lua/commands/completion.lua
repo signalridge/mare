@@ -83,14 +83,12 @@ local function complete_paths(ev)
 	if tok == "" then
 		return nil
 	end
-	local dir, base = string.match(tok, "^(.*/)([^/]*)$")
+	local pattern = mare.os == "windows" and "^(.*[/\\])([^/\\]*)$" or "^(.*/)([^/]*)$"
+	local dir, base = string.match(tok, pattern)
 	if not dir then
 		dir, base = "", tok
 	end
 	local list_dir = dir == "" and "." or dir
-	if string.sub(list_dir, 1, 1) == "~" then
-		list_dir = (os.getenv("HOME") or "") .. string.sub(list_dir, 2)
-	end
 	local items = {}
 	for _, e in ipairs(mare.fs.list(list_dir) or {}) do
 		if
@@ -246,6 +244,7 @@ function M.register(ctx, reg)
 					return false
 				end
 				return string.find(tok, "/", 1, true) ~= nil
+					or (mare.os == "windows" and string.find(tok, "\\", 1, true) ~= nil)
 					or string.find(tok, "^~") ~= nil
 					or string.find(tok, "^%.") ~= nil
 			end,

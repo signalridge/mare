@@ -3,26 +3,34 @@
 
 use crate::tty::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 
-/// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
-/// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
-/// `ESC [ ? … c` (DA1), `ESC [ ? … $ y` (DECRPM), `ESC [ ? … u` (kitty keyboard flags) and the
-/// cursor-position report `ESC [ row ; col R` — and keep the rest for replay.
-pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
-    let st_end = |i: usize| -> usize {
-        buf[i..]
-            .iter()
-            .position(|&b| b == 0x07)
-            .map(|p| i + p + 1)
-            .into_iter()
-            .chain(buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2))
-            .min()
-            .unwrap_or(buf.len())
+/// Maximum unfinished escape tail carried across the startup probe handoff.
+pub const MAX_PROBE_HANDOFF_BYTES: usize = EscJoin::MAX_SEQ_LEN;
+
+/// Split raw startup probe bytes into `(typed_bytes, unfinished_tail)`: strips complete terminal
+/// replies (`OSC`, `DCS`, `APC`, `DA1`, `DECRPM`, kitty flags, cell size, DEC 2031, `CPR`),
+/// keeps typed user input in `typed_bytes`, and preserves a bounded unfinished trailing escape
+/// sequence in `unfinished_tail` so the live decoder can continue it across the probe handoff.
+pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let st_end = |i: usize, allow_bel: bool| -> Option<usize> {
+        let bel = allow_bel.then(|| buf[i..].iter().position(|&b| b == 0x07).map(|p| i + p + 1)).flatten();
+        let st = buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2);
+        match (bel, st) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     };
     let mut out = Vec::with_capacity(buf.len());
     let mut i = 0;
     while i < buf.len() {
         if buf[i..].starts_with(b"\x1b]") || buf[i..].starts_with(b"\x1bP") || buf[i..].starts_with(b"\x1b_") {
-            i = st_end(i);
+            let allow_bel = buf[i..].starts_with(b"\x1b]");
+            if let Some(end) = st_end(i, allow_bel) {
+                i = end;
+            } else {
+                let tail = &buf[i..];
+                let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                return (out, carried);
+            }
         } else if buf[i..].starts_with(b"\x1b[") {
             // a CSI: parameters up to the final byte
             let fin = buf[i + 2..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 2 + p);
@@ -41,16 +49,29 @@ pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
                     i = f + 1;
                 }
                 None => {
-                    out.extend_from_slice(&buf[i..]);
-                    i = buf.len();
+                    let tail = &buf[i..];
+                    let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                    return (out, carried);
                 }
             }
+        } else if i + 2 == buf.len() && &buf[i..] == b"\x1bO" {
+            return (out, buf[i..].to_vec());
+        } else if i + 1 == buf.len() && buf[i] == b'\x1b' {
+            return (out, vec![b'\x1b']);
         } else {
             out.push(buf[i]);
             i += 1;
         }
     }
-    out
+    (out, Vec::new())
+}
+
+/// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
+/// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
+/// `ESC [ ? … c` (DA1), `ESC [ ? … $ y` (DECRPM), `ESC [ ? … u` (kitty keyboard flags) and the
+/// cursor-position report `ESC [ row ; col R` — and keep the rest for replay.
+pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
+    strip_replies_with_tail(buf).0
 }
 
 /// What the startup probe learned.
@@ -341,6 +362,17 @@ fn decode_xterm_modify_other_keys_body(body: &str) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, csi_modifiers(mod_val)))
 }
 
+/// Map the final byte of an unmodified CSI/SS3 arrow sequence (`A`..=`D`) to its [`KeyCode`].
+pub(crate) fn legacy_arrow_code(b: u8) -> Option<KeyCode> {
+    match b {
+        b'A' => Some(KeyCode::Up),
+        b'B' => Some(KeyCode::Down),
+        b'C' => Some(KeyCode::Right),
+        b'D' => Some(KeyCode::Left),
+        _ => None,
+    }
+}
+
 /// Decode an xterm `modifyOtherKeys` sequence (`CSI 27 ; <mods> ; <codepoint> ~`), used by
 /// terminals like WezTerm and tmux extended-keys for Shift+Tab, Ctrl+Enter, Shift+Enter, etc.
 pub(crate) fn decode_xterm_modify_other_keys(seq: &[u8]) -> Option<KeyEvent> {
@@ -526,6 +558,21 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
                 }
                 i += 2;
             }
+            // Legacy Escape-prefixed arrows (`ESC ESC [ A..D` or `ESC ESC O A..D`) -> Alt+Arrow.
+            Some(&'\x1b') => {
+                if let Some(&intro @ ('[' | 'O')) = cs.get(i + 2)
+                    && let Some(&fin) = cs.get(i + 3)
+                    && fin.is_ascii()
+                    && let Some(code) = legacy_arrow_code(fin as u8)
+                {
+                    let _ = intro;
+                    out.push(KeyEvent::new(code, Modifiers::ALT));
+                    i += 4;
+                } else {
+                    out.push(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
+                    i += 1;
+                }
+            }
             _ => {
                 out.push(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
                 i += 1;
@@ -560,9 +607,9 @@ pub struct EscJoin {
 
 impl EscJoin {
     /// How long a lone ESC waits for the rest of a sequence.
-    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
+    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
     /// How long a started sequence (`ESC [` / `ESC ]` / `ESC P` / `ESC _`…) waits for its end.
-    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
     /// Maximum bytes buffered for one split sequence before dropping a malformed/unterminated reply.
     pub const MAX_SEQ_LEN: usize = 1024;
 
@@ -992,10 +1039,48 @@ mod tests {
         let t0 = Instant::now();
         let mut j = EscJoin::default();
         assert!(j.push(k(KeyCode::Escape), t0).is_empty());
-        // 20 ms > ESC_TIMEOUT (10 ms) but < SEQ_TIMEOUT (50 ms): settles as Esc + 'x', not Alt+x.
+        // Between ESC_TIMEOUT (50 ms) and SEQ_TIMEOUT (100 ms): settles as Esc + 'x', not Alt+x.
+        let between = EscJoin::ESC_TIMEOUT + Duration::from_millis(10);
+        assert!(between < EscJoin::SEQ_TIMEOUT);
+        assert_eq!(j.push(k(KeyCode::Char('x')), t0 + between), vec![k(KeyCode::Escape), k(KeyCode::Char('x'))]);
+    }
+
+    #[test]
+    fn esc_join_preserves_delayed_csi_fragments_within_esc_timeout() {
+        use std::time::{Duration, Instant};
+        let k = |c| KeyEvent::new(c, Modifiers::NONE);
+        let t0 = Instant::now();
+        let mut j = EscJoin::default();
+        assert!(j.push(k(KeyCode::Escape), t0).is_empty());
+        assert!(j.push(k(KeyCode::Char('[')), t0 + Duration::from_millis(20)).is_empty());
+        assert!(j.push(k(KeyCode::Char('5')), t0 + Duration::from_millis(40)).is_empty());
+        assert_eq!(j.push(k(KeyCode::Char('~')), t0 + Duration::from_millis(60)), vec![k(KeyCode::PageUp)]);
+    }
+
+    #[test]
+    fn strip_replies_with_tail_carries_incomplete_sequences_within_budget() {
+        assert_eq!(strip_replies_with_tail(b"hi\x1b[?62;22c\x1bP>|Wez"), (b"hi".to_vec(), b"\x1bP>|Wez".to_vec()));
         assert_eq!(
-            j.push(k(KeyCode::Char('x')), t0 + Duration::from_millis(20)),
-            vec![k(KeyCode::Escape), k(KeyCode::Char('x'))]
+            strip_replies_with_tail(b"\x1b[?62;22c\x1b]11;rgb:1c1c/"),
+            (Vec::new(), b"\x1b]11;rgb:1c1c/".to_vec())
+        );
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b[6;20;"), (Vec::new(), b"\x1b[6;20;".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b"), (Vec::new(), b"\x1b".to_vec()));
+        let mut overlong = b"\x1bP>|".to_vec();
+        overlong.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'x');
+        assert_eq!(strip_replies_with_tail(&overlong), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn decode_keys_maps_legacy_esc_prefixed_arrows_to_alt_arrows() {
+        assert_eq!(
+            decode_keys(b"\x1b\x1b[D\x1b\x1b[C\x1b\x1bOA\x1b\x1bOB"),
+            vec![
+                KeyEvent::new(KeyCode::Left, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Right, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Up, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Down, Modifiers::ALT),
+            ]
         );
     }
 

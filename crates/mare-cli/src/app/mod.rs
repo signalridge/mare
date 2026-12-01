@@ -20,9 +20,9 @@ use mare_tui::keys::key_to_string;
 use mare_tui::markdown::StreamingMarkdown;
 use mare_tui::render::{STATIC_FRAME, render_node};
 use mare_tui::term::Renderer;
-use mare_tui::term_input::{decode_events, is_dark};
 #[cfg(unix)]
-use mare_tui::term_input::{parse_osc11, strip_replies};
+use mare_tui::term_input::parse_osc11;
+use mare_tui::term_input::{decode_events, is_dark};
 
 mod constructor;
 mod editor_bridge;
