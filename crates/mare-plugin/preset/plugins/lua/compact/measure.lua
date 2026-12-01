@@ -130,8 +130,7 @@ function M.create(ctx, cfg, S)
 			local trailing_est = #trailing > 0 and estimate(trailing) or 0
 			local total = measured + trailing_est
 			if opts and opts.include_estimate then
-				local est = compute_est()
-				return math.max(total, est), false, est
+				return total, false, compute_est()
 			end
 			return total, false, nil
 		end

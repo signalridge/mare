@@ -3085,3 +3085,87 @@ async fn valid_provider_usage_fast_path_skips_full_history_estimation() {
     })
     .await
 }
+
+#[tokio::test]
+async fn smaller_usage_with_trailing_empty_usage_stays_consistent_between_statusline_and_compact() {
+    local(async {
+        let mut t = Term::with(
+            json!([]),
+            json!({ "plugins": { "compact": { "keep_recent_tokens": 50, "recent_user_tokens": 0 } } }),
+            120,
+            24,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "L", t.vt.host.service_table("llm").unwrap());
+        global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
+
+        exec(
+            &t.vt.host,
+            r#"
+            CALLS = 0
+            L:register_provider({
+                provider = "small-trailing",
+                is_configured = function() return true end,
+                models = { { model_id = "m", name = "SmallTrailing", context_window = 100000, max_output = 4096 } },
+                stream = function()
+                    CALLS = CALLS + 1
+                    if CALLS == 1 then
+                        return {
+                            role = "assistant",
+                            stop_reason = "stop",
+                            content = { { type = "text", text = "small measured turn" } },
+                            usage = { input = 60, output = 20, cache_read = 0, cache_write = 0 },
+                        }
+                    end
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = "trailing unmeasured turn" } },
+                        usage = {},
+                    }
+                end,
+            })
+            assert(L:set_model("small-trailing/m"))
+            "#,
+        )
+        .await;
+
+        let long_prompt = format!("first question {}", "detail ".repeat(400));
+        t.submit(&long_prompt).await;
+        t.idle().await;
+        t.submit("second").await;
+        t.idle().await;
+
+        let (basis_tokens, basis_est, conservative): (i64, bool, i64) =
+            eval(&t.vt.host, "local b = K:measure({ basis = true }); return b.tokens, b.estimated, K:measure()").await;
+        assert!(basis_est && basis_tokens > 80, "expected estimated basis > 80, got {basis_tokens}");
+        assert!(
+            conservative > basis_tokens,
+            "conservative compaction budget ({conservative}) must still apply math.max(..., est) > {basis_tokens}"
+        );
+
+        exec(
+            &t.vt.host,
+            r#"
+            BEFORE_EV, COMPLETED_EV = nil, nil
+            C.cordis:on("compact/before", function(ev) BEFORE_EV = ev end)
+            C.cordis:on("compact/completed", function(ev) COMPLETED_EV = ev end)
+            "#,
+        )
+        .await;
+        t.submit("/compact").await;
+        t.until_vt("compaction settled", |t| !t.vt.busy() && t.history().contains("Compacted")).await;
+
+        let (before_ev_tokens, completed_before, completed_measured): (i64, i64, bool) = eval(
+            &t.vt.host,
+            "return BEFORE_EV.tokens, COMPLETED_EV.tokens_before, COMPLETED_EV.tokens_before_measured == true",
+        )
+        .await;
+        assert_eq!(before_ev_tokens, basis_tokens, "compact/before.tokens must match statusline/basis");
+        assert_eq!(completed_before, basis_tokens, "compact/completed.tokens_before must match statusline/basis");
+        assert!(!completed_measured);
+    })
+    .await
+}
