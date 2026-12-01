@@ -613,6 +613,55 @@ mod tests {
         assert_eq!(unique.len(), recalled.len(), "older pagination must produce zero duplicates");
         assert_eq!(recalled, expected);
     }
+
+    #[test]
+    fn prompt_history_interleaved_duplicate_long_prompts_compaction_preserves_order() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.jsonl");
+        use std::fmt::Write as _;
+        let p = format!("P-{}", "p".repeat(24 * 1024));
+        let q = format!("Q-{}", "q".repeat(24 * 1024));
+        let r = format!("R-{}", "r".repeat(24 * 1024));
+
+        let mut raw = String::new();
+        for i in 1..=3994 {
+            let _ = writeln!(raw, "\"prompt-{i:04}\"");
+        }
+        for long in [&p, &q, &r] {
+            let _ = writeln!(raw, "{}", serde_json::to_string(long).unwrap());
+        }
+        std::fs::write(&path, raw).unwrap();
+
+        let mut inst_a = PromptHistory::load_from(path.clone());
+        let mut inst_b = PromptHistory::load_from(path.clone());
+        // Bounded by 64 KiB startup budget: loads P, Q, R (not 3994).
+        assert_eq!(inst_a.entries, vec![p.clone(), q.clone(), r.clone()]);
+
+        // B submits B-new and re-submits Q and R; then A submits A-new triggering compaction:
+        // compacted tail becomes ... -> P -> B-new -> Q -> R -> A-new.
+        inst_b.record("B-new");
+        inst_b.record(&q);
+        inst_b.record(&r);
+        inst_a.record("A-new");
+
+        let mut recalled = Vec::new();
+        for _ in 0..3000 {
+            if inst_a.cursor == Some(0) && inst_a.older_end_offset == 0 {
+                break;
+            }
+            if let Some(item) = inst_a.prev(String::new) {
+                recalled.push(item);
+            }
+        }
+
+        let mut expected = vec!["A-new".to_string(), r.clone(), q.clone(), p.clone()];
+        for i in (2000..=3994).rev() {
+            expected.push(format!("prompt-{i:04}"));
+        }
+        let unique: std::collections::HashSet<&str> = recalled.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), recalled.len(), "older pagination must produce zero duplicates");
+        assert_eq!(recalled, expected);
+    }
 }
 
 /// Where ↓ goes while browsing the history.
@@ -673,10 +722,6 @@ impl PromptHistory {
         };
         let mut lines = lines.with_max_scan_bytes(COMPACT_READ_CAP_BYTES.max(MAX_SINGLE_ENTRY_SCAN) as u64);
         let loaded_set: HashSet<&str> = self.entries[..self.loaded_len].iter().map(String::as_str).collect();
-        let min_run = self.loaded_len.min(2);
-        let mut cur_run_len = 0usize;
-        let mut cur_run_oldest_offset = 0u64;
-        let mut earliest_qualifying_offset: Option<u64> = None;
         let mut earliest_any_offset: Option<u64> = None;
         let mut outcome = TailOutcome::Complete;
 
@@ -687,14 +732,7 @@ impl PromptHistory {
                         continue;
                     };
                     if loaded_set.contains(text.as_str()) {
-                        cur_run_len += 1;
-                        cur_run_oldest_offset = line_start;
                         earliest_any_offset = Some(line_start);
-                    } else {
-                        if cur_run_len >= min_run {
-                            earliest_qualifying_offset = Some(cur_run_oldest_offset);
-                        }
-                        cur_run_len = 0;
                     }
                 }
                 Err(e) => {
@@ -707,15 +745,12 @@ impl PromptHistory {
                 }
             }
         }
-        if cur_run_len >= min_run {
-            earliest_qualifying_offset = Some(cur_run_oldest_offset);
-        }
 
         let bytes_scanned = lines.bytes_read() as usize;
         if outcome == TailOutcome::ReadError {
             return (0, bytes_scanned);
         }
-        let Some(cut_end_offset) = earliest_qualifying_offset.or(earliest_any_offset) else {
+        let Some(cut_end_offset) = earliest_any_offset else {
             self.older_end_offset = 0;
             self.anchor = None;
             return (0, bytes_scanned);

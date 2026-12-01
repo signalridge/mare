@@ -3036,3 +3036,52 @@ async fn smaller_provider_usage_stays_measured_across_statusline_and_compact() {
     })
     .await
 }
+
+#[tokio::test]
+async fn valid_provider_usage_fast_path_skips_full_history_estimation() {
+    local(async {
+        let mut t = Term::with(
+            json!([
+                { "text": "reply one with plenty of context" },
+                { "text": "reply two with plenty of context" }
+            ]),
+            json!({}),
+            120,
+            24,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "K", t.vt.host.service_table("compact").unwrap());
+
+        t.submit("first prompt").await;
+        t.idle().await;
+        t.submit("second prompt").await;
+        t.idle().await;
+
+        let (tok, est, calls): (i64, bool, i64) = eval(
+            &t.vt.host,
+            r#"
+            local orig = mare.text.tokens
+            local count = 0
+            mare.text.tokens = function(...)
+                count = count + 1
+                return orig(...)
+            end
+            local ok, res = pcall(function()
+                return K:measure({ basis = true })
+            end)
+            mare.text.tokens = orig
+            assert(ok, tostring(res))
+            return res.tokens, res.estimated, count
+            "#,
+        )
+        .await;
+        assert!(!est && tok > 0, "expected measured basis, got tokens={tok} est={est}");
+        assert_eq!(
+            calls, 0,
+            "valid provider usage fast path must not re-estimate full message history (calls={calls})"
+        );
+    })
+    .await
+}

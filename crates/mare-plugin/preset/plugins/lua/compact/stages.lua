@@ -193,7 +193,7 @@ return function(D)
 		if not limit then
 			return nil, cerr
 		end
-		local before, before_measured, est_before = measure_with_basis()
+		local before, before_measured, est_before = measure_with_basis(nil, { include_estimate = true })
 		local compact_id = mare.crypto.random_hex(8)
 		local item_turn_id = S.active_turn_id
 		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
@@ -310,12 +310,13 @@ return function(D)
 			errs[#errs + 1] = tostring(perr)
 			other_errs = other_errs + 1
 		end
-		local after, after_measured = measure_with_basis()
+		local after, after_measured, est_after = measure_with_basis(nil, { include_estimate = true })
+		local budget_after = math.max(after, est_after)
 		local local_after = estimate(messages())
 		local progressed = (did or S.version > version_before) and local_after < local_before
 		local success
 		if reason == "model_switch" then
-			success = not cancelled and ok and after < limit
+			success = not cancelled and ok and budget_after < limit
 			if success and not summarized then
 				if not unchanged() then
 					success = false
@@ -354,7 +355,7 @@ return function(D)
 			end
 		elseif reason == "auto" then
 			-- below the threshold, or a summary was written (what's left is the kept tail)
-			success = after <= limit or summarized
+			success = budget_after <= limit or summarized
 		elseif reason == "overflow" then
 			-- overflow retries when a summary succeeded or persisted projections shrank the context;
 			-- without progress (or on cancel / stop) it must not loop; a stage that raised is a
@@ -377,16 +378,16 @@ return function(D)
 					summary = summary + msg_tokens(m)
 				end
 			end
-			local kept = math.max(0, after - oh - summary)
+			local kept = math.max(0, budget_after - oh - summary)
 			local attempts = st.local_candidates or 0
 			local text = (
 				"compaction can't get the context below the compaction threshold: after %d attempts "
 				.. "it is still %d tokens (threshold %d, window %d; system prompt and tools %d, summary %d, "
 				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
 				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
-			):format(attempts, after, limit, model.context_window, oh, summary, kept)
+			):format(attempts, budget_after, limit, model.context_window, oh, summary, kept)
 			stalled_info = {
-				tokens = after,
+				tokens = budget_after,
 				threshold = limit,
 				window = model.context_window,
 				compactions = attempts,

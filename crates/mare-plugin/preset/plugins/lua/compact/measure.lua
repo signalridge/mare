@@ -106,23 +106,36 @@ function M.create(ctx, cfg, S)
 			and (S.usage_overhead_epoch == nil or S.usage_overhead_epoch == (S.overhead_epoch or 0))
 			and (S.usage_tools_rev == nil or S.usage_tools_rev == tools_rev)
 
-		local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
-		local oh = (opts and opts.cached_overhead) and m.overhead_cached(model) or m.overhead(model)
-		local est = msg_tokens + oh
+		local function compute_est()
+			local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
+			local oh = (opts and opts.cached_overhead) and m.overhead_cached(model) or m.overhead(model)
+			return msg_tokens + oh
+		end
+
 		if usage_valid then
 			if S.usage_msg_count ~= nil and #cur_msgs < S.usage_msg_count then
+				local est = compute_est()
 				return est, false, est
 			end
 			if S.usage_msg_count == nil or #cur_msgs == S.usage_msg_count then
-				return measured, true, est
+				if opts and opts.include_estimate then
+					return measured, true, compute_est()
+				end
+				return measured, true, nil
 			end
 			local trailing = {}
 			for idx = S.usage_msg_count + 1, #cur_msgs do
 				trailing[#trailing + 1] = cur_msgs[idx]
 			end
 			local trailing_est = #trailing > 0 and estimate(trailing) or 0
-			return math.max(measured + trailing_est, est), false, est
+			local total = measured + trailing_est
+			if opts and opts.include_estimate then
+				local est = compute_est()
+				return math.max(total, est), false, est
+			end
+			return total, false, nil
 		end
+		local est = compute_est()
 		-- External/mocked usage with no recorded provider turn cannot be marked measured.
 		if
 			not S.transaction
@@ -139,7 +152,7 @@ function M.create(ctx, cfg, S)
 	--- Conservative context estimate (at least the local estimate including system prompt and
 	--- tool declarations) used for compaction budgets and callers expecting `>= est`.
 	function m.measure(msgs)
-		local used, _, est = m.measure_with_basis(msgs)
+		local used, _, est = m.measure_with_basis(msgs, { include_estimate = true })
 		return math.max(used, est)
 	end
 
