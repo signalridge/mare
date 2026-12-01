@@ -635,8 +635,13 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
-		local req_opts = provided_opts or {}
-		req_opts.emit_resolved = false
+		if
+			provided_opts and (provided_opts --[[@as table]]).emit_resolved ~= false
+		then
+			(provided_opts --[[@as table]]).emit_resolved = false
+		end
+		---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
+		local req_opts = provided_opts or { emit_resolved = false }
 		---@return table, mare.HumanApprovalReceipt?
 		local function run_request()
 			local lib = require("mare_lib")
@@ -700,33 +705,23 @@ return function(D)
 			if not service then
 				return { decision = "unavailable", reason = "approval service unavailable", source = "none" }
 			end
-			return service:request(
-				"tool",
-				{
-					call = review_call,
-					info = review_info,
-					verdict = verdict,
-					schema = mare.projection.project(lib.copy_deep(declaration)),
-					history = D.svc.agent and D.svc.agent:list_messages().data or {},
-				},
-				check_policy,
-				answer,
-				cancel,
-				{
-					approval_id = req_opts.approval_id,
-					child_approval_id = req_opts.child_approval_id,
-					emit_resolved = req_opts.emit_resolved,
-				}
-			)
+			return service:request("tool", {
+				call = review_call,
+				info = review_info,
+				verdict = verdict,
+				schema = mare.projection.project(lib.copy_deep(declaration)),
+				history = D.svc.agent and D.svc.agent:list_messages().data or {},
+			}, check_policy, answer, cancel, req_opts)
 		end
 		local ok, a, human_receipt = pcall(run_request)
+		local approval_id = (req_opts --[[@as table]]).approval_id
 		if cancel and cancel:is_cancelled() then
-			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, req_opts.approval_id
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, approval_id
 		end
 		if not ok then
-			return { decision = "deny", reason = tostring(a), source = "error" }, nil, req_opts.approval_id
+			return { decision = "deny", reason = tostring(a), source = "error" }, nil, approval_id
 		end
-		return a, human_receipt, req_opts.approval_id
+		return a, human_receipt, approval_id
 	end
 
 	--- the tool result the model reads for a denied approval: the user's decline and the headless one say not to retry or work
