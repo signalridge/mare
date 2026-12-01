@@ -2,6 +2,7 @@
 //! (PROV-W2).
 
 use super::*;
+use crate::suite::tui::Term;
 
 /// Compat finish reasons: `error` is a retryable server error; `sensitive`,
 /// `data_inspection_failed`, `DataInspectionFailed`, and `censorship_blocked` map to `filtered`;
@@ -141,6 +142,59 @@ async fn compat_refusals_streamed_non_streamed_and_finish_reason_refusal() {
     .await
 }
 
+/// End-to-end TUI display of OpenAI-compatible refusals (`delta.refusal` text and notice on empty
+/// `finish_reason = "refusal"`).
+#[tokio::test]
+async fn compat_refusal_displays_text_and_notice_end_to_end() {
+    crate::suite::tui::local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("COMPAT_API_KEY", "test-compat");
+        let server = MockServer::start().await;
+
+        let streamed_refusal = compat_events(&[
+            json!({"choices":[{"index":0,"delta":{"role":"assistant","content":null,"refusal":"I cannot "},"finish_reason":null}]}),
+            json!({"choices":[{"index":0,"delta":{"refusal":"assist with that."},"finish_reason":null}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":6}}),
+        ]);
+        let finish_reason_refusal_no_text = compat_events(&[
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"refusal"}]}),
+        ]);
+        server.route("/compat", vec![Resp::sse(streamed_refusal), Resp::sse(finish_reason_refusal_no_text)]);
+
+        let cfg = json!({
+            "model": "compat/chat-model",
+            "providers": {
+                "compat": {
+                    "wire": "openai-chat",
+                    "base_url": format!("{}/compat", server.base),
+                    "api_key_env": "COMPAT_API_KEY",
+                    "list_models": false,
+                    "models": [{ "model_id": "chat-model", "context_window": 128000, "max_output": 8192 }],
+                },
+            },
+            "plugins": { "llm": { "retries": 0, "retry_base_ms": 1 } },
+        });
+        let mut t = Term::in_env(env, json!([]), cfg, json!({}), 100, 24).await;
+        t.submit("first decline prompt").await;
+        t.until_vt("streamed refusal text rendered in TUI", |t| {
+            !t.vt.busy() && t.screen().contains("I cannot assist with that.")
+        })
+        .await;
+
+        t.vt.dismiss_notices();
+        t.step().await;
+
+        t.submit("empty decline prompt").await;
+        t.until_vt("empty finish_reason=refusal warning notice displayed", |t| {
+            !t.vt.busy() && t.screen().contains("the model output was filtered (refusal)")
+        })
+        .await;
+        assert_eq!(server.count("/compat"), 2, "refusals must not be retried");
+        t.vt.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn repro_267_zai_context_window_stop_reasons_route_to_overflow_recovery() {
     local(async {
@@ -156,7 +210,7 @@ async fn repro_267_zai_context_window_stop_reasons_route_to_overflow_recovery() 
                 json!({"type": "message_delta", "delta": {"stop_reason": "model_context_window_exceeded"}, "usage": {"output_tokens": 10}}),
                 json!({"type": "message_stop"}),
             ]);
-            let ok_sse = fixture("anthropic.sse");
+            let ok_sse = fixture("anthropic-text.sse");
             server.route("/anthropic", vec![Resp::sse(overflow_sse), Resp::sse(ok_sse)]);
             let h = provider_host(
                 &mut env,
@@ -176,11 +230,15 @@ async fn repro_267_zai_context_window_stop_reasons_route_to_overflow_recovery() 
             .await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let compacted: i64 = eval(&h, "return COMPACTED").await;
+            let count = server.count("/anthropic");
             h.shutdown().await;
             assert_eq!(
                 compacted, 1,
                 "Anthropic stop_reason=model_context_window_exceeded must trigger overflow recovery: {result}"
             );
+            assert!(result["error"].is_null(), "expected recovered turn without error: {result}");
+            assert_eq!(result["text"], "All done.", "expected recovered final text: {result}");
+            assert_eq!(count, 2, "expected 1 overflow request + 1 retry after compaction: {result}");
         }
     })
     .await
@@ -246,11 +304,14 @@ async fn compat_model_context_window_exceeded_routes_to_overflow_recovery_while_
         let result = h.prompt("go", json!({})).await.unwrap();
         let compacted: i64 = eval(&h, "return COMPACTED").await;
         assert_eq!(compacted, 1, "compat model_context_window_exceeded must trigger overflow recovery: {result}");
+        assert!(result["error"].is_null(), "expected recovered compat turn without error: {result}");
+        assert_eq!(result["text"], "recovered", "expected recovered compat final text: {result}");
 
         // Ordinary finish_reason="length" still maps to stop_reason="length", not context_overflow.
         let len_msg = stream(&h, "compat/chat-model").await;
         assert_eq!(len_msg["stop_reason"], "length", "{len_msg}");
         assert!(len_msg["error_kind"].is_null(), "{len_msg}");
+        assert_eq!(server.count("/compat"), 3, "expected 2 prompt requests + 1 length stream check");
         h.shutdown().await;
     })
     .await

@@ -99,7 +99,13 @@ impl App {
             self.modal_stack.push(m);
         }
         self.reset_select_row_failures();
-        self.set_modal(Some(Modal::Help { items, acts, filter: String::new(), selected: 0, page_height: None }));
+        self.set_modal(Some(Modal::Help {
+            items,
+            acts,
+            filter: crate::app::view::modal::search_editor(""),
+            selected: 0,
+            page_height: None,
+        }));
     }
 
     /// `?` on an empty input: every key binding, searchable; Enter runs it.
@@ -190,7 +196,13 @@ impl App {
             self.leave_select_mode();
         }
         self.reset_select_row_failures();
-        self.set_modal(Some(Modal::Help { items, acts, filter: String::new(), selected: 1, page_height: None }));
+        self.set_modal(Some(Modal::Help {
+            items,
+            acts,
+            filter: crate::app::view::modal::search_editor(""),
+            selected: 1,
+            page_height: None,
+        }));
     }
 }
 

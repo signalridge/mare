@@ -76,6 +76,8 @@ impl CopyEnvironment {
     }
 }
 
+pub use mare_shared::ui::ClipboardBackend as BackendPreference;
+
 /// The copy back ends, injectable so the choice is tested without touching a real clipboard.
 pub struct Backends<'a> {
     pub native: &'a dyn Fn(&str) -> Result<(), String>,
@@ -84,8 +86,30 @@ pub struct Backends<'a> {
     pub osc52: &'a dyn Fn(&str) -> Result<(), String>,
 }
 
-/// Pick and run the clipboard copy path for `env`; the error lists every attempt.
+/// Pick and run the clipboard copy path for `env` using automatic backend selection; the error
+/// lists every attempt.
 pub fn copy_with(text: &str, env: CopyEnvironment, b: &Backends) -> Result<Method, String> {
+    copy_with_preference(text, env, BackendPreference::Auto, b)
+}
+
+/// Pick and run the clipboard copy path for `env` and `pref`; when `pref` is
+/// [`BackendPreference::Terminal`], copy directly through the terminal (tmux or OSC 52) without
+/// calling local `native` or `wsl` backends.
+pub fn copy_with_preference(
+    text: &str,
+    env: CopyEnvironment,
+    pref: BackendPreference,
+    b: &Backends,
+) -> Result<Method, String> {
+    if pref == BackendPreference::Terminal {
+        return terminal_copy(text, env.tmux, b).map_err(|e| {
+            if env.tmux {
+                format!("terminal clipboard copy failed: {e}")
+            } else {
+                format!("OSC 52 clipboard copy failed: {e}")
+            }
+        });
+    }
     if env.ssh {
         // the native clipboard would write to the remote machine
         return terminal_copy(text, env.tmux, b).map_err(|e| {
@@ -712,8 +736,14 @@ fn osc52_with_tmux_gate(
     emit_osc52(text)
 }
 
-/// Copy with the real back ends; OSC 52 through `ui`'s write exit while the TUI is attached.
+/// Copy with the real back ends using the configured preference on `ui`; OSC 52 goes through
+/// `ui`'s write exit while the TUI is attached.
 pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
+    copy_with_backend(text, ui, ui.clipboard_backend())
+}
+
+/// Copy with the real back ends using an explicit `pref` override.
+pub fn copy_with_backend(text: &str, ui: &UiShared, pref: BackendPreference) -> Result<Method, String> {
     let ui_osc = |t: &str| -> Result<(), String> {
         if ui.connected()
             && let Some(status) = ui.osc52(t)
@@ -738,7 +768,12 @@ pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
         if mode == "osc52" {
             let env = CopyEnvironment { ssh: true, wsl: false, tmux: false };
             let osc_direct = |t: &str| osc(t, false);
-            return copy_with(text, env, &Backends { native: &off, wsl: &off, tmux: &off, osc52: &osc_direct });
+            return copy_with_preference(
+                text,
+                env,
+                pref,
+                &Backends { native: &off, wsl: &off, tmux: &off, osc52: &osc_direct },
+            );
         }
         if let Some(ms) = mode.strip_prefix("slow:").and_then(|v| v.parse::<u64>().ok()) {
             const TEST_SLOW_UNIT: Duration = Duration::from_millis(1);
@@ -748,30 +783,76 @@ pub fn copy(text: &str, ui: &UiShared) -> Result<Method, String> {
             };
             let env = CopyEnvironment { ssh: false, wsl: true, tmux: false };
             let osc_direct = |t: &str| osc(t, false);
-            return copy_with(text, env, &Backends { native: &off, wsl: &slow_wsl, tmux: &off, osc52: &osc_direct });
+            return copy_with_preference(
+                text,
+                env,
+                pref,
+                &Backends { native: &off, wsl: &slow_wsl, tmux: &off, osc52: &osc_direct },
+            );
         }
     }
     let env = CopyEnvironment::detect();
     let native: &dyn Fn(&str) -> Result<(), String> = if env.wsl { &wsl_native_copy } else { &native_copy };
     let osc_env = |t: &str| osc(t, env.tmux);
-    copy_with(text, env, &Backends { native, wsl: &wsl_copy, tmux: &tmux_copy, osc52: &osc_env })
+    copy_with_preference(text, env, pref, &Backends { native, wsl: &wsl_copy, tmux: &tmux_copy, osc52: &osc_env })
+}
+
+fn parse_copy_backend_opt(
+    opts: Option<mlua::Table>,
+    default_pref: BackendPreference,
+) -> mlua::Result<BackendPreference> {
+    let Some(tbl) = opts else {
+        return Ok(default_pref);
+    };
+    let mut pref = default_pref;
+    for pair in tbl.pairs::<mlua::Value, mlua::Value>() {
+        let (k, v) = pair?;
+        let mlua::Value::String(key) = k else {
+            return Err(mlua::Error::external(format!(
+                "unexpected clipboard copy option key of type {}: expected \"backend\"",
+                k.type_name()
+            )));
+        };
+        let key_str = key.to_str()?;
+        if &*key_str != "backend" {
+            return Err(mlua::Error::external(format!(
+                "unknown clipboard copy option {:?}: expected \"backend\"",
+                &*key_str
+            )));
+        }
+        match v {
+            mlua::Value::Nil => {}
+            mlua::Value::String(s) => {
+                let b = s.to_str()?;
+                pref = BackendPreference::parse(&b).map_err(mlua::Error::external)?;
+            }
+            other => {
+                return Err(mlua::Error::external(format!(
+                    "invalid clipboard backend {}: expected \"auto\" or \"terminal\"",
+                    other.type_name()
+                )));
+            }
+        }
+    }
+    Ok(pref)
 }
 
 pub fn install(lua: &Lua, mare: &Table, ui: Arc<UiShared>) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    // copy(text) -> { ok, method = "native"|"tmux"|"osc52"|"wsl", verified, error? } (async:
+    // copy(text, opts?) -> { ok, method = "native"|"tmux"|"osc52"|"wsl", verified, error? } (async:
     // clipboard tools are separate processes). `verified = false` for OSC 52: the terminal may
     // ignore it, so callers never claim "copied" for that path.
     t.set(
         "copy",
-        lua.create_async_function(move |lua, text: mlua::LuaString| {
+        lua.create_async_function(move |lua, (text, opts): (mlua::LuaString, Option<mlua::Table>)| {
             let ui = ui.clone();
             async move {
+                let pref = parse_copy_backend_opt(opts, ui.clipboard_backend())?;
                 let text = text.to_string_lossy();
                 let bytes = text.len();
                 // clipboard tools are separate processes: off the Lua thread; OSC 52 still goes
                 // through the write exit (a channel send) while the TUI is attached
-                let r = tokio::task::spawn_blocking(move || copy(&text, &ui))
+                let r = tokio::task::spawn_blocking(move || copy_with_backend(&text, &ui, pref))
                     .await
                     .map_err(|e| e.to_string())
                     .and_then(|r| r);
@@ -804,17 +885,18 @@ mod tests {
 
     /// Re-exec the test binary in an isolated child process with explicit env overrides so tests
     /// never mutate process-global environment variables in parallel `cargo test` runs.
-    #[cfg(unix)]
     fn run_in_isolated_child(test_name: &str, child_marker: &str, set: &[(&str, &str)], remove: &[&str]) {
-        use std::os::unix::process::CommandExt;
-
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", test_name, "--nocapture"])
             .env(child_marker, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .process_group(0);
+            .stderr(std::process::Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         for &k in remove {
             cmd.env_remove(k);
         }
@@ -951,7 +1033,11 @@ mod tests {
         calls: RefCell<Vec<&'static str>>,
     }
 
-    fn run(env: CopyEnvironment, ok: &[&'static str]) -> (Result<Method, String>, Vec<&'static str>) {
+    fn run_pref(
+        env: CopyEnvironment,
+        pref: BackendPreference,
+        ok: &[&'static str],
+    ) -> (Result<Method, String>, Vec<&'static str>) {
         let f = Fake { calls: RefCell::new(vec![]) };
         let mk = |name: &'static str| {
             let f = &f;
@@ -962,9 +1048,36 @@ mod tests {
             }
         };
         let (n, w, t, o) = (mk("native"), mk("wsl"), mk("tmux"), mk("osc52"));
-        let r = copy_with("x", env, &Backends { native: &n, wsl: &w, tmux: &t, osc52: &o });
+        let r = copy_with_preference("x", env, pref, &Backends { native: &n, wsl: &w, tmux: &t, osc52: &o });
         let calls = f.calls.borrow().clone();
         (r, calls)
+    }
+
+    fn run(env: CopyEnvironment, ok: &[&'static str]) -> (Result<Method, String>, Vec<&'static str>) {
+        run_pref(env, BackendPreference::Auto, ok)
+    }
+
+    #[test]
+    fn explicit_terminal_preference_skips_native_and_wsl_and_routes_to_terminal() {
+        let local = CopyEnvironment::default();
+        assert_eq!(
+            run_pref(local, BackendPreference::Terminal, &["native", "wsl", "osc52"]),
+            (Ok(Method::Osc52), vec!["osc52"])
+        );
+        let wsl = CopyEnvironment { wsl: true, ..local };
+        assert_eq!(
+            run_pref(wsl, BackendPreference::Terminal, &["native", "wsl", "osc52"]),
+            (Ok(Method::Osc52), vec!["osc52"])
+        );
+        let local_tmux = CopyEnvironment { tmux: true, ..local };
+        assert_eq!(
+            run_pref(local_tmux, BackendPreference::Terminal, &["native", "tmux", "osc52"]),
+            (Ok(Method::Tmux), vec!["tmux"])
+        );
+        assert_eq!(
+            run_pref(local_tmux, BackendPreference::Terminal, &["native", "osc52"]),
+            (Ok(Method::Osc52), vec!["tmux", "osc52"])
+        );
     }
 
     #[test]
@@ -2133,5 +2246,131 @@ mod tests {
         let mut captured = String::new();
         read_end.read_to_string(&mut captured).unwrap();
         assert_eq!(captured, "restored", "overlapping SuppressStderr corrupted fd 2: {captured:?}");
+    }
+
+    #[test]
+    fn lua_clipboard_copy_accepts_backend_option_and_rejects_invalid_values() {
+        const CHILD: &str = "MARE_TEST_CLIP_255_LUA";
+        if std::env::var_os(CHILD).is_some() {
+            static CAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            fn noop_render(
+                _: &mare_shared::ui::Node,
+                _: usize,
+                _: &mare_shared::style::Theme,
+            ) -> Vec<mare_shared::style::Line> {
+                vec![]
+            }
+            fn noop_render_expand(
+                _: &mare_shared::ui::Node,
+                _: usize,
+                _: &mare_shared::style::Theme,
+                _: Option<&str>,
+            ) -> Vec<mare_shared::style::Line> {
+                vec![]
+            }
+            fn noop_key(k: &str) -> String {
+                k.to_ascii_lowercase()
+            }
+            fn capture_osc52(text: &str) -> mare_shared::ui::Osc52Status {
+                CAPTURED.lock().unwrap().push(text.to_owned());
+                mare_shared::ui::Osc52Status::Written
+            }
+            mare_shared::ui::install_hooks(mare_shared::ui::UiHooks {
+                render: noop_render,
+                render_with_expand_key: noop_render_expand,
+                normalize_key: noop_key,
+                osc52: capture_osc52,
+            });
+
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let ui = UiShared::new();
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(tx);
+                install(&lua, &mare, ui.clone()).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let err = lua
+                    .load(r#"return mare.clipboard.copy("hello", { backend = "bogus" })"#)
+                    .eval_async::<mlua::Value>()
+                    .await
+                    .expect_err("invalid clipboard backend option must be rejected");
+                let msg = err.to_string();
+                assert!(msg.contains("invalid clipboard backend"), "unexpected error: {msg}");
+
+                let err_type = lua
+                    .load(r#"return mare.clipboard.copy("hello", { backend = 42 })"#)
+                    .eval_async::<mlua::Value>()
+                    .await
+                    .expect_err("non-string clipboard backend option must be rejected");
+                assert!(err_type.to_string().contains("invalid clipboard backend"), "{err_type}");
+
+                let err_typo = lua
+                    .load(r#"return mare.clipboard.copy("hello", { backnd = "terminal" })"#)
+                    .eval_async::<mlua::Value>()
+                    .await
+                    .expect_err("unknown string key in clipboard opts must be rejected");
+                assert!(err_typo.to_string().contains("unknown clipboard copy option"), "{err_typo}");
+
+                let err_extra = lua
+                    .load(r#"return mare.clipboard.copy("hello", { backend = nil, extra = true })"#)
+                    .eval_async::<mlua::Value>()
+                    .await
+                    .expect_err("extra unknown key alongside nil backend must be rejected");
+                assert!(err_extra.to_string().contains("unknown clipboard copy option"), "{err_extra}");
+
+                let err_positional = lua
+                    .load(r#"return mare.clipboard.copy("hello", { "terminal" })"#)
+                    .eval_async::<mlua::Value>()
+                    .await
+                    .expect_err("positional key in clipboard opts must be rejected");
+                assert!(
+                    err_positional.to_string().contains("unexpected clipboard copy option key"),
+                    "{err_positional}"
+                );
+
+                // Explicit `{ backend = "terminal" }` skips `slow:5000` WSL helper and routes to OSC 52.
+                let t0 = Instant::now();
+                let (ok1, method1, verified1): (bool, String, bool) = lua
+                    .load(
+                        r#"
+                        local r = mare.clipboard.copy("explicit-term", { backend = "terminal" })
+                        return r.ok, r.method, r.verified
+                        "#,
+                    )
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!((ok1, method1.as_str(), verified1) == (true, "osc52", false));
+                assert!(t0.elapsed() < Duration::from_secs(2), "explicit terminal backend must skip slow wsl");
+
+                // Host preference `ClipboardBackend::Terminal` applies when opts omit `backend`.
+                ui.set_clipboard_backend(BackendPreference::Terminal);
+                let t1 = Instant::now();
+                let (ok2, method2, verified2): (bool, String, bool) = lua
+                    .load(
+                        r#"
+                        local r = mare.clipboard.copy("config-term")
+                        return r.ok, r.method, r.verified
+                        "#,
+                    )
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!((ok2, method2.as_str(), verified2) == (true, "osc52", false));
+                assert!(t1.elapsed() < Duration::from_secs(2), "UiShared Terminal preference must skip slow wsl");
+
+                assert_eq!(*CAPTURED.lock().unwrap(), vec!["explicit-term".to_string(), "config-term".to_string()]);
+            });
+            return;
+        }
+        run_in_isolated_child(
+            "clipboard::tests::lua_clipboard_copy_accepts_backend_option_and_rejects_invalid_values",
+            CHILD,
+            &[("MARE_TEST_CLIPBOARD", "slow:5000")],
+            &[],
+        );
     }
 }

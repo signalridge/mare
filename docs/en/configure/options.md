@@ -45,7 +45,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
 | `stall_ms` | number | `10000` | a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off |
-| `terminal` | table | `{ ambiwidth = "single", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
+| `terminal` | table | `{ ambiwidth = "single", clipboard = "auto", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask\|trust\|distrust |

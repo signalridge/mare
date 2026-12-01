@@ -644,6 +644,44 @@ pub struct UiShared {
     pub caps: RwLock<serde_json::Value>,
     /// validated stacked region layout (`ui.layout`)
     pub layout: RwLock<crate::layout::LayoutConfig>,
+    /// clipboard backend preference (`terminal.clipboard`): 0 = auto, 1 = terminal
+    clipboard_backend: std::sync::atomic::AtomicU8,
+}
+
+/// Clipboard backend selection (`terminal.clipboard` / `mare.clipboard.copy(..., { backend = ... })`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardBackend {
+    /// Automatic selection (SSH -> terminal; local -> native/WSL, then terminal fallback).
+    #[default]
+    Auto = 0,
+    /// Always copy through the terminal (tmux clipboard or OSC 52), skipping native/WSL tools.
+    Terminal = 1,
+}
+
+impl ClipboardBackend {
+    /// Parse a config/Lua string value (`"auto"` or `"terminal"`).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "terminal" => Ok(Self::Terminal),
+            other => Err(format!("invalid clipboard backend {other:?}: expected \"auto\" or \"terminal\"")),
+        }
+    }
+
+    /// Parse an optional config string value, falling back to [`Self::Auto`] when unset/invalid.
+    pub fn from_config_str(s: Option<&str>) -> Self {
+        match s {
+            Some("terminal") => Self::Terminal,
+            _ => Self::Auto,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Terminal,
+            _ => Self::Auto,
+        }
+    }
 }
 
 /// The TUI layer's functions, installed once by the binary (or a test harness) that links the
@@ -698,6 +736,7 @@ impl UiShared {
             transcript_title: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
+            clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
         })
     }
     pub fn send(&self, cmd: UiCmd) -> bool {
@@ -746,6 +785,14 @@ impl UiShared {
     /// OSC 52 through the write exit; `None` when no TUI layer is attached.
     pub fn osc52(&self, text: &str) -> Option<Osc52Status> {
         HOOKS.get().map(|h| (h.osc52)(text))
+    }
+    /// Active clipboard backend preference (`terminal.clipboard`).
+    pub fn clipboard_backend(&self) -> ClipboardBackend {
+        ClipboardBackend::from_u8(self.clipboard_backend.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    /// Update the active clipboard backend preference (`terminal.clipboard`).
+    pub fn set_clipboard_backend(&self, backend: ClipboardBackend) {
+        self.clipboard_backend.store(backend as u8, std::sync::atomic::Ordering::Relaxed);
     }
     /// Canonical key name ("<C-t>" → "ctrl+t") via the injected normalizer.
     pub fn normalize_key(&self, k: &str) -> String {

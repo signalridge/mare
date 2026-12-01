@@ -13,6 +13,19 @@ pub(in crate::app) fn modified_text_char(key: &KeyEvent) -> Option<char> {
     }
 }
 
+/// Filter line-editing ops to single-line actions so multi-line navigation/newlines pass through
+/// to dialog list handlers (up/down, accept).
+fn is_single_line_text_op(op: mare_tui::editor::TextOp) -> bool {
+    !matches!(
+        op,
+        mare_tui::editor::TextOp::Newline
+            | mare_tui::editor::TextOp::Up
+            | mare_tui::editor::TextOp::Down
+            | mare_tui::editor::TextOp::SelectUp
+            | mare_tui::editor::TextOp::SelectDown
+    )
+}
+
 impl App {
     /// Whether the first active binding of a key is the requested core action.
     pub(super) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
@@ -197,6 +210,31 @@ impl App {
                 if let Some(op) = mare_tui::editor::TextOp::parse(other) {
                     if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
                         return editor.apply(op) != EditorAction::Unhandled;
+                    }
+                    if let Some(Modal::Select { filter, searching, selected, .. }) = self.modal.as_mut()
+                        && *searching
+                    {
+                        if !is_single_line_text_op(op) {
+                            return false;
+                        }
+                        let act = filter.apply(op);
+                        if act == EditorAction::Changed {
+                            *selected = 0;
+                        }
+                        if op == mare_tui::editor::TextOp::DeleteBack && filter.is_empty() {
+                            *searching = false;
+                        }
+                        return act != EditorAction::Unhandled;
+                    }
+                    if let Some(Modal::Help { filter, .. }) = self.modal.as_mut() {
+                        if !is_single_line_text_op(op) {
+                            return false;
+                        }
+                        let act = filter.apply(op);
+                        if act == EditorAction::Changed {
+                            self.reset_help_selection();
+                        }
+                        return act != EditorAction::Unhandled;
                     }
                     if self.modal.is_some() {
                         return false;

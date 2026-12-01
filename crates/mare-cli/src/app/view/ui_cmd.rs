@@ -265,6 +265,7 @@ impl App {
                 background,
                 preserve_selection,
             } => {
+                let filter = crate::app::view::modal::normalize_search_text(&filter).to_string();
                 // a search given up front is a search: the first Esc clears it
                 let searching = allow_search && !filter.is_empty();
                 // with an initial filter, start at the best match
@@ -308,7 +309,7 @@ impl App {
                     title_right,
                     split,
                     items,
-                    filter,
+                    filter: crate::app::view::modal::search_editor(&filter),
                     selected,
                     multi,
                     accept_label,
@@ -369,7 +370,7 @@ impl App {
                     && *t == token
                     && token != 0
                 {
-                    super::select_update::apply(items, selected, tabs, tab, filter, new, new_tabs);
+                    super::select_update::apply(items, selected, tabs, tab, filter.current_line_str(), new, new_tabs);
                     *list_rev += 1;
                     filter_cache.bump();
                     *last_hl = None;
@@ -392,7 +393,7 @@ impl App {
                         .chain(self.delayed_approvals.iter_mut())
                         .find(|m| matches!(m, Modal::Select { token: t, .. } if *t == token))
                 {
-                    super::select_update::apply(items, selected, tabs, tab, filter, new, new_tabs);
+                    super::select_update::apply(items, selected, tabs, tab, filter.current_line_str(), new, new_tabs);
                     *list_rev += 1;
                     filter_cache.bump();
                     *last_hl = None;

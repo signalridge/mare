@@ -401,7 +401,25 @@ async fn the_status_bar_shows_changed_files_from_git() {
             std::fs::write(env.cwd.join("a.txt"), "a").unwrap();
             std::fs::write(env.cwd.join("b.txt"), "b").unwrap();
         };
-        let mut t = Term::build(json!([]), json!({ "icons": "ascii" }), json!({}), 120, 16, prepare).await;
+        let cfg = json!({
+            "icons": "ascii",
+            "plugins": {
+                "statusline": {
+                    "changed_files": true,
+                    "pr": false,
+                    "layout": {
+                        "left": ["branch"],
+                        "right": ["changes"],
+                        "drop": [],
+                        "sep": "dot",
+                        "mode": "off",
+                        "hints": false,
+                        "flash": 0,
+                    },
+                },
+            },
+        });
+        let mut t = Term::build(json!([]), cfg, json!({}), 120, 16, prepare).await;
         if !t._env.cwd.join(".git").exists() {
             return; // no git here
         }
@@ -2618,7 +2636,19 @@ async fn repro_231_statusline_git_probe_avoids_optional_index_lock() {
             "icons": "ascii",
             "plugins": {
                 "permissions": { "enabled": false },
-                "statusline": { "changed_files": true, "pr": false },
+                "statusline": {
+                    "changed_files": true,
+                    "pr": false,
+                    "layout": {
+                        "left": ["branch"],
+                        "right": ["changes"],
+                        "drop": [],
+                        "sep": "dot",
+                        "mode": "off",
+                        "hints": false,
+                        "flash": 0,
+                    },
+                },
             }
         });
         let mut t = Term::build(json!([]), cfg, json!({}), 120, 16, prepare).await;

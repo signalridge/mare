@@ -296,6 +296,12 @@ impl Host {
         );
     }
 
+    /// Synchronize `terminal.clipboard` backend preference into shared UI state.
+    pub fn sync_clipboard_backend(&self, config: &serde_json::Value) {
+        let pref = config.pointer("/terminal/clipboard").and_then(serde_json::Value::as_str);
+        self.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(pref));
+    }
+
     /// Bind an in-flight call to this host's current session; fails if a session switch is already
     /// in progress, and while any guard is held `kernel.begin_session_switch` refuses new switches.
     pub fn bind_session_call(&self) -> anyhow::Result<SessionCallGuard> {

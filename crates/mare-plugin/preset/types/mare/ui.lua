@@ -587,18 +587,17 @@ function ui.exit_guard(on) end
 ---@return string
 function ui.render_text(node, width) end
 
---- The system clipboard: over SSH tmux's clipboard
---- (`tmux load-buffer -w -`) or OSC 52; locally the native clipboard, then PowerShell on WSL, then
---- the terminal. OSC 52 goes through the single write exit (or `/dev/tty` without a TUI) and is
---- capped at `max_osc52_bytes`; it can't be confirmed, so `verified = false` — never say "copied".
 ---@class mare.clipboard
 mare.clipboard = {}
 ---@type integer
 mare.clipboard.max_osc52_bytes = 100000
+--- Copy text to the system or terminal clipboard (`opts.backend` defaults to `terminal.clipboard`: `"auto"` or `"terminal"`).
+--- With `"auto"`, SSH uses tmux (`verified = true`) or OSC 52 (`verified = false`) and local uses native/WSL then terminal; `"terminal"` always copies via tmux (`verified = true`) or OSC 52 (`verified = false`).
 ---@async
 ---@param text string
+---@param opts? { backend?: "auto"|"terminal" }
 ---@return {ok: boolean, method?: "native"|"tmux"|"osc52"|"wsl", verified?: boolean, bytes: integer, error?: string}
-function mare.clipboard.copy(text) end
+function mare.clipboard.copy(text, opts) end
 
 mare.ui = ui
 
@@ -985,6 +984,7 @@ function ui.image_id() end
 
 ---@class mare.TerminalOpts
 ---@field ambiwidth? "single"|"double" Width of East Asian ambiguous characters (`"single"` | `"double"`).
+---@field clipboard? "auto"|"terminal" Clipboard backend preference (`"auto"` | `"terminal"`, default `"auto"`).
 ---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).
 ---@field probe? mare.TerminalProbeOpts Startup terminal probe controls.
 ---@field reflow? mare.TerminalReflowOpts Scrollback resize reflow mode and row cap.

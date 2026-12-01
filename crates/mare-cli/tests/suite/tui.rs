@@ -233,7 +233,14 @@ impl Term {
         t
     }
 
-    async fn in_env(env: TestEnv, script: Value, config: Value, args: Value, w: u16, h: u16) -> Self {
+    pub(in crate::suite) async fn in_env(
+        env: TestEnv,
+        script: Value,
+        config: Value,
+        args: Value,
+        w: u16,
+        h: u16,
+    ) -> Self {
         Self::in_env_inner(env, script, config, args, w, h, false).await
     }
 

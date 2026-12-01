@@ -509,6 +509,9 @@ impl Host {
         super::session_identity::register_identity_methods(&kernel, identity.clone(), host_slot.clone())?;
         crate::session_orchestrator::register_session_host_methods(&kernel, host_slot.clone())?;
         crate::session_orchestrator::register_workspace_host_methods(&kernel, host_slot.clone())?;
+        // Sync initial clipboard preference before starting plugins so startup hooks/plugins see it.
+        let initial_clipboard = config.pointer("/terminal/clipboard").and_then(serde_json::Value::as_str);
+        ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(initial_clipboard));
         // Coalesce startup status-bar renders across all plugin waves and keymap settle so the
         // status bar lays out once right before the first frame (preserving first frame == ready frame).
         let status_batch = StatusBatchGuard::enter(kernel.lua());
@@ -722,17 +725,33 @@ impl Host {
     }
 
     fn install_keymap_option_hook(self: &Arc<Self>) -> Result<()> {
+        let ui = self.ui.clone();
         let cb = self.lua().create_function(move |lua, event: Table| {
-            if event.get::<Option<String>>("name")?.as_deref() == Some("keys") {
-                let mare: Table = lua.globals().get("mare")?;
-                let keys_val = match mare.get::<mlua::Value>("config")? {
-                    mlua::Value::Table(c) => c.get::<mlua::Value>("keys")?,
-                    _ => mlua::Value::Nil,
-                };
-                let sources = mare_shared::lua::core::config::opt_sources(lua)
-                    .map(mlua::Value::Table)
-                    .unwrap_or(mlua::Value::Nil);
-                mare_shared::lua::core::keymap::apply_config_keys(lua, keys_val, sources, false)?;
+            let name = event.get::<Option<String>>("name")?;
+            match name.as_deref() {
+                Some("keys") => {
+                    let mare: Table = lua.globals().get("mare")?;
+                    let keys_val = match mare.get::<mlua::Value>("config")? {
+                        mlua::Value::Table(c) => c.get::<mlua::Value>("keys")?,
+                        _ => mlua::Value::Nil,
+                    };
+                    let sources = mare_shared::lua::core::config::opt_sources(lua)
+                        .map(mlua::Value::Table)
+                        .unwrap_or(mlua::Value::Nil);
+                    mare_shared::lua::core::keymap::apply_config_keys(lua, keys_val, sources, false)?;
+                }
+                Some("terminal" | "terminal.clipboard") => {
+                    let mare: Table = lua.globals().get("mare")?;
+                    let pref = match mare.get::<mlua::Value>("config")? {
+                        mlua::Value::Table(c) => match c.get::<mlua::Value>("terminal")? {
+                            mlua::Value::Table(t) => t.get::<Option<String>>("clipboard")?,
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(pref.as_deref()));
+                }
+                _ => {}
             }
             Ok(())
         })?;

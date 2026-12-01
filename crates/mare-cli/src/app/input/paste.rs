@@ -423,11 +423,11 @@ impl App {
                 }
             }
             PasteTarget::ModalSelect { .. } => {
+                let single_line = crate::app::view::modal::normalize_search_text(&clean);
                 if let Some(Modal::Select { filter, selected, tab, searching, .. }) = self.modal.as_mut() {
                     let (prev_selected, prev_tab) = (*selected, *tab);
-                    let first_line = clean.lines().next().unwrap_or("");
-                    if !first_line.is_empty() {
-                        filter.push_str(first_line);
+                    if !single_line.is_empty() {
+                        filter.paste_inline(single_line);
                         *searching = true;
                         *selected = 0;
                     }
@@ -436,12 +436,12 @@ impl App {
                 }
             }
             PasteTarget::ModalHelp { .. } => {
-                if let Some(Modal::Help { filter, selected, .. }) = self.modal.as_mut() {
-                    let first_line = clean.lines().next().unwrap_or("");
-                    if !first_line.is_empty() {
-                        filter.push_str(first_line);
-                        *selected = 0;
-                    }
+                let single_line = crate::app::view::modal::normalize_search_text(&clean);
+                if let Some(Modal::Help { filter, .. }) = self.modal.as_mut()
+                    && !single_line.is_empty()
+                {
+                    filter.paste_inline(single_line);
+                    self.reset_help_selection();
                 }
             }
             PasteTarget::Ignored => {}

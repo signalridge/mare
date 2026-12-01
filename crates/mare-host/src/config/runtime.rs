@@ -67,8 +67,16 @@ impl Host {
                 // runtime value, not the one init.lua produced
                 let mut cfg = k.config();
                 if let Some(o) = cfg.as_object_mut() {
-                    o.insert(name.clone(), mare_shared::lua::lua_to_json(lua, value.clone())?);
+                    let json_val = mare_shared::lua::lua_to_json(lua, value.clone())?;
+                    o.insert(name.clone(), json_val.clone());
                     if let Some(h) = weak_ws.upgrade() {
+                        if name == "terminal" {
+                            h.sync_clipboard_backend(&cfg);
+                        } else if name == "terminal.clipboard" {
+                            h.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(
+                                json_val.as_str(),
+                            ));
+                        }
                         super::commit_kernel_config(&h.kernel, &h.workspace, cfg);
                     } else {
                         k.set_config(cfg);

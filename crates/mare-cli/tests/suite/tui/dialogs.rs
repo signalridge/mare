@@ -190,6 +190,42 @@ async fn the_approval_dialog_allows_and_denies() {
     .await
 }
 
+fn create_short_ascii_tempdir(max_len: usize) -> tempfile::TempDir {
+    #[cfg(unix)]
+    let mut candidates = vec![std::path::PathBuf::from("/tmp")];
+    #[cfg(not(unix))]
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(drive) = std::env::var_os("SystemDrive") {
+            let root = format!("{}\\", drive.to_string_lossy().trim_end_matches(['\\', '/']));
+            candidates.push(std::path::PathBuf::from(&root).join("t"));
+            candidates.push(std::path::PathBuf::from(&root).join("Temp"));
+            candidates.push(std::path::PathBuf::from(&root).join("Users").join("Public"));
+        }
+        if let Some(public) = std::env::var_os("PUBLIC") {
+            candidates.push(std::path::PathBuf::from(public));
+        }
+    }
+    candidates.push(std::env::temp_dir());
+
+    let mut tried = Vec::new();
+    for base in candidates {
+        match tempfile::Builder::new().prefix("m").tempdir_in(&base) {
+            Ok(dir) => {
+                let canonical = dunce::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
+                let s = canonical.to_string_lossy();
+                if s.is_ascii() && s.len() <= max_len {
+                    return dir;
+                }
+                tried.push(format!("{s} (len={}, ascii={})", s.len(), s.is_ascii()));
+            }
+            Err(err) => tried.push(format!("{} (err={err})", base.display())),
+        }
+    }
+    panic!("no ASCII temp directory <= {max_len} chars available; tried: {}", tried.join(", "));
+}
+
 /// 80×24 coverage for the approval dialog: a short cwd must keep the full modal, preview,
 /// `Responding…` row, input box and footer visible simultaneously; a long wrapped cwd (>= 90 chars)
 /// must still display the full untruncated Directory path and keep all approval options reachable.
@@ -200,19 +236,7 @@ async fn approval_dialog_80x24_layout_and_long_cwd_reachability() {
             json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
 
         // 1) Stable short cwd at 80×24: single-line Directory fits all rows including `Responding…`.
-        let short_dir = {
-            #[cfg(unix)]
-            {
-                tempfile::Builder::new()
-                    .prefix("m")
-                    .tempdir_in("/tmp")
-                    .unwrap_or_else(|_| tempfile::Builder::new().prefix("m").tempdir().unwrap())
-            }
-            #[cfg(not(unix))]
-            {
-                tempfile::Builder::new().prefix("m").tempdir().unwrap()
-            }
-        };
+        let short_dir = create_short_ascii_tempdir(58);
         let short_cwd = dunce::canonicalize(short_dir.path()).unwrap();
         let short_cwd_str = short_cwd.to_string_lossy().into_owned();
         assert!(

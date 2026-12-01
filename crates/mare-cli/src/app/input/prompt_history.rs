@@ -921,7 +921,7 @@ impl App {
             title_right: vec![],
             split: Default::default(),
             items,
-            filter: String::new(),
+            filter: crate::app::view::modal::search_editor(""),
             selected: 0,
             multi: false,
             accept_label: None,

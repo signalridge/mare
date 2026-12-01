@@ -2319,3 +2319,304 @@ fn startup_probe_handoff_preserves_partial_dcs_reply() {
     p.send(b"\x04");
     p.wait_exit(15);
 }
+
+/// Real-binary PTY verification for #255: `terminal.clipboard = "terminal"` routes `/copy`
+/// directly through OSC 52 without calling native/WSL helpers (`MARE_TEST_CLIPBOARD=slow:10000`).
+#[cfg(unix)]
+#[test]
+fn issue255_terminal_clipboard_option_routes_copy_to_osc52_pty() {
+    let mut p = MareCmd::new()
+        .faux(json!([{ "text": "PTY_TERM_CLIP_255" }]))
+        .setup(r#"terminal = { clipboard = "terminal" }"#)
+        .env("MARE_TEST_CLIPBOARD", "slow:10000")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .no_term_probe()
+        .pty(100, 24);
+
+    p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
+    p.prompt("hello", "assistant reply", |s| s.contains("PTY_TERM_CLIP_255"));
+    p.wait_screen("turn settled", |s| s.contains("PTY_TERM_CLIP_255") && s.contains("Ask mare anything"));
+    let copy_started = Instant::now();
+    p.send(b"/copy\r");
+    p.wait_screen("terminal clipboard notice", |s| s.contains("Sent the response") && s.contains("terminal clipboard"));
+    // "PTY_TERM_CLIP_255" base64 = UFRZX1RFUk1fQ0xJUF8yNTU=
+    p.wait_text("OSC 52 sequence emitted", |t| t.contains("\x1b]52;c;UFRZX1RFUk1fQ0xJUF8yNTU=\x07"));
+    assert!(
+        copy_started.elapsed() < Duration::from_secs(5),
+        "explicit terminal clipboard must skip slow:10000 WSL helper rather than waiting for fallback (elapsed={:?})",
+        copy_started.elapsed()
+    );
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+/// Real-binary PTY verification for #444: `/usage` overlay renders omitted reasoning (no suffix),
+/// explicit zero `(0 reasoning)`, positive `(30 reasoning)`, and fixed cost accounting without `fake_ui`.
+#[test]
+fn issue444_usage_overlay_displays_reasoning_and_cost_pty() {
+    let plugin_src = r#"
+return {
+	name = "usage_reas_444",
+	inject = { "llm" },
+	apply = function(ctx)
+		local turn = 0
+		ctx.llm:register_provider({
+			provider = "reas",
+			no_key = true,
+			is_configured = function() return true end,
+			models = {
+				{
+					model_id = "m",
+					name = "Reas",
+					context_window = 100000,
+					max_output = 4096,
+					cost = { input = 1, output = 2, cache_read = 0, cache_write = 0 },
+				},
+			},
+			stream = function(_, emit)
+				turn = turn + 1
+				local u = { input = 100, output = 50, cache_read = 0, cache_write = 0 }
+				local tag = "PTY_REAS_OMIT_444"
+				if turn == 2 then
+					u.reasoning = 0
+					tag = "PTY_REAS_ZERO_444"
+				elseif turn >= 3 then
+					u.reasoning = 30
+					tag = "PTY_REAS_POS_444"
+				end
+				if emit then
+					emit({ type = "text_delta", delta = tag })
+				end
+				return {
+					role = "assistant",
+					stop_reason = "stop",
+					content = { { type = "text", text = tag } },
+					usage = u,
+				}
+			end,
+		})
+		ctx:on("app/ready", function()
+			assert(ctx.llm:set_model("reas/m"))
+		end)
+	end,
+}
+"#;
+    let mut p = MareCmd::new().faux(json!([])).plugin("usage_reas_444", plugin_src).no_term_probe().pty(100, 28);
+
+    p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
+
+    // 1) Unreported reasoning stays omitted in `/usage` with fixed cost $0.0002.
+    p.prompt("turn1", "reas turn 1 usage", |t| t.contains("150/100k"));
+    p.wait_screen("turn 1 settled", |s| s.contains("PTY_REAS_OMIT_444") && s.contains("Ask mare anything"));
+    p.send(b"/usage\r");
+    p.wait_screen("/usage omits unreported reasoning", |s| {
+        s.contains("Usage") && s.contains("$0.0002") && s.contains("output")
+    });
+    let screen1 = p.screen();
+    assert!(!screen1.contains("reasoning"), "omitted reasoning must not appear in /usage:\n{screen1}");
+    p.send(b"\x1b");
+    p.wait_screen("Usage overlay 1 closed", |s| !s.contains("$0.0002") && s.contains(INPUT_BOX));
+
+    // 2) Explicit 0 reasoning appears as `100 (0 reasoning)` with fixed cost $0.0004.
+    p.prompt("turn2", "reas turn 2 usage", |t| t.contains("150/100k") && t.contains("PTY_REAS_ZERO_444"));
+    p.wait_screen("turn 2 settled", |s| s.contains("PTY_REAS_ZERO_444") && s.contains("Ask mare anything"));
+    p.send(b"/usage\r");
+    p.wait_screen("/usage shows explicit zero reasoning", |s| {
+        s.contains("Usage") && s.contains("100 (0 reasoning)") && s.contains("$0.0004")
+    });
+    p.send(b"\x1b");
+    p.wait_screen("Usage overlay 2 closed", |s| !s.contains("100 (0 reasoning)") && s.contains(INPUT_BOX));
+
+    // 3) Positive reasoning accumulates to `150 (30 reasoning)` with fixed cost $0.0006.
+    p.prompt("turn3", "reas turn 3 usage", |t| t.contains("PTY_REAS_POS_444"));
+    p.wait_screen("turn 3 settled", |s| s.contains("PTY_REAS_POS_444") && s.contains("Ask mare anything"));
+    p.send(b"/usage\r");
+    p.wait_screen("/usage shows positive reasoning and fixed cost", |s| {
+        s.contains("Usage") && s.contains("150 (30 reasoning)") && s.contains("$0.0006")
+    });
+    p.send(b"\x1b");
+    p.wait_screen("Usage overlay 3 closed", |s| !s.contains("150 (30 reasoning)") && s.contains(INPUT_BOX));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+/// Real-binary PTY verification for #446 (part 1): `/side` failure backfill queued while an
+/// external editor (`Ctrl+G`) owns the terminal is preserved ahead of edited text upon return.
+#[cfg(unix)]
+#[test]
+fn issue446_external_editor_side_backfill_pty() {
+    struct ReleaseGuard(PathBuf);
+    impl Drop for ReleaseGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, "release");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let app_ready = dir.path().join("app_ready");
+    let ready = dir.path().join("ready");
+    let backfilled = dir.path().join("backfilled");
+    let release = dir.path().join("release");
+    let _release_guard = ReleaseGuard(release.clone());
+    let script = dir.path().join("editor.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 500 ]; do sleep 0.02; i=$((i + 1)); done\nprintf 'from external editor\\n' > \"$1\"\n",
+            ready.display(),
+            release.display(),
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let plugin_src = format!(
+        r#"
+return {{
+	name = "side_trigger_446",
+	inject = {{ "commands", "task" }},
+	apply = function(ctx)
+		local app_ready = {app_ready_lit}
+		local ready = {ready_lit}
+		local backfilled = {backfilled_lit}
+		ctx:on("app/ready", function()
+			local ar = assert(io.open(app_ready, "w"))
+			ar:write("ready")
+			ar:close()
+		end)
+		ctx:every(20, function()
+			local f = io.open(ready, "r")
+			if not f then
+				return true
+			end
+			f:close()
+			ctx:spawn(function()
+				local ok, err = pcall(function()
+					ctx.commands:run("/side why failed")
+				end)
+				local b = assert(io.open(backfilled, "w"))
+				b:write(ok and "done" or ("err:" .. tostring(err)))
+				b:close()
+			end)
+			return false
+		end)
+	end,
+}}
+"#,
+        app_ready_lit = serde_json::to_string(&app_ready.to_string_lossy().as_ref()).unwrap(),
+        ready_lit = serde_json::to_string(&ready.to_string_lossy().as_ref()).unwrap(),
+        backfilled_lit = serde_json::to_string(&backfilled.to_string_lossy().as_ref()).unwrap(),
+    );
+
+    let cmd = MareCmd::new().no_init().no_term_probe().env("EDITOR", &script).plugin("side_trigger_446", &plugin_src);
+    let cfg_dir = cmd.home_path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        "mare.setup { logo = false, model = \"\", plugins = { onboarding = { enabled = false }, [\"provider-faux\"] = { enabled = false } } }\n",
+    )
+    .unwrap();
+    let mut p = cmd.pty(100, 24);
+
+    p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
+    let ready_deadline = Instant::now() + Duration::from_secs(WAIT_SECS);
+    while !app_ready.exists() {
+        assert!(Instant::now() < ready_deadline, "timed out waiting for app/ready; screen:\n{}", p.screen());
+        // sleep-ok: polls for app/ready marker before triggering Ctrl+G past startup gate
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.send(b"\x07"); // Ctrl+G launches external editor
+
+    let deadline = Instant::now() + Duration::from_secs(WAIT_SECS);
+    while !ready.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for external editor ready marker; screen:\n{}",
+            p.screen()
+        );
+        // sleep-ok: polls for marker written by external editor script
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    while !backfilled.exists() {
+        assert!(Instant::now() < deadline, "timed out waiting for /side failure backfill while editor open");
+        // sleep-ok: polls for marker written by Lua plugin after /side runs
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&release, "go").unwrap();
+
+    p.wait_screen("restored input preserves backfill ahead of external editor text", |s| {
+        s.contains("/side why failed") && s.contains("from external editor")
+    });
+    let screen = p.screen();
+    let backfill_pos = screen.find("/side why failed").expect("/side backfill visible");
+    let editor_pos = screen.find("from external editor").expect("editor text visible");
+    assert!(backfill_pos < editor_pos, "backfill must precede edited text:\n{screen}");
+
+    p.send(b"\x15"); // Ctrl+U clears the input box so Ctrl+D exits cleanly
+    p.send(b"\x03");
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}
+
+/// Real-binary PTY verification for #446 (part 2): `/btw` on a brand-new empty session and
+/// `/side` after `/compact` both render `SIDE · Esc / /side back` and their answers cleanly.
+#[test]
+fn issue446_empty_session_btw_and_compact_side_pty() {
+    let long_a1 = format!("compacted turn one {}", "work ".repeat(800));
+    let long_u2 = format!("second long turn {}", "keep ".repeat(200));
+    let mut p = MareCmd::new()
+        .faux(json!([
+            { "text": "EMPTY_BTW_PTY_446" },
+            { "text": long_a1 },
+            { "text": "MAIN_TWO_PTY_446" },
+            { "text": "## Summary\nCompacted summary text." },
+            { "text": "SIDE_AFTER_COMPACT_PTY_446" }
+        ]))
+        .setup("plugins = { compact = { keep_recent_tokens = 100, recent_user_tokens = 0 } }")
+        .no_term_probe()
+        .pty(100, 30);
+
+    p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
+
+    // 1. Brand-new empty session `/btw` succeeds and exits back cleanly on Esc.
+    p.prompt("/btw hello from empty", "empty-session /btw rendered", |t| {
+        t.contains("SIDE") && t.contains("EMPTY_BTW_PTY_446")
+    });
+    p.wait_screen("empty-session /btw header settled", |s| {
+        s.contains("SIDE · Esc / /side back") && s.contains("EMPTY_BTW_PTY_446")
+    });
+    p.send(b"\x1b");
+    p.wait_screen("side view closed after /btw", |s| !s.contains("SIDE · Esc"));
+
+    // 2. Two main turns + `/compact`, then `/side` renders its answer once.
+    p.prompt("first long turn", "first main reply", |s| s.contains("compacted turn one"));
+    p.wait_screen("first turn settled", |s| s.contains("Ask mare anything"));
+    p.prompt(&long_u2, "second main reply", |s| s.contains("MAIN_TWO_PTY_446"));
+    p.wait_screen("second turn settled", |s| s.contains("MAIN_TWO_PTY_446") && s.contains("Ask mare anything"));
+
+    p.send(b"/compact\r");
+    p.wait_screen("compaction completed", |s| s.contains("Compacted"));
+
+    p.send(b"/side What happened?\r");
+    p.wait_screen("/side after compact rendered", |s| {
+        s.contains("SIDE · Esc / /side back") && s.contains("SIDE_AFTER_COMPACT_PTY_446")
+    });
+    let screen = p.screen();
+    assert_eq!(
+        screen.matches("SIDE_AFTER_COMPACT_PTY_446").count(),
+        1,
+        "/side after compact must render once:\n{screen}"
+    );
+    p.send(b"\x1b");
+    p.wait_screen("side closed after /side", |s| !s.contains("SIDE · Esc") && s.contains(INPUT_BOX));
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
+}

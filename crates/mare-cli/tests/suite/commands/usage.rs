@@ -636,34 +636,21 @@ async fn rate_limit_reset_at_seconds_converts_to_epoch_ms() {
 }
 
 /// Issue #114: reported `usage.reasoning` tokens are accumulated across live turns, side requests,
-/// and resume recomputation, distinguished from unreported (`nil` vs explicit `0`), and displayed
-/// in `/usage` as a share of `output` without altering output, context, or cost accounting.
+/// and resume recomputation, distinguished from unreported (`nil` vs explicit `0`), without
+/// altering output, context, or fixed cost accounting. (Real-binary `/usage` UI rendering lives in
+/// `tui_pty::issue444_usage_overlay_displays_reasoning_and_cost_pty`.)
 #[tokio::test]
 async fn usage_tracks_and_displays_reported_reasoning_tokens_across_live_side_and_resume() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["usage", "commands"]).faux(json!([])).build().await;
         expose(&h);
-        fake_ui(&h).await;
         global(&h, "U", h.service_table("usage").unwrap());
         global(&h, "L", h.service_table("llm").unwrap());
-        global(&h, "CMD", h.service_table("commands").unwrap());
 
         exec(
             &h,
             r#"
-            OVERLAY_TEXT = ""
-            local function flatten(node)
-                if type(node) ~= "table" then return "" end
-                if node.text then return tostring(node.text) end
-                local parts = {}
-                for _, child in ipairs(node.spans or node.items or {}) do
-                    parts[#parts + 1] = flatten(child)
-                end
-                return table.concat(parts, node.items and "\n" or "")
-            end
-            mare.ui.overlay = function(_, body) OVERLAY_TEXT = flatten(body) end
-
             MODE = "unreported"
             L:register_provider({
                 provider = "reas",
@@ -697,33 +684,25 @@ async fn usage_tracks_and_displays_reported_reasoning_tokens_across_live_side_an
         )
         .await;
 
-        // 1) Unreported reasoning stays nil and `/usage` does not show a reasoning suffix.
+        // 1) Unreported reasoning stays nil.
         h.prompt("turn unreported", json!({})).await.unwrap();
-        let (has_r0, out0, ctx0, text0): (bool, i64, i64, String) = eval(
-            &h,
-            "CMD:run('/usage'); local t = U:totals(); return t.reasoning ~= nil, t.output, U:context_tokens(), OVERLAY_TEXT",
-        )
-        .await;
+        let (has_r0, out0, ctx0): (bool, i64, i64) =
+            eval(&h, "local t = U:totals(); return t.reasoning ~= nil, t.output, U:context_tokens()").await;
         assert!(!has_r0, "unreported reasoning must stay nil");
         assert_eq!((out0, ctx0), (50, 150));
-        assert!(!text0.contains("reasoning"), "unreported reasoning must not appear in /usage: {text0}");
 
-        // 2) Explicit 0 reasoning is distinguished from unreported and displayed as `(0 reasoning)`.
+        // 2) Explicit 0 reasoning is distinguished from unreported.
         exec(&h, "MODE = 'zero'").await;
         h.prompt("turn zero", json!({})).await.unwrap();
-        let (r1, out1, ctx1, text1): (i64, i64, i64, String) = eval(
-            &h,
-            "CMD:run('/usage'); local t = U:totals(); return t.reasoning, t.output, U:context_tokens(), OVERLAY_TEXT",
-        )
-        .await;
+        let (r1, out1, ctx1): (i64, i64, i64) =
+            eval(&h, "local t = U:totals(); return t.reasoning, t.output, U:context_tokens()").await;
         assert_eq!((r1, out1, ctx1), (0, 100, 150));
-        assert!(text1.contains("100 (0 reasoning)"), "explicit zero reasoning must appear in /usage: {text1}");
 
         // 3) Positive reasoning on a main turn + auxiliary side request accumulates without changing
-        //    output, context size, or cost accounting.
+        //    output, context size, or fixed cost accounting.
         exec(&h, "MODE = 'positive'").await;
         h.prompt("turn positive", json!({})).await.unwrap();
-        let (r2, out2, ctx2, cost2, text2): (i64, i64, i64, f64, String) = eval(
+        let (r2, out2, ctx2, cost2): (i64, i64, i64, f64) = eval(
             &h,
             r#"
             local side_res = L:complete({
@@ -732,25 +711,27 @@ async fn usage_tracks_and_displays_reported_reasoning_tokens_across_live_side_an
                 tools = {},
             })
             assert(side_res.stop_reason == "stop")
-            CMD:run("/usage")
             local t = U:totals()
-            return t.reasoning, t.output, U:context_tokens(), t.cost, OVERLAY_TEXT
+            return t.reasoning, t.output, U:context_tokens(), t.cost
             "#,
         )
         .await;
         assert_eq!(r2, 60, "30 main + 30 side reasoning tokens");
         assert_eq!(out2, 200, "output stays 4 * 50 without double-counting reasoning");
         assert_eq!(ctx2, 150, "context stays input(100) + output(50)");
-        assert!(text2.contains("200 (60 reasoning)"), "expected reasoning share in /usage: {text2}");
+        assert!(
+            (cost2 - 0.0008).abs() < 1e-9,
+            "expected fixed cost $0.0008 across 4 * (100 input @ $1/1M + 50 output @ $2/1M), got {cost2}"
+        );
         h.shutdown().await;
 
-        // 4) Resume recomputes reasoning tokens from both main turns and side records.
+        // 4) Resume recomputes reasoning tokens and fixed cost from both main turns and side records.
         let h2 = env.host().builtins(&["usage"]).faux(json!([])).resume().build().await;
         global(&h2, "U", h2.service_table("usage").unwrap());
         let (r_res, out_res, cost_res): (i64, i64, f64) =
             eval(&h2, "local t = U:totals(); return t.reasoning, t.output, t.cost").await;
         assert_eq!((r_res, out_res), (60, 200));
-        assert!((cost_res - cost2).abs() < 1e-9, "cost must match across resume: before={cost2} after={cost_res}");
+        assert!((cost_res - 0.0008).abs() < 1e-9, "cost must match fixed total after resume: {cost_res}");
         h2.shutdown().await;
     })
     .await

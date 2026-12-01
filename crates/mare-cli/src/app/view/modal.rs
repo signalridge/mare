@@ -2,6 +2,62 @@
 
 use crate::app::*;
 
+/// Extract the first non-empty line from initial or pasted dialog search text so leading
+/// newlines do not drop the query while trailing lines remain ignored in single-line search.
+pub(in crate::app) fn normalize_search_text(s: &str) -> &str {
+    s.split(['\r', '\n']).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+pub(in crate::app) fn search_editor(initial: &str) -> Box<Editor> {
+    let mut ed = Editor::new();
+    let clean = normalize_search_text(initial);
+    if !clean.is_empty() {
+        ed.set_text(clean);
+    }
+    Box::new(ed)
+}
+
+fn render_search_line(
+    prefix: Vec<Span>,
+    cursor: Vec<Span>,
+    filter: &Editor,
+    inner_w: usize,
+    sel_style: Style,
+) -> (Line, usize) {
+    let query = filter.current_line_str();
+    let cursor_byte = filter.cursor().1.min(query.len());
+    let sel_range = filter
+        .selection()
+        .and_then(|((sr, sc), (er, ec))| (sr == 0 && er == 0).then_some((sc.min(query.len()), ec.min(query.len()))));
+
+    let prefix_line = Line::new(prefix);
+    let prefix_w = prefix_line.width();
+    let cursor_line = Line::new(cursor);
+    let cursor_w = cursor_line.width();
+    let avail_w = inner_w.saturating_sub(prefix_w + cursor_w);
+
+    let full = match sel_range {
+        Some((s, e)) if s < e => {
+            mare_shared::style::highlight_byte_ranges(&Line::raw(query), std::slice::from_ref(&(s..e)), sel_style)
+        }
+        _ => Line::raw(query),
+    };
+    let before_w = mare_shared::style::str_width(&query[..cursor_byte]);
+    let full_w = full.width();
+    let scroll_col = if full_w <= avail_w { 0 } else { before_w.saturating_sub(avail_w) };
+
+    let before_line = mare_shared::style::slice_cells(&full, scroll_col, before_w);
+    let rem_w = avail_w.saturating_sub(before_line.width());
+    let after_line = mare_shared::style::slice_cells(&full, before_w, before_w + rem_w);
+    let col = (prefix_w + before_line.width()).min(inner_w);
+
+    let mut out = prefix_line;
+    out.spans.extend(before_line.spans);
+    out.spans.extend(cursor_line.spans);
+    out.spans.extend(after_line.spans);
+    (out, col)
+}
+
 pub(in crate::app) enum Modal {
     Select {
         title: String,
@@ -10,7 +66,7 @@ pub(in crate::app) enum Modal {
         /// the list's share of a wide popup next to a preview (`mare.ui.select{split=…}`)
         split: mare_shared::ui::SelectSplit,
         items: Vec<SelectItem>,
-        filter: String,
+        filter: Box<Editor>,
         selected: usize,
         multi: bool,
         accept_label: Option<String>,
@@ -56,7 +112,13 @@ pub(in crate::app) enum Modal {
         drawn: bool,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
-    Help { items: Vec<SelectItem>, acts: Vec<HelpAct>, filter: String, selected: usize, page_height: Option<usize> },
+    Help {
+        items: Vec<SelectItem>,
+        acts: Vec<HelpAct>,
+        filter: Box<Editor>,
+        selected: usize,
+        page_height: Option<usize>,
+    },
     Input {
         title: String,
         editor: Editor,
@@ -80,7 +142,7 @@ impl Modal {
     pub(in crate::app) fn has_animation(&self) -> bool {
         match self {
             Self::Select { items, filter, selected, tab, filter_cache, .. } => filter_cache
-                .get(items, *tab, filter)
+                .get(items, *tab, filter.current_line_str())
                 .get(*selected)
                 .and_then(|&i| items[i].preview.as_ref())
                 .is_some_and(Node::has_animation),
@@ -122,7 +184,7 @@ impl App {
             filter_cache,
             ..
         }) = self.modal.as_mut()
-            && let Some(&i) = filter_cache.get(items, *tab, filter).get(*selected)
+            && let Some(&i) = filter_cache.get(items, *tab, filter.current_line_str()).get(*selected)
             && items[i].is_selectable()
             && *last_hl != Some((*tab, i))
         {
@@ -211,7 +273,11 @@ impl App {
                 } else if *allow_search {
                     push(&mut h, self.modal_hint_entry(&["select.search"], c, "search"));
                 }
-                if filter_cache.get(items, *tab, filter).get(*selected).is_some_and(|&i| items[i].preview.is_some()) {
+                if filter_cache
+                    .get(items, *tab, filter.current_line_str())
+                    .get(*selected)
+                    .is_some_and(|&i| items[i].preview.is_some())
+                {
                     push(&mut h, self.modal_hint_entry(&["select.preview_up", "select.preview_down"], c, "preview"));
                     if !*approval {
                         push(&mut h, self.modal_hint_entry(&["select.toggle_preview"], c, "toggle preview"));
@@ -548,7 +614,8 @@ impl App {
                 approval,
                 ..
             }) => {
-                let visible = filter_cache.get(items, *tab, filter);
+                let filter_str = filter.current_line_str();
+                let visible = filter_cache.get(items, *tab, filter_str);
                 let preview = (*approval || !*preview_hidden)
                     .then(|| visible.get(*selected).and_then(|&i| items[i].preview.as_ref()))
                     .flatten();
@@ -573,7 +640,7 @@ impl App {
                     }
                     head.push(Line::empty());
                 }
-                let search_rows = usize::from(*searching || !filter.is_empty());
+                let search_rows = usize::from(*searching || !filter_str.is_empty());
                 let min_list_rows = visible.len().clamp(1, 6);
                 let reserved_pv_h = if *approval && preview.is_some() && !wide {
                     (max_h / 3).clamp(3, 10).min(max_h.saturating_sub(4).max(3))
@@ -614,26 +681,28 @@ impl App {
                     (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
                 };
                 let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter, *selected, list_w.saturating_sub(4).max(1), cap_h, *multi);
+                    render_list(items, &visible, filter_str, *selected, list_w.saturating_sub(4).max(1), cap_h, *multi);
                 let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
                 let fr = self.select_frame(
                     title,
                     &names,
                     *tab,
-                    *searching || !filter.is_empty(),
-                    items.is_empty() && filter.is_empty(),
+                    *searching || !filter_str.is_empty(),
+                    items.is_empty() && filter_str.is_empty(),
                     list_w,
                     theme,
                 );
                 let head_len = head.len();
-                if *searching || !filter.is_empty() {
-                    let mut l = Line::new(fr.search.clone());
-                    l.push(Span::raw(filter.clone()));
-                    l.spans.extend(fr.cursor.iter().cloned());
-                    rows.insert(0, l);
+                if *searching || !filter_str.is_empty() {
                     let inner_w = list_w.saturating_sub(4);
-                    let col =
-                        (Line::new(fr.search.clone()).width() + mare_shared::style::str_width(filter)).min(inner_w);
+                    let (l, col) = render_search_line(
+                        fr.search.clone(),
+                        fr.cursor.clone(),
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
+                    );
+                    rows.insert(0, l);
                     pop_cursor = Some((head_len, col));
                 }
                 if n == 0 {
@@ -686,27 +755,30 @@ impl App {
             }
             Some(Modal::Help { items, filter, selected, .. }) => {
                 let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
-                let visible = filter_items(items, filter);
+                let filter_str = filter.current_line_str();
+                let visible = filter_items(items, filter_str);
                 let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter, *selected, pop_w.saturating_sub(4).max(1), cap_h, false);
+                    render_list(items, &visible, filter_str, *selected, pop_w.saturating_sub(4).max(1), cap_h, false);
                 help_page_height = Some(scroll.visible.max(1));
                 let total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
                 let position =
                     visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
-                let searching = !filter.is_empty();
+                let searching = !filter_str.is_empty();
                 let key = format!("{}|Help|{searching}", mare_shared::style::theme_gen());
                 let arg = serde_json::json!({ "title": "Keys", "tabs": [], "tab": 1, "searching": searching });
                 let fr = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
                     self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", "Keys", v))
                 });
+                let inner_w = pop_w.saturating_sub(4);
                 if let Some(fr) = fr {
-                    let mut l = Line::new(fr.search.clone());
-                    l.push(Span::raw(filter.clone()));
-                    l.spans.extend(fr.cursor.iter().cloned());
+                    let (l, col) = render_search_line(
+                        fr.search.clone(),
+                        fr.cursor.clone(),
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
+                    );
                     rows.insert(0, l);
-                    let inner_w = pop_w.saturating_sub(4);
-                    let col =
-                        (Line::new(fr.search.clone()).width() + mare_shared::style::str_width(filter)).min(inner_w);
                     pop_cursor = Some((0, col));
                     if n == 0 {
                         rows.push(fr.empty.clone());
@@ -719,12 +791,14 @@ impl App {
                     o.scrollbar_style = theme.style("MareScrollbar");
                     boxed = frame::boxed(&rows, pop_w, &o);
                 } else {
-                    rows.insert(
-                        0,
-                        Line::new(vec![Span::styled("/ ", theme.style("MareBorderSearch")), Span::raw(filter.clone())]),
+                    let (l, col) = render_search_line(
+                        vec![Span::styled("/ ", theme.style("MareBorderSearch"))],
+                        vec![],
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
                     );
-                    let inner_w = pop_w.saturating_sub(4);
-                    let col = (2 + mare_shared::style::str_width(filter)).min(inner_w);
+                    rows.insert(0, l);
                     pop_cursor = Some((0, col));
                     let fb = mare_tui::fallback::Fallback::frame(
                         vec![Span::styled("Keys", theme.style("MareTitle"))],

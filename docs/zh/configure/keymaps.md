@@ -65,17 +65,17 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | 上下文 | 查找顺序 | 适用范围 |
 |---|---|---|
 | `global` | `global` | `editor` 和 `transcript` 共用的非模态兜底上下文。 |
-| `text` | `text` | 文本输入框（`editor`、`input`）共用的行编辑上下文。 |
+| `text` | `text` | 文本输入框（`editor`、`input` 及激活的 `select`/`help` 搜索输入框）共用的行编辑上下文（弹窗搜索中会抑制 `text.newline`、`text.up`、`text.down`、`text.select_up`、`text.select_down`，以便列表导航与确认透传）。 |
 | `editor` | `editor` → `text` → `global` | 提示词输入框。 |
 | `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | 子上下文 → `editor` → `text` → `global` | 分别在补全弹窗打开、队列选择/编辑、浏览历史或鼠标选区激活时生效。 |
 | `input` | `input` → `text` | `mare.ui.input` 文本输入弹窗（行编辑按键回落到 `text`）。 |
 | `transcript` | `transcript` → `global` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | 在记录视图中输入 `/` 搜索词时生效（可打印字符先追加进搜索词，再查 `transcript` 和 `global`）。 |
-| `select` | `select` | 选择弹窗（`mare.ui.select`），支持按键序列。 |
+| `select` | `select` | 选择弹窗（`mare.ui.select`），支持按键序列；激活搜索时在插件额外 `keys` 之后依次查 `select.search` → `text` → `select`。 |
 | `select.vim` | `select.vim` → `select` | 在 `vim = true` 的选择弹窗且未输入搜索时生效。 |
-| `select.search` | `select.search` → `select` | 在选择弹窗中输入 `/` 搜索词时生效（可打印字符先追加进过滤词，再查 `select`）。 |
+| `select.search` | `select.search` → `text` → `select` | 在选择弹窗中输入 `/` 搜索词时生效（在插件额外 `keys` 之后，单行 `text` 动作优先于 `select`）。 |
 | `confirm` | `confirm` | 确认弹窗（`mare.ui.confirm`）。 |
-| `help` | `help` | 按键帮助浮层（`?`）。 |
+| `help` | `help` | 按键帮助浮层（`?`）；可打印字符及未被抑制的单行 `text` 动作优先于 `help`。 |
 | `info` | `info` | 可滚动信息浮层（`mare.ui.overlay`）。 |
 
 可打印字符规则：当查找链包含 `text` 且按键是不带 `Ctrl`/`Alt` 的可打印字符时，查找在 `text` 之后停止，这样 `global` 里的绑定不会抢走打字输入。
@@ -139,7 +139,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `keymap-help` | 打开所有绑定的可搜索列表。 |
 | `editor.submit` | 发送输入（前有 `\` 时插入换行）。 |
 
-在 `text` 上下文下（由 `editor` 和 `input` 共用），行编辑动作有 `text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop` 和 `text.undo`。
+在 `text` 上下文下（由 `editor`、`input` 以及激活的 `select`/`help` 搜索输入框共用），行编辑动作有 `text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop` 和 `text.undo`。在单行的 `select`/`help` 搜索输入框中，`text.newline`、`text.up`、`text.down`、`text.select_up` 和 `text.select_down` 会被抑制，使上下移动与确认回落到弹窗本身。
 
 在 `input` 上下文下，对话框动作有 `input.accept`（确认输入文本）和 `input.cancel`（以 `cancelled` 取消）。
 

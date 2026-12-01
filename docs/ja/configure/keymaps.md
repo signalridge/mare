@@ -65,17 +65,17 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | コンテキスト | 検索チェーン | 適用される場所 |
 |---|---|---|
 | `global` | `global` | `editor` と `transcript` が共有する非モーダルのフォールバック。 |
-| `text` | `text` | テキスト入力欄 (`editor`、`input`) が共有する行編集コンテキスト。 |
+| `text` | `text` | テキスト入力欄 (`editor`、`input`、アクティブな `select`/`help` 検索入力) が共有する行編集コンテキスト (ダイアログ検索では一覧移動・確定を通すため `text.newline`、`text.up`、`text.down`、`text.select_up`、`text.select_down` は抑止)。 |
 | `editor` | `editor` → `text` → `global` | プロンプトの入力欄。 |
 | `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | サブコンテキスト → `editor` → `text` → `global` | 補完メニュー表示中、キュー選択・編集中、履歴閲覧中、マウス選択中に有効。 |
 | `input` | `input` → `text` | `mare.ui.input` の入力ダイアログ (行編集キーは `text` にフォールバック)。 |
 | `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
-| `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。 |
+| `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。検索入力中はプラグイン追加 `keys` の後に `select.search` → `text` → `select` を解決します。 |
 | `select.vim` | `select.vim` → `select` | `vim = true` で開いた選択ダイアログで検索入力中でないときに有効。 |
-| `select.search` | `select.search` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (印字可能文字は `select` より先にフィルターへ追加されます)。 |
+| `select.search` | `select.search` → `text` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (プラグイン追加 `keys` の後、単一行 `text` アクションが `select` より先に処理されます)。 |
 | `confirm` | `confirm` | 確認ダイアログ (`mare.ui.confirm`)。 |
-| `help` | `help` | キーヘルプのモーダル (`?`)。 |
+| `help` | `help` | キーヘルプのモーダル (`?`)。印字可能文字と抑止されない単一行 `text` アクションは `help` より先に処理されます。 |
 | `info` | `info` | スクロール可能な情報オーバーレイ (`mare.ui.overlay`)。 |
 
 印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
@@ -139,7 +139,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `keymap-help` | すべてのバインドを検索できる一覧を開きます。 |
 | `editor.submit` | 入力を送信します (直前が `\` なら改行を挿入)。 |
 
-`text` コンテキスト (`editor` と `input` が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。
+`text` コンテキスト (`editor`、`input`、およびアクティブな `select`/`help` 検索入力が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。単一行の `select`/`help` 検索入力では、項目移動や確定を優先するため `text.newline`、`text.up`、`text.down`、`text.select_up`、`text.select_down` は抑止されます。
 
 `input` コンテキストのダイアログアクションは、`input.accept` (入力を確定) と `input.cancel` (`cancelled` で閉じる) です。
 

@@ -351,6 +351,7 @@ mare.options = mare.options
 			luals_type = "mare.TerminalOpts",
 			default = {
 				ambiwidth = "single",
+				clipboard = "auto",
 				color = "auto",
 				probe = {
 					enabled = true,
@@ -367,6 +368,13 @@ mare.options = mare.options
 					default = "single",
 					apply = "live",
 					desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
+				},
+				clipboard = {
+					type = "enum",
+					choices = { "auto", "terminal" },
+					default = "auto",
+					apply = "live",
+					desc = 'clipboard backend preference: "auto" (SSH -> terminal, local -> native/WSL then terminal) | "terminal" (always copy via tmux / OSC 52, skipping native clipboard tools)',
 				},
 				color = {
 					type = "string",
@@ -412,7 +420,7 @@ mare.options = mare.options
 					desc = "scrollback resize reflow behavior and row cap",
 				},
 			},
-			desc = "terminal capability, probing, reflow, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
+			desc = "terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
 		},
 		ui = {
 			type = "table",

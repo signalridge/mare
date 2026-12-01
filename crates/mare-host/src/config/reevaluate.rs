@@ -305,6 +305,7 @@ impl Host {
             }
         }
         super::commit_kernel_config(&self.kernel, &self.workspace, new.clone());
+        self.sync_clipboard_backend(&new);
         // Publish config subscriptions in the same non-yielding commit as the other managed
         // registrations; plugin reloads below may suspend for an arbitrary amount of time.
         self.install_config_runtime()?;
@@ -331,10 +332,12 @@ impl Host {
         changed: &[String],
     ) -> Result<Vec<String>> {
         let lua = self.lua().clone();
+        let current = self.kernel.config();
         if let Some(f) = mare_shared::lua::core::config::option_changed(&lua)? {
             for k in changed {
                 if !k.starts_with("plugins.") {
-                    let v = mare_shared::lua::json_to_lua(&lua, new.get(k).unwrap_or(&serde_json::Value::Null))?;
+                    let val = current.get(k).or_else(|| new.get(k)).unwrap_or(&serde_json::Value::Null);
+                    let v = mare_shared::lua::json_to_lua(&lua, val)?;
                     let _ = f.call::<()>((k.clone(), v));
                 }
             }

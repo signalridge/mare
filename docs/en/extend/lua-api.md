@@ -840,7 +840,7 @@ Defined in `types/mare/ui.lua`.
 
 | | |
 |---|---|
-| `mare.clipboard.copy(text)` |  |
+| `mare.clipboard.copy(text, opts)` | Copy text to the system or terminal clipboard (`opts.backend` defaults to `terminal.clipboard`: `"auto"` or `"terminal"`). With `"auto"`, SSH uses tmux (`verified = true`) or OSC 52 (`verified = false`) and local uses native/WSL then terminal; `"terminal"` always copies via tmux (`verified = true`) or OSC 52 (`verified = false`). |
 
 ## mare.command
 

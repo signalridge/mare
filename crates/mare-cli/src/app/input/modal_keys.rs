@@ -81,26 +81,24 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
-        let modified_text = super::keys::modified_text_char(&key);
-        if modified_text.is_some() && self.dispatch_bindings_stops(&["help"], &ks, false) {
+        let modified_text = super::keys::modified_text_char(&key).is_some();
+        if modified_text
+            && (self.dispatch_bindings_stops(&["text"], &ks, false)
+                || self.dispatch_bindings_stops(&["help"], &ks, false))
+        {
             return true;
         }
-        if let Some(c) = modified_text.or_else(|| mare_tui::keys::printable_char(&key)) {
-            if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
-                filter.push(c);
-                *selected = 0;
+        if let Some(c) = mare_tui::keys::printable_char(&key) {
+            if let Some(Modal::Help { filter, .. }) = &mut self.modal {
+                filter.insert_char(c);
             }
+            self.reset_help_selection();
             return false;
         }
-        if self.dispatch_bindings_stops(&["help"], &ks, false) {
-            return true;
+        if self.dispatch_bindings_stops(&["text"], &ks, false) {
+            return modified_text;
         }
-        if key.code == KeyCode::Backspace
-            && let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal
-        {
-            filter.pop();
-            *selected = skip_unselectable(items, &filter_items(items, filter), 0, true);
-        }
+        let _ = self.dispatch_bindings_stops(&["help"], &ks, false);
         false
     }
 
@@ -158,7 +156,7 @@ impl App {
             else {
                 return false;
             };
-            let visible = filter_cache.get(items, *tab, filter);
+            let visible = filter_cache.get(items, *tab, filter.current_line_str());
             let sel_ok = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
             let ctrl_char = match key.code {
                 KeyCode::Char(c)
@@ -224,13 +222,14 @@ impl App {
                 if let Some(Modal::Select { items, filter, selected, reply, tab, multi, filter_cache, .. }) =
                     &mut self.modal
                 {
-                    let vis = filter_cache.get(items, *tab, filter);
-                    send_select_reply(reply, items, &vis, (*selected, *tab), filter, Some(ch), *multi);
+                    let filter_str = filter.current_line_str().to_string();
+                    let vis = filter_cache.get(items, *tab, &filter_str);
+                    send_select_reply(reply, items, &vis, (*selected, *tab), &filter_str, Some(ch), *multi);
                     self.last_key_select = Some(KeyReopenSelect {
                         items: std::mem::take(items),
                         selected: *selected,
                         tab: *tab,
-                        filter: filter.clone(),
+                        filter: filter_str,
                     });
                 }
                 self.pop_modal_or_promote_delayed();
@@ -252,6 +251,10 @@ impl App {
                 return modified_text;
             }
             if modified_text {
+                if self.dispatch_bindings_stops(&["text"], &ks, false) {
+                    self.finish_select_key(prev_selected, prev_tab, false);
+                    return true;
+                }
                 let parent = ["select"];
                 if self.try_prefix(&parent, &ks, KeyFocus::Select) || self.dispatch_bindings_stops(&parent, &ks, false)
                 {
@@ -261,12 +264,16 @@ impl App {
             }
             if let Some(c) = mare_tui::keys::printable_char(&key) {
                 if let Some(Modal::Select { filter, searching, selected, .. }) = &mut self.modal {
-                    filter.push(c);
+                    filter.insert_char(c);
                     *searching = true;
                     *selected = 0;
                 }
                 self.finish_select_key(prev_selected, prev_tab, false);
                 return false;
+            }
+            if self.dispatch_bindings_stops(&["text"], &ks, false) {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return modified_text;
             }
             if self.try_prefix(&["select"], &ks, KeyFocus::Select) || self.run_bindings(&["select"], &ks, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
@@ -290,14 +297,14 @@ impl App {
             && let digit @ '1'..='9' = fold_fullwidth_ascii(raw)
             && let Some(Modal::Select { items, filter, reply, tab, filter_cache, .. }) = &mut self.modal
         {
-            let visible = filter_cache.get(items, *tab, filter);
+            let visible = filter_cache.get(items, *tab, filter.current_line_str());
             let choices: Vec<usize> = visible.iter().copied().filter(|&i| items[i].is_selectable()).collect();
             let at = digit.to_digit(10).unwrap() as usize - 1;
             if choices.len() <= 9
                 && let Some(&index) = choices.get(at)
                 && let Some(position) = visible.iter().position(|&i| i == index)
             {
-                send_select_reply(reply, items, &visible, (position, *tab), filter, None, false);
+                send_select_reply(reply, items, &visible, (position, *tab), filter.current_line_str(), None, false);
                 self.pop_modal_or_promote_delayed();
                 return false;
             }
@@ -318,12 +325,13 @@ impl App {
                 *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
                 keep_count = true;
             } else if allow_search && let Some(c) = mare_tui::keys::printable_char(&key) {
-                filter.push(c);
+                filter.insert_char(c);
                 *searching = true;
                 *selected = 0;
-            } else if key.code == KeyCode::Backspace {
-                filter.pop();
-                *selected = 0;
+            } else if (*searching || !filter.is_empty()) && key.code == KeyCode::Backspace {
+                if filter.apply(mare_tui::editor::TextOp::DeleteBack) == EditorAction::Changed {
+                    *selected = 0;
+                }
                 if filter.is_empty() {
                     *searching = false;
                 }
@@ -341,7 +349,7 @@ impl App {
             if !keep_count {
                 *count = 0;
             }
-            let vis = filter_cache.get(items, *tab, filter);
+            let vis = filter_cache.get(items, *tab, filter.current_line_str());
             *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
             if *selected != prev_selected || *tab != prev_tab {
                 *preview_scroll = 0;
@@ -481,7 +489,7 @@ impl App {
         }
         let prev_selected = *selected;
         let prev_tab = *tab;
-        let visible = filter_cache.get(items, *tab, filter);
+        let visible = filter_cache.get(items, *tab, filter.current_line_str());
         let n = visible.len();
         let step = (*count).max(1);
         let sel_pos: Vec<usize> = (0..n).filter(|&p| items[visible[p]].is_selectable()).collect();
@@ -516,7 +524,15 @@ impl App {
             "bottom" => mv(selected, n.saturating_sub(1), false),
             "accept" => {
                 if *multi || visible.get(*selected).is_some_and(|&i| items[i].is_selectable()) {
-                    send_select_reply(reply, items, &visible, (*selected, *tab), filter, None, *multi);
+                    send_select_reply(
+                        reply,
+                        items,
+                        &visible,
+                        (*selected, *tab),
+                        filter.current_line_str(),
+                        None,
+                        *multi,
+                    );
                     close = true;
                 }
             }
@@ -578,6 +594,13 @@ impl App {
         Some(true)
     }
 
+    pub(in crate::app) fn reset_help_selection(&mut self) {
+        if let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal {
+            let visible = filter_items(items, filter.current_line_str());
+            *selected = skip_unselectable(items, &visible, 0, true);
+        }
+    }
+
     fn run_help_action(&mut self, op: &str) -> Option<bool> {
         if !matches!(op, "up" | "down" | "page_up" | "page_down" | "accept" | "cancel") {
             return None;
@@ -587,7 +610,7 @@ impl App {
             let Some(Modal::Help { items, filter, selected, page_height, .. }) = &mut self.modal else {
                 return Some(false);
             };
-            let visible = filter_items(items, filter);
+            let visible = filter_items(items, filter.current_line_str());
             let page = (*page_height).unwrap_or(default_page).max(1);
             match op {
                 "up" => {
@@ -664,7 +687,7 @@ impl App {
 fn switch_select_tab(
     items: &mut Vec<SelectItem>,
     selected: &mut usize,
-    filter: &mut String,
+    filter: &mut Editor,
     tabs: &mut [SelectTab],
     tab: &mut usize,
     next: usize,

@@ -65,17 +65,17 @@ Keys are resolved along a context lookup chain determined by focus and state:
 | Context | Lookup chain | Where it applies |
 |---|---|---|
 | `global` | `global` | Shared non-modal fallback for `editor` and `transcript`. |
-| `text` | `text` | Line-editing context shared by text inputs (`editor`, `input`). |
+| `text` | `text` | Line-editing context shared by text inputs (`editor`, `input`, and active `select`/`help` search inputs; in dialog search, `text.newline`, `text.up`, `text.down`, `text.select_up`, and `text.select_down` are suppressed so navigation/accept pass through). |
 | `editor` | `editor` → `text` → `global` | The prompt input. |
 | `editor.completion`, `editor.queue`, `editor.history`, `editor.selection` | subcontext → `editor` → `text` → `global` | Active while completion is open, queue selection/editing is active, history is being browsed, or mouse selection is active. |
 | `input` | `input` → `text` | The `mare.ui.input` text dialog (falls back to `text` for line-editing keys). |
 | `transcript` | `transcript` → `global` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | Active while typing a `/` search in the transcript (printable keys append to the query before `transcript` and `global`). |
-| `select` | `select` | Selection dialogs (`mare.ui.select`); sequences are allowed. |
+| `select` | `select` | Selection dialogs (`mare.ui.select`); sequences are allowed. Active search checks plugin extra `keys` first, then `select.search` → `text` → `select`. |
 | `select.vim` | `select.vim` → `select` | Active in a selection dialog opened with `vim = true` while not searching. |
-| `select.search` | `select.search` → `select` | Active while typing a `/` search filter in a selection dialog (printable keys append to the filter before `select`). |
+| `select.search` | `select.search` → `text` → `select` | Active while typing a `/` search filter in a selection dialog (runs after plugin extra `keys`; single-line `text` actions run before `select`). |
 | `confirm` | `confirm` | Confirmation dialogs (`mare.ui.confirm`). |
-| `help` | `help` | Key help modals (`?`). |
+| `help` | `help` | Key help modals (`?`); printable text and single-line `text` actions run alongside `help` (`text` runs before `help` for non-suppressed single-line editing ops). |
 | `info` | `info` | Scrollable info overlays (`mare.ui.overlay`). |
 
 Printable rule: when a chain includes `text` and the key is a printable character without `Ctrl` or `Alt`, lookup stops after `text` so `global` bindings never steal typed text.
@@ -139,7 +139,7 @@ Core actions in the `editor` context:
 | `keymap-help` | Open the searchable list of all bindings. |
 | `editor.submit` | Send the input (insert a newline when preceded by `\`). |
 
-In the `text` context (shared by `editor` and `input`), the line-editing actions are `text.newline`, `text.left`, `text.right`, `text.word_left`, `text.word_right`, `text.line_start`, `text.line_end`, `text.up`, `text.down`, `text.delete_back`, `text.delete_word_back`, `text.delete_forward`, `text.delete_word_forward`, `text.kill_line_start`, `text.kill_line_end`, `text.yank`, `text.yank_pop`, and `text.undo`.
+In the `text` context (shared by `editor`, `input`, and active `select`/`help` search inputs), the line-editing actions are `text.newline`, `text.left`, `text.right`, `text.word_left`, `text.word_right`, `text.line_start`, `text.line_end`, `text.up`, `text.down`, `text.delete_back`, `text.delete_word_back`, `text.delete_forward`, `text.delete_word_forward`, `text.kill_line_start`, `text.kill_line_end`, `text.yank`, `text.yank_pop`, and `text.undo`. In single-line `select`/`help` search inputs, `text.newline`, `text.up`, `text.down`, `text.select_up`, and `text.select_down` are suppressed so navigation and accept fall through to the dialog.
 
 In the `input` context, the dialog actions are `input.accept` (confirm the dialog text) and `input.cancel` (dismiss with `cancelled`).
 

@@ -431,6 +431,130 @@ async fn select_mode_copy_does_not_block_event_loop() {
     .await
 }
 
+/// Issue #255: `terminal.clipboard` configures `UiShared::clipboard_backend` at startup and
+/// updates live via `mare.o.terminal.clipboard`.
+#[tokio::test]
+async fn terminal_clipboard_option_syncs_and_hot_reloads_ui_preference() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({ "terminal": { "clipboard": "terminal" } }), 80, 20).await;
+        expose(&t.vt.host);
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Terminal,
+            "startup terminal.clipboard = \"terminal\" must sync to UiShared"
+        );
+
+        exec(&t.vt.host, r#"mare.o.terminal.clipboard = "auto""#).await;
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Auto,
+            "runtime write to mare.o.terminal.clipboard = \"auto\" must update UiShared synchronously"
+        );
+
+        exec(&t.vt.host, r#"mare.o.terminal.clipboard = "terminal""#).await;
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Terminal,
+            "runtime write to mare.o.terminal.clipboard = \"terminal\" must update UiShared synchronously"
+        );
+        t.vt.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #255: config reload syncs `terminal.clipboard` atomically at config commit (before
+/// plugin reload runs) and never overwrites a newer runtime `mare.o.terminal.clipboard` write.
+#[tokio::test]
+async fn terminal_clipboard_reload_syncs_before_plugin_apply_and_preserves_mid_reload_writes() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/clip_probe.lua"),
+            r#"return {
+                name = "clip_probe",
+                config_schema = { seq = { type = "integer", default = 1 } },
+                apply = function(_, opts)
+                    if mare._on_reload_apply then
+                        mare._on_reload_apply(opts and opts.seq or 0)
+                    end
+                end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'auto' } }\nmare.plugin('clip_probe', { seq = 1 })\n",
+        )
+        .unwrap();
+
+        let h = env.host().user_config(true).no_session().build().await;
+        expose(&h);
+        let ui_for_lua = h.ui.clone();
+        let read_ui_fn = h
+            .lua()
+            .create_function(move |_, ()| {
+                Ok(ui_for_lua.clipboard_backend() == mare_shared::ui::ClipboardBackend::Terminal)
+            })
+            .unwrap();
+        h.lua()
+            .globals()
+            .get::<mlua::Table>("mare")
+            .unwrap()
+            .set("_read_ui_clip", read_ui_fn)
+            .unwrap();
+        assert_eq!(h.ui.clipboard_backend(), mare_shared::ui::ClipboardBackend::Auto);
+
+        // 1) Reload to `terminal`: reloaded plugin `apply` immediately sees `Terminal` mid-reload.
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'terminal' } }\nmare.plugin('clip_probe', { seq = 2 })\n",
+        )
+        .unwrap();
+        exec(
+            &h,
+            "MID_RELOAD_TERM = nil; mare._on_reload_apply = function() MID_RELOAD_TERM = mare._read_ui_clip() end",
+        )
+        .await;
+        let report1 = h.reload_config().await.unwrap();
+        assert_eq!(report1["reloaded"], serde_json::json!(["clip_probe"]), "{report1}");
+        let mid_term: bool = eval(&h, "return MID_RELOAD_TERM").await;
+        assert!(mid_term, "reloaded plugin apply must observe new terminal.clipboard mid-reload");
+        assert_eq!(h.ui.clipboard_backend(), mare_shared::ui::ClipboardBackend::Terminal);
+
+        // 2) Reload from `auto` to `terminal` while plugin `apply` writes `mare.o.terminal.clipboard = 'auto'`:
+        //    `finish_reevaluate` must preserve the mid-reload runtime write instead of clobbering it.
+        exec(&h, "mare.o.terminal.clipboard = 'auto'").await;
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'terminal' } }\nmare.plugin('clip_probe', { seq = 3 })\n",
+        )
+        .unwrap();
+        exec(
+            &h,
+            r#"
+            MID_RELOAD_WAS_TERM = nil
+            mare._on_reload_apply = function()
+                MID_RELOAD_WAS_TERM = mare._read_ui_clip()
+                mare.o.terminal.clipboard = "auto"
+            end
+            "#,
+        )
+        .await;
+        let report2 = h.reload_config().await.unwrap();
+        assert_eq!(report2["reloaded"], serde_json::json!(["clip_probe"]), "{report2}");
+        let mid_was_term: bool = eval(&h, "return MID_RELOAD_WAS_TERM").await;
+        assert!(mid_was_term, "config commit must set Terminal before async plugin reload");
+        assert_eq!(
+            h.ui.clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Auto,
+            "finish_reevaluate must not overwrite mid-reload runtime mare.o.terminal.clipboard write"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Paste-burst detection (on by default on Windows, whose console may not bracket pastes) with
 /// keys arriving at paste speed: the Enters inside the burst are newlines, not submits; an Enter
 /// typed after a pause submits the whole text.
@@ -2405,7 +2529,7 @@ async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
             t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
         }
         t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
-        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
         t.until("composed text filters select", |s| s.contains("tag@ø-match") && !s.contains("plain-one")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until_vt("select picked composed match", |t| {
@@ -2541,9 +2665,11 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         t.step().await;
         assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
         t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
-        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
-        t.until("unbound composed text filters select", |s| s.contains("tagq@€-match") && !s.contains("plain-one"))
-            .await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("unbound composed text filters select", |s| {
+            s.contains("/ q@€") && s.contains("tagq@€-match") && !s.contains("plain-one")
+        })
+        .await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until_vt("select result has returned", |t| {
             futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_ALTGR_FILTER"))
@@ -2552,7 +2678,7 @@ async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text
         })
         .await;
         let filter: String = eval(&t.vt.host, "return PICKED_ALTGR_FILTER").await;
-        assert_eq!(filter, "q@€", "Select must preserve unbound AltGr text and ignore Super+z");
+        assert_eq!(filter, "q@€", "Select must preserve unbound AltGr text and ignore unbound Super chords");
     })
     .await
 }
@@ -2718,6 +2844,116 @@ async fn altgr_input_shortcut_precedes_paste_burst_text() {
         })
         .await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return ALTGR_INPUT_RESULT").await.as_deref(), Some("seed"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn modal_search_modified_text_dispatches_text_and_ignores_unbound_super() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            MODAL_TEXT_HITS = 0
+            MODAL_SEL_SEARCH_HITS = 0
+            MODAL_HELP_HITS = 0
+            MODAL_GLOBAL_HITS = 0
+            B_GLOBAL = mare.keymap.set("global", "<M-€>", function()
+                MODAL_GLOBAL_HITS = MODAL_GLOBAL_HITS + 1
+            end, { desc = "global modified text" })
+            B_TEXT = mare.keymap.set("text", "<M-€>", function()
+                MODAL_TEXT_HITS = MODAL_TEXT_HITS + 1
+            end, { desc = "text modified text" })
+            B_SEL = mare.keymap.set("select.search", "<M-€>", function()
+                MODAL_SEL_SEARCH_HITS = MODAL_SEL_SEARCH_HITS + 1
+            end, { desc = "select.search modified text" })
+            B_HELP = mare.keymap.set("help", "<M-€>", function()
+                MODAL_HELP_HITS = MODAL_HELP_HITS + 1
+            end, { desc = "help modified text" })
+            PICKED_MOD_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select Modified",
+                    items = { { label = "plain-one" }, { label = "tagq€-match" } },
+                    filter = "q",
+                })
+                PICKED_MOD_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Select Modified")).await;
+
+        // 1) select.search precedes text and text insertion.
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_SEL_SEARCH_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 0);
+
+        // 2) After removing select.search binding, text precedes text insertion.
+        exec(&t.vt.host, "mare.keymap.remove(B_SEL)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 1);
+
+        // 3) Unbound modified text inserts `€`; Super+z runs `text.undo`, re-inserting `€` + unbound
+        //    Super+x preserves the filter (`"q€"`), and global never steals modal text.
+        exec(&t.vt.host, "mare.keymap.remove(B_TEXT)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.until("Select inserted modified €", |s| s.contains("/ q€") && s.contains("tagq€-match")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("Super+z undid € via text.undo", |s| s.contains("/ q▏") && !s.contains("/ q€")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("unbound Super+x preserved q€ filter", |s| {
+            s.contains("/ q€") && s.contains("tagq€-match") && !s.contains("plain-one")
+        })
+        .await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_GLOBAL_HITS").await, 0);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_MOD_FILTER"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return PICKED_MOD_FILTER").await, "q€");
+
+        // 4) Help modal: text -> help -> modified text insertion + Super+z undo + unbound Super+x.
+        exec(
+            &t.vt.host,
+            r#"
+            MODAL_TEXT_HITS = 0
+            B_TEXT = mare.keymap.set("text", "<M-€>", function()
+                MODAL_TEXT_HITS = MODAL_TEXT_HITS + 1
+            end, { desc = "text modified text" })
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_HELP_HITS").await, 0);
+
+        exec(&t.vt.host, "mare.keymap.remove(B_TEXT)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_HELP_HITS").await, 1);
+
+        exec(&t.vt.host, "mare.keymap.remove(B_HELP)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.until("Help inserted modified €", |s| s.contains("/ €")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("Help Super+z undid €", |s| s.contains("/ ▏") && !s.contains("/ €")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("Help preserved € across unbound Super+x", |s| s.contains("/ €")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_GLOBAL_HITS").await, 0);
     })
     .await
 }

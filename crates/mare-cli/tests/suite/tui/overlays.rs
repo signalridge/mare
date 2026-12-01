@@ -1364,3 +1364,173 @@ async fn transcript_overlay_scrolls_with_mouse_wheel_and_scopes_mouse_reporting(
     })
     .await
 }
+
+#[tokio::test]
+async fn select_and_help_search_support_cursor_and_word_editing() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        t.until_vt("startup settled", |t| t.vt.startup_finished()).await;
+        expose(&t.vt.host);
+
+        // 1. Tabbed Select modal: cursor & word editing stay in search without switching tabs.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 mare._sel_320 = { mare.ui.select({
+                   title = "Tabbed Search",
+                   tab = 2,
+                   tabs = {
+                     { name = "Alpha", items = { "alpha-only" } },
+                     { name = "Beta", items = { "foo bar", "foo baz", "qux item" } },
+                   },
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("tabbed select open on Beta", |s| s.contains("Tabbed Search") && s.contains("foo bar")).await;
+
+        t.vt.type_str("/foo bar");
+        t.until("search query typed", |s| s.contains("/ foo bar")).await;
+
+        // Left arrow moves cursor inside search input rather than switching tabs to Alpha.
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.step().await;
+        let after_left = t.screen();
+        assert!(
+            after_left.contains("foo bar") && !after_left.contains("alpha-only"),
+            "Left arrow during Select search must move cursor, not switch tabs:\n{after_left}"
+        );
+        let search_row_text =
+            after_left.lines().find(|l| l.contains("/ foo ba▏r")).expect("search row with mid-word cursor visible");
+        let (_, col_after_left) = t.parser.screen().cursor_position();
+        let expected_left_col =
+            search_row_text.find("foo ba▏r").map(|i| search_row_text[..i].chars().count() + 6).unwrap() as u16;
+        assert_eq!(col_after_left, expected_left_col, "cursor col after Left in {search_row_text:?}");
+
+        // Typing at mid-query inserts at the cursor position, then Ctrl+W deletes the word before cursor.
+        t.key(KeyCode::Char('Z'), Modifiers::SHIFT);
+        t.until("inserted Z before r", |s| s.contains("/ foo baZ▏r")).await;
+        t.ctrl('w');
+        t.until("Ctrl+W deleted word before cursor", |s| s.contains("/ foo ▏r")).await;
+
+        // Home moves to start, Ctrl+K clears to end, leaving search focused so typing still filters.
+        t.key(KeyCode::Home, Modifiers::NONE);
+        t.ctrl('k');
+        t.vt.type_str("foo");
+        t.until("re-filtered to foo items", |s| {
+            s.contains("foo bar") && s.contains("foo baz") && !s.contains("qux item")
+        })
+        .await;
+
+        // Up/Down still navigate list items while searching.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down moved selection to 2 of 2", |s| s.contains("2 of 2")).await;
+
+        // Ctrl+U clears the query while keeping search focused.
+        t.ctrl('u');
+        t.vt.type_str("qux");
+        t.until("Ctrl+U cleared and qux matched", |s| s.contains("qux item") && s.contains("1 of 1")).await;
+
+        // Esc clears search and exits search mode; then Backspace on an empty `/` search exits
+        // search mode rather than staying trapped in `/ `, and Left switches back to Alpha tab.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc cleared search", |s| s.contains("foo bar") && !s.contains("/ qux")).await;
+
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.until("slash opened empty search", |s| s.contains("/ ▏")).await;
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("Backspace on empty search exited search mode", |s| !s.contains("/ ▏") && s.contains("Esc cancel"))
+            .await;
+
+        // Leading-newline paste preserves the first non-empty line rather than dropping it.
+        t.vt.paste("\nfoo\nignored-line");
+        t.until("leading-newline paste populated Select search", |s| {
+            s.contains("/ foo▏") && s.contains("foo bar") && !s.contains("qux item")
+        })
+        .await;
+        t.ctrl('u');
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("Backspace after Ctrl+U exited search mode", |s| !s.contains("/ ▏")).await;
+
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left outside search switched tab to Alpha", |s| s.contains("alpha-only")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select closed", |s| !s.contains("Tabbed Search")).await;
+
+        // 1b. Initial filter with a leading newline also preserves the first non-empty line.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 mare._sel_320_init = { mare.ui.select({
+                   title = "MultilineInit",
+                   items = { "foo bar", "other" },
+                   filter = "\nfoo\nignored-line",
+                 }) }
+               end)"#,
+        )
+        .await;
+        t.until("initial leading-newline filter kept foo", |s| {
+            s.contains("MultilineInit") && s.contains("/ foo▏") && s.contains("1 of 1")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("multiline init select closed", |s| !s.contains("MultilineInit")).await;
+
+        // 2. Help modal (`?`): cursor movement, word deletion, line clearing, and multiline paste.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal open", |s| s.contains("Keys")).await;
+        t.vt.type_str("move item");
+        t.until("help filter typed", |s| s.contains("/ move item")).await;
+
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.ctrl('w');
+        t.until("help filter Ctrl+W deleted word before cursor", |s| s.contains("/ move ▏em")).await;
+
+        // Ctrl+U kills to start (`move `), keeping `em` after the cursor; Ctrl+K kills to end.
+        t.ctrl('u');
+        t.until("help filter Ctrl+U killed to start", |s| s.contains("/ ▏em")).await;
+        t.ctrl('k');
+        t.vt.paste("\ntranscript");
+        t.until("help filter multiline paste preserved leading newline text", |s| s.contains("expanded transcript"))
+            .await;
+
+        // Clearing Help search via Ctrl+U or Backspace skips the unselectable `"Shortcuts"` header
+        // and lands on the first selectable binding (`1 of ...`), so Enter immediately triggers it.
+        t.ctrl('u');
+        t.until("help Ctrl+U cleared search onto first selectable item", |s| s.contains("/ ▏") && s.contains(" 1 of "))
+            .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Enter after Ctrl+U clear executed first selectable Help binding", |s| {
+            !s.contains("Keys") && s.contains("Press Ctrl+C again to exit")
+        })
+        .await;
+        t.vt.dismiss_notices();
+
+        // Typing a draft and pressing Ctrl+C clears both the draft and the armed quit notice.
+        t.vt.type_str("reset");
+        t.until("reset typed", |s| s.contains("reset")).await;
+        t.ctrl('c');
+        t.until_vt("Ctrl+C cleared reset and disarmed quit", |t| {
+            t.vt.editor_text().is_empty() && !t.screen().contains("Press Ctrl+C again to exit")
+        })
+        .await;
+
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal reopened", |s| s.contains("Keys")).await;
+        t.vt.type_str("q");
+        t.until("help narrowed with q", |s| s.contains("/ q▏")).await;
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("help Backspace cleared search onto first selectable item", |s| {
+            s.contains("/ ▏") && s.contains(" 1 of ")
+        })
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Enter after Backspace clear executed first selectable Help binding", |s| {
+            !s.contains("Keys") && s.contains("Press Ctrl+C again to exit")
+        })
+        .await;
+    })
+    .await
+}
