@@ -62,6 +62,18 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             json_to_lua(&lua, &serde_json::Value::Array(entries))
         }
     })?;
+    // read_header(path) -> header table (reads only the first complete line, validating format)
+    reg::set_async_fn(lua, t, "mare.store", "read_header", |lua, p: String| {
+        let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
+        async move {
+            let p = path?;
+            let header = crate::blocking::spawn(&lua, move || mare_store::read_checked_header(&p))?
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+            json_to_lua(&lua, &header)
+        }
+    })?;
     // read_from_compaction(path) -> {entries, partial}: reverse read back to the latest
     // compaction (and the message it keeps from); `partial` = older history not loaded.
     // Strict (CORRUPT on a bad line in the region read), lock-free, frozen end, read-only.

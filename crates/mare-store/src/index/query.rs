@@ -31,6 +31,7 @@ pub struct Query {
     pub nonempty: bool,
     pub session_id: Option<String>,
     pub session_id_prefix: Option<String>,
+    pub path: Option<String>,
     /// sessions whose parent (fork origin / sub-agent owner) is this id
     pub parent_session_id: Option<String>,
     pub limit: Option<i64>,
@@ -70,6 +71,19 @@ impl Query {
             p.push(Sql::Integer(pre.chars().count() as i64));
             p.push(Sql::Text(pre.clone()));
         }
+        if let Some(path) = &self.path {
+            let p_ref = Path::new(path);
+            if crate::compression::is_session_path(p_ref) {
+                let plain = super::norm(&crate::compression::plain_path(p_ref));
+                let gz = super::norm(&crate::compression::compressed_path(Path::new(&plain)));
+                w.push_str(" AND path IN (?, ?)");
+                p.push(Sql::Text(plain));
+                p.push(Sql::Text(gz));
+            } else {
+                w.push_str(" AND path = ?");
+                p.push(Sql::Text(super::norm(p_ref)));
+            }
+        }
         if self.nonempty {
             w.push_str(" AND message_count > 0");
         }
@@ -86,6 +100,17 @@ impl Query {
             Kinds::Any => true,
         };
         let eq = |want: &Option<String>, have: Option<&str>| want.as_deref().is_none_or(|w| Some(w) == have);
+        let path_ok = self.path.as_deref().is_none_or(|p| {
+            let p_ref = Path::new(p);
+            let row_norm = super::norm(Path::new(&r.path));
+            if crate::compression::is_session_path(p_ref) {
+                let plain = super::norm(&crate::compression::plain_path(p_ref));
+                let gz = super::norm(&crate::compression::compressed_path(Path::new(&plain)));
+                row_norm == plain || row_norm == gz
+            } else {
+                row_norm == super::norm(p_ref)
+            }
+        });
         kind_ok
             && self.archived.is_none_or(|a| a == r.archived_at_ms.is_some())
             && eq(&self.cwd, Some(&r.cwd))
@@ -93,6 +118,7 @@ impl Query {
             && eq(&self.session_id, Some(&r.session_id))
             && eq(&self.parent_session_id, r.parent_session_id.as_deref())
             && self.session_id_prefix.as_deref().is_none_or(|p| r.session_id.starts_with(p))
+            && path_ok
             && (!self.nonempty || r.message_count > 0)
     }
 }

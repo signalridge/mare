@@ -30,14 +30,9 @@ return function(D)
 						and S.id
 					or nil
 				if not id then
-					local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved)
-					if
-						ok_rc
-						and type(rc) == "table"
-						and type(rc.header) == "table"
-						and type(rc.header.session_id) == "string"
-					then
-						id = rc.header.session_id
+					local ok_h, hdr = pcall(mare.store.read_header, resolved)
+					if ok_h and type(hdr) == "table" and type(hdr.session_id) == "string" then
+						id = hdr.session_id
 					end
 				end
 				return { id = id, path = resolved }

@@ -268,15 +268,14 @@ return function(D)
 		end
 		local parent_session_id = S.parent_session_id
 		if not parent_session_id and D.recorded_path then
-			local ok_rc, rc = pcall(mare.store.read_from_compaction, D.recorded_path)
+			local ok_h, hdr = pcall(mare.store.read_header, D.recorded_path)
 			if
-				ok_rc
-				and type(rc) == "table"
-				and type(rc.header) == "table"
-				and type(rc.header.parent_session_id) == "string"
-				and rc.header.parent_session_id ~= ""
+				ok_h
+				and type(hdr) == "table"
+				and type(hdr.parent_session_id) == "string"
+				and hdr.parent_session_id ~= ""
 			then
-				parent_session_id = rc.header.parent_session_id
+				parent_session_id = hdr.parent_session_id
 				S.parent_session_id = parent_session_id
 			end
 		end
@@ -361,34 +360,64 @@ return function(D)
 			lib.fail("denied", "restricted callers cannot address sessions by file path")
 		end
 		local resolved_query = (path_like and not allow_path) and nil or session_id
-		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
 		local hits = {}
 		local resolved_path = allow_path and mare.store.resolve_path(mare.fs.resolve(session_id)) or nil
 		local resolved_plain = resolved_path and mare.store.plain_path(resolved_path) or nil
-		if aok and type(arows) == "table" then
-			for _, r in ipairs(arows) do
-				-- Fail closed for restricted callers: rows without an explicit matching cwd are
-				-- excluded before id/prefix matching so cross-project sessions cannot be probed.
-				if cross_project or same_project(r.cwd) then
+		local function matches_row(r)
+			-- Fail closed for restricted callers: rows without an explicit matching cwd are
+			-- excluded before id/prefix matching so cross-project sessions cannot be probed.
+			return cross_project or same_project(r.cwd)
+		end
+		if allow_path then
+			local lookup_path = resolved_path or mare.fs.resolve(session_id)
+			local aok, arows =
+				pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any", path = lookup_path })
+			if aok and type(arows) == "table" then
+				for _, r in ipairs(arows) do
 					if
-						resolved_path
+						matches_row(r)
 						and (
 							r.path == resolved_path
 							or r.path == session_id
-							or mare.store.plain_path(r.path) == resolved_plain
+							or (resolved_plain and mare.store.plain_path(r.path) == resolved_plain)
 						)
 					then
 						hits = { r }
 						break
-					elseif resolved_query and r.session_id == resolved_query then
+					end
+				end
+			end
+		elseif resolved_query then
+			local eok, erows = pcall(
+				mare.store.index_read,
+				{ scope = "all", archived = "any", kind = "any", session_id = resolved_query }
+			)
+			if eok and type(erows) == "table" then
+				for _, r in ipairs(erows) do
+					if matches_row(r) and r.session_id == resolved_query then
 						hits = { r }
 						break
-					elseif
-						resolved_query
-						and type(r.session_id) == "string"
-						and r.session_id:sub(1, #resolved_query) == resolved_query
-					then
-						hits[#hits + 1] = r
+					end
+				end
+			end
+			if #hits == 0 then
+				local pok, prows = pcall(
+					mare.store.index_read,
+					{ scope = "all", archived = "any", kind = "any", session_id_prefix = resolved_query }
+				)
+				if pok and type(prows) == "table" then
+					for _, r in ipairs(prows) do
+						if matches_row(r) then
+							if r.session_id == resolved_query then
+								hits = { r }
+								break
+							elseif
+								type(r.session_id) == "string"
+								and r.session_id:sub(1, #resolved_query) == resolved_query
+							then
+								hits[#hits + 1] = r
+							end
+						end
 					end
 				end
 			end
@@ -407,9 +436,9 @@ return function(D)
 			local known_row_cwd = type(row.cwd) == "string" and row.cwd ~= "" and row.cwd or nil
 			local hdr = {}
 			if type(row.path) == "string" and row.path ~= "" then
-				local ok_rc, rc = pcall(mare.store.read_from_compaction, row.path)
-				if ok_rc and type(rc) == "table" and type(rc.header) == "table" then
-					hdr = rc.header
+				local ok_h, h = pcall(mare.store.read_header, row.path)
+				if ok_h and type(h) == "table" then
+					hdr = h
 				end
 			end
 			local header_cwd = type(hdr.cwd) == "string" and hdr.cwd ~= "" and hdr.cwd or nil
@@ -442,8 +471,8 @@ return function(D)
 			})
 		end
 		if resolved_path then
-			local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved_path)
-			local hdr = (ok_rc and type(rc) == "table" and type(rc.header) == "table") and rc.header or nil
+			local ok_h, h = pcall(mare.store.read_header, resolved_path)
+			local hdr = (ok_h and type(h) == "table") and h or nil
 			if hdr and type(hdr.session_id) == "string" and hdr.session_id ~= "" then
 				local st = mare.fs.stat(resolved_path)
 				local created = tonumber(hdr.created_at_ms) or (st and tonumber(st.mtime)) or 0

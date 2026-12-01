@@ -810,3 +810,128 @@ async fn session_rewind_restore_files_rejects_mid_turn_tool_item_and_restores_on
     })
     .await;
 }
+
+#[tokio::test]
+async fn historical_session_get_uses_targeted_lookup_and_header_only_reads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ws_dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(&env.cwd));
+        mare_store::private_dir(&ws_dir).unwrap();
+        let cwd_str = env.cwd.to_string_lossy().to_string();
+
+        let write_file = |name: &str, lines: Vec<serde_json::Value>| {
+            let p = ws_dir.join(name);
+            let mut f = std::fs::File::create(&p).unwrap();
+            use std::io::Write;
+            for l in lines {
+                writeln!(f, "{l}").unwrap();
+            }
+            p
+        };
+
+        let hist_path = write_file(
+            "2026-01-01T00-00-00_hist0001.jsonl",
+            vec![
+                json!({"type":"session","version":3,"session_id":"hist-unique-0001","name":"Hist One","cwd":cwd_str,"created_at_ms":1000}),
+                json!({"type":"message","entry_id":"m1","created_at_ms":2000,"message":{"role":"user","content":"body 1"}}),
+                json!({"type":"message","entry_id":"m2","created_at_ms":3000,"message":{"role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
+            ],
+        );
+        write_file(
+            "2026-01-01T00-00-01_ambig001.jsonl",
+            vec![json!({"type":"session","version":3,"session_id":"ambig-prefix-1","cwd":cwd_str,"created_at_ms":1000})],
+        );
+        write_file(
+            "2026-01-01T00-00-02_ambig002.jsonl",
+            vec![json!({"type":"session","version":3,"session_id":"ambig-prefix-2","cwd":cwd_str,"created_at_ms":1000})],
+        );
+
+        let h = env.host().build().await;
+        expose(&h);
+        exec(&h, "mare.store.index_reconcile()").await;
+
+        // Write unindexed direct-path, unsupported v99, and corrupt files AFTER reconcile.
+        let direct_path = write_file(
+            "2026-01-02T00-00-00_direct01.jsonl",
+            vec![
+                json!({"type":"session","version":3,"session_id":"direct-only-01","name":"Direct","cwd":cwd_str,"created_at_ms":4000}),
+                json!({"type":"message","entry_id":"d1","created_at_ms":5000,"message":{"role":"user","content":"direct body"}}),
+            ],
+        );
+        let unsupported_path = write_file(
+            "2026-01-02T00-00-01_future99.jsonl",
+            vec![json!({"type":"session","version":99,"session_id":"future-99","cwd":cwd_str})],
+        );
+        let corrupt_path = ws_dir.join("2026-01-02T00-00-02_corrupt.jsonl");
+        std::fs::write(&corrupt_path, "{broken header\n").unwrap();
+
+        let hist_str = hist_path.to_string_lossy().replace('\\', "/");
+        let direct_str = direct_path.to_string_lossy().replace('\\', "/");
+        let unsup_str = unsupported_path.to_string_lossy().replace('\\', "/");
+        let corrupt_str = corrupt_path.to_string_lossy().replace('\\', "/");
+
+        let report_json: String = eval(
+            &h,
+            &format!(
+                r#"
+                local compaction_calls = 0
+                local full_index_scans = 0
+                local orig_compaction = mare.store.read_from_compaction
+                local orig_index_read = mare.store.index_read
+                mare.store.read_from_compaction = function(path)
+                    compaction_calls = compaction_calls + 1
+                    return orig_compaction(path)
+                end
+                mare.store.index_read = function(opts)
+                    if not opts or (opts.session_id == nil and opts.session_id_prefix == nil and opts.path == nil) then
+                        full_index_scans = full_index_scans + 1
+                    end
+                    return orig_index_read(opts)
+                end
+
+                local by_id = S:get("hist-unique-0001")
+                local by_prefix = S:get("hist-unique")
+                local by_path = S:get({hist_str:?})
+                local by_direct = S:get({direct_str:?})
+                local ok_ambig, err_ambig = pcall(S.get, S, "ambig-prefix")
+                local ok_unsup, err_unsup = pcall(S.get, S, {unsup_str:?})
+                local ok_corrupt, err_corrupt = pcall(S.get, S, {corrupt_str:?})
+
+                mare.store.read_from_compaction = orig_compaction
+                mare.store.index_read = orig_index_read
+
+                return mare.json.encode({{
+                    compaction_calls = compaction_calls,
+                    full_index_scans = full_index_scans,
+                    by_id_name = by_id.name,
+                    by_prefix_id = by_prefix.session_id,
+                    by_path_id = by_path.session_id,
+                    by_direct_id = by_direct.session_id,
+                    ok_ambig = ok_ambig,
+                    ambig_code = type(err_ambig) == "table" and err_ambig.code or nil,
+                    ok_unsup = ok_unsup,
+                    unsup_code = type(err_unsup) == "table" and err_unsup.code or nil,
+                    ok_corrupt = ok_corrupt,
+                    corrupt_code = type(err_corrupt) == "table" and err_corrupt.code or nil,
+                }})
+                "#
+            ),
+        )
+        .await;
+        let report: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["by_id_name"], "Hist One", "{report}");
+        assert_eq!(report["by_prefix_id"], "hist-unique-0001", "{report}");
+        assert_eq!(report["by_path_id"], "hist-unique-0001", "{report}");
+        assert_eq!(report["by_direct_id"], "direct-only-01", "{report}");
+        assert_eq!(report["ok_ambig"], false, "{report}");
+        assert_eq!(report["ambig_code"], "invalid_arguments", "{report}");
+        assert_eq!(report["ok_unsup"], false, "{report}");
+        assert_eq!(report["unsup_code"], "unknown_session", "{report}");
+        assert_eq!(report["ok_corrupt"], false, "{report}");
+        assert_eq!(report["corrupt_code"], "unknown_session", "{report}");
+        assert_eq!(report["compaction_calls"], 0, "session.get must not call read_from_compaction: {report}");
+        assert_eq!(report["full_index_scans"], 0, "session.get must not scan entire index: {report}");
+        h.shutdown().await;
+    })
+    .await;
+}

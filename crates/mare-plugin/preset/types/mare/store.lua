@@ -178,6 +178,11 @@ function mare.store.plain_path(path) end
 ---@param path string
 ---@return string?
 function mare.store.resolve_path(path) end
+--- Read and strictly validate only the session header (first complete line) without loading body records.
+---@async
+---@param path string
+---@return table header
+function mare.store.read_header(path) end
 --- Reverse read back to the latest compaction (and the message it keeps from). Strict and
 --- read-only like `read`.
 ---@async
@@ -235,10 +240,10 @@ function mare.store.index_append(entry) end
 --- `scope`: "all" (default), "cwd" (`cwd`, default `mare.cwd`), "project" (the same
 --- `project_root`); `archived`: false (default), true, "any"; `kind`: "session" (default: main
 --- sessions and forks), "main", "fork", "agent", "any"; `nonempty`: only sessions with messages;
---- `session_id`, `session_id_prefix`, `parent_session_id`: exact filters; `limit`, `offset`: one page. Returns the page and
+--- `session_id`, `session_id_prefix`, `path`, `parent_session_id`: exact filters; `limit`, `offset`: one page. Returns the page and
 --- how many rows match in all.
 ---@async
----@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, session_id?: string, session_id_prefix?: string, parent_session_id?: string, limit?: integer, offset?: integer}
+---@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, session_id?: string, session_id_prefix?: string, path?: string, parent_session_id?: string, limit?: integer, offset?: integer}
 ---@return mare.store.IndexRow[] rows
 ---@return integer total
 ---@return string[] unsupported_paths
