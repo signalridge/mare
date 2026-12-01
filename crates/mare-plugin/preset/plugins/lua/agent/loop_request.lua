@@ -1,5 +1,6 @@
 -- agent.loop_request: request assembly, stream coalescing, request execution, and recovery/outcome handling.
----@param D { ctx: mare.Ctx, cfg: table, A: { session_id?: string, turn_id?: string, messages: mare.Message[], tool_states: table, run_msgs?: mare.Message[], halt?: any, resume_request?: any, tools_sig?: any, entry_call_ids?: any, persist_error?: any }, persist: { orphans: (fun(): { repair: fun(history: mare.Message[]): mare.Message[] }), append: function, persist: function }, steps: table, follow: table, activity: table }
+---@alias agent.CompactFollow { prepare_request?: (fun(self: any, prepared: mare.LlmRequest, original: table): { messages: mare.Message[], compacted: boolean }), [string]: any }
+---@param D { ctx: mare.Ctx, cfg: table, A: { session_id?: string, turn_id?: string, messages: mare.Message[], tool_states: table, run_msgs?: mare.Message[], halt?: any, resume_request?: any, tools_sig?: any, entry_call_ids?: any, persist_error?: any }, persist: { orphans: (fun(): { repair: fun(history: mare.Message[]): mare.Message[] }), append: function, persist: function }, steps: table, follow: { context: function, compact: (fun(): agent.CompactFollow?), session?: function }, activity: table }
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local model_snapshot = require("agent.model_snapshot")
@@ -122,6 +123,7 @@ return function(D)
 			A.turn_id,
 			history,
 			reservation,
+			---@param committed? mare.Message[]
 			function(committed)
 				for _, message in ipairs(committed or {}) do
 					A.messages[#A.messages + 1] = message
@@ -372,9 +374,9 @@ return function(D)
 			local incoming = fallback_req
 			fallback_req = copy_request(request_base)
 			fallback_req.params_overlay = nil
-			for _, key in ipairs({ "request_id", "attempt", "no_fallback" }) do
-				fallback_req[key] = incoming[key]
-			end
+			fallback_req.request_id = incoming.request_id
+			fallback_req.attempt = incoming.attempt
+			fallback_req.no_fallback = incoming.no_fallback
 			fallback_req.model = fallback_model
 			fallback_req.tools = request_tool_defs(fallback_model, active_tools, explicit_declarations)
 			fallback_req = ctx.bus:waterfall_checked("request/build", fallback_req) or fallback_req
@@ -596,7 +598,7 @@ return function(D)
 		D.activity.settled()
 		request_lease:release()
 		flush()
-		msg.timestamp = mare.task.now()
+		msg.timestamp = require("mare_lib").to_epoch_ms(mare.task.now())
 		add_usage(S, msg, req.model)
 		return msg, rid
 	end
@@ -816,6 +818,7 @@ return function(D)
 		-- blocks from an aborted, failed, or filtered model response are stripped before persistence;
 		-- filtered refusals still persist even when empty so their stop_reason and error stay recorded.
 		if msg.stop_reason == "aborted" or msg.stop_reason == "error" or msg.stop_reason == "filtered" then
+			---@type table[]
 			local kept = {}
 			for _, b in ipairs(msg.content or {}) do
 				if type(b) ~= "table" or b.type ~= "tool_call" or b.hosted then

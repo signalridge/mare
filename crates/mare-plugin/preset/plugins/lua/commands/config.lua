@@ -309,7 +309,7 @@ return function(ctx, args)
 	-- applied now (mare.o checks the type), then saved to state.json so it survives a restart;
 	-- a value set in init.lua / the project / env / --set still wins there, and that is said
 	local ok, err = pcall(function()
-		mare.o[k] = val
+		(mare.o --[[@as table]])[k] = val
 	end)
 	if not ok then
 		ui.notify(("%s: %s — not changed"):format(k, tostring(err)), "warning")

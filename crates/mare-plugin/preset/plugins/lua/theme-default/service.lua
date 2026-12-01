@@ -584,7 +584,11 @@ return function(ctx, cfg, defaults)
 		registry[d.name] = d
 		for mode, name in pairs(pending_pairs) do
 			if matches_name(name, d.name) then
-				mare.o["flavor_" .. mode] = name
+				if mode == "dark" then
+					mare.o.flavor_dark = name
+				else
+					mare.o.flavor_light = name
+				end
 				pending_pairs[mode] = nil
 			end
 		end
@@ -606,8 +610,13 @@ return function(ctx, cfg, defaults)
 				mare.o.flavor = "auto"
 			end
 			for _, mode in ipairs({ "dark", "light" }) do
-				if matches_name(mare.o["flavor_" .. mode], d.name) then
-					mare.o["flavor_" .. mode] = mode
+				local cur = mode == "dark" and mare.o.flavor_dark or mare.o.flavor_light
+				if matches_name(cur, d.name) then
+					if mode == "dark" then
+						mare.o.flavor_dark = mode
+					else
+						mare.o.flavor_light = mode
+					end
 				end
 			end
 			apply()
@@ -658,10 +667,14 @@ return function(ctx, cfg, defaults)
 		mare.o.flavor = "auto"
 	end
 	for _, mode in ipairs({ "dark", "light" }) do
-		local n = mare.o["flavor_" .. mode]
+		local n = mode == "dark" and mare.o.flavor_dark or mare.o.flavor_light
 		if n and not raw_lookup(n) then
 			pending_pairs[mode] = n
-			mare.o["flavor_" .. mode] = mode
+			if mode == "dark" then
+				mare.o.flavor_dark = mode
+			else
+				mare.o.flavor_light = mode
+			end
 		end
 	end
 	apply()
@@ -694,7 +707,14 @@ return function(ctx, cfg, defaults)
 		if ev.name == "flavor" or ev.name == "flavor_dark" or ev.name == "flavor_light" then
 			if not (ev.name == "flavor" and ev.value == "auto") and not raw_lookup(ev.value) then
 				ctx.logger:warn("unknown theme: " .. tostring(ev.value))
-				mare.o[ev.name] = valid_options[ev.name] or (ev.name == "flavor" and "auto" or ev.name:sub(8))
+				local fallback = valid_options[ev.name] or (ev.name == "flavor" and "auto" or ev.name:sub(8))
+				if ev.name == "flavor" then
+					mare.o.flavor = fallback
+				elseif ev.name == "flavor_dark" then
+					mare.o.flavor_dark = fallback
+				else
+					mare.o.flavor_light = fallback
+				end
 				return
 			end
 			apply()

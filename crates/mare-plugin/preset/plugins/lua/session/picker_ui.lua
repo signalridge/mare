@@ -38,7 +38,7 @@ local function cycle_look_style(P)
 	P.view.style = order[at % #order + 1]
 end
 
----@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: function, session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
+---@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: (fun(...: any): (mare.SelectItem[], table)), session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
 
 --- The rows of both tabs, one page each (`limit`), and how many more the index holds.
 ---@param P session.PickerDeps
@@ -59,7 +59,9 @@ end
 ---@param P session.PickerDeps
 ---@return mare.UiSelectOpts|nil, table|nil
 function M.build_spec(P, st, cur, opts, lists, more, unsupported)
-	local tabs, maps, rowsets = {}, {}, {}
+	---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
+	local tabs = {}
+	local maps, rowsets = {}, {}
 	st.open = st.open or P.open_elsewhere()
 	local look = {
 		rows = P.R.look(P.view.style, P.cfg),

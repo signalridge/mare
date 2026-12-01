@@ -43,6 +43,7 @@ return function(ctx, cfg, store, peers, svc)
 
 	--- one member's row; `!` and its place in the approval order while it waits (mare answers in
 	--- order, so the place is shown)
+	---@return mare.SelectItem
 	local function member_item(m, depth, name_w)
 		local st = STATE[m.state] or STATE.running
 		local sym, hl, word = st[1], st[2], st[3]
@@ -74,6 +75,7 @@ return function(ctx, cfg, store, peers, svc)
 		return { item_id = m.key, label = name, detail = detail, lines = { ui.Line(spans) } }
 	end
 
+	---@return mare.SelectItem
 	local function job_item(j)
 		local secs = ((j.ended_at_ms or mare.task.now()) - (j.started_at_ms or mare.task.now()))
 		local detail = tostring(j.status) .. " · " .. dur(secs)
@@ -97,6 +99,7 @@ return function(ctx, cfg, store, peers, svc)
 		---@type mare.SelectItem[]
 		local items = {}
 		local map = {}
+		---@param item mare.SelectItem
 		local function add(item, action)
 			items[#items + 1] = item
 			map[#items] = action

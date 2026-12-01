@@ -49,6 +49,10 @@ _AST_KINDS = (
     "block",
     "if_statement",
     "elseif_statement",
+    "else_statement",
+    "while_statement",
+    "repeat_statement",
+    "do_statement",
     "for_statement",
 )
 
@@ -341,7 +345,7 @@ def _strip_outer_parens(expr: str) -> str:
     return s
 
 
-def _parse_inline_record(type_expr: str) -> RecordShape | None:
+def _parse_inline_record(type_expr: str, *, allow_open: bool = False) -> RecordShape | None:
     s = _strip_outer_parens(type_expr)
     if not (s.startswith("{") and s.endswith("}")):
         return None
@@ -395,6 +399,8 @@ def _parse_inline_record(type_expr: str) -> RecordShape | None:
         if key.startswith("[") and key.endswith("]"):
             inner_k = key[1:-1].strip()
             if inner_k in ("string", "any"):
+                if allow_open:
+                    continue
                 return None
             if inner_k in ("integer", "number") or _INT_LITERAL_RE.match(inner_k):
                 allow_int_index = True
@@ -821,6 +827,226 @@ def _type_requires_check(model: TypeModel, type_expr: str, seen: set[str] | None
     return has_closed_part
 
 
+def _empty_table_satisfies_type(model: TypeModel, type_expr: str) -> bool:
+    """Return True iff `{}` is a valid inhabitant of at least one non-nil alternative in `type_expr`."""
+    non_nil, _ = _strip_nil_alternatives(type_expr)
+    if not non_nil:
+        return False
+    seen: set[str] = set()
+    queue = list(_flatten_union_parts(non_nil))
+    while queue:
+        alt = _strip_outer_parens(queue.pop(0)).rstrip("?")
+        if not alt:
+            continue
+        if alt in model.aliases:
+            if alt in seen:
+                continue
+            seen.add(alt)
+            queue.extend(_flatten_union_parts(model.aliases[alt]))
+            continue
+        if alt in ("table", "any"):
+            return True
+        if _extract_array_elem_type(alt) is not None or _extract_map_kv_types(alt) is not None:
+            return True
+        if alt in model.classes:
+            is_exact, _, has_int, _, fields, opt_fields = _class_effective_fields(model, alt)
+            if not fields and not has_int:
+                if is_exact:
+                    # Zero-field exact native handle (e.g. mare.Token) is opaque, not `{}`.
+                    return False
+                return True
+            if set(fields.keys()).issubset(opt_fields):
+                return True
+            continue
+        if alt.startswith("{") and alt.endswith("}"):
+            rec = _parse_inline_record(alt, allow_open=True)
+            if rec is not None and set(rec.fields.keys()).issubset(rec.optional_fields):
+                return True
+            if rec is None and ("[string]:" in alt or "[any]:" in alt):
+                return True
+            continue
+    return False
+
+
+def _strip_falsy_alternatives(type_expr: str) -> str:
+    """Remove `nil` and `false` literals from a union expression."""
+    parts: list[str] = []
+    for raw in _split_top_level(type_expr, "|"):
+        p = _strip_outer_parens(raw)
+        if not p or p in ("nil", "false"):
+            continue
+        if p.endswith("?"):
+            p = _strip_outer_parens(p[:-1])
+        if p and p not in ("nil", "false"):
+            parts.append(p)
+    return " | ".join(parts)
+
+
+def _strip_outer_parens_balanced(expr: str) -> str:
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        in_sq: str | None = None
+        escaped = False
+        matched_end = -1
+        for idx, ch in enumerate(s):
+            if in_sq is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_sq:
+                    in_sq = None
+                continue
+            if ch in ('"', "'"):
+                in_sq = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    matched_end = idx
+                    break
+        if matched_end == len(s) - 1:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _split_cond_top_level(expr: str, kw: str) -> list[str]:
+    """Split a Lua condition string on top-level keyword `kw` (`or` or `and`)."""
+    s = _strip_outer_parens_balanced(expr)
+    parts: list[str] = []
+    depth_p = 0
+    depth_b = 0
+    depth_c = 0
+    in_sq: str | None = None
+    in_lstr = False
+    in_comment = False
+    escaped = False
+    last = 0
+    n = len(s)
+    klen = len(kw)
+    i = 0
+    while i < n:
+        ch = s[i]
+        if in_comment:
+            if ch == "\n":
+                in_comment = False
+            i += 1
+            continue
+        if in_lstr:
+            if s.startswith("]]", i):
+                in_lstr = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_sq is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_sq:
+                in_sq = None
+            i += 1
+            continue
+        if s.startswith("--", i):
+            in_comment = True
+            i += 2
+            continue
+        if s.startswith("[[", i):
+            in_lstr = True
+            i += 2
+            continue
+        if ch in ('"', "'"):
+            in_sq = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")" and depth_p > 0:
+            depth_p -= 1
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]" and depth_b > 0:
+            depth_b -= 1
+        elif ch == "{":
+            depth_c += 1
+        elif ch == "}" and depth_c > 0:
+            depth_c -= 1
+        elif depth_p == 0 and depth_b == 0 and depth_c == 0 and s.startswith(kw, i):
+            prev_ok = i == 0 or (not s[i - 1].isalnum() and s[i - 1] not in ("_", "."))
+            next_ok = i + klen == n or (not s[i + klen].isalnum() and s[i + klen] != "_")
+            if prev_ok and next_ok:
+                parts.append(s[last:i].strip())
+                i += klen
+                last = i
+                continue
+        i += 1
+    parts.append(s[last:].strip())
+    return parts
+
+
+def _cond_implies_non_nil(expr: str, var_name: str) -> bool:
+    """Return True iff truthiness of `expr` guarantees `var_name` is non-nil."""
+    s = _strip_outer_parens_balanced(expr)
+    if not s:
+        return False
+    or_parts = _split_cond_top_level(s, "or")
+    if len(or_parts) > 1:
+        return all(_cond_implies_non_nil(p, var_name) for p in or_parts)
+    and_parts = _split_cond_top_level(s, "and")
+    if len(and_parts) > 1:
+        return any(_cond_implies_non_nil(p, var_name) for p in and_parts)
+    atom = s.strip()
+    if atom == var_name:
+        return True
+    esc = re.escape(var_name)
+    if re.fullmatch(rf"{esc}\s*~=\s*nil|nil\s*~=\s*{esc}", atom):
+        return True
+    if re.fullmatch(rf"type\(\s*{esc}\s*\)\s*~=\s*['\"]nil['\"]|['\"]nil['\"]\s*~=\s*type\(\s*{esc}\s*\)", atom):
+        return True
+    m_eq = re.fullmatch(
+        rf"type\(\s*{esc}\s*\)\s*==\s*(['\"])([A-Za-z_]+)\1|(['\"])([A-Za-z_]+)\3\s*==\s*type\(\s*{esc}\s*\)",
+        atom,
+    )
+    if m_eq:
+        lit = m_eq.group(2) or m_eq.group(4)
+        return lit != "nil"
+    return False
+
+
+def _cond_handles_nil_by_exiting(expr: str, var_name: str) -> bool:
+    """Return True iff `var_name == nil` guarantees `expr` evaluates truthy."""
+    s = _strip_outer_parens_balanced(expr)
+    if not s:
+        return False
+    or_parts = _split_cond_top_level(s, "or")
+    if len(or_parts) > 1:
+        return any(_cond_handles_nil_by_exiting(p, var_name) for p in or_parts)
+    and_parts = _split_cond_top_level(s, "and")
+    if len(and_parts) > 1:
+        return all(_cond_handles_nil_by_exiting(p, var_name) for p in and_parts)
+    atom = s.strip()
+    esc = re.escape(var_name)
+    if re.fullmatch(rf"not\s+{esc}", atom):
+        return True
+    if re.fullmatch(rf"{esc}\s*==\s*nil|nil\s*==\s*{esc}", atom):
+        return True
+    if re.fullmatch(rf"type\(\s*{esc}\s*\)\s*==\s*['\"]nil['\"]|['\"]nil['\"]\s*==\s*type\(\s*{esc}\s*\)", atom):
+        return True
+    m_neq = re.fullmatch(
+        rf"type\(\s*{esc}\s*\)\s*~=\s*(['\"])([A-Za-z_]+)\1|(['\"])([A-Za-z_]+)\3\s*~=\s*type\(\s*{esc}\s*\)",
+        atom,
+    )
+    if m_neq:
+        lit = m_neq.group(2) or m_neq.group(4)
+        return lit != "nil"
+    return False
+
+
 def resolve_closed_shape(model: TypeModel, type_expr: str) -> ClosedResolution:
     """Resolve `type_expr` to its closed shape constraints, or `is_closed=False` if open."""
     res = ClosedResolution(closed_records=[])
@@ -1133,11 +1359,13 @@ class ScopeEnv:
     start: int
     end: int
     parent: ScopeEnv | None
+    is_func: bool = True
     var_timeline: dict[str, list[tuple[int, str | None]]] = field(default_factory=dict)  # name -> [(offset, type_expr|None)]
     var_declared: dict[str, str] = field(default_factory=dict)  # uninitialized `---@type T; local x`
     for_vars: list[tuple[int, int, str, str]] = field(default_factory=list)  # (blk_start, blk_end, name, type_expr)
     local_funcs: dict[str, CallableSpec] = field(default_factory=dict)
     expected_returns: list[str] = field(default_factory=list)
+    outer_writes: dict[tuple[int, str], tuple[ScopeEnv, str | None]] = field(default_factory=dict)
 
 
 def _lookup_var_entry(scope: ScopeEnv, name: str, at_offset: int) -> tuple[ScopeEnv, int, str | None] | None:
@@ -1431,7 +1659,7 @@ def _extract_workspace_module_exports(
         )
         if fn_sc is None or fn_sc.expected_returns:
             return None
-        inner_children = [(c.start, c.end) for c in children_map.get(id(fn_sc), [])]
+        inner_children = [(c.start, c.end) for c in children_map.get(id(fn_sc), []) if c.is_func]
         fn_rets = [
             r
             for r in f_ast.by_kind["return_statement"]
@@ -1756,6 +1984,478 @@ def _seed_callback_expr(
                 )
 
 
+def _record_var_write(cur_sc: ScopeEnv, target_sc: ScopeEnv, vname: str, offset: int, val_type: str | None) -> None:
+    cur_sc.var_timeline.setdefault(vname, []).append((offset, val_type))
+    if target_sc is not cur_sc:
+        cur_sc.outer_writes[(id(target_sc), vname)] = (target_sc, val_type)
+
+
+def _join_branch_types(types: list[str | None]) -> str | None:
+    if not types or any(t is None for t in types):
+        return None
+    parts: list[str] = []
+    seen: set[str] = set()
+    for t in types:
+        assert t is not None
+        for p in _flatten_union_parts(t):
+            p = _strip_outer_parens(p)
+            if p and p not in seen:
+                seen.add(p)
+                parts.append(p)
+    return " | ".join(parts) if parts else None
+
+
+def _block_always_exits(
+    f_ast: FileAst, blk_start: int, blk_end: int, *, allow_break: bool = False
+) -> bool:
+    """Return True iff `[blk_start, blk_end)` directly executes an unconditional exit (`return`/`error`/`fail` or `break`)."""
+    inner_spans = sorted(
+        (n.start, n.end)
+        for n in (
+            f_ast.by_kind["block"]
+            + f_ast.by_kind["function_definition"]
+            + f_ast.by_kind["function_declaration"]
+            + f_ast.by_kind["comment"]
+            + f_ast.by_kind["string"]
+        )
+        if blk_start < n.start and n.end <= blk_end
+    )
+
+    def in_inner(s: int, e: int) -> bool:
+        return any(is_s <= s and e <= ie_e for is_s, ie_e in inner_spans)
+
+    for ret in f_ast.by_kind["return_statement"]:
+        if blk_start <= ret.start and ret.end <= blk_end and not in_inner(ret.start, ret.end):
+            return True
+
+    expr_wrappers = [
+        w
+        for w in (
+            f_ast.by_kind["binary_expression"]
+            + f_ast.by_kind["variable_declaration"]
+            + f_ast.by_kind["assignment_statement"]
+            + f_ast.by_kind["arguments"]
+            + f_ast.by_kind["table_constructor"]
+        )
+        if blk_start <= w.start and w.end <= blk_end
+    ]
+    for call in f_ast.by_kind["function_call"]:
+        if not (blk_start <= call.start and call.end <= blk_end) or in_inner(call.start, call.end):
+            continue
+        if any(w.start <= call.start and call.end <= w.end for w in expr_wrappers):
+            continue
+        args_node = f_ast.args_by_end.get(call.end)
+        if args_node is None or args_node.start <= call.start:
+            continue
+        callee = _slice_text(f_ast, call.start, args_node.start).strip()
+        if callee == "error" or re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*[.:])?fail", callee):
+            return True
+
+    if allow_break:
+        parts: list[str] = []
+        pos = blk_start
+        for s, e in inner_spans:
+            if e <= blk_start:
+                continue
+            if s >= blk_end:
+                break
+            if pos < s:
+                parts.append(f_ast.source_bytes[pos:s].decode("utf-8", errors="replace"))
+            pos = max(pos, e)
+        if pos < blk_end:
+            parts.append(f_ast.source_bytes[pos:blk_end].decode("utf-8", errors="replace"))
+        if re.search(r"\bbreak\b", "\n".join(parts)):
+            return True
+
+    return False
+
+
+def _direct_if_branch_flags(f_ast: FileAst, if_node: AstNode) -> tuple[bool, bool]:
+    """Return `(has_direct_else, has_direct_elseif)` owned immediately by `if_node`."""
+    has_else = False
+    has_elseif = False
+    for alt in f_ast.by_kind["else_statement"] + f_ast.by_kind["elseif_statement"]:
+        if not (if_node.start < alt.start and alt.end <= if_node.end):
+            continue
+        parent_if = max(
+            (ifs for ifs in f_ast.by_kind["if_statement"] if ifs.start < alt.start and alt.end <= ifs.end),
+            key=lambda ifs: ifs.start,
+            default=None,
+        )
+        if parent_if is not None and parent_if.start == if_node.start and parent_if.end == if_node.end:
+            if alt.kind == "else_statement":
+                has_else = True
+            else:
+                has_elseif = True
+    return has_else, has_elseif
+
+
+def _type_allows_table_literal(model: TypeModel, type_expr: str) -> bool:
+    non_nil, _ = _strip_nil_alternatives(type_expr)
+    if not non_nil:
+        return False
+    seen: set[str] = set()
+    queue = list(_flatten_union_parts(non_nil))
+    while queue:
+        alt = _strip_outer_parens(queue.pop(0)).rstrip("?")
+        if not alt:
+            continue
+        if alt in model.aliases:
+            if alt in seen:
+                continue
+            seen.add(alt)
+            queue.extend(_flatten_union_parts(model.aliases[alt]))
+            continue
+        if alt in ("table", "any"):
+            return True
+        if _extract_array_elem_type(alt) is not None or _extract_map_kv_types(alt) is not None:
+            return True
+        if alt in model.classes and not _is_zero_field_opaque_handle(model, alt):
+            return True
+        if alt.startswith("{") and alt.endswith("}"):
+            return True
+    return False
+
+
+def _check_member_mutation(
+    model: TypeModel,
+    f_ast: FileAst,
+    opaq: list[AstNode],
+    root: ScopeEnv,
+    children_map: dict[int, list[ScopeEnv]],
+    sc: ScopeEnv,
+    base_span: tuple[int, int] | None,
+    key_kind: str,
+    key_name: str,
+    key_type: str | None,
+    rhs_span: tuple[int, int] | None,
+    rhs_inferred: str | None,
+    err_node: AstNode,
+    violations: list[dict[str, Any]],
+    checked_tables: set[tuple[int, int]],
+) -> None:
+    if base_span is None:
+        return
+    base_type = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, base_span[0], base_span[1])
+    if not base_type or not _type_requires_check(model, base_type):
+        return
+    non_nil, _ = _strip_nil_alternatives(base_type)
+    if not non_nil:
+        return
+    shape = resolve_closed_shape(model, non_nil)
+
+    arr_elems: list[str] = []
+    map_kvs: list[tuple[str, str]] = []
+    seen_al: set[str] = set()
+    queue = list(_flatten_union_parts(non_nil))
+    while queue:
+        alt = _strip_outer_parens(queue.pop(0)).rstrip("?")
+        if not alt:
+            continue
+        if alt in model.aliases:
+            if alt in seen_al:
+                continue
+            seen_al.add(alt)
+            queue.extend(_flatten_union_parts(model.aliases[alt]))
+            continue
+        arr_e = _extract_array_elem_type(alt)
+        if arr_e is not None:
+            arr_elems.append(arr_e)
+            continue
+        kv = _extract_map_kv_types(alt)
+        if kv is not None:
+            map_kvs.append(kv)
+
+    def is_nil_rhs() -> bool:
+        if rhs_span is not None:
+            rs, re_off = _unwrap_parens_span(f_ast, rhs_span[0], rhs_span[1], opaq)
+            return _slice_text(f_ast, rs, re_off).strip() == "nil"
+        return rhs_inferred == "nil"
+
+    def check_rhs_against(expected_t: str, ctx_label: str) -> None:
+        if _type_requires_check(model, expected_t):
+            if rhs_span is not None:
+                _check_value_against_type(
+                    model, f_ast, opaq, root, children_map, sc, rhs_span[0], rhs_span[1], expected_t, ctx_label, violations, checked_tables
+                )
+            elif rhs_inferred is None or not _type_compatible(model, rhs_inferred, expected_t):
+                detail = f"inferred `{rhs_inferred}`" if rhs_inferred is not None else "no provable type"
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": err_node.line,
+                        "column": err_node.column,
+                        "code": "untyped-boundary-arg",
+                        "message": f"cannot prove assignment matches {ctx_label} ({detail})",
+                    }
+                )
+            return
+        if _strip_outer_parens(expected_t) == "any":
+            return
+        if rhs_span is not None:
+            rs, re_off = _unwrap_parens_span(f_ast, rhs_span[0], rhs_span[1], opaq)
+            tbl = f_ast.span_map["table_constructor"].get((rs, re_off))
+            if tbl is not None and not _type_allows_table_literal(model, expected_t):
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": tbl.line,
+                        "column": tbl.column,
+                        "code": "untyped-boundary-arg",
+                        "message": f"cannot assign table literal to `{expected_t}` {ctx_label}",
+                    }
+                )
+                return
+            inf = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, rs, re_off)
+            if inf == "any" or (inf is not None and not _type_compatible(model, inf, expected_t)):
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": err_node.line,
+                        "column": err_node.column,
+                        "code": "untyped-boundary-arg",
+                        "message": f"cannot prove `{_slice_text(f_ast, rs, re_off).strip()}` matches {ctx_label} (inferred `{inf}`)",
+                    }
+                )
+        elif rhs_inferred == "any" or (rhs_inferred is not None and not _type_compatible(model, rhs_inferred, expected_t)):
+            violations.append(
+                {
+                    "file": f_ast.path,
+                    "line": err_node.line,
+                    "column": err_node.column,
+                    "code": "untyped-boundary-arg",
+                    "message": f"cannot prove assignment matches {ctx_label} (inferred `{rhs_inferred}`)",
+                }
+            )
+
+    if shape.opaque_handles and not shape.closed_records and not arr_elems and not map_kvs:
+        handles = "|".join(sorted(shape.opaque_handles))
+        violations.append(
+            {
+                "file": f_ast.path,
+                "line": err_node.line,
+                "column": err_node.column,
+                "code": "excess-field",
+                "message": f"cannot mutate `{key_name}` on opaque handle `{handles}`",
+            }
+        )
+        return
+
+    if key_kind == "named":
+        if shape.is_closed and shape.closed_records:
+            eff_opts: list[str] = []
+            for rec in shape.closed_records:
+                if key_name in rec.fields:
+                    ftype = rec.fields[key_name]
+                    eff = (
+                        f"{ftype}|nil"
+                        if (key_name in rec.optional_fields and not _strip_nil_alternatives(ftype)[1])
+                        else ftype
+                    )
+                    eff_opts.append(eff)
+            if not eff_opts:
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": err_node.line,
+                        "column": err_node.column,
+                        "code": "excess-field",
+                        "message": f"unknown field `{key_name}` on closed `{non_nil}`",
+                    }
+                )
+                return
+            combined = " | ".join(eff_opts)
+            check_rhs_against(combined, f"field `{key_name}` ({combined}) of `{non_nil}`")
+            return
+        if map_kvs:
+            val_types = [v for k, v in map_kvs if _type_compatible(model, "string", k)]
+            if not val_types:
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": err_node.line,
+                        "column": err_node.column,
+                        "code": "excess-field",
+                        "message": f"string key `{key_name}` is not allowed on `{non_nil}`",
+                    }
+                )
+                return
+            combined = " | ".join(val_types)
+            if is_nil_rhs():
+                return
+            check_rhs_against(combined, f"map value ({combined}) of `{non_nil}`")
+            return
+        if arr_elems and not map_kvs and not shape.closed_records:
+            violations.append(
+                {
+                    "file": f_ast.path,
+                    "line": err_node.line,
+                    "column": err_node.column,
+                    "code": "excess-field",
+                    "message": f"named field `{key_name}` is not allowed on closed array `{non_nil}`",
+                }
+            )
+            return
+        return
+
+    if key_kind == "int":
+        exp_vals: list[str] = []
+        if arr_elems:
+            exp_vals.extend(arr_elems)
+        if map_kvs:
+            exp_vals.extend(v for k, v in map_kvs if _type_compatible(model, "integer", k))
+        if shape.closed_records:
+            int_recs = [r for r in shape.closed_records if r.allow_int_index]
+            if not int_recs and not arr_elems and not map_kvs:
+                violations.append(
+                    {
+                        "file": f_ast.path,
+                        "line": err_node.line,
+                        "column": err_node.column,
+                        "code": "excess-field",
+                        "message": f"indexed key `[{key_name}]` is not allowed on closed `{non_nil}`",
+                    }
+                )
+                return
+            for r in int_recs:
+                if r.int_index_type:
+                    exp_vals.append(r.int_index_type)
+        if exp_vals:
+            if is_nil_rhs() and not shape.closed_records:
+                return
+            combined = " | ".join(exp_vals)
+            check_rhs_against(combined, f"indexed element ({combined}) of `{non_nil}`")
+        return
+
+    # `key_kind == "dynamic"`
+    if shape.is_closed and shape.closed_records and not arr_elems and not map_kvs:
+        int_recs = [r for r in shape.closed_records if r.allow_int_index]
+        if int_recs and key_type is not None and _type_compatible(model, key_type, "integer"):
+            int_vals = [r.int_index_type for r in int_recs if r.int_index_type]
+            if int_vals:
+                combined = " | ".join(int_vals)
+                check_rhs_against(combined, f"indexed element ({combined}) of `{non_nil}`")
+            return
+        violations.append(
+            {
+                "file": f_ast.path,
+                "line": err_node.line,
+                "column": err_node.column,
+                "code": "excess-field",
+                "message": f"dynamic key write `[{key_name}]` is not allowed on closed `{non_nil}`",
+            }
+        )
+        return
+    if arr_elems and not map_kvs:
+        if key_type is None or not _type_compatible(model, key_type, "integer"):
+            violations.append(
+                {
+                    "file": f_ast.path,
+                    "line": err_node.line,
+                    "column": err_node.column,
+                    "code": "excess-field",
+                    "message": f"dynamic key `[{key_name}]` is not provably `integer` on `{non_nil}`",
+                }
+            )
+            return
+        combined = " | ".join(arr_elems)
+        if is_nil_rhs():
+            return
+        check_rhs_against(combined, f"array element ({combined}) of `{non_nil}`")
+        return
+    if map_kvs:
+        matching_vals: list[str] = []
+        for k_t, v_t in map_kvs:
+            if key_type is not None and _type_compatible(model, key_type, k_t):
+                matching_vals.append(v_t)
+        if not matching_vals:
+            detail = f"inferred `{key_type}`" if key_type is not None else "no provable type"
+            violations.append(
+                {
+                    "file": f_ast.path,
+                    "line": err_node.line,
+                    "column": err_node.column,
+                    "code": "untyped-boundary-arg",
+                    "message": f"cannot prove dynamic key `{key_name}` matches `{non_nil}` ({detail})",
+                }
+            )
+            return
+        combined = " | ".join(matching_vals)
+        if is_nil_rhs():
+            return
+        check_rhs_against(combined, f"map value ({combined}) of `{non_nil}`")
+
+
+def _check_lhs_mutation(
+    model: TypeModel,
+    f_ast: FileAst,
+    opaq: list[AstNode],
+    root: ScopeEnv,
+    children_map: dict[int, list[ScopeEnv]],
+    sc: ScopeEnv,
+    lhs_start: int,
+    lhs_end: int,
+    rhs_span: tuple[int, int] | None,
+    rhs_inferred: str | None,
+    violations: list[dict[str, Any]],
+    checked_tables: set[tuple[int, int]],
+) -> None:
+    l_s, l_e = _unwrap_parens_span(f_ast, lhs_start, lhs_end, opaq)
+    dot_node = f_ast.span_map["dot_index_expression"].get((l_s, l_e))
+    if dot_node is not None:
+        l_txt = _slice_text(f_ast, l_s, l_e)
+        last_dot = l_txt.rfind(".")
+        if last_dot > 0:
+            base_span = _trim_span(f_ast.source_bytes, l_s, l_s + last_dot)
+            fld_name = l_txt[last_dot + 1 :].strip()
+            if _IDENT_RE.match(fld_name):
+                _check_member_mutation(
+                    model, f_ast, opaq, root, children_map, sc, base_span, "named", fld_name, None, rhs_span, rhs_inferred, dot_node, violations, checked_tables
+                )
+        return
+
+    brk_node = f_ast.span_map["bracket_index_expression"].get((l_s, l_e))
+    if brk_node is not None and f_ast.source_bytes[l_e - 1 : l_e] == b"]":
+        raw = f_ast.source_bytes
+        str_opaq = [(n.start, n.end) for n in f_ast.by_kind["string"] if l_s <= n.start and n.end <= l_e]
+        depth = 0
+        open_br = -1
+        pos = l_e - 1
+        while pos >= l_s:
+            hit_s = next((s for s, e in str_opaq if s <= pos < e), None)
+            if hit_s is not None:
+                pos = hit_s - 1
+                continue
+            ch = raw[pos : pos + 1]
+            if ch == b"]":
+                depth += 1
+            elif ch == b"[":
+                depth -= 1
+                if depth == 0:
+                    open_br = pos
+                    break
+            pos -= 1
+        if open_br > l_s:
+            base_span = _trim_span(raw, l_s, open_br)
+            key_span = _trim_span(raw, open_br + 1, l_e - 1)
+            if key_span is not None:
+                key_txt = _slice_text(f_ast, key_span[0], key_span[1]).strip()
+                str_lit = _is_string_literal(key_txt)
+                if str_lit is not None:
+                    _check_member_mutation(
+                        model, f_ast, opaq, root, children_map, sc, base_span, "named", str_lit, "string", rhs_span, rhs_inferred, brk_node, violations, checked_tables
+                    )
+                elif _INT_LITERAL_RE.match(key_txt):
+                    _check_member_mutation(
+                        model, f_ast, opaq, root, children_map, sc, base_span, "int", key_txt, "integer", rhs_span, rhs_inferred, brk_node, violations, checked_tables
+                    )
+                else:
+                    kt = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, key_span[0], key_span[1])
+                    _check_member_mutation(
+                        model, f_ast, opaq, root, children_map, sc, base_span, "dynamic", key_txt, kt, rhs_span, rhs_inferred, brk_node, violations, checked_tables
+                    )
+
+
 def _build_scopes(
     model: TypeModel,
     f_ast: FileAst,
@@ -1792,16 +2492,67 @@ def _build_scopes(
             if fn_def is not None:
                 assign_by_fn_span[(fn_def.start, fn_def.end)] = (stmt, lhs_raw)
 
+    # Create block scopes for control-flow constructs (`do`, `while`, `for`, `repeat`, `if`/`elseif`/`else`)
+    # so `local` shadows, conditional `@cast`, and assignments do not leak past `end`.
+    ctrl_containers = (
+        func_nodes
+        + f_ast.by_kind["do_statement"]
+        + f_ast.by_kind["while_statement"]
+        + f_ast.by_kind["for_statement"]
+        + f_ast.by_kind["repeat_statement"]
+        + f_ast.by_kind["if_statement"]
+        + f_ast.by_kind["elseif_statement"]
+        + f_ast.by_kind["else_statement"]
+    )
+    stmt_branches: dict[int, list[ScopeEnv]] = {}
+    pending_scopes: list[tuple[int, int, bool, AstNode | None, ScopeEnv]] = []
+    fn_scopes_list: list[tuple[AstNode, ScopeEnv]] = []
+
     for fn in func_nodes:
+        sc = ScopeEnv(start=fn.start, end=fn.end, parent=None, is_func=True)
+        pending_scopes.append((fn.start, fn.end, True, fn, sc))
+        fn_scopes_list.append((fn, sc))
+        scope_by_span[(fn.start, fn.end)] = sc
+
+    for b in f_ast.by_kind["block"]:
+        owner = max(
+            (c for c in ctrl_containers if c.start < b.start and b.end <= c.end),
+            key=lambda c: (c.start, -(c.end - c.start)),
+            default=None,
+        )
+        if owner is None or owner.kind in ("function_declaration", "function_definition"):
+            continue
+        blk_end = owner.end if owner.kind == "repeat_statement" else b.end
+        blk_sc = ScopeEnv(start=b.start, end=blk_end, parent=None, is_func=False)
+        pending_scopes.append((blk_sc.start, blk_sc.end, False, None, blk_sc))
+        if owner.kind in ("elseif_statement", "else_statement"):
+            parent_if = max(
+                (ifs for ifs in f_ast.by_kind["if_statement"] if ifs.start < owner.start and owner.end <= ifs.end),
+                key=lambda ifs: ifs.start,
+                default=None,
+            )
+            if parent_if is not None:
+                stmt_branches.setdefault(id(parent_if), []).append(blk_sc)
+        else:
+            stmt_branches.setdefault(id(owner), []).append(blk_sc)
+
+    for b_list in stmt_branches.values():
+        b_list.sort(key=lambda s: s.start)
+
+    pending_scopes.sort(key=lambda item: (item[0], -(item[1] - item[0]), 0 if item[2] else 1))
+    for sc_start, sc_end, _, _, sc in pending_scopes:
         parent = root
         for cand in all_scopes:
-            if cand.start <= fn.start and fn.end <= cand.end and (cand.end - cand.start) <= (parent.end - parent.start):
+            if cand.start <= sc_start and sc_end <= cand.end and (cand.end - cand.start) <= (parent.end - parent.start):
                 parent = cand
-        scope = ScopeEnv(start=fn.start, end=fn.end, parent=parent)
-        children_map.setdefault(id(parent), []).append(scope)
-        all_scopes.append(scope)
-        scope_by_span[(fn.start, fn.end)] = scope
+        sc.parent = parent
+        if not sc.is_func:
+            sc.expected_returns = list(parent.expected_returns)
+        children_map.setdefault(id(parent), []).append(sc)
+        all_scopes.append(sc)
 
+    for fn, scope in fn_scopes_list:
+        parent = scope.parent or root
         stmt_bind = assign_by_fn_span.get((fn.start, fn.end))
         anns = _preceding_annotations(f_ast, fn.start)
         if stmt_bind is not None:
@@ -1865,128 +2616,230 @@ def _build_scopes(
             fn_param_names[id(scope)] = [p.name for p in ordered_ann_params]
         fn_explicit_params[id(scope)] = explicit_pnames
 
-        # Contextual `apply(ctx, cfg)` inside `---@type mare.PluginDef` or top-level `{ name = ..., apply = function(ctx, ...) }` plugin table literals.
+        # Contextual `apply(ctx, cfg)` ONLY when `fn` is directly the `apply` field of a `PluginDef` table literal.
         m_apply = re.match(r"^function\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)", fn.text.strip())
         if m_apply and m_apply.group(1) == "ctx":
-            parent_tbl = next(
-                (t for t in f_ast.by_kind["table_constructor"] if t.start < fn.start and fn.end < t.end),
-                None,
-            )
+            parent_tbls = [t for t in f_ast.by_kind["table_constructor"] if t.start < fn.start and fn.end < t.end]
+            parent_tbl = max(parent_tbls, key=lambda t: t.start) if parent_tbls else None
             if parent_tbl is not None:
-                p_anns = _preceding_annotations(f_ast, parent_tbl.start)
-                is_plugin_tbl = has_plugin_def or any("mare.PluginDef" in a for a in p_anns)
-                if not is_plugin_tbl:
-                    tbl_fields = {
-                        _parse_field_key_value(f_ast, fld, opaq)[1]
-                        for fld in _direct_fields_of_table(f_ast, parent_tbl)
-                    }
-                    is_plugin_tbl = "name" in tbl_fields and "apply" in tbl_fields
-                if is_plugin_tbl:
-                    scope.var_timeline.setdefault("ctx", []).append((fn.start, "mare.Ctx"))
+                is_apply_field = False
+                tbl_fields: set[str] = set()
+                for fld in _direct_fields_of_table(f_ast, parent_tbl):
+                    k_kind, k_name, v_span = _parse_field_key_value(f_ast, fld, opaq)
+                    if k_kind == "named" and k_name:
+                        tbl_fields.add(k_name)
+                        if k_name == "apply":
+                            uv_s, uv_e = _unwrap_parens_span(f_ast, v_span[0], v_span[1], opaq)
+                            if (uv_s, uv_e) == (fn.start, fn.end):
+                                is_apply_field = True
+                if is_apply_field:
+                    p_anns = _preceding_annotations(f_ast, parent_tbl.start)
+                    is_plugin_tbl = (
+                        has_plugin_def
+                        or any("mare.PluginDef" in a for a in p_anns)
+                        or ("name" in tbl_fields and "apply" in tbl_fields)
+                    )
+                    if is_plugin_tbl:
+                        scope.var_timeline.setdefault("ctx", []).append((fn.start, "mare.Ctx"))
         scope.expected_returns = returns
+        # Propagate `expected_returns` to nested block scopes under this function.
+        blk_queue = [c for c in children_map.get(id(scope), []) if not c.is_func]
+        while blk_queue:
+            bsc = blk_queue.pop(0)
+            bsc.expected_returns = list(returns)
+            blk_queue.extend(c for c in children_map.get(id(bsc), []) if not c.is_func)
 
+        fn_spec = CallableSpec(
+            params=params,
+            returns=returns,
+            is_method=False,
+            overloads=overloads,
+            has_vararg=ann_vararg or sig_vararg,
+            generics=generics,
+        )
         mf = _FUNC_DECL_RE.match(fn.text.strip())
         if mf:
             fname = mf.group(1)
-            parent.local_funcs[fname] = CallableSpec(
-                params=params,
-                returns=returns,
-                is_method=(":" in fname),
-                overloads=overloads,
-                has_vararg=ann_vararg or sig_vararg,
-                generics=generics,
-            )
+            fn_spec.is_method = ":" in fname
+            host = parent
+            if "." in fname or ":" in fname:
+                while host.parent is not None and not host.is_func:
+                    host = host.parent
+            host.local_funcs[fname] = fn_spec
         elif stmt_bind is not None:
             _, lhs_fn_name = stmt_bind
-            parent.local_funcs[lhs_fn_name] = CallableSpec(
-                params=params,
-                returns=returns,
-                is_method=False,
-                overloads=overloads,
-                has_vararg=ann_vararg or sig_vararg,
-                generics=generics,
-            )
+            host = parent
+            if "." in lhs_fn_name or ":" in lhs_fn_name:
+                while host.parent is not None and not host.is_func:
+                    host = host.parent
+            host.local_funcs[lhs_fn_name] = fn_spec
 
-    # Outer-to-inner chronological timeline pass across scopes: declarations, assignments, `@cast`, and callback seeding.
-    events_by_scope: dict[int, list[tuple[int, int, AstNode]]] = {}
+    # Index chronological events per lexical scope (statements + control blocks + child closures).
+    events_by_scope: dict[int, list[tuple[int, int, str, Any]]] = {}
     for stmt in f_ast.by_kind["variable_declaration"]:
         sc = _scope_for_offset(root, stmt.start, children_map)
-        events_by_scope.setdefault(id(sc), []).append((stmt.start, 0, stmt))
+        events_by_scope.setdefault(id(sc), []).append((stmt.start, 0, "stmt", stmt))
     for stmt in f_ast.by_kind["assignment_statement"]:
         sc = _scope_for_offset(root, stmt.start, children_map)
-        events_by_scope.setdefault(id(sc), []).append((stmt.start, 1, stmt))
+        events_by_scope.setdefault(id(sc), []).append((stmt.start, 1, "stmt", stmt))
     for c in f_ast.by_kind["comment"]:
         if _CAST_LINE_RE.match(c.text.strip()):
             sc = _scope_for_offset(root, c.start, children_map)
-            events_by_scope.setdefault(id(sc), []).append((c.start, 2, c))
+            events_by_scope.setdefault(id(sc), []).append((c.start, 2, "cast", c))
     for call_node in f_ast.by_kind["function_call"]:
         sc = _scope_for_offset(root, call_node.start, children_map)
-        events_by_scope.setdefault(id(sc), []).append((call_node.start, 3, call_node))
-    for for_node in f_ast.by_kind["for_statement"]:
-        sc = _scope_for_offset(root, for_node.start, children_map)
-        events_by_scope.setdefault(id(sc), []).append((for_node.start, 4, for_node))
-
+        events_by_scope.setdefault(id(sc), []).append((call_node.start, 3, "call", call_node))
+    for ctrl in (
+        f_ast.by_kind["do_statement"]
+        + f_ast.by_kind["if_statement"]
+        + f_ast.by_kind["while_statement"]
+        + f_ast.by_kind["for_statement"]
+        + f_ast.by_kind["repeat_statement"]
+    ):
+        sc = _scope_for_offset(root, ctrl.start, children_map)
+        events_by_scope.setdefault(id(sc), []).append((ctrl.start, 4, "ctrl", ctrl))
     for sc in all_scopes:
+        for child_sc in children_map.get(id(sc), []):
+            if child_sc.is_func:
+                events_by_scope.setdefault(id(sc), []).append((child_sc.start, 5, "fn", child_sc))
+
+    def _seed_for_loop(sc: ScopeEnv, for_node: AstNode, body_sc: ScopeEnv) -> None:
+        hdr_bytes = f_ast.source_bytes[for_node.start : body_sc.start]
+        m_num = re.match(rb"^for\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", hdr_bytes)
+        if m_num:
+            vname = m_num.group(1).decode("ascii", errors="replace")
+            body_sc.var_timeline.setdefault(vname, []).append((body_sc.start, "integer"))
+            return
+        m_for = re.match(
+            rb"^for\s+([A-Za-z_][A-Za-z0-9_,\s]*?)\s+in\s+(ipairs|pairs)\s*\(",
+            hdr_bytes,
+        )
+        if not m_for:
+            return
+        vnames = [
+            v.strip()
+            for v in m_for.group(1).decode("ascii", errors="replace").split(",")
+            if _IDENT_RE.match(v.strip())
+        ]
+        iter_fn = m_for.group(2).decode("ascii")
+        if iter_fn == "ipairs" and vnames:
+            body_sc.var_timeline.setdefault(vnames[0], []).append((body_sc.start, "integer"))
+        lp = m_for.end() - 1
+        depth = 0
+        rp = -1
+        for pos in range(lp, len(hdr_bytes)):
+            bch = hdr_bytes[pos : pos + 1]
+            if bch == b"(":
+                depth += 1
+            elif bch == b")":
+                depth -= 1
+                if depth == 0:
+                    rp = pos
+                    break
+        if rp <= lp:
+            return
+        expr_span = _trim_span(f_ast.source_bytes, for_node.start + lp + 1, for_node.start + rp)
+        if expr_span is None:
+            return
+        expr_t = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, expr_span[0], expr_span[1])
+        if not expr_t:
+            return
+        nn_t, _ = _strip_nil_alternatives(expr_t)
+        if iter_fn == "ipairs" and len(vnames) >= 2:
+            elem_t = _extract_array_elem_type(nn_t)
+            if elem_t:
+                body_sc.var_timeline.setdefault(vnames[1], []).append((body_sc.start, elem_t))
+        elif iter_fn == "pairs" and len(vnames) >= 2:
+            kv_t = _extract_map_kv_types(nn_t)
+            if kv_t is not None:
+                body_sc.var_timeline.setdefault(vnames[0], []).append((body_sc.start, kv_t[0]))
+                body_sc.var_timeline.setdefault(vnames[1], []).append((body_sc.start, kv_t[1]))
+
+    def _process_scope(sc: ScopeEnv) -> None:
         sc_events = events_by_scope.get(id(sc), [])
         sc_events.sort(key=lambda item: (item[0], item[1]))
-        for _, kind_tag, node in sc_events:
-            if kind_tag == 4:
-                blk = next(
-                    (b for b in f_ast.by_kind["block"] if node.start < b.start <= node.end),
-                    None,
-                )
-                if blk is None:
-                    continue
-                hdr_bytes = f_ast.source_bytes[node.start : blk.start]
-                m_for = re.match(
-                    rb"^for\s+([A-Za-z_][A-Za-z0-9_,\s]*?)\s+in\s+(ipairs|pairs)\s*\(",
-                    hdr_bytes,
-                )
-                if not m_for:
-                    continue
-                vnames = [
-                    v.strip()
-                    for v in m_for.group(1).decode("ascii", errors="replace").split(",")
-                    if _IDENT_RE.match(v.strip())
-                ]
-                iter_fn = m_for.group(2).decode("ascii")
-                lp = m_for.end() - 1
-                depth = 0
-                rp = -1
-                for pos in range(lp, len(hdr_bytes)):
-                    bch = hdr_bytes[pos : pos + 1]
-                    if bch == b"(":
-                        depth += 1
-                    elif bch == b")":
-                        depth -= 1
-                        if depth == 0:
-                            rp = pos
-                            break
-                if rp <= lp:
-                    continue
-                expr_span = _trim_span(f_ast.source_bytes, node.start + lp + 1, node.start + rp)
-                if expr_span is None:
-                    continue
-                expr_t = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, expr_span[0], expr_span[1])
-                if not expr_t:
-                    continue
-                nn_t, _ = _strip_nil_alternatives(expr_t)
-                if iter_fn == "ipairs" and len(vnames) >= 2:
-                    elem_t = _extract_array_elem_type(nn_t)
-                    if elem_t:
-                        sc.for_vars.append((blk.start, blk.end, vnames[0], "integer"))
-                        sc.for_vars.append((blk.start, blk.end, vnames[1], elem_t))
-                elif iter_fn == "pairs" and len(vnames) >= 2:
-                    kv_t = _extract_map_kv_types(nn_t)
-                    if kv_t is not None:
-                        sc.for_vars.append((blk.start, blk.end, vnames[0], kv_t[0]))
-                        sc.for_vars.append((blk.start, blk.end, vnames[1], kv_t[1]))
+        for _, _, ev_kind, payload in sc_events:
+            if ev_kind == "fn":
+                child_fn: ScopeEnv = payload
+                _process_scope(child_fn)
+                for (_, vname), (target_sc, final_t) in child_fn.outer_writes.items():
+                    if target_sc is child_fn:
+                        continue
+                    pre_t = _lookup_var_type(sc, vname, child_fn.start)
+                    joined = _join_branch_types([pre_t, final_t])
+                    _record_var_write(sc, target_sc, vname, child_fn.end, joined)
                 continue
-            if kind_tag == 3:
-                args_node = f_ast.args_by_end.get(node.end)
-                if args_node is None or args_node.start <= node.start:
+
+            if ev_kind == "ctrl":
+                ctrl: AstNode = payload
+                branches = stmt_branches.get(id(ctrl), [])
+                if ctrl.kind == "for_statement" and branches:
+                    _seed_for_loop(sc, ctrl, branches[0])
+                for b_sc in branches:
+                    _process_scope(b_sc)
+                if not branches:
                     continue
-                spec, is_dot_call = _resolve_call_target(model, f_ast, opaq, root, children_map, sc, node)
+                if ctrl.kind == "do_statement":
+                    for (_, vname), (target_sc, final_t) in branches[0].outer_writes.items():
+                        _record_var_write(sc, target_sc, vname, ctrl.end, final_t)
+                elif ctrl.kind == "if_statement":
+                    all_keys: dict[tuple[int, str], ScopeEnv] = {}
+                    for b_sc in branches:
+                        for key, (target_sc, _) in b_sc.outer_writes.items():
+                            all_keys[key] = target_sc
+                    has_else, has_elseif = _direct_if_branch_flags(f_ast, ctrl)
+                    if_cond: str | None = None
+                    if not has_else and not has_elseif:
+                        hdr = f_ast.source_bytes[ctrl.start : branches[0].start].decode("utf-8", errors="replace").strip()
+                        mc_if = re.match(r"^if\b(.*)\bthen$", hdr, re.S)
+                        if mc_if:
+                            if_cond = mc_if.group(1)
+                    for key, target_sc in all_keys.items():
+                        _, vname = key
+                        pre_t = _lookup_var_type(sc, vname, ctrl.start)
+                        b_types: list[str | None] = []
+                        for b_sc in branches:
+                            if _block_always_exits(f_ast, b_sc.start, b_sc.end):
+                                continue
+                            if key in b_sc.outer_writes:
+                                b_types.append(b_sc.outer_writes[key][1])
+                            else:
+                                b_types.append(pre_t)
+                        if not has_else:
+                            fall_t = pre_t
+                            if fall_t is not None and if_cond and _cond_handles_nil_by_exiting(if_cond, vname):
+                                nn, has_nil = _strip_nil_alternatives(fall_t)
+                                if has_nil and nn:
+                                    fall_t = nn
+                            b_types.append(fall_t)
+                        if b_types:
+                            joined = _join_branch_types(b_types)
+                            _record_var_write(sc, target_sc, vname, ctrl.end, joined)
+                elif ctrl.kind in ("while_statement", "for_statement"):
+                    for key, (target_sc, final_t) in branches[0].outer_writes.items():
+                        _, vname = key
+                        pre_t = _lookup_var_type(sc, vname, ctrl.start)
+                        joined = _join_branch_types([pre_t, final_t])
+                        _record_var_write(sc, target_sc, vname, ctrl.end, joined)
+                elif ctrl.kind == "repeat_statement":
+                    body_txt = f_ast.source_bytes[branches[0].start : ctrl.end].decode("utf-8", errors="replace")
+                    has_break = bool(re.search(r"\bbreak\b", body_txt))
+                    for key, (target_sc, final_t) in branches[0].outer_writes.items():
+                        _, vname = key
+                        if has_break:
+                            pre_t = _lookup_var_type(sc, vname, ctrl.start)
+                            joined = _join_branch_types([pre_t, final_t])
+                        else:
+                            joined = final_t
+                        _record_var_write(sc, target_sc, vname, ctrl.end, joined)
+                continue
+
+            if ev_kind == "call":
+                call_node: AstNode = payload
+                args_node = f_ast.args_by_end.get(call_node.end)
+                if args_node is None or args_node.start <= call_node.start:
+                    continue
+                spec, is_dot_call = _resolve_call_target(model, f_ast, opaq, root, children_map, sc, call_node)
                 if spec is None:
                     continue
                 arg_spans = _extract_call_arg_spans(f_ast, args_node, opaq)
@@ -2009,24 +2862,26 @@ def _build_scopes(
                             param.type_expr,
                         )
                 continue
-            if kind_tag == 2:
-                mc = _CAST_LINE_RE.match(node.text.strip())
+
+            if ev_kind == "cast":
+                c_node: AstNode = payload
+                mc = _CAST_LINE_RE.match(c_node.text.strip())
                 if not mc:
                     continue
                 vname, raw_cast = mc.group(1), mc.group(2).strip()
                 if not _IDENT_RE.match(vname):
                     continue
                 target_sc = _lookup_declared_var_scope(sc, vname)
-                cur_t = _lookup_var_type(sc, vname, node.start)
+                cur_t = _lookup_var_type(sc, vname, c_node.start)
                 if raw_cast in ("-?", "-nil"):
                     if cur_t is not None:
                         non_nil, _ = _strip_nil_alternatives(cur_t)
                         if non_nil:
-                            target_sc.var_timeline.setdefault(vname, []).append((node.end, non_nil))
+                            _record_var_write(sc, target_sc, vname, c_node.end, non_nil)
                     continue
                 if raw_cast in ("+?", "+nil"):
                     if cur_t is not None and not _strip_nil_alternatives(cur_t)[1]:
-                        target_sc.var_timeline.setdefault(vname, []).append((node.end, f"{cur_t}|nil"))
+                        _record_var_write(sc, target_sc, vname, c_node.end, f"{cur_t}|nil")
                     continue
                 ctype, _ = _scan_balanced_type(raw_cast)
                 if not ctype:
@@ -2038,22 +2893,23 @@ def _build_scopes(
                     cur_alts = [_strip_outer_parens(p) for p in _flatten_union_parts(cur_non_nil)]
                     if not (_type_compatible(model, cur_t, ctype) or any(_type_compatible(model, alt, ctype) for alt in cur_alts)):
                         continue
-                target_sc.var_timeline.setdefault(vname, []).append((node.end, ctype))
+                _record_var_write(sc, target_sc, vname, c_node.end, ctype)
                 continue
 
             # `variable_declaration` or `assignment_statement`
-            anns = _preceding_annotations(f_ast, node.start)
+            stmt: AstNode = payload
+            anns = _preceding_annotations(f_ast, stmt.start)
             explicit_types: list[str] = []
             for a in anns:
                 mt = _TYPE_LINE_RE.match(a)
                 if mt:
                     explicit_types = _split_top_level(mt.group(1), ",")
 
-            eq_idx = _find_top_level_assign_eq(f_ast, node, opaq)
+            eq_idx = _find_top_level_assign_eq(f_ast, stmt, opaq)
             if eq_idx < 0:
-                if node.kind != "variable_declaration":
+                if stmt.kind != "variable_declaration":
                     continue
-                lhs_text = node.text.strip()
+                lhs_text = stmt.text.strip()
                 if lhs_text.startswith("local "):
                     lhs_text = lhs_text[len("local ") :].strip()
                 names = [n.strip() for n in lhs_text.split(",") if _IDENT_RE.match(n.strip())]
@@ -2062,61 +2918,77 @@ def _build_scopes(
                         t_expr, _ = _scan_balanced_type(explicit_types[idx], allow_comma=True)
                         if t_expr:
                             sc.var_declared[vname] = t_expr
-                    sc.var_timeline.setdefault(vname, []).append((node.end, "nil"))
+                    sc.var_timeline.setdefault(vname, []).append((stmt.end, "nil"))
                 continue
 
-            lhs_raw = _slice_text(f_ast, node.start, eq_idx).strip()
-            if node.kind == "variable_declaration" and lhs_raw.startswith("local "):
-                lhs_raw = lhs_raw[len("local ") :].strip()
-            lhs_parts = [p.strip() for p in lhs_raw.split(",")]
-            rhs_spans = _split_top_level_span(f_ast, eq_idx + 1, node.end, opaq)
+            lhs_start = stmt.start
+            if stmt.kind == "variable_declaration":
+                raw_prefix = _slice_text(f_ast, stmt.start, eq_idx)
+                m_loc = re.match(r"^\s*local\b", raw_prefix)
+                if m_loc:
+                    lhs_start += m_loc.end()
+            lhs_spans = _split_top_level_span(f_ast, lhs_start, eq_idx, opaq)
+            rhs_spans = _split_top_level_span(f_ast, eq_idx + 1, stmt.end, opaq)
 
-            if len(rhs_spans) == 1 and len(lhs_parts) == 1:
+            if len(rhs_spans) == 1 and len(lhs_spans) == 1:
+                l0_txt = _slice_text(f_ast, lhs_spans[0][0], lhs_spans[0][1]).strip()
                 r0_s, r0_e = _unwrap_parens_span(f_ast, rhs_spans[0][0], rhs_spans[0][1], opaq)
-                if f_ast.span_map["function_definition"].get((r0_s, r0_e)) is not None:
+                if _IDENT_RE.match(l0_txt) and f_ast.span_map["function_definition"].get((r0_s, r0_e)) is not None:
                     continue
 
-            if len(rhs_spans) == 1 and len(lhs_parts) > 1:
+            if len(rhs_spans) == 1 and len(lhs_spans) > 1:
                 r0_s, r0_e = _unwrap_parens_span(f_ast, rhs_spans[0][0], rhs_spans[0][1], opaq)
                 call_node = f_ast.span_map["function_call"].get((r0_s, r0_e))
                 if call_node is not None:
                     rets = _call_return_types(model, f_ast, opaq, root, children_map, sc, call_node)
-                    for idx, raw_lhs in enumerate(lhs_parts):
-                        if not _IDENT_RE.match(raw_lhs):
-                            continue
-                        target_sc = sc if node.kind == "variable_declaration" else _lookup_declared_var_scope(sc, raw_lhs)
+                    for idx, (ls, le) in enumerate(lhs_spans):
+                        raw_lhs = _slice_text(f_ast, ls, le).strip()
                         inferred = rets[idx] if idx < len(rets) else None
+                        if not _IDENT_RE.match(raw_lhs):
+                            if stmt.kind == "assignment_statement":
+                                _check_lhs_mutation(
+                                    model, f_ast, opaq, root, children_map, sc, ls, le, None, inferred, violations, checked_tables
+                                )
+                            continue
+                        target_sc = sc if stmt.kind == "variable_declaration" else _lookup_declared_var_scope(sc, raw_lhs)
                         decl_t: str | None = None
                         if idx < len(explicit_types):
                             decl_t, _ = _scan_balanced_type(explicit_types[idx], allow_comma=True)
-                        elif node.kind == "assignment_statement" and raw_lhs in target_sc.var_declared:
+                            if stmt.kind == "variable_declaration" and decl_t:
+                                target_sc.var_declared[raw_lhs] = decl_t
+                        elif stmt.kind == "assignment_statement" and raw_lhs in target_sc.var_declared:
                             decl_t = target_sc.var_declared[raw_lhs]
                         if decl_t:
                             if _type_requires_check(model, decl_t):
-                                if inferred is not None and _type_compatible(model, inferred, decl_t):
-                                    target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
-                                else:
-                                    target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, inferred))
+                                val_t = decl_t if (inferred is not None and _type_compatible(model, inferred, decl_t)) else inferred
                             else:
-                                target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
+                                val_t = decl_t
                         else:
-                            target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, inferred))
+                            val_t = inferred
+                        _record_var_write(sc, target_sc, raw_lhs, stmt.end, val_t)
                     continue
 
-            for idx, raw_lhs in enumerate(lhs_parts):
+            for idx, (ls, le) in enumerate(lhs_spans):
+                raw_lhs = _slice_text(f_ast, ls, le).strip()
                 if not _IDENT_RE.match(raw_lhs):
+                    if stmt.kind == "assignment_statement":
+                        rhs_sp = rhs_spans[idx] if idx < len(rhs_spans) else None
+                        rhs_inf = "nil" if rhs_sp is None else None
+                        _check_lhs_mutation(
+                            model, f_ast, opaq, root, children_map, sc, ls, le, rhs_sp, rhs_inf, violations, checked_tables
+                        )
                     continue
-                target_sc = sc if node.kind == "variable_declaration" else _lookup_declared_var_scope(sc, raw_lhs)
+                target_sc = sc if stmt.kind == "variable_declaration" else _lookup_declared_var_scope(sc, raw_lhs)
                 decl_t = None
                 if idx < len(explicit_types):
                     decl_t, _ = _scan_balanced_type(explicit_types[idx], allow_comma=True)
-                    if node.kind == "variable_declaration" and decl_t:
+                    if stmt.kind == "variable_declaration" and decl_t:
                         target_sc.var_declared[raw_lhs] = decl_t
-                elif node.kind == "assignment_statement" and raw_lhs in target_sc.var_declared:
+                elif stmt.kind == "assignment_statement" and raw_lhs in target_sc.var_declared:
                     decl_t = target_sc.var_declared[raw_lhs]
 
                 if idx >= len(rhs_spans):
-                    target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, "nil"))
+                    _record_var_write(sc, target_sc, raw_lhs, stmt.end, "nil")
                     continue
 
                 r_s, r_e = _unwrap_parens_span(f_ast, rhs_spans[idx][0], rhs_spans[idx][1], opaq)
@@ -2139,28 +3011,43 @@ def _build_scopes(
                                 violations,
                                 checked_tables,
                             )
-                        target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
+                        non_nil_decl, _ = _strip_nil_alternatives(decl_t)
+                        _record_var_write(sc, target_sc, raw_lhs, stmt.end, non_nil_decl or decl_t)
                     elif decl_t:
-                        target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
+                        non_nil_decl, _ = _strip_nil_alternatives(decl_t)
+                        _record_var_write(sc, target_sc, raw_lhs, stmt.end, non_nil_decl or decl_t)
                     else:
-                        target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, "table"))
+                        _record_var_write(sc, target_sc, raw_lhs, stmt.end, "table")
                     continue
 
                 inferred = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, r_s, r_e)
-                # Allow `setmetatable({}, mt)` under `---@type T[]` or `---@type table<K, V>`.
+                # Allow `setmetatable({}, mt)` and `mare.json.array(...)` under `---@type T[]` / `---@type table<K, V>`.
                 if inferred in ("table", "any") and decl_t and (
                     _extract_array_elem_type(decl_t) is not None or _extract_map_kv_types(decl_t) is not None
                 ):
                     call_node = f_ast.span_map["function_call"].get((r_s, r_e))
                     if call_node is not None:
                         c_args = f_ast.args_by_end.get(call_node.end)
-                        if c_args is not None and _slice_text(f_ast, call_node.start, c_args.start).strip() == "setmetatable":
+                        if c_args is not None:
+                            callee_nm = _slice_text(f_ast, call_node.start, c_args.start).strip()
                             arg_spans = _extract_call_arg_spans(f_ast, c_args, opaq)
-                            if arg_spans:
+                            if callee_nm == "setmetatable" and arg_spans:
                                 a0_s, a0_e = _unwrap_parens_span(f_ast, arg_spans[0][0], arg_spans[0][1], opaq)
                                 a0_tbl = f_ast.span_map["table_constructor"].get((a0_s, a0_e))
                                 if a0_tbl is not None and not _direct_fields_of_table(f_ast, a0_tbl):
                                     inferred = decl_t
+                            elif callee_nm == "mare.json.array" and arg_spans is not None:
+                                if not arg_spans:
+                                    inferred = decl_t
+                                elif len(arg_spans) == 1:
+                                    a0_s, a0_e = _unwrap_parens_span(f_ast, arg_spans[0][0], arg_spans[0][1], opaq)
+                                    a0_tbl = f_ast.span_map["table_constructor"].get((a0_s, a0_e))
+                                    if a0_tbl is not None and not _direct_fields_of_table(f_ast, a0_tbl):
+                                        inferred = decl_t
+                                    else:
+                                        a0_inf = _infer_expr_type(model, f_ast, opaq, root, children_map, sc, a0_s, a0_e)
+                                        if a0_inf is not None and _type_compatible(model, a0_inf, decl_t):
+                                            inferred = decl_t
                 # Handle `opts = opts or {}` / `local tls = cond and { ... } or nil` when RHS contains a table literal and validates cleanly.
                 if inferred is None:
                     bin_split = _split_binary_or_and(f_ast, r_s, r_e, opaq)
@@ -2190,6 +3077,7 @@ def _build_scopes(
                                     cand_t
                                     and l_inf is not None
                                     and _type_requires_check(model, cand_t)
+                                    and _empty_table_satisfies_type(model, cand_t)
                                     and _type_compatible(model, l_inf, f"{cand_t}|nil")
                                 ):
                                     tmp_errs = []
@@ -2201,14 +3089,16 @@ def _build_scopes(
                 if decl_t:
                     if _type_requires_check(model, decl_t):
                         if inferred is not None and _type_compatible(model, inferred, decl_t):
-                            target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
+                            val_t = decl_t
                         else:
-                            target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, inferred))
+                            val_t = inferred
                     else:
-                        target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, decl_t))
+                        val_t = decl_t
                 else:
-                    target_sc.var_timeline.setdefault(raw_lhs, []).append((node.end, inferred))
+                    val_t = inferred
+                _record_var_write(sc, target_sc, raw_lhs, stmt.end, val_t)
 
+    _process_scope(root)
     return root, children_map
 
 
@@ -2329,16 +3219,15 @@ def _narrow_nullable_in_blocks(
                     (b for b in f_ast.by_kind["block"] if if_node.start < b.start <= if_node.end),
                     None,
                 )
-                hdr_txt = (
-                    f_ast.source_bytes[if_node.start : if_blk.start].decode("utf-8", errors="replace")
-                    if if_blk is not None
-                    else if_node.text
-                )
-                body_txt = if_blk.text if if_blk is not None else if_node.text
+                if if_blk is None:
+                    continue
+                hdr_txt = f_ast.source_bytes[if_node.start : if_blk.start].decode("utf-8", errors="replace")
+                has_else, has_elseif = _direct_if_branch_flags(f_ast, if_node)
                 if (
-                    re.search(rf"^\s*if\s+(?:\(\s*)?type\(\s*{esc}\s*\)\s*==\s*['\"]function['\"]\s*\)?", hdr_txt)
-                    and re.search(r"\b(?:return|error\s*\(|(?:[A-Za-z_][A-Za-z0-9_]*\.)?fail\s*\()", body_txt)
-                    and not re.search(r"\belse\b|\belseif\b", if_node.text)
+                    not has_else
+                    and not has_elseif
+                    and re.search(rf"^\s*if\s+(?:\(\s*)?type\(\s*{esc}\s*\)\s*==\s*['\"]function['\"]\s*\)?", hdr_txt)
+                    and _block_always_exits(f_ast, if_blk.start, if_blk.end, allow_break=True)
                 ):
                     parts = [
                         p
@@ -2352,13 +3241,6 @@ def _narrow_nullable_in_blocks(
     if not has_nil or not non_nil:
         return cur_t
 
-    pos_cond_re = re.compile(
-        rf"(?:\bif|\belseif|\band)\s*\(?\s*{esc}\b(?!\s*==\s*nil)(?!\s*~=\s*nil\s*\)\s*==)"
-        rf"|\b{esc}\s*~=\s*nil\b"
-        rf"|\btype\(\s*{esc}\s*\)\s*==\s*['\"]table['\"]"
-    )
-    neg_cond_re = re.compile(rf"\bnot\s+{esc}\b|\b{esc}\s*==\s*nil\b|\bor\b")
-
     # 1. Check `if cond then ... end` / `elseif cond then ... end` headers enclosing `at_offset`.
     for stmt in f_ast.by_kind["if_statement"] + f_ast.by_kind["elseif_statement"]:
         if not (stmt.start <= at_offset <= stmt.end and stmt.start >= last_write_off):
@@ -2370,8 +3252,9 @@ def _narrow_nullable_in_blocks(
         if first_blk is None or not (first_blk.start <= at_offset <= first_blk.end):
             continue
         # Ensure `at_offset` isn't inside an `elseif` or `else` sibling after `first_blk`.
-        cond_text = f_ast.source_bytes[stmt.start : first_blk.start].decode("utf-8", errors="replace")
-        if pos_cond_re.search(cond_text) and not neg_cond_re.search(cond_text):
+        hdr_txt = f_ast.source_bytes[stmt.start : first_blk.start].decode("utf-8", errors="replace").strip()
+        m_cond = re.match(r"^(?:elseif|if)\b(.*)\bthen$", hdr_txt, re.S)
+        if m_cond and _cond_implies_non_nil(m_cond.group(1), var_name):
             return non_nil
 
     # 2. Check early-return `if not x then return ... end` / `assert(x)` directly in enclosing blocks.
@@ -2391,27 +3274,21 @@ def _narrow_nullable_in_blocks(
             # Must belong directly to `blk` (not nested inside an inner block of `blk`).
             if any(s <= if_node.start and if_node.end <= e for s, e in inner_blks):
                 continue
+            has_else, has_elseif = _direct_if_branch_flags(f_ast, if_node)
+            if has_else or has_elseif:
+                continue
             if_blk = next(
                 (b for b in f_ast.by_kind["block"] if if_node.start < b.start <= if_node.end),
                 None,
             )
-            hdr_txt = (
-                f_ast.source_bytes[if_node.start : if_blk.start].decode("utf-8", errors="replace")
-                if if_blk is not None
-                else if_node.text
-            )
-            body_txt = if_blk.text if if_blk is not None else if_node.text
-            if_txt = if_node.text
+            if if_blk is None:
+                continue
+            hdr_txt = f_ast.source_bytes[if_node.start : if_blk.start].decode("utf-8", errors="replace").strip()
+            m_cond = re.match(r"^if\b(.*)\bthen$", hdr_txt, re.S)
             if (
-                re.search(rf"^\s*if\s+(?:\(\s*)?(?:not\s+{esc}\b|{esc}\s*==\s*nil)\b", hdr_txt)
-                and (
-                    re.search(r"\b(?:return|error\s*\(|(?:[A-Za-z_][A-Za-z0-9_]*\.)?fail\s*\()", body_txt)
-                    or (
-                        re.search(r"\bbreak\b", body_txt)
-                        and not re.search(r"\b(?:for|while|repeat|function)\b", body_txt)
-                    )
-                )
-                and not re.search(r"\belse\b|\belseif\b", if_txt)
+                m_cond
+                and _cond_handles_nil_by_exiting(m_cond.group(1), var_name)
+                and _block_always_exits(f_ast, if_blk.start, if_blk.end, allow_break=True)
             ):
                 return non_nil
         # Inspect direct `assert(x)` before `at_offset` outside inner blocks.
@@ -2445,6 +3322,18 @@ def _infer_expr_type(
     end: int,
 ) -> str | None:
     start, end = _unwrap_parens_span(f_ast, start, end, opaq)
+    # Honor inline non-closed `--[[@as T]]` casts (e.g. `(mare.o --[[@as table]])`), never closed targets.
+    if end > start:
+        tail_c = next(
+            (c for c in f_ast.by_kind["comment"] if start < c.start and c.end <= end and not _slice_text(f_ast, c.end, end).strip()),
+            None,
+        )
+        if tail_c is not None:
+            m_as = re.match(r"^--\[\[\s*@as\s+(.+?)\s*\]\]$", tail_c.text.strip(), re.S)
+            if m_as:
+                as_t, _ = _scan_balanced_type(m_as.group(1))
+                if as_t and not _type_requires_check(model, as_t):
+                    return as_t
     text = _slice_text(f_ast, start, end).strip()
     if not text:
         return None
@@ -2466,37 +3355,79 @@ def _infer_expr_type(
             op, left, right = bin_split
             r_type = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, right[0], right[1])
             if op == "and":
-                return r_type
+                if r_type is None:
+                    return None
+                l_type = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, left[0], left[1])
+                falsy = _falsy_types_of_expr(model, f_ast, opaq, left, l_type)
+                extra: list[str] = []
+                r_parts = [_strip_outer_parens(p) for p in _flatten_union_parts(r_type)]
+                _, r_has_nil = _strip_nil_alternatives(r_type)
+                for ft in falsy:
+                    if ft == "nil" and not r_has_nil:
+                        extra.append("nil")
+                    elif ft == "false" and "false" not in r_parts and "boolean" not in r_parts:
+                        extra.append("false")
+                return " | ".join([r_type] + extra) if extra else r_type
             l_type = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, left[0], left[1])
             if l_type is not None and r_type is not None:
-                if r_type != "nil":
-                    l_clean, _ = _strip_nil_alternatives(l_type)
-                    l_type = l_clean or l_type
-                return f"{l_type} | {r_type}"
+                l_truthy = _strip_falsy_alternatives(l_type)
+                if not l_truthy:
+                    return r_type
+                return f"{l_truthy} | {r_type}"
             if l_type is not None and r_type is None:
                 br_s, br_e = _unwrap_parens_span(f_ast, right[0], right[1], opaq)
                 br_tbl = f_ast.span_map["table_constructor"].get((br_s, br_e))
                 if br_tbl is not None and not _direct_fields_of_table(f_ast, br_tbl):
-                    l_clean, _ = _strip_nil_alternatives(l_type)
-                    if l_clean:
+                    l_clean = _strip_falsy_alternatives(l_type)
+                    if l_clean and _empty_table_satisfies_type(model, l_clean):
                         return l_clean
             return None
-        if ".." in text:
-            inner_opaq = [
-                (n.start, n.end)
-                for n in (opaq + f_ast.by_kind["binary_expression"])
-                if n.start >= start and n.end <= end and (n.start > start or n.end < end)
-            ]
-            raw = f_ast.source_bytes
-            i = start
-            while i + 1 < end:
-                hit = next((e for s, e in inner_opaq if s <= i < e), None)
-                if hit is not None:
-                    i = hit
-                    continue
-                if raw[i : i + 2] == b".." and raw[i : i + 3] != b"...":
-                    return "string"
-                i += 1
+        inner_opaq = sorted(
+            (n.start, n.end)
+            for n in (opaq + f_ast.by_kind["binary_expression"])
+            if n.start >= start and n.end <= end and (n.start > start or n.end < end)
+        )
+        raw = f_ast.source_bytes
+        i = start
+        while i < end:
+            hit = next((e for s, e in inner_opaq if s <= i < e), None)
+            if hit is not None:
+                i = hit
+                continue
+            if raw[i : i + 2] == b".." and raw[i : i + 3] != b"...":
+                return "string"
+            if raw[i : i + 2] in (b"==", b"~=", b"<=", b">="):
+                return "boolean"
+            if raw[i : i + 2] in (b"//", b"<<", b">>"):
+                return "integer"
+            b1 = raw[i : i + 1]
+            if b1 in (b"<", b">") and raw[i : i + 2] not in (b"<<", b">>"):
+                return "boolean"
+            if b1 in (b"&", b"|", b"~"):
+                return "integer"
+            if b1 in (b"+", b"-", b"*", b"%", b"/", b"^"):
+                # Avoid confusing unary `-` at the start of the RHS/LHS.
+                ls = _trim_span(raw, start, i)
+                rs = _trim_span(raw, i + 1, end)
+                if ls is not None and rs is not None:
+                    lt = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, ls[0], ls[1])
+                    rt = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, rs[0], rs[1])
+                    if b1 in (b"/", b"^"):
+                        return "number"
+                    if lt is not None and rt is not None:
+                        la = lt.strip()
+                        ra = rt.strip()
+                        if la == "integer" and ra == "integer":
+                            return "integer"
+                        if la in ("integer", "number") and ra in ("integer", "number"):
+                            return "number"
+                    return None
+            i += 1
+    else:
+        if text.startswith("#") and f_ast.span_map["function_call"].get((start, end)) is None:
+            return "integer"
+        if text.startswith("not ") or text.startswith("not("):
+            return "boolean"
     if _IDENT_RE.match(text):
         if text in model.globals:
             return model.globals[text]
@@ -2564,7 +3495,7 @@ def _infer_expr_type(
                             return f"{ft}|nil"
                         return ft
                 elif alt_c.startswith("{") and alt_c.endswith("}"):
-                    rec = _parse_inline_record(alt_c)
+                    rec = _parse_inline_record(alt_c, allow_open=True)
                     if rec is not None and field_part in rec.fields:
                         ft = rec.fields[field_part]
                         _, has_nil = _strip_nil_alternatives(ft)
@@ -2593,6 +3524,12 @@ def _infer_expr_type(
                         return f"__wsfact:{mod_name}"
                     if mod_name and mod_name in model.workspace_modules:
                         return f"__wsmod:{mod_name}"
+            if callee == "mare.json.array":
+                arr_spans = _extract_call_arg_spans(f_ast, args_node, opaq)
+                if arr_spans and len(arr_spans) == 1:
+                    a0_t = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, arr_spans[0][0], arr_spans[0][1])
+                    if a0_t is not None and _extract_array_elem_type(a0_t) is not None:
+                        return a0_t
             if re.search(r":(?:format|upper|lower|sub|gsub|match|rep|reverse)$", callee) or re.match(
                 r"^string\.(?:format|upper|lower|sub|gsub|match|rep|char)$", callee
             ):
@@ -2639,14 +3576,34 @@ def _resolve_call_target(
         )
         meth = callee_text[colon_pos + 1 :].strip()
         if obj_type:
-            for alt in _split_top_level(obj_type, "|"):
-                cname = alt.strip().rstrip("?")
+            seen_m_al: set[str] = set()
+            m_queue = list(_flatten_union_parts(obj_type))
+            while m_queue:
+                cname = _strip_outer_parens(m_queue.pop(0)).rstrip("?")
+                if not cname or cname == "nil":
+                    continue
+                if cname in model.aliases and cname not in seen_m_al:
+                    seen_m_al.add(cname)
+                    m_queue.extend(_flatten_union_parts(model.aliases[cname]))
+                    continue
                 if cname.startswith("__wsmod:"):
                     ws_funcs = model.workspace_modules.get(cname[len("__wsmod:") :], {})
                     if meth in ws_funcs:
                         return ws_funcs[meth], False
-                if cname in model.classes and meth in model.classes[cname].methods:
-                    return model.classes[cname].methods[meth], False
+                if cname in model.classes:
+                    if meth in model.classes[cname].methods:
+                        return model.classes[cname].methods[meth], False
+                    _, _, _, _, cfields, _ = _class_effective_fields(model, cname)
+                    if meth in cfields:
+                        fspecs = _extract_fun_specs_from_type(model, cfields[meth])
+                        if fspecs:
+                            return fspecs[0], False
+                if cname.startswith("{") and cname.endswith("}"):
+                    rec = _parse_inline_record(cname, allow_open=True)
+                    if rec is not None and meth in rec.fields:
+                        fspecs = _extract_fun_specs_from_type(model, rec.fields[meth])
+                        if fspecs:
+                            return fspecs[0], False
         lfn = _lookup_local_func(scope, f"{obj_text}:{meth}")
         if lfn is not None:
             return lfn, False
@@ -2667,8 +3624,16 @@ def _resolve_call_target(
             else None
         )
         if obj_type:
-            for alt in _split_top_level(obj_type, "|"):
-                cname = alt.strip().rstrip("?")
+            seen_call_al: set[str] = set()
+            call_queue = list(_flatten_union_parts(obj_type))
+            while call_queue:
+                cname = _strip_outer_parens(call_queue.pop(0)).rstrip("?")
+                if not cname or cname == "nil":
+                    continue
+                if cname in model.aliases and cname not in seen_call_al:
+                    seen_call_al.add(cname)
+                    call_queue.extend(_flatten_union_parts(model.aliases[cname]))
+                    continue
                 if cname.startswith("__wsmod:"):
                     ws_funcs = model.workspace_modules.get(cname[len("__wsmod:") :], {})
                     if fn_name in ws_funcs:
@@ -2677,15 +3642,21 @@ def _resolve_call_target(
                 full = f"{cname}.{fn_name}"
                 if full in model.functions:
                     return model.functions[full], False
-                if cname in model.classes and fn_name in model.classes[cname].methods:
-                    spec = model.classes[cname].methods[fn_name]
-                    return spec, True
+                if cname in model.classes:
+                    if fn_name in model.classes[cname].methods:
+                        spec = model.classes[cname].methods[fn_name]
+                        return spec, True
+                    _, _, _, _, cfields, _ = _class_effective_fields(model, cname)
+                    if fn_name in cfields:
+                        fspecs = _extract_fun_specs_from_type(model, cfields[fn_name])
+                        if fspecs:
+                            return fspecs[0], fspecs[0].is_method
                 if cname.startswith("{") and cname.endswith("}"):
-                    rec = _parse_inline_record(cname)
+                    rec = _parse_inline_record(cname, allow_open=True)
                     if rec is not None and fn_name in rec.fields:
-                        fspec = _parse_fun_signature(rec.fields[fn_name])
-                        if fspec is not None:
-                            return fspec, fspec.is_method
+                        fspecs = _extract_fun_specs_from_type(model, rec.fields[fn_name])
+                        if fspecs:
+                            return fspecs[0], fspecs[0].is_method
         lfn = _lookup_local_func(scope, callee_text) or _lookup_local_func(scope, f"{obj_text}:{fn_name}")
         if lfn is not None:
             return lfn, lfn.is_method
@@ -2873,7 +3844,11 @@ def _check_table_literal(
                 else:
                     ftype = rec.fields[key_name]
                     if _type_requires_check(model, ftype):
-                        eff_type = f"{ftype}|nil" if (key_name in rec.optional_fields and not ftype.endswith("?") and "nil" not in ftype) else ftype
+                        eff_type = (
+                            f"{ftype}|nil"
+                            if (key_name in rec.optional_fields and not _strip_nil_alternatives(ftype)[1])
+                            else ftype
+                        )
                         _check_value_against_type(
                             model,
                             f_ast,
@@ -2900,7 +3875,7 @@ def _check_table_literal(
 def _split_binary_or_and(
     f_ast: FileAst, start: int, end: int, opaq: list[AstNode]
 ) -> tuple[str, tuple[int, int], tuple[int, int]] | None:
-    """Split a `binary_expression` `[start, end)` on its top-level `or` / `and` operator."""
+    """Split a `binary_expression` `[start, end)` on its lowest-precedence top-level `or` / `and`."""
     bin_node = _node_by_span(f_ast.by_kind["binary_expression"], start, end)
     if bin_node is None:
         return None
@@ -2911,24 +3886,85 @@ def _split_binary_or_and(
     ]
     inner_opaq.sort()
     raw = f_ast.source_bytes
-    i = start
-    while i < end:
-        containing = next((e for s, e in inner_opaq if s <= i < e), None)
-        if containing is not None:
-            i = containing
-            continue
-        for kw in (b"or", b"and"):
-            klen = len(kw)
+    for kw in (b"or", b"and"):
+        klen = len(kw)
+        last_match: tuple[int, int] | None = None
+        i = start
+        while i < end:
+            containing = next((e for s, e in inner_opaq if s <= i < e), None)
+            if containing is not None:
+                i = containing
+                continue
             if raw[i : i + klen] == kw:
                 prev_ok = i == start or raw[i - 1 : i] in b" \t\r\n)"
                 next_ok = i + klen <= end and raw[i + klen : i + klen + 1] in b" \t\r\n("
                 if prev_ok and next_ok:
-                    left = _trim_span(raw, start, i)
-                    right = _trim_span(raw, i + klen, end)
-                    if left is not None and right is not None:
-                        return kw.decode("ascii"), left, right
-        i += 1
+                    last_match = (i, i + klen)
+            i += 1
+        if last_match is not None:
+            left = _trim_span(raw, start, last_match[0])
+            right = _trim_span(raw, last_match[1], end)
+            if left is not None and right is not None:
+                return kw.decode("ascii"), left, right
     return None
+
+
+def _falsy_types_of_expr(
+    model: TypeModel,
+    f_ast: FileAst,
+    opaq: list[AstNode],
+    span: tuple[int, int],
+    inferred_type: str | None,
+) -> list[str]:
+    """Return falsy Lua types (`\"false\"`, `\"nil\"`) that `span` can evaluate to."""
+    s, e = _unwrap_parens_span(f_ast, span[0], span[1], opaq)
+    text = _slice_text(f_ast, s, e).strip()
+    if text == "true" or _NUM_LITERAL_RE.match(text) or _is_string_literal(text) is not None:
+        return []
+    if (
+        f_ast.span_map["table_constructor"].get((s, e)) is not None
+        or f_ast.span_map["function_definition"].get((s, e)) is not None
+    ):
+        return []
+    if inferred_type is not None:
+        can_nil = False
+        can_false = False
+        seen: set[str] = set()
+        queue = [_strip_outer_parens(p) for p in _split_top_level(inferred_type, "|")]
+        while queue:
+            alt = queue.pop(0)
+            if not alt:
+                continue
+            if alt.endswith("?"):
+                can_nil = True
+                alt = _strip_outer_parens(alt[:-1])
+                if not alt:
+                    continue
+            if alt in model.aliases:
+                if alt in seen:
+                    continue
+                seen.add(alt)
+                queue.extend(_strip_outer_parens(p) for p in _split_top_level(model.aliases[alt], "|"))
+                continue
+            if alt == "nil":
+                can_nil = True
+            elif alt in ("false", "boolean"):
+                can_false = True
+            elif alt == "any":
+                can_nil = True
+                can_false = True
+        out: list[str] = []
+        if can_false:
+            out.append("false")
+        if can_nil:
+            out.append("nil")
+        return out
+    # Unknown/untyped expression: boolean unary/comparisons evaluate to `boolean`, others to `false | nil`.
+    if text.startswith("not ") or text.startswith("not("):
+        return ["false"]
+    if f_ast.span_map["binary_expression"].get((s, e)) is not None and re.search(r"(?:==|~=|<=|>=|<|>)", text):
+        return ["false"]
+    return ["false", "nil"]
 
 
 def _check_table_literal_for_type(
@@ -3109,17 +4145,31 @@ def _check_value_against_type(
         op, left, right = bin_split
         if op == "or":
             _check_value_against_type(
-                model, f_ast, opaq, root, children_map, scope, left[0], left[1], f"{expected_expr}|nil", context_label, violations, checked_tables
+                model,
+                f_ast,
+                opaq,
+                root,
+                children_map,
+                scope,
+                left[0],
+                left[1],
+                f"{expected_expr}|nil|false",
+                context_label,
+                violations,
+                checked_tables,
             )
             _check_value_against_type(
                 model, f_ast, opaq, root, children_map, scope, right[0], right[1], expected_expr, context_label, violations, checked_tables
             )
             return
         if op == "and":
-            _check_value_against_type(
-                model, f_ast, opaq, root, children_map, scope, right[0], right[1], expected_expr, context_label, violations, checked_tables
-            )
-            return
+            l_type = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, left[0], left[1])
+            falsy = _falsy_types_of_expr(model, f_ast, opaq, left, l_type)
+            if all(_type_compatible(model, ft, expected_expr) for ft in falsy):
+                _check_value_against_type(
+                    model, f_ast, opaq, root, children_map, scope, right[0], right[1], expected_expr, context_label, violations, checked_tables
+                )
+                return
 
     tbl = _node_by_span(f_ast.by_kind["table_constructor"], a_s, a_e)
     if tbl is not None:
@@ -3127,6 +4177,36 @@ def _check_value_against_type(
             model, f_ast, opaq, root, children_map, scope, tbl, expected_expr, context_label, violations, checked_tables
         ):
             return
+
+    call_node = f_ast.span_map["function_call"].get((a_s, a_e))
+    if call_node is not None:
+        c_args = f_ast.args_by_end.get(call_node.end)
+        if c_args is not None and _slice_text(f_ast, call_node.start, c_args.start).strip() == "mare.json.array":
+            arg_spans = _extract_call_arg_spans(f_ast, c_args, opaq)
+            if arg_spans is not None:
+                nn_exp, _ = _strip_nil_alternatives(expected_expr)
+                has_arr_alt = any(
+                    _extract_array_elem_type(_strip_outer_parens(p)) is not None for p in _flatten_union_parts(nn_exp)
+                )
+                if has_arr_alt:
+                    if not arg_spans:
+                        return
+                    if len(arg_spans) == 1:
+                        _check_value_against_type(
+                            model,
+                            f_ast,
+                            opaq,
+                            root,
+                            children_map,
+                            scope,
+                            arg_spans[0][0],
+                            arg_spans[0][1],
+                            expected_expr,
+                            context_label,
+                            violations,
+                            checked_tables,
+                        )
+                        return
 
     inferred = _infer_expr_type(model, f_ast, opaq, root, children_map, scope, a_s, a_e)
     if inferred is not None:

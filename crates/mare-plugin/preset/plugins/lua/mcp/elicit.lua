@@ -98,7 +98,7 @@ local function elicit(e, client, ev, ctx, svc)
 			end
 			content[k] = j == 1
 		elseif type(enum) == "table" then
-			---@type mare.SelectItem[]
+			---@type string[]
 			local enum_items = {}
 			for idx, v in ipairs(enum) do
 				enum_items[idx] = tostring(v)

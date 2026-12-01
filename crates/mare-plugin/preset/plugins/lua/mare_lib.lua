@@ -694,6 +694,9 @@ function M.expand_argv_template(tpl, defaults, args)
 end
 
 --- Recursive copy of a table (non-tables are returned as they are).
+---@generic T
+---@param t T
+---@return T
 function M.copy_deep(t)
 	if type(t) ~= "table" then
 		return t

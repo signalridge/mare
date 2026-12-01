@@ -34,9 +34,12 @@ local function provider_cfg(name)
 	return require("llm.directory").effective_config(name)
 end
 
+---@alias llm.ReadinessEnv { active: (fun(): boolean), current: (fun(): mare.Model?), selected_model?: (fun(): string?), unresolved_model?: (fun(): any), resolve?: (fun(ref: string): mare.Model?), ensure_loaded?: (fun(prov?: string): boolean), provider: (fun(name: string): table?), provider_failure?: (fun(name: string): string?), how_to_login: (fun(name: string): string), [string]: any }
+
 --- M.new(env) -> {prepare = fn(event), ready = fn(req) -> vote | nil}
 --- env: {active = fn() -> bool, current = fn() -> model | nil, provider = fn(name) -> p | nil,
 ---       provider_failure = fn(name) -> reason | nil, how_to_login = fn(name) -> string}
+---@param env llm.ReadinessEnv
 function M.new(env)
 	-- per-model provider preparation failures: ref -> reason
 	local refused = {}

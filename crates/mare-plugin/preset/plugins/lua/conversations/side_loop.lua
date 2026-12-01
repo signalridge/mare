@@ -5,6 +5,9 @@ local lib = require("mare_lib")
 local load_project_value = lib.lazy(function()
 	return require("conversations.project_value")
 end)
+---@generic T
+---@param value T
+---@return T
 local function project_value(value)
 	return load_project_value()(value)
 end
@@ -80,6 +83,8 @@ local function seed_calls_completed(messages)
 	end
 end
 
+---@alias conversations.SeedContext { messages?: mare.Message[], [string]: any }
+---@param snapshot_ctx? conversations.SeedContext
 ---@return mare.Message[]
 function M.seed(snapshot_ctx, activity)
 	---@type mare.Message[]
@@ -193,7 +198,9 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if lib.callable(llm.constrain_request) then
 			req = llm:constrain_request(req)
 		end
-		local base_bound, wire = {}, {}
+		local base_bound = {}
+		---@type table[]
+		local wire = {}
 		if tools and lib.callable(tools.bind_declarations) then
 			base_bound, wire = tools:bind_declarations(req.tools or {})
 		end
@@ -316,6 +323,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			elseif type(msg_content) ~= "table" then
 				msg_content = mare.json.array()
 			end
+			---@type mare.Message
 			local tr = {
 				role = "tool_result",
 				tool_call_id = call.id,

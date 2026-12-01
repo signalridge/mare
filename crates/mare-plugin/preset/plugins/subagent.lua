@@ -745,10 +745,14 @@ return {
 				tool_ceiling_denied = opts.tool_ceiling_denied ~= nil and lib.copy_deep(opts.tool_ceiling_denied)
 					or nil,
 			}
-			for _, key in ipairs({ "system", "model", "effort" }) do
-				if resolved[key] == nil then
-					resolved[key] = def[key]
-				end
+			if resolved.system == nil then
+				resolved.system = def.system
+			end
+			if resolved.model == nil then
+				resolved.model = def.model
+			end
+			if resolved.effort == nil then
+				resolved.effort = def.effort
 			end
 			if types.is_read_only(type_name) then
 				resolved.permission = "read-only"
@@ -820,7 +824,11 @@ return {
 			if cli_reason then
 				lib.fail(cli_error and "invalid_arguments" or "subagent.unknown_type", cli_reason)
 			end
-			local denied, denied_list, allow = {}, mare.json.array(), mare.json.array()
+			local denied = {}
+			---@type string[]
+			local denied_list = mare.json.array()
+			---@type string[]
+			local allow = mare.json.array()
 			local cli_tools = type(mare.config.tools_enabled) == "table" and mare.config.tools_enabled or nil
 			for _, name in ipairs(def.disallowed_tools or {}) do
 				if not denied[name] then
@@ -860,6 +868,7 @@ return {
 				if type(sources) == "table" and #sources > 0 then
 					resolved.tool_discovery_sources = sources
 					if candidates then
+						---@type string[]
 						local discovery_names = mare.json.array()
 						local discovery_seen = {}
 						for _, name in ipairs(candidates) do
@@ -925,6 +934,7 @@ return {
 				allow_set.call_tool = true
 			end
 			local has_explicit_selection = candidates ~= nil
+			---@type string[]
 			local explicit_declarations = mare.json.array()
 			if has_explicit_selection then
 				for _, name in ipairs(allow) do

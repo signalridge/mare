@@ -35,8 +35,10 @@ return {
 		local lib = require("mare_lib")
 		-- the optional session and mcp services, read on each call
 		local svc = lib.followers(ctx, { "session", "mcp" })
+		---@alias cells.RunOptions { output_channel?: { close: fun() }, [any]: any }
 		local active = {}
 		local executions = {}
+		---@type table<string, cells.RunOptions>
 		local execution_options = {}
 		local owners = {}
 		local cells
@@ -86,6 +88,7 @@ return {
 			end
 			return result
 		end
+		---@param options? cells.RunOptions
 		local function execute(code, options, tctx)
 			local runtime_options = execution_options[tctx.tool_call_id] or options or {}
 			local owner = runtime_options.owner
@@ -203,6 +206,7 @@ return {
 			end
 			return id, owner
 		end
+		---@param options? cells.RunOptions
 		local function run(_, caller, code, options)
 			options = table.copy(options or {})
 			local caller_id, owner = owned(caller)

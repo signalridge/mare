@@ -361,12 +361,208 @@ def self_test(base_dir: Path | None = None, entry_script: Path | None = None) ->
         custom_vs = boundary_violations(closed_ws)
         excess_lines = {v["line"] for v in custom_vs if v["code"] == "excess-field"}
         untyped_lines = {v["line"] for v in custom_vs if v["code"] == "untyped-boundary-arg"}
-        expected_excess = {9, 10, 12, 37, 38, 42, 43, 46, 50, 64, 70, 71}
+        expected_excess = {9, 10, 12, 13, 37, 38, 42, 43, 46, 50, 55, 64, 70, 71}
         expected_untyped = {16, 18, 21, 24, 30, 36, 40, 58, 74, 76, 80}
         if excess_lines != expected_excess:
             raise RuntimeError(f"closed boundary excess-key regression: expected {sorted(expected_excess)}, got {sorted(excess_lines)}")
         if untyped_lines != expected_untyped:
             raise RuntimeError(f"closed boundary untyped-arg regression: expected {sorted(expected_untyped)}, got {sorted(untyped_lines)}")
+
+        soundness_ws = Path(directory) / "soundness_boundary"
+        workspace_at(soundness_ws)
+        (soundness_ws / "soundness.lua").write_text(
+            "\n".join(
+                [
+                    "---@alias mare.VanillaToken mare.Token",  # 1
+                    "-- Plain plugin-shaped table with nested `run = function(ctx)`",  # 2
+                    "local plugin = {",  # 3
+                    '  name = "soundness-probe",',  # 4
+                    "  helpers = {",  # 5
+                    "    {",  # 6
+                    "      run = function(ctx)",  # 7: nested `run(ctx)` must NOT be seeded as mare.Ctx
+                    "        ---@param m mare.Message",  # 8
+                    "        local function take_msg(m) end",  # 9
+                    "        take_msg(ctx.llm:complete({ messages = {} }))",  # 10: untyped-boundary-arg (ctx not mare.Ctx)
+                    "      end,",  # 11
+                    "    },",  # 12
+                    "  },",  # 13
+                    "  apply = function(ctx)",  # 14
+                    "    ---@param r mare.LlmRequest",  # 15
+                    "    local function use_req(r) end",  # 16
+                    "    ---@param r? mare.LlmRequest",  # 17
+                    "    local function use_req_opt(r) end",  # 18
+                    "    ---@param t mare.Token",  # 19
+                    "    local function use_tok(t) end",  # 20
+                    "    ---@param t? mare.Token",  # 21
+                    "    local function use_tok_opt(t) end",  # 22
+                    "    ---@param a mare.Message[]",  # 23
+                    "    local function use_arr(a) end",  # 24
+                    "    ---@param v { opt?: integer }",  # 25
+                    "    local function use_opt_rec(v) end",  # 26
+                    "    ---@param x { tok?: mare.VanillaToken }",  # 27: substring 'nil' in alias name
+                    "    local function use_van(x) end",  # 28
+                    "    use_van({ tok = nil })",  # 29: ok
+                    "    -- [P1-1] `or {}` fallback validation",  # 30
+                    "    local maybe_tok = unknown_flag and mare.task.token() or nil",  # 31
+                    "    local bad_tok = maybe_tok or {}",  # 32
+                    "    use_tok(bad_tok)",  # 33: untyped-boundary-arg (maybe_tok or {} != mare.Token)
+                    "    ---@type mare.LlmRequest|nil",  # 34
+                    "    local maybe_req = unknown_flag and { messages = {} } or nil",  # 35
+                    "    local bad_req_or = maybe_req or {}",  # 36
+                    "    use_req(bad_req_or)",  # 37: untyped-boundary-arg (messages is required)
+                    "    ---@type mare.Message[]|nil",  # 38
+                    "    local maybe_arr = unknown_flag and {} or nil",  # 39
+                    "    use_arr(maybe_arr or {})",  # 40: ok
+                    "    ---@type { opt?: integer }|nil",  # 41
+                    "    local maybe_opt = unknown_flag and {} or nil",  # 42
+                    "    use_opt_rec(maybe_opt or {})",  # 43: ok
+                    "    -- [P1-2] condition narrowing soundness",  # 44
+                    '    if maybe_req ~= "none" then use_req(maybe_req) end',  # 45: untyped-boundary-arg
+                    "    local other = unknown_builder()",  # 46
+                    "    if maybe_req == other then use_req(maybe_req) end",  # 47: untyped-boundary-arg
+                    "    if (maybe_req and unknown_flag) == false then use_req(maybe_req) end",  # 48: untyped-boundary-arg
+                    "    if maybe_req ~= nil and unknown_flag then use_req(maybe_req) end",  # 49: ok
+                    '    if type(maybe_req) == "table" then use_req(maybe_req) end',  # 50: ok
+                    "    local function early_and()",  # 51
+                    "      ---@type mare.LlmRequest|nil",  # 52
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 53
+                    "      if not m and unknown_flag then return end",  # 54
+                    "      use_req(m)",  # 55: untyped-boundary-arg
+                    "    end",  # 56
+                    "    local function early_cmp()",  # 57
+                    "      ---@type mare.LlmRequest|nil",  # 58
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 59
+                    "      if not m == false then return end",  # 60
+                    "      use_req(m)",  # 61: untyped-boundary-arg
+                    "    end",  # 62
+                    "    local function early_or_ok()",  # 63
+                    "      ---@type mare.LlmRequest|nil",  # 64
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 65
+                    "      if not m or not unknown_flag then return end",  # 66
+                    "      use_req(m)",  # 67: ok
+                    "    end",  # 68
+                    "    -- [P1-3] block scoping & branch joins",  # 69
+                    "    do",  # 70
+                    "      ---@type mare.LlmRequest",  # 71
+                    "      local scoped_r = { messages = {} }",  # 72
+                    "    end",  # 73
+                    "    use_req(scoped_r)",  # 74: untyped-boundary-arg
+                    "    if unknown_flag then",  # 75
+                    "      ---@type mare.LlmRequest",  # 76
+                    "      local if_r = { messages = {} }",  # 77
+                    "    end",  # 78
+                    "    use_req(if_r)",  # 79: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest|nil",  # 80
+                    "    local cond_cast = nil",  # 81
+                    "    if unknown_flag then",  # 82
+                    "      cond_cast = { messages = {} }",  # 83
+                    "      ---@cast cond_cast -?",  # 84
+                    "      use_req(cond_cast)",  # 85: ok
+                    "    end",  # 86
+                    "    use_req(cond_cast)",  # 87: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest",  # 88
+                    "    local cond_clobber = { messages = {} }",  # 89
+                    "    if unknown_flag then cond_clobber = unknown_builder() end",  # 90
+                    "    use_req(cond_clobber)",  # 91: untyped-boundary-arg
+                    "    -- [P2-4] standalone `cond and expr` falsy handling",  # 92
+                    "    use_req(unknown_flag and { messages = {} })",  # 93: untyped-boundary-arg
+                    "    use_req_opt(unknown_flag and { messages = {} })",  # 94: untyped-boundary-arg
+                    "    use_req_opt(unknown_flag and { messages = {} } or nil)",  # 95: ok
+                    "    use_req_opt(unknown_flag and { messages = {}, _bad = 1 } or nil)",  # 96: excess-field
+                    "    ---@param opts? { cancel?: mare.Token }",  # 97
+                    "    local function check_and_field(opts)",  # 98
+                    "      use_tok_opt(opts and opts.cancel)",  # 99: ok
+                    "      use_tok(opts and opts.cancel)",  # 100: untyped-boundary-arg
+                    "    end",  # 101
+                    "    -- [P2-5] post-declaration `.field` and `[k]` mutations",  # 102
+                    "    ---@type mare.LlmRequest",  # 103
+                    "    local mut = { messages = {} }",  # 104
+                    "    mut.cancel = {}",  # 105: untyped-boundary-arg
+                    "    mut.cancel = unknown_tok()",  # 106: untyped-boundary-arg
+                    "    mut.system = 123",  # 107: untyped-boundary-arg (mismatch)
+                    '    mut.messages[1] = { role = "user", content = {}, _bad = 1 }',  # 108: excess-field
+                    '    local dyn_k = "model"',  # 109
+                    '    mut[dyn_k] = "x"',  # 110: excess-field
+                    "    local htok = mare.task.token()",  # 111
+                    "    htok.extra = 1",  # 112: excess-field (opaque handle mutation)
+                    '    mut.system = "ok"',  # 113: ok
+                    "    mut.cancel = mare.task.token()",  # 114: ok
+                    '    mut.messages[1] = { role = "user", content = {} }',  # 115: ok
+                    "    for idx = 1, 2 do",  # 116
+                    '      mut.messages[idx] = { role = "user", content = {} }',  # 117: ok
+                    "    end",  # 118
+                    "    -- Nested `else`/`elseif` must not mark outer `if` as having `else`/`elseif`",  # 119
+                    "    ---@type mare.LlmRequest|nil",  # 120
+                    "    local nested_else_req = nil",  # 121
+                    "    if unknown_flag then",  # 122
+                    "      if other then",  # 123
+                    "        nested_else_req = { messages = {} }",  # 124
+                    "        ---@cast nested_else_req -?",  # 125
+                    "      else",  # 126
+                    "        nested_else_req = { messages = {} }",  # 127
+                    "        ---@cast nested_else_req -?",  # 128
+                    "      end",  # 129
+                    "    end",  # 130
+                    "    use_req(nested_else_req)",  # 131: untyped-boundary-arg
+                    "    ---@type mare.LlmRequest|nil",  # 132
+                    "    local nested_elseif_req = nil",  # 133
+                    "    if not nested_elseif_req then",  # 134
+                    "      if unknown_flag then",  # 135
+                    "        nested_elseif_req = { messages = {} }",  # 136
+                    "      elseif other then",  # 137
+                    "        nested_elseif_req = { messages = {} }",  # 138
+                    "      end",  # 139
+                    "    end",  # 140
+                    "    use_req(nested_elseif_req)",  # 141: untyped-boundary-arg
+                    "    -- Nested conditional/closure/comment/string `return` must not narrow outer `if`",  # 142
+                    "    local function early_nested_ret()",  # 143
+                    "      ---@type mare.LlmRequest|nil",  # 144
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 145
+                    "      if not m then",  # 146
+                    "        if unknown_flag then return end",  # 147
+                    "      end",  # 148
+                    "      use_req(m)",  # 149: untyped-boundary-arg
+                    "    end",  # 150
+                    "    local function early_closure_ret()",  # 151
+                    "      ---@type mare.LlmRequest|nil",  # 152
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 153
+                    "      if not m then",  # 154
+                    "        local f = function() return end",  # 155
+                    "      end",  # 156
+                    "      use_req(m)",  # 157: untyped-boundary-arg
+                    "    end",  # 158
+                    "    local function early_comment_ret()",  # 159
+                    "      ---@type mare.LlmRequest|nil",  # 160
+                    "      local m = unknown_flag and { messages = {} } or nil",  # 161
+                    "      if not m then",  # 162
+                    "        -- return",  # 163
+                    '        local s = "return error()"',  # 164
+                    "      end",  # 165
+                    "      use_req(m)",  # 166: untyped-boundary-arg
+                    "    end",  # 167
+                    "    ---@param fn_or_tok (fun(): mare.Token)|mare.Token|nil",  # 168
+                    "    local function fn_guard_nested(fn_or_tok)",  # 169
+                    '      if type(fn_or_tok) == "function" then',  # 170
+                    "        local f = function() return end",  # 171
+                    "        -- return",  # 172
+                    "      end",  # 173
+                    "      use_tok_opt(fn_or_tok)",  # 174: untyped-boundary-arg
+                    "    end",  # 175
+                    "  end,",  # 176
+                    "}",  # 177
+                ]
+            )
+            + "\n"
+        )
+        sound_vs = boundary_violations(soundness_ws)
+        s_excess = {v["line"] for v in sound_vs if v["code"] == "excess-field"}
+        s_untyped = {v["line"] for v in sound_vs if v["code"] == "untyped-boundary-arg"}
+        exp_s_excess = {96, 108, 110, 112}
+        exp_s_untyped = {10, 33, 37, 45, 47, 48, 55, 61, 74, 79, 87, 91, 93, 94, 100, 105, 106, 107, 131, 141, 149, 157, 166, 174}
+        if s_excess != exp_s_excess:
+            raise RuntimeError(f"soundness excess-field regression: expected {sorted(exp_s_excess)}, got {sorted(s_excess)}")
+        if s_untyped != exp_s_untyped:
+            raise RuntimeError(f"soundness untyped-arg regression: expected {sorted(exp_s_untyped)}, got {sorted(s_untyped)}")
     with isolated_temp_dir("mare-public-api-err-", base_dir=base_dir) as err_root:
         leaked_path: Path | None = None
         try:
