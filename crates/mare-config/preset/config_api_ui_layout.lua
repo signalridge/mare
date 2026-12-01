@@ -137,7 +137,14 @@ return function(mare, luatype, closest)
 							error(("region `%s` cannot be hidden"):format(rname), 0)
 						end
 					elseif rk == "max_height" then
-						if type(rv) ~= "number" or math.floor(rv) ~= rv or rv < 0 then
+						if
+							type(rv) ~= "number"
+							or rv ~= rv
+							or rv == math.huge
+							or rv == -math.huge
+							or math.floor(rv) ~= rv
+							or rv < 0
+						then
 							error(("ui.layout.regions.%s.max_height must be a positive integer"):format(rname), 0)
 						end
 						if not spec.max_height then

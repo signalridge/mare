@@ -195,6 +195,9 @@ return function(mare, deps)
 	local function article(t)
 		return (t:match("^[aeiou]") and "an " or "a ") .. t
 	end
+	local function is_finite_number(v)
+		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+	end
 	local function collect_dynamic_choices(tbl, into_set, into_extra)
 		if type(tbl) ~= "table" then
 			return
@@ -317,7 +320,14 @@ return function(mare, deps)
 			-- plain alternatives (`{ "string", "table" }`): the value is one of these Lua types
 			local actual = luatype(v)
 			for _, t in ipairs(want) do
-				if t == actual or (t == "integer" and math.type(v) == "integer") then
+				if t == "number" and actual == "number" then
+					if not is_finite_number(v) then
+						return say(("%s expects a finite number, got %s"):format(label, tostring(v)))
+					end
+					return run_custom_validate(plugin, entry, v, path, say)
+				elseif t == "integer" and math.type(v) == "integer" then
+					return run_custom_validate(plugin, entry, v, path, say)
+				elseif t ~= "number" and t ~= "integer" and t == actual then
 					return run_custom_validate(plugin, entry, v, path, say)
 				end
 			end
@@ -339,6 +349,9 @@ return function(mare, deps)
 		end
 		if expected and actual ~= expected then
 			return say(("%s expects %s, got %s"):format(label, article(want == "enum" and "string" or want), actual))
+		end
+		if (want == "number" or want == "integer") and not is_finite_number(v) then
+			return say(("%s expects a finite %s, got %s"):format(label, want, tostring(v)))
 		end
 		if want == "integer" and math.type(v) ~= "integer" and v ~= math.floor(v) then
 			return say(("%s expects an integer, got %s"):format(label, tostring(v)))
@@ -450,7 +463,7 @@ return function(mare, deps)
 		if schema then
 			if t ~= nil and type(t) ~= "table" then
 				warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
-				return true
+				return false
 			end
 			local committed_plugin = type(C.plugins) == "table" and type(C.plugins[name]) == "table" and C.plugins[name]
 				or nil
@@ -559,9 +572,15 @@ return function(mare, deps)
 								)
 							)
 							value[plugin] = nil
+						elseif type(defaults[plugin]) == "number" and not is_finite_number(opts) then
+							warn(("option `plugins.%s`: expected finite number, got %s"):format(plugin, tostring(opts)))
+							value[plugin] = nil
 						end
 					else
 						local ok = check_plugin(plugin, opts)
+						if not ok and opts ~= nil and type(opts) ~= "table" and plugin ~= "preset" then
+							value[plugin] = nil
+						end
 						if plugin == "preset" then
 							if ok == false then
 								value.preset = nil

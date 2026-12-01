@@ -137,7 +137,10 @@ validate_working = function(v, path, say)
 			say(("option `%s.still`: expected string, got %s"):format(gt_path, luatype(gt.still)))
 			ok = false
 		end
-		if gt.ms ~= nil and (type(gt.ms) ~= "number" or gt.ms ~= gt.ms or gt.ms <= 0) then
+		if
+			gt.ms ~= nil
+			and (type(gt.ms) ~= "number" or gt.ms ~= gt.ms or gt.ms == math.huge or gt.ms == -math.huge or gt.ms <= 0)
+		then
 			say(("option `%s.ms`: expected positive number, got %s"):format(gt_path, tostring(gt.ms)))
 			ok = false
 		end
@@ -1058,7 +1061,9 @@ function mare.plugin(name, t)
 		end
 		return
 	end
-	check_plugin(name, t)
+	if not check_plugin(name, t) and t ~= nil and type(t) ~= "table" then
+		return
+	end
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	local own = C.plugins[name]
@@ -1149,40 +1154,37 @@ option_proxy = function(name, path)
 			if name == "plugins" and #path == 0 and k == "preset" and runtime_write() then
 				error("`plugins.preset` cannot be modified at runtime", 0)
 			end
-			if name == "ui" then
-				local cand = type(C[name]) == "table" and deepcopy(C[name]) or {}
-				local p = { table.unpack(path) }
-				p[#p + 1] = k
-				key_set(cand, p, v)
-				if runtime_write() then
-					validate_runtime_table({ ui = cand })
-				else
-					local checked = { ui = deepcopy(cand) }
-					check_options(checked)
-					if
-						cand.working_interval_ms ~= nil
-						and (type(checked.ui) ~= "table" or checked.ui.working_interval_ms == nil)
-					then
-						return
-					end
-					if cand.working ~= nil and (type(checked.ui) ~= "table" or checked.ui.working == nil) then
-						return
-					end
-					local ok_ui = pcall(validate_ui_config, cand)
-					if not ok_ui then
-						validate_ui_config(cand)
-					end
-				end
-			elseif
-				mare.options[name]
-				and (mare.options[name].type == "object" or mare.options[name].type == "table")
-				and runtime_write()
+			local sanitized = v
+			if
+				name == "ui"
+				or (mare.options[name] and (mare.options[name].type == "object" or mare.options[name].type == "table"))
 			then
 				local cand = type(C[name]) == "table" and deepcopy(C[name]) or {}
 				local p = { table.unpack(path) }
 				p[#p + 1] = k
 				key_set(cand, p, v)
-				validate_runtime_table({ [name] = cand })
+				if runtime_write() then
+					validate_runtime_table({ [name] = cand })
+				else
+					local checked = { [name] = deepcopy(cand) }
+					check_options(checked)
+					local validated_leaf
+					if type(checked[name]) == "table" then
+						validated_leaf = key_get(checked[name], p)
+					end
+					if v ~= nil and validated_leaf == nil then
+						return
+					end
+					if type(v) == "table" and type(validated_leaf) == "table" then
+						sanitized = validated_leaf
+					end
+					if name == "ui" then
+						local ok_ui = pcall(validate_ui_config, cand)
+						if not ok_ui then
+							validate_ui_config(cand)
+						end
+					end
+				end
 			end
 			if runtime_write() then
 				remember_base(name)
@@ -1197,7 +1199,7 @@ option_proxy = function(name, path)
 				end
 				t = t[seg]
 			end
-			t[k] = v
+			t[k] = sanitized
 			local key = name
 			for _, seg in ipairs(path) do
 				key = key .. "." .. tostring(seg)
@@ -1238,21 +1240,23 @@ mare.o = setmetatable({}, {
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
+		local sanitized = value
 		if not runtime_write() then
-			local t = { [name] = value }
+			local t = { [name] = deepcopy(value) }
 			check_options(t)
 			if value ~= nil and t[name] == nil then
 				return -- invalid: reported, the default stays
 			end
+			sanitized = t[name]
 		else
 			-- a runtime write commits only a valid candidate; the old value stays otherwise
 			validate_runtime_table({ [name] = value })
 			remember_base(name)
 		end
-		C[name] = value
+		C[name] = sanitized
 		record(name, state.layer_runtime or nil, where())
 		if state.option_changed then
-			state.option_changed(name, value)
+			state.option_changed(name, sanitized)
 		end
 	end,
 })
