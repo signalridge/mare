@@ -879,7 +879,7 @@ mod tests {
             .eval()
             .unwrap();
         let impl_tbl = lua.create_table().unwrap();
-        impl_tbl.set("ping", lua.create_function(|_, _: MultiValue| Ok(true)).unwrap()).unwrap();
+        impl_tbl.set("ping", mare_shared::lua::reg::test_sync_fn(lua, |_, _: MultiValue| Ok(true)).unwrap()).unwrap();
         let val = Value::Table(impl_tbl);
         let admitted = k.admit_service(owner, "ephemeral_svc", &val, Some(opts), false).unwrap();
         k.register_admitted(owner, "ephemeral_svc", val, admitted).unwrap();

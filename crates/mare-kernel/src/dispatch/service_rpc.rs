@@ -2537,7 +2537,9 @@ mod tests {
             .eval()
             .unwrap();
         let impl_tbl = lua.create_table().unwrap();
-        impl_tbl.set("read", lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap()).unwrap();
+        impl_tbl
+            .set("read", mare_shared::lua::reg::test_sync_fn(lua, |_, _: mlua::MultiValue| Ok(true)).unwrap())
+            .unwrap();
 
         let val = Value::Table(impl_tbl);
         let admitted = k.admit_service(provider, "metrics", &val, Some(opts_missing_cap), false).unwrap();
@@ -2614,7 +2616,9 @@ mod tests {
             .unwrap();
         let impl_tbl = lua.create_table().unwrap();
         for m in ["local_only", "admin_op", "public_op", "peer_guarded"] {
-            impl_tbl.set(m, lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap()).unwrap();
+            impl_tbl
+                .set(m, mare_shared::lua::reg::test_sync_fn(lua, |_, _: mlua::MultiValue| Ok(true)).unwrap())
+                .unwrap();
         }
         let val = Value::Table(impl_tbl);
         let admitted = k.admit_service(provider, "svc", &val, Some(opts), false).unwrap();
@@ -2677,16 +2681,16 @@ mod tests {
                 let task = k.lua().create_table().unwrap();
                 task.set(
                     "token",
-                    k.lua()
-                        .create_function(|_, ()| {
-                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                        })
-                        .unwrap(),
+                    mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
                 )
                 .unwrap();
-                task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
                 mare.set("task", task).unwrap();
-                mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
                 k.lua().globals().set("mare", mare).unwrap();
                 let booted = k.cordis_boot().unwrap();
                 let mut rev_rx = k.subscribe_services_changed();

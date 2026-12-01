@@ -2840,9 +2840,12 @@ pub(crate) fn install_lua(
     let reg_panels = registry.clone();
     let k_panels = kernel.clone();
     let sid_panels = session_id_cell.clone();
-    tbl.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &tbl,
+        "mare.webserver",
         "list_panels",
-        lua.create_function(move |lua, (session_id, remote_admin, caller): (Option<String>, Option<bool>, Value)| {
+        move |lua, (session_id, remote_admin, caller): (Option<String>, Option<bool>, Value)| {
             if let Some(requested_sid) = session_id {
                 let trimmed = requested_sid.trim();
                 let current_sid = sid_panels.borrow();
@@ -2860,14 +2863,17 @@ pub(crate) fn install_lua(
             let val = serde_json::to_value(panels)
                 .map_err(|e| mlua::Error::external(format!("failed to serialize panels: {e}")))?;
             mare_shared::lua::json_to_lua(lua, &val)
-        })?,
+        },
     )?;
 
     let reg_rp = registry.clone();
     let k_rp = kernel;
-    tbl.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &tbl,
+        "mare.webserver",
         "register_panel",
-        lua.create_function(move |lua, (owner_name, params): (Option<String>, Value)| {
+        move |lua, (owner_name, params): (Option<String>, Value)| {
             let mut val = mare_shared::lua::strict_lua_to_json(lua, params).map_err(|e| {
                 mlua::Error::external(service_err("invalid_panel", format!("invalid panel specification: {e}")))
             })?;
@@ -2879,11 +2885,11 @@ pub(crate) fn install_lua(
             let k = Kernel::from_weak(&k_rp);
             let reg_id = reg_rp.register_panel(host_id, k.as_ref(), plugin, spec).map_err(mlua::Error::external)?;
             let reg_drop = Rc::downgrade(&reg_rp);
-            lua.create_function(move |_, ()| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
                 let removed = reg_drop.upgrade().is_some_and(|r| r.unregister_panel(&reg_id));
                 Ok(removed)
             })
-        })?,
+        },
     )?;
 
     let reg_r = registry.clone();
