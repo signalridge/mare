@@ -202,7 +202,9 @@ pub fn install_plugin_config_apis(
     let t_discover = std::time::Instant::now();
     let mut scope_cfg = Value::Object(Map::new());
     mare_plugin_manager::set_project_scope(&mut scope_cfg, cwd, project_trusted);
-    let sources = crate::loader::discover(&scope_cfg, cwd, project_trusted, no_user);
+    let sources = crate::pkg_binding::with_lua_integrity(lua, || {
+        crate::loader::discover(&scope_cfg, cwd, project_trusted, no_user)
+    });
     mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
     let t_definitions = std::time::Instant::now();
     let apis = declare_plugins(lua, sources, config_view)?;
@@ -431,7 +433,7 @@ pub fn finalize_packages(lua: &mlua::Lua) -> Result<()> {
 /// runtime locates them, so the plugins they ship declare their defaults and `config_schema` first
 /// and each package's opts are checked against them like every other entry point.
 pub fn merge_package_opts(lua: &mlua::Lua, config: &mut Value, config_view: Option<&mlua::Table>) -> Result<()> {
-    let sources = crate::loader::package_sources(config);
+    let sources = crate::pkg_binding::with_lua_integrity(lua, || crate::loader::package_sources(config));
     if !sources.is_empty() {
         declare_plugins(lua, sources, config_view)?;
     }

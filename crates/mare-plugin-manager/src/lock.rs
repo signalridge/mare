@@ -16,8 +16,185 @@ impl Drop for ProcessLockGuard {
 
 pub(crate) fn checkout_lock_path(checkout_dir: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let hex = hex::encode(Sha256::digest(checkout_dir.to_string_lossy().as_bytes()));
+    let key = checkout_identity_key(checkout_dir);
+    let hex = hex::encode(Sha256::digest(key.to_string_lossy().as_bytes()));
     mare_shared::paths::packages_dir().join(".locks").join(format!("{hex}.lock"))
+}
+
+#[cfg(test)]
+static TEST_CASE_INSENSITIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) struct CaseInsensitiveOverrideGuard(bool);
+
+#[cfg(test)]
+impl Drop for CaseInsensitiveOverrideGuard {
+    fn drop(&mut self) {
+        TEST_CASE_INSENSITIVE.store(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_case_insensitive_for_test(enabled: bool) -> CaseInsensitiveOverrideGuard {
+    let prev = TEST_CASE_INSENSITIVE.swap(enabled, std::sync::atomic::Ordering::SeqCst);
+    CaseInsensitiveOverrideGuard(prev)
+}
+
+fn deepest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.is_dir() {
+            return Some(p.to_path_buf());
+        }
+        cur = p.parent().filter(|parent| !parent.as_os_str().is_empty());
+    }
+    None
+}
+
+fn probe_case_insensitive_dir(dir: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(c_path) = std::ffi::CString::new(dir.to_string_lossy().as_bytes()) {
+            let val = unsafe { libc::pathconf(c_path.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+            if val == 0 {
+                return true;
+            }
+            if val > 0 {
+                return false;
+            }
+        }
+    }
+    // Check an existing child entry whose name contains ASCII letters before touching disk.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten().take(32) {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            if !name_str.bytes().any(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            let flipped: String = name_str
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_lowercase() {
+                        c.to_ascii_uppercase()
+                    } else if c.is_ascii_uppercase() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            if flipped != name_str {
+                return same_fs_entry(&entry.path(), &dir.join(flipped));
+            }
+        }
+    }
+    // Fallback probe if directory has no ASCII-alphabetic entries yet.
+    static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let lower = dir.join(format!(".mare-case-probe-{}-{seq}", std::process::id()));
+    let upper = dir.join(format!(".MARE-CASE-PROBE-{}-{seq}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&lower) {
+        Ok(_) => {
+            let insensitive = same_fs_entry(&lower, &upper);
+            let _ = std::fs::remove_file(&lower);
+            insensitive
+        }
+        Err(_) => cfg!(any(windows, target_os = "macos")),
+    }
+}
+
+pub(crate) fn is_case_insensitive_path(path: &Path) -> bool {
+    #[cfg(test)]
+    if TEST_CASE_INSENSITIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
+    let Some(existing) = deepest_existing_dir(path) else {
+        return cfg!(any(windows, target_os = "macos"));
+    };
+    let canon = mare_shared::paths::resolve_path(&existing).map(|r| r.physical).unwrap_or(existing);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, bool>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&canon) {
+        return cached;
+    }
+    let detected = probe_case_insensitive_dir(&canon);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() > 256 {
+        guard.clear();
+    }
+    guard.insert(canon, detected);
+    detected
+}
+
+pub(crate) fn same_fs_entry(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else {
+            return false;
+        };
+        (ma.dev(), ma.ino()) == (mb.dev(), mb.ino())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetFileInformationByHandle,
+        };
+        let open_id = |p: &Path| -> Option<(u32, u32, u32)> {
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(p)
+                .ok()?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info).ok()? };
+            Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        };
+        matches!((open_id(a), open_id(b)), (Some(ia), Some(ib)) if ia == ib)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+fn identity_key_for(path: &Path, case_root: &Path) -> PathBuf {
+    let resolved = mare_shared::paths::resolve_path(path)
+        .map(|r| r.physical)
+        .unwrap_or_else(|_| mare_shared::paths::lexical(path));
+    if is_case_insensitive_path(case_root) {
+        let s = resolved.to_string_lossy();
+        let folded = if cfg!(windows) { s.replace('\\', "/").to_lowercase() } else { s.to_lowercase() };
+        PathBuf::from(folded)
+    } else {
+        resolved
+    }
+}
+
+/// Consistent filesystem-identity key for a checkout directory without lowercasing remote URLs.
+pub(crate) fn checkout_identity_key(checkout_dir: &Path) -> PathBuf {
+    let root = mare_shared::paths::packages_dir();
+    let case_root = if checkout_dir.starts_with(&root) { &root } else { checkout_dir };
+    identity_key_for(checkout_dir, case_root)
+}
+
+/// Consistent filesystem-identity key for a lockfile path.
+pub(crate) fn lockfile_identity_key(lockfile: &Path) -> PathBuf {
+    identity_key_for(lockfile, lockfile)
+}
+
+pub(crate) fn same_checkout_dir(a: &Path, b: &Path) -> bool {
+    checkout_identity_key(a) == checkout_identity_key(b) || (a.exists() && b.exists() && same_fs_entry(a, b))
+}
+
+pub(crate) fn checkout_contains(parent: &Path, child: &Path) -> bool {
+    checkout_identity_key(child).starts_with(checkout_identity_key(parent))
 }
 
 /// Acquire a cross-process exclusive lock on `path`, polling `File::try_lock` so cancellation
@@ -65,7 +242,8 @@ pub(crate) fn is_valid_commit_sha(s: &str) -> bool {
 
 fn checkout_reference_file(checkout_dir: &Path, lockfile: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(lockfile.to_string_lossy().as_bytes());
+    let key = lockfile_identity_key(lockfile);
+    let hash = Sha256::digest(key.to_string_lossy().as_bytes());
     let name = hex::encode(hash);
     checkout_reference_dir(checkout_dir).join(name)
 }
@@ -84,6 +262,19 @@ pub(crate) fn unregister_checkout_reference(checkout_dir: &Path, lockfile: &Path
     let _ = std::fs::remove_dir(refs);
 }
 
+/// Re-check the lockfile under lock ordering (`checkout_lock` -> `lockfile_guard`) before removing
+/// a scope's checkout reference so concurrent installs/updates are never unregistered.
+pub(crate) fn unregister_checkout_reference_if_unused(checkout: &Path, lockfile: &Path) -> Result<()> {
+    let _pkg_lock = checkout_lock(checkout)?;
+    let _guard = lockfile_guard(lockfile)?;
+    let disk = read_lock_at(lockfile)?;
+    let still_used = disk.packages.values().any(|entry| same_checkout_dir(&checkout_dir(&entry.url), checkout));
+    if !still_used {
+        unregister_checkout_reference(checkout, lockfile);
+    }
+    Ok(())
+}
+
 /// Remove all checkout reference records when a checkout is deleted.
 pub(crate) fn remove_all_checkout_references(checkout_dir: &Path) {
     let refs = checkout_reference_dir(checkout_dir);
@@ -100,6 +291,7 @@ pub(crate) fn other_scope_reference(
     prune_stale: bool,
 ) -> Result<Option<PathBuf>> {
     let refs = checkout_reference_dir(checkout);
+    let own_key = lockfile_identity_key(own_lockfile);
     let entries = match std::fs::read_dir(&refs) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -117,7 +309,7 @@ pub(crate) fn other_scope_reference(
             .and_then(serde_json::Value::as_str)
             .map(PathBuf::from)
             .with_context(|| format!("{} has no lockfile", path.display()))?;
-        if lockfile == own_lockfile {
+        if lockfile_identity_key(&lockfile) == own_key {
             continue;
         }
         match std::fs::metadata(&lockfile) {
@@ -137,7 +329,8 @@ pub(crate) fn other_scope_reference(
             Err(err) => return Err(err).with_context(|| format!("checking {}", lockfile.display())),
         }
         let lock = read_lock_at(&lockfile)?;
-        let matching: Vec<_> = lock.packages.values().filter(|entry| checkout_dir(&entry.url) == checkout).collect();
+        let matching: Vec<_> =
+            lock.packages.values().filter(|entry| same_checkout_dir(&checkout_dir(&entry.url), checkout)).collect();
         if matching.is_empty() {
             if prune_stale {
                 let _ = std::fs::remove_file(&path);
@@ -355,10 +548,11 @@ impl SharedLock {
             }
         }
         disk.packages = retained;
-        let active_checkouts: BTreeSet<PathBuf> = disk.packages.values().map(|e| checkout_dir(&e.url)).collect();
-        removed_checkouts.retain(|d| !active_checkouts.contains(d));
-        removed_checkouts.sort();
-        removed_checkouts.dedup();
+        let active_checkouts: BTreeSet<PathBuf> =
+            disk.packages.values().map(|e| checkout_identity_key(&checkout_dir(&e.url))).collect();
+        removed_checkouts.retain(|d| !active_checkouts.contains(&checkout_identity_key(d)));
+        let mut seen_keys = BTreeSet::new();
+        removed_checkouts.retain(|d| seen_keys.insert(checkout_identity_key(d)));
         if disk.packages.len() != before || !self.path.exists() {
             write_lock(&self.path, &disk)?;
         }

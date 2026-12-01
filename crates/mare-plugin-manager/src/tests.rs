@@ -550,3 +550,333 @@ fn clean_protects_unpushed_local_commits_on_branch_and_detached_head() {
     assert!(checkout_dir.exists(), "unpushed detached HEAD checkout must not be deleted: {logs:?}");
     assert!(logs.iter().any(|l| l.contains("local-only commits")), "{logs:?}");
 }
+
+#[test]
+fn clean_protects_isolated_detached_head_and_tag_only_commits() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let bare = remote.path().join("upstream.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    let seed = remote.path().join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    std::fs::write(seed.join("README.md"), "hi\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+    git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&seed, &["push", "-u", "origin", "main"]);
+
+    let url = "https://example.com/me/tag-demo.git";
+    let cfg = serde_json::json!({});
+    let checkout_dir = crate::checkout_dir(url);
+    std::fs::create_dir_all(checkout_dir.parent().unwrap()).unwrap();
+    git(remote.path(), &["clone", bare.to_str().unwrap(), checkout_dir.to_str().unwrap()]);
+
+    // 1. Isolated detached-HEAD commit: `main` stays at `origin/main` so `--branches --not --remotes` is 0.
+    git(&checkout_dir, &["checkout", "--detach", "origin/main"]);
+    std::fs::write(checkout_dir.join("detached.txt"), "detached\n").unwrap();
+    git(&checkout_dir, &["add", "detached.txt"]);
+    git(&checkout_dir, &["commit", "-m", "isolated detached commit"]);
+
+    let mut logs = Vec::new();
+    crate::ops::clean::remove_unused(&cfg, false, &mut |line| logs.push(line)).unwrap();
+    assert!(checkout_dir.exists(), "isolated detached-HEAD commit must not be deleted: {logs:?}");
+    assert!(logs.iter().any(|l| l.contains("local-only commits")), "{logs:?}");
+
+    // 2. Tag-only local commit: tag the detached commit, then return HEAD to `origin/main` so
+    //    both `--branches --not --remotes` and `HEAD --not --remotes` are 0; only `--tags` reaches it.
+    git(&checkout_dir, &["tag", "-a", "local-save", "-m", "keep me"]);
+    git(&checkout_dir, &["checkout", "--detach", "origin/main"]);
+
+    logs.clear();
+    crate::ops::clean::remove_unused(&cfg, false, &mut |line| logs.push(line)).unwrap();
+    assert!(checkout_dir.exists(), "tag-only local commit must not be deleted: {logs:?}");
+    assert!(logs.iter().any(|l| l.contains("local-only commits")), "{logs:?}");
+}
+
+#[test]
+fn clean_preserves_concurrently_reacquired_checkout_reference() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let proj_a = tempfile::tempdir().unwrap();
+    let proj_b = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let seed = remote.path().join("pkg");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return {}\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+
+    let url = seed.to_string_lossy().to_string();
+    let cfg_a_with = serde_json::json!({
+        "__plugin_project_dir": proj_a.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [{ "name": "me/shared", "url": url, "branch": "main", "project_lock": true }],
+    });
+    let cfg_a_empty = serde_json::json!({
+        "__plugin_project_dir": proj_a.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [],
+    });
+    let cfg_b_with = serde_json::json!({
+        "__plugin_project_dir": proj_b.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [{ "name": "me/shared", "url": url, "branch": "main", "project_lock": true }],
+    });
+
+    // Both projects A and B initially install and reference the shared checkout.
+    crate::ops::sync::sync(&cfg_a_with, &mut |_| ()).unwrap();
+    crate::ops::sync::sync(&cfg_b_with, &mut |_| ()).unwrap();
+
+    let checkout = crate::checkout_dir(&url);
+    let lock_a = crate::lock_path(&cfg_a_with);
+    let lock_b = crate::lock_path(&cfg_b_with);
+
+    // Simulate project A removing `me/shared` and running `clean`, while between `clean`
+    // dropping `_lock_guard` and acquiring `checkout_lock`, project A concurrently runs `sync`
+    // again and re-registers `lock_a`'s checkout reference.
+    let cfg_a_readd = cfg_a_with.clone();
+    *crate::ops::clean::BEFORE_UNREGISTER_CHECKOUT_REF.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Box::new(move || {
+            crate::ops::sync::sync(&cfg_a_readd, &mut |_| ()).unwrap();
+        }));
+
+    crate::ops::clean::remove_unused(&cfg_a_empty, false, &mut |_| ()).unwrap();
+
+    // Now project A's lockfile STILL references `checkout`, so `other_scope_reference` from B
+    // (checking against a different commit) MUST still see project A's `.refs` record!
+    let other_commit = "0".repeat(40);
+    let ref_a = crate::lock::other_scope_reference(&checkout, &lock_b, Some(&other_commit), false).unwrap();
+    assert_eq!(
+        ref_a.as_deref(),
+        Some(lock_a.as_path()),
+        "concurrently re-acquired shared checkout reference must not be unregistered by stale clean"
+    );
+}
+
+#[test]
+fn unchanged_startup_reuses_package_integrity_checks() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let seed = remote.path().join("pkg-hash");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return { name = 'p' }\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+
+    let url = seed.to_string_lossy().to_string();
+    let cfg = serde_json::json!({
+        "packages": [{ "name": "me/pkg-hash", "url": url, "branch": "main" }],
+    });
+    crate::ops::sync::sync(&cfg, &mut |_| ()).unwrap();
+
+    let before = crate::verify_hash_call_count();
+    let cache = crate::IntegrityCache::new();
+    crate::with_integrity_cache(&cache, || {
+        let needs = crate::needs_install(&cfg);
+        assert!(!needs);
+        let notices = crate::install_missing(&cfg, &mut |_| ());
+        assert!(notices.is_empty(), "{notices:?}");
+        let probs = crate::problems(&cfg);
+        assert!(probs.is_empty(), "{probs:?}");
+        let inst = crate::installed(&cfg);
+        assert_eq!(inst.len(), 1);
+    });
+    let after = crate::verify_hash_call_count();
+    let calls = after - before;
+    eprintln!("unchanged startup phases verify_hash calls: {calls}");
+    assert_eq!(calls, 1, "expected 1 verify_hash call across unchanged startup phases, got {calls}");
+}
+
+#[test]
+fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let seed = remote.path().join("pkg-inv");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return { name = 'p' }\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "v1"]);
+    let rev1 = String::from_utf8(
+        std::process::Command::new("git").current_dir(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let url = seed.to_string_lossy().to_string();
+    let cfg = serde_json::json!({
+        "packages": [{ "name": "me/pkg-inv", "url": url, "branch": "main" }],
+    });
+    crate::ops::sync::sync(&cfg, &mut |_| ()).unwrap();
+
+    let checkout = crate::checkout_dir(&url);
+    let cache = crate::IntegrityCache::new();
+    let base = crate::verify_hash_call_count();
+    crate::with_integrity_cache(&cache, || {
+        assert!(!crate::needs_install(&cfg));
+        assert!(crate::problems(&cfg).is_empty());
+        assert_eq!(crate::installed(&cfg).len(), 1);
+    });
+    assert_eq!(crate::verify_hash_call_count() - base, 1);
+
+    // Explicit checkout invalidation triggers fresh verification on next read.
+    cache.invalidate_checkout(&checkout);
+    crate::with_integrity_cache(&cache, || {
+        assert!(crate::problems(&cfg).is_empty());
+        assert_eq!(crate::installed(&cfg).len(), 1);
+    });
+    assert_eq!(crate::verify_hash_call_count() - base, 2);
+
+    // A checkout mutation (updating to a new commit) within the same cache scope invalidates
+    // cached HEAD/hash entries and avoids returning stale results.
+    std::fs::write(seed.join("plugins/p.lua"), "return { name = 'p2' }\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "v2"]);
+    let rev2 = String::from_utf8(
+        std::process::Command::new("git").current_dir(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert_ne!(rev1, rev2);
+
+    crate::with_integrity_cache(&cache, || {
+        assert!(!crate::needs_install(&cfg));
+        crate::ops::update::update(&cfg, None, false, &mut |_| ()).unwrap();
+        let locked = crate::read_lock(&cfg).unwrap();
+        assert_eq!(locked.packages["me/pkg-inv"].commit, rev2);
+        assert!(!crate::needs_install(&cfg));
+        assert_eq!(crate::installed(&cfg).len(), 1);
+    });
+    assert!(
+        crate::verify_hash_call_count() - base >= 3,
+        "mutation inside IntegrityCache scope must re-verify after invalidation"
+    );
+}
+
+#[test]
+fn case_insensitive_checkout_identity_preserves_refs_and_remote_url_casing() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let proj_a = tempfile::tempdir().unwrap();
+    let proj_b = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+    let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
+
+    let url_upper = "https://GitHub.com/OrgName/CaseRepo.git";
+    let url_lower = "https://github.com/orgname/caserepo.git";
+    assert_eq!(crate::source::strip_url_credentials(url_upper), url_upper, "remote URL casing must not be lowercased");
+
+    let dir_upper = crate::checkout_dir(url_upper);
+    let dir_lower = crate::checkout_dir(url_lower);
+    assert!(dir_upper.ends_with("github.com/OrgName/CaseRepo"));
+    assert!(dir_lower.ends_with("github.com/orgname/caserepo"));
+    assert!(crate::lock::same_checkout_dir(&dir_upper, &dir_lower));
+    assert_eq!(crate::lock::checkout_lock_path(&dir_upper), crate::lock::checkout_lock_path(&dir_lower));
+
+    // Materialize a real git checkout at `dir_upper` while project A holds a lock entry with
+    // `url_upper` (preserving original URL case) and project B checks via `dir_lower`.
+    std::fs::create_dir_all(&dir_upper).unwrap();
+    let init = std::process::Command::new("git").current_dir(&dir_upper).args(["init", "-b", "main"]).output().unwrap();
+    assert!(init.status.success());
+
+    let lock_a = proj_a.path().join(".mare/mare-lock.json");
+    let lock_b = proj_b.path().join(".mare/mare-lock.json");
+    let commit = "1".repeat(40);
+    let mut lf_a = crate::LockFile::default();
+    lf_a.packages.insert(
+        "OrgName/CaseRepo".into(),
+        crate::LockEntry {
+            url: url_upper.into(),
+            commit: commit.clone(),
+            rev: Some("main".into()),
+            branch: Some("main".into()),
+            hash: None,
+        },
+    );
+    crate::lock::write_lock(&lock_a, &lf_a).unwrap();
+    crate::lock::register_checkout_reference(&dir_upper, &lock_a).unwrap();
+
+    // Another scope querying with `dir_lower` sees `lock_a`'s reference and does not prune it.
+    let found = crate::lock::other_scope_reference(&dir_lower, &lock_b, None, true).unwrap();
+    assert_eq!(found.as_deref(), Some(lock_a.as_path()));
+
+    // Scope B cleaning with no packages must keep `dir_upper` because of scope A's reference.
+    let cfg_b_empty = serde_json::json!({
+        "__plugin_project_dir": proj_b.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [],
+    });
+    let mut logs = Vec::new();
+    crate::ops::clean::remove_unused(&cfg_b_empty, false, &mut |l| logs.push(l)).unwrap();
+    assert!(dir_upper.exists(), "shared checkout preserved across case-folded identity: {logs:?}");
+    assert_eq!(
+        crate::lock::read_lock_at(&lock_a).unwrap().packages["OrgName/CaseRepo"].url,
+        url_upper,
+        "remote URL in lockfile must preserve original casing"
+    );
+}

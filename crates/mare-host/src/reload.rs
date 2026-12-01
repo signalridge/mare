@@ -272,6 +272,8 @@ impl Host {
         }
         let mut notices: Vec<String> = vec![];
         let mut changed = vec![];
+        let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
+        let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(self.lua(), &pkg_integrity);
         let config = if self.reload.load_init {
             let (_, new, ch) = self.reevaluate().await?;
             changed = ch;
@@ -300,19 +302,24 @@ impl Host {
                     ui.send(mare_shared::ui::UiCmd::Working { label: None, detail: None, background: false });
                 }
             };
-            let (problems, ()) = tokio::join!(install_packages(self.lua(), &config, &self.cancel, Some(tx)), shown);
+            let (problems, ()) = tokio::join!(
+                install_packages(self.lua(), &config, &self.cancel, Some(tx), Some(&pkg_integrity)),
+                shown
+            );
             package_notices = problems;
             notices.extend(package_notices.iter().cloned());
         }
         let SlotSync { added, removed, replaced, notices: sync_notices, failures: definition_failures } =
-            self.sync_definitions(&config).await;
+            self.sync_definitions(&config, Some(&pkg_integrity)).await;
         let mut failures = definition_failures;
         if self.reload.load_init && !self.reload.no_user_plugins {
-            failures.extend(plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices));
+            failures.extend(mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+                plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices)
+            }));
         }
         notices.extend(sync_notices);
         let init_problems = if self.reload.load_init {
-            let problems = package_hooks(&self.kernel, "init", &config).await;
+            let problems = package_hooks(&self.kernel, "init", &config, Some(&pkg_integrity)).await;
             notices.extend(problems.iter().cloned());
             problems
         } else {
@@ -362,7 +369,7 @@ impl Host {
         // waiting for a service nobody provides: shown, not a failure
         notices.extend(report.pending.iter().cloned());
         if self.reload.load_init {
-            let problems = package_hooks(&self.kernel, "config", &config).await;
+            let problems = package_hooks(&self.kernel, "config", &config, Some(&pkg_integrity)).await;
             failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "config", &problems));
             notices.extend(problems);
             notices.extend(self.finish_reevaluate(&config, &changed)?);
@@ -395,7 +402,7 @@ impl Host {
         let previous_failures = self.plugin_failures.replace(failures);
         self.kernel.retain_problems(|problem| !previous_failures.iter().any(|f| f.owns_package_problem(problem)));
         self.reloaded.set(true);
-        self.sync_web_assets();
+        mare_plugin_manager::with_integrity_cache(&pkg_integrity, || self.sync_web_assets());
         if !incomplete {
             let startup = self.startup_problems.take();
             let retained: Vec<_> = startup
@@ -453,45 +460,55 @@ impl Host {
     /// definition. A definition that no longer reads keeps a running plugin on its old one; a
     /// refusal (same-source twins, the reserved name) never does. Shared by a full `/reload`,
     /// `/reload config` when a slot changed, and a project trusted mid-session.
-    pub(crate) async fn sync_definitions(self: &Arc<Self>, config: &serde_json::Value) -> SlotSync {
+    pub(crate) async fn sync_definitions(
+        self: &Arc<Self>,
+        config: &serde_json::Value,
+        integrity: Option<&mare_plugin_manager::IntegrityCache>,
+    ) -> SlotSync {
         let mut notices = vec![];
         // a definition that no longer loads: a running plugin keeps its definition (and keeps
         // running; WezTerm keeps the last good config), any other is recorded as failed
         let mut definition_failures = vec![];
         let mut kept = vec![];
         let essential = self.kernel.essential_services();
-        let (mut defs, refusals) = wanted_defs(
-            &self.kernel,
-            config,
-            &self.cwd,
-            self.workspace.is_trusted(),
-            self.reload.no_user_plugins,
-            &mut |src, e, slot| {
-                let running = plugin_failures::running_def(&self.kernel, src);
-                // responsible for what the same-name definition it would replace provides: the
-                // running one, or the one read now (a left-out built-in's slot included)
-                let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
-                same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
-                let failure = PluginFailure::plugin(
-                    &src.name_hint,
-                    "definition",
-                    e.clone(),
-                    Some(src),
-                    &same_name,
-                    &essential,
-                    plugin_failures::source_package_required(config, src),
-                );
-                match running {
-                    // the kernel's reload reports it ("keeping the running definition")
-                    Some(d) => kept.push(d),
-                    None => {
-                        self.kernel.add_problem(e);
-                        notices.push(failure.notice());
-                        definition_failures.push(failure);
+        let mut run_wanted = || {
+            wanted_defs(
+                &self.kernel,
+                config,
+                &self.cwd,
+                self.workspace.is_trusted(),
+                self.reload.no_user_plugins,
+                &mut |src, e, slot| {
+                    let running = plugin_failures::running_def(&self.kernel, src);
+                    // responsible for what the same-name definition it would replace provides: the
+                    // running one, or the one read now (a left-out built-in's slot included)
+                    let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                    same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
+                    let failure = PluginFailure::plugin(
+                        &src.name_hint,
+                        "definition",
+                        e.clone(),
+                        Some(src),
+                        &same_name,
+                        &essential,
+                        plugin_failures::source_package_required(config, src),
+                    );
+                    match running {
+                        // the kernel's reload reports it ("keeping the running definition")
+                        Some(d) => kept.push(d),
+                        None => {
+                            self.kernel.add_problem(e);
+                            notices.push(failure.notice());
+                            definition_failures.push(failure);
+                        }
                     }
-                }
-            },
-        );
+                },
+            )
+        };
+        let (mut defs, refusals) = match integrity {
+            Some(cache) => mare_plugin_manager::with_integrity_cache(cache, run_wanted),
+            None => run_wanted(),
+        };
         // a kept definition is still subject to its slot (closed, or left out by the preset)
         defs.extend(kept.into_iter().filter(|d| {
             // a refusal stops only a kept definition from the refused source
@@ -540,7 +557,7 @@ impl Host {
     /// reload replaced definitions inside the held lock, start the added ones. Returns structured
     /// start/replace/failure outcome together with notices.
     async fn run_slot_sync(self: &Arc<Self>, config: &serde_json::Value) -> SlotSyncOutcome {
-        let sync = self.sync_definitions(config).await;
+        let sync = self.sync_definitions(config, None).await;
         let mut notices = sync.notices;
         let mut failed: std::collections::BTreeSet<String> = sync.failures.iter().map(|f| f.plugin.clone()).collect();
         let mut replaced_ok = std::collections::BTreeSet::new();

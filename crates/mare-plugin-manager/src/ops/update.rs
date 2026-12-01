@@ -72,6 +72,7 @@ fn update_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, stash: bool, l
         if state.has_changes() {
             o.git(Some(&dir), &["stash", "push", "--include-untracked", "--message", "mare plugin update"])
                 .context("stashing local changes before update")?;
+            crate::repo::hash::invalidate_checkout(&dir);
             let after = worktree_status(o, &dir);
             if after.has_changes() {
                 bail!("{} still has local changes after stashing; update refused", dir.display());

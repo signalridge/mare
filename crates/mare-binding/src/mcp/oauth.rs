@@ -77,34 +77,47 @@ pub fn oauth_file(key: &str, url: &str) -> PathBuf {
     oauth_file_in(&mare_shared::paths::state_dir(), key, url)
 }
 
-/// Forget the tokens of `key` at `url` under `state_dir`. True when any existed.
-pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::io::Result<bool> {
-    let Some(u) = url else {
-        return Ok(false);
-    };
-    match std::fs::remove_file(oauth_file_in(state_dir, key, u)) {
+fn remove_oauth_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// Forget the tokens of `key` at `url` after waiting for any in-flight credential save on that
-/// path to finish. True when any existed.
+/// Forget the tokens of `key` at `url` under `state_dir`. True when any existed.
+#[cfg(test)]
+pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::io::Result<bool> {
+    let Some(u) = url else {
+        return Ok(false);
+    };
+    remove_oauth_file(&oauth_file_in(state_dir, key, u))
+}
+
+/// Forget the tokens stored at `path` after acquiring the cross-process refresh lock and waiting
+/// for any in-flight credential save on that path to finish. True when any existed.
+pub(crate) async fn logout_at(path: &Path) -> std::io::Result<bool> {
+    let store = FileCredentialStore(path.to_path_buf());
+    let _refresh_guard = store
+        .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let save_lock = in_process_save_lock(path).await;
+    let guard = save_lock.lock_owned().await;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let _keep_guard = guard;
+        remove_oauth_file(&path)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Forget the tokens of `key` at `url` after waiting for any in-flight refresh or credential
+/// save on that path to finish. True when any existed.
 pub(crate) async fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
     if let Some(u) = url {
-        let path = oauth_file(key, u);
-        let save_lock = in_process_save_lock(&path).await;
-        let guard = save_lock.lock_owned().await;
-        let state_dir = mare_shared::paths::state_dir();
-        let key = key.to_string();
-        let url = u.to_string();
-        return tokio::task::spawn_blocking(move || {
-            let _keep_guard = guard;
-            logout_in(&state_dir, &key, Some(&url))
-        })
-        .await
-        .map_err(std::io::Error::other)?;
+        return logout_at(&oauth_file(key, u)).await;
     }
     Ok(false)
 }
@@ -258,22 +271,39 @@ impl RefreshObserver {
 struct ObservedCredentialStore {
     inner: FileCredentialStore,
     observer: Arc<RefreshObserver>,
+    last_loaded: StdMutex<Option<StoredCredentials>>,
+}
+
+impl ObservedCredentialStore {
+    fn new(inner: FileCredentialStore, observer: Arc<RefreshObserver>) -> Self {
+        Self { inner, observer, last_loaded: StdMutex::new(None) }
+    }
 }
 
 #[async_trait::async_trait]
 impl CredentialStore for ObservedCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        self.inner.load().await
+        let loaded = self.inner.load().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded.clone();
+        Ok(loaded)
     }
     async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
-        self.inner.save(c).await
+        let expected = self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.inner.save_if_present_and_matching(&c, expected.as_ref()).await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+        Ok(())
     }
     async fn clear(&self) -> Result<(), AuthError> {
-        self.inner.clear().await
+        self.inner.clear().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
     }
     async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
         self.observer.record_rejected();
-        self.inner.on_refresh_token_rejected(credentials).await
+        self.inner.on_refresh_token_rejected(credentials).await?;
+        let remaining = self.inner.load().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = remaining;
+        Ok(())
     }
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
         self.inner.acquire_refresh_guard().await
@@ -345,6 +375,41 @@ fn maybe_pause_for_test(path: &Path, op: &'static str) {
 }
 
 impl FileCredentialStore {
+    /// Persist refreshed credentials only while the credential file still exists on disk and (when
+    /// `expected` was observed) still matches the expected generation. Prevents a concurrent
+    /// refresh from resurrecting credentials removed by `logout` or overwriting a newer login.
+    async fn save_if_present_and_matching(
+        &self,
+        c: &StoredCredentials,
+        expected: Option<&StoredCredentials>,
+    ) -> Result<(), AuthError> {
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
+        let data = serde_json::to_vec_pretty(c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let path = self.0.clone();
+        let expected = expected.cloned();
+        tokio::task::spawn_blocking(move || -> Result<(), AuthError> {
+            let _keep_guard = guard;
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(AuthError::AuthorizationRequired);
+                }
+                Err(e) => return Err(AuthError::InternalError(e.to_string())),
+            };
+            let current: StoredCredentials = serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&bytes))
+                .map_err(|e| AuthError::InternalError(e.to_string()))?;
+            if let Some(exp) = expected.as_ref()
+                && !same_credential_generation(&current, exp)
+            {
+                return Err(AuthError::AuthorizationRequired);
+            }
+            write_private(&path, &data).map_err(|e| AuthError::InternalError(e.to_string()))
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+    }
+
     async fn save_with_gate(&self, c: StoredCredentials, gate: Option<&LoginSaveGate>) -> Result<(), AuthError> {
         let save_lock = match gate {
             Some(gate) => gate.in_flight_save.clone(),
@@ -1342,7 +1407,7 @@ async fn auth_manager_with_env_and_observer_and_gate(
     } else {
         AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
     };
-    let observed = ObservedCredentialStore { inner: FileCredentialStore(oauth_file(key, url)), observer };
+    let observed = ObservedCredentialStore::new(FileCredentialStore(oauth_file(key, url)), observer);
     if let Some(gate) = save_gate {
         m.set_credential_store(LoginCredentialStore { inner: observed, gate });
     } else {
@@ -1422,10 +1487,10 @@ pub(crate) async fn connect_auth_manager(
         (manager, meta)
     };
     manager.set_metadata(meta);
-    manager.set_credential_store(ObservedCredentialStore {
-        inner: FileCredentialStore(oauth_file(key, server_url)),
-        observer: observer.clone(),
-    });
+    manager.set_credential_store(ObservedCredentialStore::new(
+        FileCredentialStore(oauth_file(key, server_url)),
+        observer.clone(),
+    ));
     Ok((manager, observer))
 }
 

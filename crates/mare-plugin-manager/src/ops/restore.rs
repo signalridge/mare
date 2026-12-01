@@ -29,10 +29,13 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
     if user_path.exists() {
         paths.insert(user_path);
     }
-    let mut dirs: Vec<PathBuf> =
-        specs.iter().filter(|spec| spec.dir.is_none()).map(|spec| checkout_dir(&spec.url)).collect();
-    dirs.sort();
-    dirs.dedup();
+    let mut seen_dirs = BTreeSet::new();
+    let dirs: Vec<PathBuf> = specs
+        .iter()
+        .filter(|spec| spec.dir.is_none())
+        .map(|spec| checkout_dir(&spec.url))
+        .filter(|dir| seen_dirs.insert(crate::lock::checkout_identity_key(dir)))
+        .collect();
     let mut guards = Vec::new();
     for dir in &dirs {
         guards.push(checkout_lock(dir)?);
@@ -59,7 +62,11 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         }
         let mut rebuilt = LockFile::default();
-        for spec in specs.iter().filter(|spec| spec.dir.is_none() && crate::lock::spec_lock_path(cfg, spec) == path) {
+        for spec in specs.iter().filter(|spec| {
+            spec.dir.is_none()
+                && crate::lock::lockfile_identity_key(&crate::lock::spec_lock_path(cfg, spec))
+                    == crate::lock::lockfile_identity_key(&path)
+        }) {
             let dir = checkout_dir(&spec.url);
             if mare_shared::git::git_dir(&dir).is_none() {
                 bail!("cannot repair {}: checkout {} is missing", spec.name, dir.display());
@@ -82,7 +89,11 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
         rebuilt_locks.insert(path, rebuilt);
     }
     for (path, rebuilt) in rebuilt_locks {
-        for spec in specs.iter().filter(|spec| spec.dir.is_none() && crate::lock::spec_lock_path(cfg, spec) == path) {
+        for spec in specs.iter().filter(|spec| {
+            spec.dir.is_none()
+                && crate::lock::lockfile_identity_key(&crate::lock::spec_lock_path(cfg, spec))
+                    == crate::lock::lockfile_identity_key(&path)
+        }) {
             register_checkout_reference(&checkout_dir(&spec.url), &path)?;
         }
         write_lock(&path, &rebuilt)?;

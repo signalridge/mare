@@ -77,6 +77,7 @@ pub(crate) fn lock_hash(o: &PkgOptions, dir: &Path, commit: &str, prev: Option<&
     Ok(Some(have))
 }
 
+#[derive(Clone)]
 pub(crate) enum HashCheck {
     /// matches, or there's no hash to compare (an older lock)
     Ok,
@@ -85,13 +86,99 @@ pub(crate) enum HashCheck {
     Mismatch(String),
 }
 
-pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashCheck {
-    let Some(want) = &e.hash else { return HashCheck::Ok };
+#[derive(Default)]
+struct IntegrityCacheInner {
+    heads: BTreeMap<PathBuf, Option<String>>,
+    hashes: BTreeMap<(PathBuf, String, String), HashCheck>,
+}
+
+/// Scoped cache reusing checkout `HEAD` and content-hash integrity checks within a single
+/// startup, reload, or multi-phase package operation. Invalidated automatically whenever
+/// `mare_plugin_manager` mutates a checkout.
+#[derive(Clone, Default)]
+pub struct IntegrityCache(std::sync::Arc<std::sync::Mutex<IntegrityCacheInner>>);
+
+impl IntegrityCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn get_head(&self, key: &Path) -> Option<Option<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).heads.get(key).cloned()
+    }
+
+    pub(crate) fn set_head(&self, key: PathBuf, value: Option<String>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).heads.insert(key, value);
+    }
+
+    pub(crate) fn get_hash(&self, key: &(PathBuf, String, String)) -> Option<HashCheck> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).hashes.get(key).cloned()
+    }
+
+    pub(crate) fn set_hash(&self, key: (PathBuf, String, String), result: HashCheck) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).hashes.insert(key, result);
+    }
+
+    pub fn invalidate_checkout(&self, dir: &Path) {
+        let key = crate::lock::checkout_identity_key(dir);
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        inner.heads.remove(&key);
+        inner.hashes.retain(|(d, _, _), _| d != &key);
+    }
+}
+
+thread_local! {
+    static INTEGRITY_CACHE: std::cell::RefCell<Option<IntegrityCache>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on this thread reusing `HEAD` and content-hash integrity checks stored in `cache`.
+pub fn with_integrity_cache<R>(cache: &IntegrityCache, f: impl FnOnce() -> R) -> R {
+    let prev = INTEGRITY_CACHE.with(|c| c.replace(Some(cache.clone())));
+    struct Restore(Option<IntegrityCache>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            INTEGRITY_CACHE.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
+
+pub(crate) fn current_integrity_cache() -> Option<IntegrityCache> {
+    INTEGRITY_CACHE.with(|c| c.borrow().clone())
+}
+
+pub(crate) fn ensure_integrity_cache<R>(f: impl FnOnce() -> R) -> R {
+    if current_integrity_cache().is_some() {
+        f()
+    } else {
+        let cache = IntegrityCache::new();
+        with_integrity_cache(&cache, f)
+    }
+}
+
+pub(crate) fn invalidate_checkout(dir: &Path) {
+    if let Some(cache) = current_integrity_cache() {
+        cache.invalidate_checkout(dir);
+    }
+}
+
+static VERIFY_HASH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of actual `verify_hash` content-hash computations performed in this process.
+#[doc(hidden)]
+pub fn verify_hash_call_count() -> u64 {
+    VERIFY_HASH_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn compute_verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry, want: &str) -> HashCheck {
+    VERIFY_HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let have = match content_hash(dir) {
         Ok(h) => h,
         Err(err) => return HashCheck::Mismatch(format!("content hash not computed: {err:#}")),
     };
-    if &have == want {
+    if have == want {
         return HashCheck::Ok;
     }
     if head(o, dir).as_deref() != Some(e.commit.as_str()) {
@@ -105,6 +192,20 @@ pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashChec
         short(&e.commit),
         dir.display()
     ))
+}
+
+pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashCheck {
+    let Some(want) = &e.hash else { return HashCheck::Ok };
+    if let Some(cache) = current_integrity_cache() {
+        let key = (crate::lock::checkout_identity_key(dir), e.commit.clone(), want.clone());
+        if let Some(cached) = cache.get_hash(&key) {
+            return cached;
+        }
+        let result = compute_verify_hash(o, dir, e, want);
+        cache.set_hash(key, result.clone());
+        return result;
+    }
+    compute_verify_hash(o, dir, e, want)
 }
 
 #[cfg(test)]

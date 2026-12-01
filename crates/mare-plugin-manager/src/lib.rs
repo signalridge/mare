@@ -83,7 +83,7 @@ pub use ops::report::{
 pub use ops::restore::{repair_lock, restore, restore_only};
 pub use ops::sync::{install_missing, install_missing_with_progress, sync, sync_only};
 pub use ops::update::{apply_pending_updates_with_progress, queue_pending_updates, update};
-pub use repo::hash::content_hash;
+pub use repo::hash::{IntegrityCache, content_hash, verify_hash_call_count, with_integrity_cache};
 pub use repo::manifest::{
     Manifest, ManifestDiagnostic, PluginDependencies, PluginPlatform, PluginProvides, Recommended, WebManifest,
     manifest,

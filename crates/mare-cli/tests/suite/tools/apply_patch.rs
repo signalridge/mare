@@ -534,3 +534,77 @@ async fn apply_patch_checks_reads_against_the_sandbox() {
     })
     .await
 }
+
+/// Native `mare.text.apply_patch` commit path preserves files on equivalent path moves
+/// (`a.txt` -> `./a.txt`, symlinked ancestor -> real dir), keeps distinct hardlink/symlink
+/// unlinking semantics, and performs case-only renames safely on case-insensitive volumes (#666).
+#[tokio::test]
+async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+
+        std::fs::write(env.cwd.join("equiv.txt"), "one\ntwo\n").unwrap();
+        let equiv_ok: String = eval(
+            &h,
+            r#"local res, err = mare.text.apply_patch(
+                 "*** Begin Patch\n*** Update File: equiv.txt\n*** Move to: ./equiv.txt\n@@\n-one\n+ONE\n*** End Patch"
+               )
+               assert(res, err)
+               return res.summary"#,
+        )
+        .await;
+        assert!(equiv_ok.contains("equiv.txt"), "{equiv_ok}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("equiv.txt")).unwrap(), "ONE\ntwo\n");
+
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(env.cwd.join("real_sub")).unwrap();
+            std::fs::write(env.cwd.join("real_sub/s.txt"), "before\n").unwrap();
+            std::os::unix::fs::symlink(env.cwd.join("real_sub"), env.cwd.join("link_sub")).unwrap();
+            let sym_ok: String = eval(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: link_sub/s.txt\n*** Move to: real_sub/s.txt\n@@\n-before\n+after\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return res.summary"#,
+            )
+            .await;
+            assert!(sym_ok.contains("real_sub/s.txt"), "{sym_ok}");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("real_sub/s.txt")).unwrap(), "after\n");
+
+            std::fs::write(env.cwd.join("hl_a.txt"), "alpha\n").unwrap();
+            std::fs::hard_link(env.cwd.join("hl_a.txt"), env.cwd.join("hl_b.txt")).unwrap();
+            eval::<String>(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return "ok""#,
+            )
+            .await;
+            assert!(!env.cwd.join("hl_a.txt").exists(), "distinct hardlink source must be unlinked");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("hl_b.txt")).unwrap(), "ALPHA\n");
+        }
+
+        if volume_is_case_insensitive(&env.cwd) {
+            std::fs::write(env.cwd.join("NativeCase.txt"), "before\n").unwrap();
+            eval::<String>(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: NativeCase.txt\n*** Move to: NATIVECASE.TXT\n@@\n-before\n+after\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return "ok""#,
+            )
+            .await;
+            assert_eq!(entries_named(&env.cwd, "nativecase.txt"), ["NATIVECASE.TXT"]);
+            assert_eq!(std::fs::read_to_string(env.cwd.join("NATIVECASE.TXT")).unwrap(), "after\n");
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}

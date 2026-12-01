@@ -67,7 +67,7 @@ where
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut seen: BTreeMap<PathBuf, usize> = BTreeMap::new();
     for (i, s) in items.iter().enumerate() {
-        let key = s.dir.clone().unwrap_or_else(|| checkout_dir(&s.url));
+        let key = crate::lock::checkout_identity_key(&s.dir.clone().unwrap_or_else(|| checkout_dir(&s.url)));
         match seen.get(&key) {
             Some(&g) => groups[g].push(i),
             None => {
@@ -77,6 +77,7 @@ where
         }
     }
     let token = git::current_token();
+    let integrity_cache = crate::repo::hash::current_integrity_cache();
     let next = AtomicUsize::new(0);
     let workers = o.concurrency.max(1).min(groups.len().max(1));
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<String>, Result<()>)>();
@@ -84,7 +85,8 @@ where
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let tx = tx.clone();
-            let (groups, next, f, token) = (&groups, &next, &f, token.clone());
+            let (groups, next, f, token, integrity_cache) =
+                (&groups, &next, &f, token.clone(), integrity_cache.clone());
             scope.spawn(move || {
                 let work = || {
                     loop {
@@ -106,9 +108,13 @@ where
                         }
                     }
                 };
-                match &token {
-                    Some(t) => with_cancel(t, work),
+                let run_with_cache = || match &integrity_cache {
+                    Some(c) => crate::repo::hash::with_integrity_cache(c, work),
                     None => work(),
+                };
+                match &token {
+                    Some(t) => with_cancel(t, run_with_cache),
+                    None => run_with_cache(),
                 }
             });
         }

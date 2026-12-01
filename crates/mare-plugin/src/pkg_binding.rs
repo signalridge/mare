@@ -72,6 +72,17 @@ async fn run_blocking<T: Send + 'static>(lua: &Lua, work: impl FnOnce() -> T + S
     mare_binding::blocking::spawn(lua, work)?.await.map_err(rt_err)
 }
 
+fn lua_integrity_cache(lua: &Lua) -> Option<mare_plugin_manager::IntegrityCache> {
+    lua.app_data_ref::<mare_plugin_manager::IntegrityCache>().map(|c| (*c).clone())
+}
+
+pub(crate) fn with_lua_integrity<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+    match lua_integrity_cache(lua) {
+        Some(cache) => mare_plugin_manager::with_integrity_cache(&cache, f),
+        None => f(),
+    }
+}
+
 /// Run `f` on the blocking pool inside [`mare_plugin_manager::with_cancel`], streaming its log lines to
 /// `on_line` while it runs; returns (result, all lines). Tracked by the host's blocking scope so
 /// `Host::shutdown()` waits for cancellation cleanup (including git process-tree termination) to
@@ -86,13 +97,20 @@ where
     F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
 {
     let guard = token.clone().drop_guard();
+    let cache = lua_integrity_cache(lua);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut job = mare_binding::blocking::spawn(lua, move || {
-        mare_plugin_manager::with_cancel(&token, || {
-            f(&mut |l| {
-                let _ = tx.send(l);
+        let run = || {
+            mare_plugin_manager::with_cancel(&token, || {
+                f(&mut |l| {
+                    let _ = tx.send(l);
+                })
             })
-        })
+        };
+        match &cache {
+            Some(c) => mare_plugin_manager::with_integrity_cache(c, run),
+            None => run(),
+        }
     })?;
     let mut log = vec![];
     let r = loop {
@@ -281,8 +299,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             opts.as_ref().and_then(|o| o.get::<Option<bool>>("manifest").ok().flatten()).unwrap_or(false);
         let token = op_token(&opts);
         let guard = token.clone().drop_guard();
+        let cache = lua_integrity_cache(&lua);
         let rows = run_blocking(&lua, move || -> anyhow::Result<Vec<J>> {
-            let list = mare_plugin_manager::with_cancel(&token, || mare_plugin_manager::status(&cfg))?;
+            let run = || mare_plugin_manager::with_cancel(&token, || mare_plugin_manager::status(&cfg));
+            let list = match &cache {
+                Some(c) => mare_plugin_manager::with_integrity_cache(c, run),
+                None => run(),
+            }?;
             Ok(list
                 .into_iter()
                 .map(|mut s| {
@@ -440,7 +463,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             return Ok(out);
         }
         let cfg = current_config(lua)?;
-        let dirs = mare_plugin_manager::resource_dirs(&cfg, kind.as_deref())
+        let dirs = with_lua_integrity(lua, || mare_plugin_manager::resource_dirs(&cfg, kind.as_deref()))
             .map_err(|e| mlua::Error::runtime(format!("mare.plugins.dirs: {e}")))?;
         for (name, dir) in dirs {
             let row = lua.create_table()?;
@@ -479,7 +502,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         let no_user_plugins = mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false);
         if !no_user_plugins {
             let cfg = current_config(lua)?;
-            let dirs = mare_plugin_manager::resource_dirs(&cfg, None)
+            let dirs = with_lua_integrity(lua, || mare_plugin_manager::resource_dirs(&cfg, None))
                 .map_err(|e| mlua::Error::runtime(format!("mare.plugins.read_resource: {e}")))?;
             for (name, dir) in dirs {
                 if let Some(ref want) = target_pkg

@@ -32,6 +32,10 @@ pub struct Status {
 }
 
 pub fn status(cfg: &serde_json::Value) -> Result<Vec<Status>> {
+    crate::repo::hash::ensure_integrity_cache(|| status_inner(cfg))
+}
+
+fn status_inner(cfg: &serde_json::Value) -> Result<Vec<Status>> {
     let o = PkgOptions::from_config(cfg);
     let lock = read_lock(cfg)?;
     let user_lock = read_lock(&serde_json::json!({}))?;

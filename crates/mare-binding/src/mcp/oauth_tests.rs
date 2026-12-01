@@ -390,7 +390,7 @@ async fn oauth_http_clients_records_retry_after_on_429_and_clears_on_success() {
     store.save(seeded).await.unwrap();
 
     let mut mgr = AuthorizationManager::new_with_oauth_http_client(base.as_str(), Arc::new(clients)).await.unwrap();
-    mgr.set_credential_store(ObservedCredentialStore { inner: store, observer: observer.clone() });
+    mgr.set_credential_store(ObservedCredentialStore::new(store, observer.clone()));
     let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
         "issuer": origin,
         "authorization_endpoint": format!("{origin}/authorize"),
@@ -2691,4 +2691,182 @@ async fn oauth_login_external_abort_during_save_enforces_settled_boundary() {
     let _ = std::fs::remove_file(&cred_path);
     let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&cred_path));
     server.abort();
+}
+
+#[tokio::test]
+async fn concurrent_refresh_and_logout_across_processes_do_not_resurrect_credentials() {
+    const CHILD_URL: &str = "MARE_TEST_OAUTH_LOGOUT_RACE_URL";
+    if let Ok(url) = std::env::var(CHILD_URL) {
+        let mut mgr = auth_manager(&url, "srv-logout-race").await.unwrap();
+        let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": url,
+            "authorization_endpoint": format!("{url}/authorize"),
+            "token_endpoint": format!("{url}/token"),
+            "response_types_supported": ["code"]
+        }))
+        .unwrap();
+        mgr.set_metadata(meta);
+        assert!(mgr.initialize_from_store().await.unwrap(), "seeded credentials must initialize");
+        let _ = mgr.refresh_token().await;
+        std::process::exit(0);
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(dir.path());
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}/mcp");
+    let cred_path = {
+        let h = sha2::Sha256::digest(base_url.trim_end_matches('/').as_bytes());
+        let hex = hex::encode(&h[..8]);
+        dir.path().join("state").join("mcp-oauth").join(format!("srv-logout-race-{hex}.json"))
+    };
+    let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": {
+            "access_token": "acc-1",
+            "token_type": "Bearer",
+            "expires_in": 1,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": [],
+        "token_received_at": 0,
+        "issuer": base_url
+    }))
+    .unwrap();
+    write_private(&cred_path, &serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+    let req_seen = Arc::new(tokio::sync::Notify::new());
+    let release_req = Arc::new(tokio::sync::Notify::new());
+    let srv_seen = req_seen.clone();
+    let srv_rel = release_req.clone();
+    let srv = tokio::spawn(async move {
+        let Ok((mut s, _)) = listener.accept().await else { return };
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = s.read(&mut tmp).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + content_len {
+                    srv_seen.notify_one();
+                    srv_rel.notified().await;
+                    let body =
+                        r#"{"access_token":"acc-2","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mcp::oauth::tests::concurrent_refresh_and_logout_across_processes_do_not_resurrect_credentials",
+            "--nocapture",
+        ])
+        .env(CHILD_URL, &base_url)
+        .env("MARE_HOME", dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    if tokio::time::timeout(Duration::from_secs(10), req_seen.notified()).await.is_err() {
+        let _ = child.kill();
+        srv.abort();
+        panic!("child refresh process never reached /token");
+    }
+
+    // Run production `logout_at` while child refresh holds the refresh critical section
+    // waiting on /token: logout must wait for the refresh guard and then remove the credentials.
+    let logout_home = dir.path().to_path_buf();
+    let logout_url = base_url.clone();
+    let logout_task = tokio::spawn(async move {
+        let h = sha2::Sha256::digest(logout_url.trim_end_matches('/').as_bytes());
+        let hex = hex::encode(&h[..8]);
+        let path = logout_home.join("state").join("mcp-oauth").join(format!("srv-logout-race-{hex}.json"));
+        logout_at(&path).await.unwrap()
+    });
+
+    // Wait briefly so logout reaches the refresh lock while child is still blocked on /token.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!logout_task.is_finished(), "logout must wait for active refresh lock");
+    release_req.notify_one();
+
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
+    assert!(status.success(), "child exited with {status}");
+    let had = logout_task.await.unwrap();
+    assert!(had, "logout must report and remove the credential file");
+    srv.await.unwrap();
+
+    assert!(!cred_path.exists(), "concurrent refresh must not resurrect credentials invalidated by logout");
+}
+
+#[tokio::test]
+async fn observed_credential_store_refuses_to_resurrect_after_logout_or_overwrite_new_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("srv.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-1", "token_type": "Bearer", "refresh_token": "rt-1" },
+        "granted_scopes": [],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-2", "token_type": "Bearer", "refresh_token": "rt-2" },
+        "granted_scopes": [],
+        "token_received_at": 200
+    }))
+    .unwrap();
+    let gen_login: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-login", "token_type": "Bearer", "refresh_token": "rt-login" },
+        "granted_scopes": [],
+        "token_received_at": 300
+    }))
+    .unwrap();
+
+    // 1. Logout deletes the file after ObservedCredentialStore loaded gen1 -> save(gen2) refuses.
+    store.save(gen1.clone()).await.unwrap();
+    let observed =
+        ObservedCredentialStore::new(FileCredentialStore(cred_path.clone()), Arc::new(RefreshObserver::default()));
+    assert!(observed.load().await.unwrap().is_some());
+    assert!(logout_at(&cred_path).await.unwrap());
+    let err = observed.save(gen2.clone()).await.unwrap_err();
+    assert!(matches!(err, AuthError::AuthorizationRequired), "expected AuthorizationRequired, got {err:?}");
+    assert!(!cred_path.exists(), "refused save must not resurrect logged-out credentials");
+
+    // 2. Logout + re-login replaces disk with gen_login -> stale save(gen2) refuses and preserves gen_login.
+    store.save(gen1.clone()).await.unwrap();
+    assert!(observed.load().await.unwrap().is_some());
+    assert!(logout_at(&cred_path).await.unwrap());
+    store.save(gen_login.clone()).await.unwrap();
+    let err2 = observed.save(gen2).await.unwrap_err();
+    assert!(matches!(err2, AuthError::AuthorizationRequired), "expected AuthorizationRequired, got {err2:?}");
+    let kept = store.load().await.unwrap().unwrap();
+    assert_eq!(token_generation(&kept), token_generation(&gen_login));
 }

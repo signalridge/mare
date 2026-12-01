@@ -375,6 +375,8 @@ impl Host {
             }
         }
         mare_shared::lua::core::config::set_policy_points(&lua, points)?;
+        let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
+        let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(&lua, &pkg_integrity);
         let mut config = if opts.load_init {
             evaluate_config(
                 &lua,
@@ -411,7 +413,11 @@ impl Host {
         let mut blocked: Vec<String> = vec![];
         if opts.load_init && !opts.no_user_plugins {
             let mut progress = None;
-            if interactive_startup && mare_plugin_manager::needs_install(&config) {
+            if interactive_startup
+                && mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+                    mare_plugin_manager::needs_install(&config)
+                })
+            {
                 let (shown, wait) = tokio::sync::oneshot::channel();
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 if let Some(notify) = before_install {
@@ -422,7 +428,7 @@ impl Host {
                     progress = Some(tx);
                 }
             }
-            pkg_notices = install_packages(&lua, &config, &cancel, progress).await;
+            pkg_notices = install_packages(&lua, &config, &cancel, progress, Some(&pkg_integrity)).await;
             mare_shared::profile::mark("packages");
         }
         let kernel = Kernel::new(lua, config.clone())?;
@@ -440,19 +446,14 @@ impl Host {
             failures.push(PluginFailure::config_file(file, e));
         }
         let mut unread = vec![];
-        let (defs, refusals) = wanted_defs(
-            &kernel,
-            &config,
-            &opts.cwd,
-            opts.project_trusted,
-            opts.no_user_plugins,
-            &mut |src, e, slot| {
+        let (defs, refusals) = mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+            wanted_defs(&kernel, &config, &opts.cwd, opts.project_trusted, opts.no_user_plugins, &mut |src, e, slot| {
                 // never printed here: the frontend shows it once (a TUI's screen must not get
                 // stray stderr lines), the log and the problems keep it whole
                 tracing::warn!("{e}");
                 unread.push((src.clone(), e, slot.to_vec()));
-            },
-        );
+            })
+        });
         let essential = kernel.essential_services();
         for (src, e, slot) in unread {
             // a definition that can't be read can't declare `required` or `provide` either: it
@@ -478,13 +479,16 @@ impl Host {
         // problem); the earlier one stays, so it only warns
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
         if opts.load_init && !opts.no_user_plugins {
-            failures.extend(plugin_failures::unavailable_packages(&kernel, &config, &pkg_notices));
+            failures.extend(mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+                plugin_failures::unavailable_packages(&kernel, &config, &pkg_notices)
+            }));
         }
         let mare: mlua::Table = kernel.lua().globals().get("mare")?;
         mare_plugin::config_load::sync_plugin_slots(kernel.lua(), &kernel.effective_declared())?;
         crate::plugins::introspect::install_early(&kernel, &mare)?;
         // packages' `init(pkg)` (lazy.nvim `init`): before their plugins load
-        let init_problems = if opts.load_init { package_hooks(&kernel, "init", &config).await } else { vec![] };
+        let init_problems =
+            if opts.load_init { package_hooks(&kernel, "init", &config, Some(&pkg_integrity)).await } else { vec![] };
         // Stage verified fork images into `mare.args.fork_images` before plugins start; the
         // session plugin reads and clears this table on load.
         if let Some(ref images) = fork_images
@@ -547,7 +551,7 @@ impl Host {
         // packages' `config = function(pkg, opts)` (lazy.nvim `config`): after their plugins load,
         // only for packages that are installed and loaded
         if opts.load_init {
-            let problems = package_hooks(&kernel, "config", &config).await;
+            let problems = package_hooks(&kernel, "config", &config, Some(&pkg_integrity)).await;
             failures.extend(plugin_failures::package_hook_failures(&kernel, &config, "config", &problems));
         }
         for problem in failures.iter().filter_map(PluginFailure::package_problem) {
@@ -649,7 +653,7 @@ impl Host {
                 }
             });
         let _ = host.apply_session_identity(id, false);
-        host.sync_web_assets();
+        mare_plugin_manager::with_integrity_cache(&pkg_integrity, || host.sync_web_assets());
         host.forward_child_events();
         // Attach the target orchestrator (Multi for sibling hosts spawned by a HostManager, or
         // Single for standalone hosts) BEFORE `app/ready` fires so plugin startup listeners

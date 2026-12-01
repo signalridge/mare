@@ -152,6 +152,7 @@ impl PreCheckout {
                 if self.dir.exists() {
                     std::fs::remove_dir_all(&self.dir)
                         .with_context(|| format!("removing partial checkout {}", self.dir.display()))?;
+                    crate::repo::hash::invalidate_checkout(&self.dir);
                     prune_empty_parents(&self.dir);
                     log("  ⎿ rolled back (removed partial checkout)".into());
                 }
@@ -167,6 +168,7 @@ impl PreCheckout {
                         .context("restoring origin URL")?;
                 }
             }
+            crate::repo::hash::invalidate_checkout(&self.dir);
             if let Some(prev) = &self.head
                 && head(o, &self.dir).as_deref() != Some(prev.as_str())
             {
@@ -242,6 +244,7 @@ pub(crate) fn ensure_clone_at(o: &PkgOptions, s: &PackageSpec, dir: &Path, log: 
         }
         log(format!("  cloning {} …", mare_shared::redact::redact_str(&s.url)));
         safe_clone(o, s, dir)?;
+        crate::repo::hash::invalidate_checkout(dir);
         return Ok((dir.to_path_buf(), false));
     }
     let origin = configured_origin(o, dir).unwrap_or_default();
@@ -342,14 +345,25 @@ pub(crate) fn checkout(o: &PkgOptions, dir: &Path, rev: &str, submodules: bool) 
     if rev.is_empty() || rev.starts_with('-') || rev.contains(['\0', '\n', '\r']) {
         bail!("invalid revision {rev:?}");
     }
+    crate::repo::hash::invalidate_checkout(dir);
     o.git(Some(dir), &["checkout", "--quiet", "--detach", "--end-of-options", rev, "--"])?;
     if submodules && dir.join(".gitmodules").exists() {
         o.git(Some(dir), &["submodule", "update", "--init", "--recursive", "--quiet"])?;
     }
+    crate::repo::hash::invalidate_checkout(dir);
     o.git(Some(dir), &["rev-parse", "HEAD"])
 }
 
 pub(crate) fn head(o: &PkgOptions, dir: &Path) -> Option<String> {
+    if let Some(cache) = crate::repo::hash::current_integrity_cache() {
+        let key = crate::lock::checkout_identity_key(dir);
+        if let Some(cached) = cache.get_head(&key) {
+            return cached;
+        }
+        let res = o.git(Some(dir), &["rev-parse", "HEAD"]).ok();
+        cache.set_head(key, res.clone());
+        return res;
+    }
     o.git(Some(dir), &["rev-parse", "HEAD"]).ok()
 }
 

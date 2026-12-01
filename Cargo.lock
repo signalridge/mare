@@ -2381,9 +2381,11 @@ dependencies = [
 name = "mare-edit"
 version = "1.0.0"
 dependencies = [
+ "dunce",
  "similar 3.2.1",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -2,6 +2,24 @@
 
 use mare_kernel::Kernel;
 
+/// Bind a scoped [`mare_plugin_manager::IntegrityCache`] to `lua` app-data until dropped.
+pub(crate) struct LuaIntegrityGuard(mlua::WeakLua);
+
+impl LuaIntegrityGuard {
+    pub(crate) fn enter(lua: &mlua::Lua, cache: &mare_plugin_manager::IntegrityCache) -> Self {
+        lua.set_app_data(cache.clone());
+        Self(lua.weak())
+    }
+}
+
+impl Drop for LuaIntegrityGuard {
+    fn drop(&mut self) {
+        if let Some(lua) = self.0.try_upgrade() {
+            let _ = lua.remove_app_data::<mare_plugin_manager::IntegrityCache>();
+        }
+    }
+}
+
 /// Packages before plugins load: plugins.json renames, missing packages
 /// installed (their progress lines go to `progress`, for the activity area; finished installs
 /// only to the log), the packages' `types/` mirrored for LuaLS; return problems to the caller.
@@ -12,35 +30,43 @@ pub(crate) async fn install_packages(
     config: &serde_json::Value,
     cancel: &tokio_util::sync::CancellationToken,
     progress: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    integrity: Option<&mare_plugin_manager::IntegrityCache>,
 ) -> Vec<String> {
     let c2 = config.clone();
     let token = cancel.child_token();
     let _guard = token.clone().drop_guard();
+    let integrity = integrity.cloned();
     let job = match mare_binding::blocking::spawn(lua, move || {
-        mare_plugin_manager::with_cancel(&token, || {
-            let mut n = mare_plugin_manager::migrate_extras_for(&c2);
-            let pending = mare_plugin_manager::apply_pending_updates_with_progress(&c2, &mut |line| {
-                tracing::info!("pending plugin update: {line}");
-            });
-            n.extend(pending);
-            let install = mare_plugin_manager::install_missing_with_progress(
-                &c2,
-                &mut |name| tracing::info!("installed package {name}"),
-                &mut |line| {
-                    if let Some(p) = &progress {
-                        let _ = p.send(line);
-                    }
-                },
-            );
-            drop(progress);
-            if let Err(e) = mare_plugin_manager::refresh_types(&c2) {
-                tracing::warn!("package types not mirrored: {e:#}");
-            }
-            let problems = mare_plugin_manager::problems(&c2);
-            n.extend(install);
-            n.extend(problems);
-            n
-        })
+        let run = || {
+            mare_plugin_manager::with_cancel(&token, || {
+                let mut n = mare_plugin_manager::migrate_extras_for(&c2);
+                let pending = mare_plugin_manager::apply_pending_updates_with_progress(&c2, &mut |line| {
+                    tracing::info!("pending plugin update: {line}");
+                });
+                n.extend(pending);
+                let install = mare_plugin_manager::install_missing_with_progress(
+                    &c2,
+                    &mut |name| tracing::info!("installed package {name}"),
+                    &mut |line| {
+                        if let Some(p) = &progress {
+                            let _ = p.send(line);
+                        }
+                    },
+                );
+                drop(progress);
+                if let Err(e) = mare_plugin_manager::refresh_types(&c2) {
+                    tracing::warn!("package types not mirrored: {e:#}");
+                }
+                let problems = mare_plugin_manager::problems(&c2);
+                n.extend(install);
+                n.extend(problems);
+                n
+            })
+        };
+        match &integrity {
+            Some(cache) => mare_plugin_manager::with_integrity_cache(cache, run),
+            None => run(),
+        }
     }) {
         Ok(job) => job,
         Err(error) => return vec![format!("package installation task failed: {error}")],
@@ -52,7 +78,12 @@ pub(crate) async fn install_packages(
 /// lazy.nvim `init` / `config` — for packages that are installed and loadable only (one that
 /// failed to install or is blocked by its manifest runs neither). `config = true` means "the
 /// default": the package's opts already reach its plugins. Returns the failures.
-pub(crate) async fn package_hooks(kernel: &Kernel, which: &str, config: &serde_json::Value) -> Vec<String> {
+pub(crate) async fn package_hooks(
+    kernel: &Kernel,
+    which: &str,
+    config: &serde_json::Value,
+    integrity: Option<&mare_plugin_manager::IntegrityCache>,
+) -> Vec<String> {
     let lua = kernel.lua();
     let has_hook: bool = lua
         .load(
@@ -74,11 +105,18 @@ return false
     }
     let loaded: Vec<(String, String)> = {
         let c = config.clone();
+        let integrity = integrity.cloned();
         match mare_binding::blocking::spawn(lua, move || {
-            mare_plugin_manager::installed(&c)
-                .into_iter()
-                .map(|p| (p.name, p.dir.to_string_lossy().into_owned()))
-                .collect()
+            let run = || {
+                mare_plugin_manager::installed(&c)
+                    .into_iter()
+                    .map(|p| (p.name, p.dir.to_string_lossy().into_owned()))
+                    .collect()
+            };
+            match &integrity {
+                Some(cache) => mare_plugin_manager::with_integrity_cache(cache, run),
+                None => run(),
+            }
         }) {
             Ok(job) => job.await.unwrap_or_default(),
             Err(_) => Vec::new(),
