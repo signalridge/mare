@@ -324,8 +324,24 @@ async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_whe
             s.contains("approval needed: reload-worker (+1)")
         })
         .await;
+        exec(
+            &rel.vt.host,
+            r#"
+            NEW_SEEN = 0
+            local unsub
+            unsub = C.cordis:on("session/new", function()
+                NEW_SEEN = NEW_SEEN + 1
+                if unsub then unsub() end
+            end)
+            "#,
+        )
+        .await;
         rel.submit("/new").await;
         rel.until("real /new clears agent-approvals fallback", |s| !s.contains("approval needed:")).await;
+        rel.until_vt("real /new finishes emitting session/new", |t| {
+            t.vt.host.lua().load("return NEW_SEEN >= 1").eval::<bool>().unwrap_or(false)
+        })
+        .await;
         let (s2, e2): (String, String) =
             eval(&rel.vt.host, r#"local i = C.cordis:get("session"):info(); return i.session_id, i.session_epoch"#)
                 .await;
