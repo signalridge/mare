@@ -161,7 +161,7 @@ local function tool_calls_of(msg)
 end
 
 ---@param ctx mare.Ctx
----@param side {id?: string, owner?: string, selected?: boolean, busy?: boolean, model: mare.Model, params?: table, effort?: string, system?: string, tool_names?: string[], messages: mare.Message[], calls?: table<string, boolean>, queue?: table[], worker_running?: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text?: string, partial?: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
+---@param side {id?: string, owner?: string, selected?: boolean, busy?: boolean, model: mare.Model, params?: table, effort?: string, system?: string, tool_names?: string[], messages: mare.Message[], calls?: table<string, boolean>, queue?: table[], worker_running?: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text?: string, partial?: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 ---@param turn_cancel? mare.Token
 function M.run(ctx, side, text, images, draw, turn_cancel)
 	local lib = require("mare_lib")

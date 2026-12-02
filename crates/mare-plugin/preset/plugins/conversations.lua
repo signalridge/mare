@@ -330,7 +330,7 @@ return {
 		end
 
 		---@param opts? { before_item_id?: string, model?: string, effort?: string }
-		---@return {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}?, string?
+		---@return {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}?, string?
 		local function build_side(opts)
 			if not live then
 				return nil, "Conversation owner was disposed"
@@ -377,7 +377,7 @@ return {
 			-- side_calls + tool/before enforces confined read-only execution.
 			local tool_names = nil
 			local messages = loop.seed(snap_ctx, act)
-			---@type {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
+			---@type {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 			local side = {
 				id = mare.crypto.random_hex(8),
 				owner = owner_id,
@@ -423,7 +423,7 @@ return {
 			return service.info(service, ctx)
 		end
 
-		---@param side {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
+		---@param side {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 		local function run_queue(side)
 			if side.worker_running then
 				return

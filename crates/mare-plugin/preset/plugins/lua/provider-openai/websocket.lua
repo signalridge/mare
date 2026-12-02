@@ -291,7 +291,8 @@ return function(D)
 		if disposed then
 			return nil, { aborted = true, message = "openai websocket pool disposed" }
 		end
-		local cancel = ev.cancel ---@type mare.Token|nil
+		---@type mare.Token|nil
+		local cancel = ev.cancel
 		if cancel and cancel:is_cancelled() then
 			return nil, { aborted = true, message = "request cancelled" }
 		end
@@ -384,7 +385,19 @@ return function(D)
 			end
 		end
 		if not entry or overflow then
-			local dial_cancel = cancel and cancel:child() or mare.task.token()
+			---@type mare.Token
+			local dial_cancel = mare.task.token()
+			local cancel_watcher
+			if cancel then
+				if cancel:is_cancelled() then
+					dial_cancel:cancel()
+				else
+					cancel_watcher = mare.task.spawn(function()
+						cancel:wait()
+						dial_cancel:cancel()
+					end)
+				end
+			end
 			local dial = {
 				key = key,
 				gen = gen_at_start,
@@ -396,6 +409,9 @@ return function(D)
 			pending_dials[dial] = true
 			local _dial_guard <close> = lib.guard(function()
 				pending_dials[dial] = nil
+				if cancel_watcher then
+					cancel_watcher:abort()
+				end
 				if dial.cancel then
 					dial.cancel:cancel()
 				end
@@ -410,6 +426,9 @@ return function(D)
 				cancel = dial_cancel,
 			})
 			pending_dials[dial] = nil
+			if cancel_watcher then
+				cancel_watcher:abort()
+			end
 			_dial_guard:disarm()
 			local cancelled_now = (cancel and cancel:is_cancelled()) or false
 			if not ok then

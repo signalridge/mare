@@ -86,7 +86,7 @@ return function(D)
 	end
 
 	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
-	---@return mare.LlmRequest|nil, { narrow?: function, tools?: table }|nil
+	---@return mare.LlmRequest|nil, { base?: table, tools?: table, narrow?: function, prepare_fallback?: function }|nil
 	local function build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
 		local lib = require("mare_lib")
@@ -346,8 +346,6 @@ return function(D)
 				purpose = source.purpose,
 				subagent = source.subagent,
 				attempt = source.attempt,
-				on_attempt = source.on_attempt,
-				on_reset = source.on_reset,
 				header_timeout_ms = source.header_timeout_ms,
 				idle_timeout_ms = source.idle_timeout_ms,
 				first_event_timeout_ms = source.first_event_timeout_ms,
@@ -560,6 +558,7 @@ return function(D)
 		-- on their own (they would repeat what already happened while
 		-- the record is stale); llm reads `no_fallback` once the request has ended
 		req.no_fallback = A.persist_error ~= nil or nil
+		---@type mare.LlmStreamControl
 		local control = {
 			prepare_fallback = decl_holder and decl_holder.prepare_fallback or nil,
 			tools_selected = decl_holder and decl_holder.narrow or nil,
