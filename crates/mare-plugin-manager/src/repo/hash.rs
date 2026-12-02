@@ -1,6 +1,6 @@
 //! The content hash of a checkout (Yazi `hash.rs`): taking it, locking it, verifying it.
 
-use super::checkout::{short, worktree_status};
+use super::checkout::{WorktreeStatus, cached_worktree_status, short, status_cache_key};
 use crate::*;
 
 /// Every file under `dir` (symlinks not followed, `.git` skipped) as (`/`-separated relative
@@ -53,7 +53,7 @@ pub fn content_hash(dir: &Path) -> Result<String> {
 /// Nothing in the checkout differs from its HEAD per git: no edits, no untracked or ignored
 /// files (a hash taken then is the commit's content).
 fn pristine(o: &PkgOptions, dir: &Path) -> bool {
-    worktree_status(o, dir).is_clean()
+    cached_worktree_status(o, dir).is_clean()
 }
 
 /// The hash to lock for a checkout at `commit`: taken when the checkout is pristine (and then it
@@ -90,11 +90,12 @@ pub(crate) enum HashCheck {
 struct IntegrityCacheInner {
     heads: BTreeMap<PathBuf, Option<String>>,
     hashes: BTreeMap<(PathBuf, String, String), HashCheck>,
+    statuses: BTreeMap<PathBuf, WorktreeStatus>,
 }
 
-/// Scoped cache reusing checkout `HEAD` and content-hash integrity checks within a single
-/// startup, reload, or multi-phase package operation. Invalidated automatically whenever
-/// `mare_plugin_manager` mutates a checkout.
+/// Scoped cache reusing checkout `HEAD`, `worktree_status`, and content-hash integrity checks
+/// within a single startup, reload, or multi-phase package operation. Invalidated automatically
+/// whenever `mare_plugin_manager` mutates a checkout.
 #[derive(Clone, Default)]
 pub struct IntegrityCache(std::sync::Arc<std::sync::Mutex<IntegrityCacheInner>>);
 
@@ -119,10 +120,22 @@ impl IntegrityCache {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).hashes.insert(key, result);
     }
 
+    pub(crate) fn get_status(&self, key: &Path) -> Option<WorktreeStatus> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).statuses.get(key).cloned()
+    }
+
+    pub(crate) fn set_status(&self, key: PathBuf, result: WorktreeStatus) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).statuses.insert(key, result);
+    }
+
     pub fn invalidate_checkout(&self, dir: &Path) {
         let key = crate::lock::checkout_identity_key(dir);
+        let status_key = status_cache_key(dir);
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.heads.remove(&key);
+        inner.heads.remove(&status_key);
+        inner.statuses.remove(&key);
+        inner.statuses.remove(&status_key);
         inner.hashes.retain(|(d, _, _), _| d != &key);
     }
 }
@@ -131,7 +144,7 @@ thread_local! {
     static INTEGRITY_CACHE: std::cell::RefCell<Option<IntegrityCache>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Run `f` on this thread reusing `HEAD` and content-hash integrity checks stored in `cache`.
+/// Run `f` on this thread reusing `HEAD`, `worktree_status`, and content-hash integrity checks stored in `cache`.
 pub fn with_integrity_cache<R>(cache: &IntegrityCache, f: impl FnOnce() -> R) -> R {
     let prev = INTEGRITY_CACHE.with(|c| c.replace(Some(cache.clone())));
     struct Restore(Option<IntegrityCache>);
@@ -149,7 +162,8 @@ pub(crate) fn current_integrity_cache() -> Option<IntegrityCache> {
     INTEGRITY_CACHE.with(|c| c.borrow().clone())
 }
 
-pub(crate) fn ensure_integrity_cache<R>(f: impl FnOnce() -> R) -> R {
+/// Run `f` inside the active thread-local [`IntegrityCache`], or create a scoped one for `f`.
+pub fn ensure_integrity_cache<R>(f: impl FnOnce() -> R) -> R {
     if current_integrity_cache().is_some() {
         f()
     } else {

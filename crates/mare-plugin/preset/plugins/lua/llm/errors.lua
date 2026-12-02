@@ -880,6 +880,9 @@ local function classify(err, cancelled)
 	if m:find("malformed_response:", 1, true) then
 		return "malformed_response", false
 	end
+	if t.json_truncated and not (type(t.status) == "number" and t.status >= 400 and t.status <= 599) then
+		return "malformed_response", false
+	end
 	if m:find("transport:", 1, true) then
 		return "transport", true
 	end
@@ -1415,6 +1418,9 @@ local function classify_raw(raw, opts, providers)
 	if not err.kind and err.status and err.status >= 400 and err.status < 500 and not status_kind(err.status) then
 		err.kind = "invalid"
 	end
+	if not err.kind and err.json_truncated and not status_kind(err.status) and not has_http_error_status then
+		err.kind = "malformed_response"
+	end
 
 	local kind, retryable
 	if mapped_retryable ~= nil then
@@ -1459,6 +1465,8 @@ local function classify_raw(raw, opts, providers)
 		request_id = err.request_id,
 		source = err.source,
 		image_unsupported = err.image_unsupported or nil,
+		body_truncated = err.body_truncated or nil,
+		json_truncated = err.json_truncated or nil,
 	}
 	err.raw_code = raw_code
 	err.raw_type = raw_type

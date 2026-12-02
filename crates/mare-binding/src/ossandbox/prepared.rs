@@ -734,7 +734,7 @@ impl Prepared {
     }
 
     pub fn classify(&self, output: &str) -> Option<Denial> {
-        let host = self.proxy.as_ref().and_then(|p| p.denied().into_iter().next()).map(|(h, _)| h);
+        let host = self.proxy.as_ref().and_then(|p| p.first_denied()).map(|(h, _)| h);
         classify(&self.policy, &self.cwd, output, host, self.backend)
     }
 }

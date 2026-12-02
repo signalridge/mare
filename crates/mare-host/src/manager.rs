@@ -1145,6 +1145,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_trust_revokes_session_attached_during_persistence() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new("mare-ws-race-test");
+                let trusted_opts = || {
+                    let mut o = opts(d1.path().to_path_buf(), true);
+                    o.no_user_plugins = false;
+                    o.project_trusted = true;
+                    o
+                };
+                let h1 = Host::new(trusted_opts()).await.unwrap();
+                let h2 = Host::new(trusted_opts()).await.unwrap();
+                assert!(h1.workspace.is_trusted() && h2.workspace.is_trusted());
+
+                let reg = std::rc::Rc::new(crate::WorkspaceRegistry::new());
+                let ws_id = h1.workspace.id().clone();
+                assert_eq!(reg.attach("s1", &h1), None);
+
+                let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+                let release = std::sync::Arc::new(tokio::sync::Notify::new());
+                let task = tokio::task::spawn_local({
+                    let reg = std::rc::Rc::clone(&reg);
+                    let ws_id = ws_id.clone();
+                    let entered = std::sync::Arc::clone(&entered);
+                    let release = std::sync::Arc::clone(&release);
+                    async move {
+                        reg.set_trust_with_persist(&ws_id, false, true, move |_, _| async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(())
+                        })
+                        .await
+                    }
+                });
+
+                entered.notified().await;
+                assert_eq!(
+                    reg.trusted_override(&ws_id),
+                    None,
+                    "trusted_override must not be published before persistence completes"
+                );
+                assert_eq!(reg.attach("s2", &h2), None);
+                release.notify_one();
+
+                assert!(task.await.unwrap().unwrap());
+                assert_eq!(reg.trusted_override(&ws_id), Some(false));
+                assert!(!h1.workspace.is_trusted(), "s1 trust must be revoked");
+                assert!(
+                    !h2.workspace.is_trusted(),
+                    "session attached while set_trust persistence was in flight must have trust revoked"
+                );
+
+                h1.shutdown().await;
+                h2.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn sync_declarative_assets_deduplicates_worktree_status_in_shared_repo() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = TempDir::new("mare-sync-dedup");
+                let git = |args: &[&str]| {
+                    let st = std::process::Command::new("git").current_dir(dir.path()).args(args).output().unwrap();
+                    assert!(st.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&st.stderr));
+                };
+                git(&["init", "-b", "main"]);
+                git(&["config", "user.email", "test@example.com"]);
+                git(&["config", "user.name", "Test"]);
+
+                for name in ["alpha", "beta", "gamma"] {
+                    let pdir = dir.path().join(".mare/plugins").join(name);
+                    let web = pdir.join("dist");
+                    std::fs::create_dir_all(&web).unwrap();
+                    std::fs::write(web.join("index.html"), format!("<h1>{name}</h1>")).unwrap();
+                    std::fs::write(
+                        pdir.join("init.lua"),
+                        format!(r#"return {{ name = "{name}", web = {{ dir = "dist" }}, apply = function() end }}"#),
+                    )
+                    .unwrap();
+                }
+                git(&["add", "."]);
+                git(&["commit", "-m", "init"]);
+
+                let mut o = opts(dir.path().to_path_buf(), true);
+                o.no_user_plugins = false;
+                o.project_trusted = true;
+                let before_boot = mare_plugin_manager::worktree_status_call_count();
+                let host = Host::new(o).await.unwrap();
+                let boot_delta = mare_plugin_manager::worktree_status_call_count() - before_boot;
+                assert_eq!(
+                    boot_delta, 1,
+                    "startup + sync_web_assets must invoke git status only once for shared git repo, got {boot_delta}"
+                );
+                assert_eq!(host.web.assets_snapshot().len(), 3);
+
+                let before_sync = mare_plugin_manager::worktree_status_call_count();
+                host.sync_web_assets();
+                let sync_delta = mare_plugin_manager::worktree_status_call_count() - before_sync;
+                assert_eq!(
+                    sync_delta, 1,
+                    "direct sync_declarative_assets across 3 shared-repo plugins must invoke git status only once, got {sync_delta}"
+                );
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn shutdown_all_report_drains_closing_queue_concurrently_and_shares_in_flight_report() {
         tokio::task::LocalSet::new()
             .run_until(async {

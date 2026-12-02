@@ -16,12 +16,35 @@ pub(crate) fn prune_empty_parents(p: &Path) {
 }
 
 /// A single git status snapshot shared by update, restore, clean, reporting, and hashing.
+#[derive(Clone)]
 pub(crate) struct WorktreeStatus {
     pub modified_or_staged: bool,
     pub untracked: bool,
     pub ignored: bool,
     pub error: Option<String>,
     entries: String,
+}
+
+static WORKTREE_STATUS_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of actual `git status` worktree invocations performed in this process.
+#[doc(hidden)]
+pub fn worktree_status_call_count() -> u64 {
+    WORKTREE_STATUS_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn status_cache_key(dir: &Path) -> PathBuf {
+    let resolved = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    for anc in resolved.ancestors() {
+        match mare_shared::git::marker(anc) {
+            mare_shared::git::Marker::Found(git_dir) => {
+                return crate::lock::checkout_identity_key(&git_dir);
+            }
+            mare_shared::git::Marker::Stop => break,
+            mare_shared::git::Marker::Skip => continue,
+        }
+    }
+    crate::lock::checkout_identity_key(dir)
 }
 
 impl WorktreeStatus {
@@ -35,6 +58,7 @@ impl WorktreeStatus {
 }
 
 pub(crate) fn worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
+    WORKTREE_STATUS_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (entries, error) = match o.git(Some(dir), &["status", "--porcelain", "--ignored", "--untracked-files=all"]) {
         Ok(entries) => (entries, None),
         Err(err) => (String::new(), Some(format!("{err:#}"))),
@@ -50,6 +74,20 @@ pub(crate) fn worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
         }
     }
     state
+}
+
+/// Read-only `worktree_status` query reusing the scoped `IntegrityCache` when active.
+pub(crate) fn cached_worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
+    if let Some(cache) = crate::repo::hash::current_integrity_cache() {
+        let key = status_cache_key(dir);
+        if let Some(cached) = cache.get_status(&key) {
+            return cached;
+        }
+        let state = worktree_status(o, dir);
+        cache.set_status(key, state.clone());
+        return state;
+    }
+    worktree_status(o, dir)
 }
 
 /// Flag local work without hiding a failure to inspect the checkout.
@@ -363,7 +401,7 @@ pub(crate) fn head(o: &PkgOptions, dir: &Path) -> Option<String> {
 /// Read-only `HEAD` query reusing the scoped `IntegrityCache` when active.
 pub(crate) fn cached_head(o: &PkgOptions, dir: &Path) -> Option<String> {
     if let Some(cache) = crate::repo::hash::current_integrity_cache() {
-        let key = crate::lock::checkout_identity_key(dir);
+        let key = status_cache_key(dir);
         if let Some(cached) = cache.get_head(&key) {
             return cached;
         }

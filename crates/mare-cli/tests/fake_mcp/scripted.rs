@@ -139,7 +139,21 @@ pub fn run(cfg_text: &str) {
             }
             "resources/read" => {
                 let uri = p["uri"].as_str().unwrap_or_else(|| die("resources/read uri"));
-                Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
+                if uri == "mem://img_blob_mixed" {
+                    let png_b64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+                    let jpg_b64 = cfg["jpg_b64"].as_str().unwrap_or(png_b64);
+                    Some(json!({
+                        "contents": [
+                            { "uri": "mem://img_blob_mixed#jpg", "blob": jpg_b64, "mimeType": "image/png" },
+                            { "uri": "mem://img_blob_mixed#corrupt", "blob": "AQID", "mimeType": "image/png" },
+                            { "uri": "mem://img_blob_mixed#svg", "blob": "PHN2Zy8+", "mimeType": "image/svg+xml" },
+                            { "uri": "mem://img_blob_mixed#png", "blob": png_b64, "mimeType": "image/png" }
+                        ]
+                    }))
+                } else {
+                    Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
+                }
             }
             "prompts/list" => Some(json!({ "prompts": [
                 { "name": "greet", "description": "say hi", "arguments": [{ "name": "who", "required": true }] },

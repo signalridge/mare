@@ -298,7 +298,7 @@ fn attach_sandbox_diagnostics(
         // the sandbox itself failed to start: not a denial of the command
         t.set("sandbox_failed", detail.clone())?;
         t.set("sandbox_marker", format!("[sandbox: failed to start ({}): {detail}]", sb.backend.name()))?;
-    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| !p.denied().is_empty()) {
+    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| p.has_denied()) {
         let text = format!("{stderr_text}\n{}", String::from_utf8_lossy(ob));
         if let Some(d) = sb.classify(&text) {
             let dt = d.to_lua(lua)?;

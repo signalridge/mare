@@ -11,8 +11,9 @@ local Response = {}
 ---@return string|nil
 function Response:read() end
 ---@async
----@return string
-function Response:text() end
+---@param opts? {max_bytes?: integer}
+---@return string text, boolean? truncated
+function Response:text(opts) end
 ---@async
 ---@return any
 function Response:json() end

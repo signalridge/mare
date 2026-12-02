@@ -777,20 +777,30 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
     let checkout = crate::checkout_dir(&url);
     let cache = crate::IntegrityCache::new();
     let base = crate::verify_hash_call_count();
+    let status_base = crate::worktree_status_call_count();
     crate::with_integrity_cache(&cache, || {
         assert!(!crate::needs_install(&cfg));
         assert!(crate::problems(&cfg).is_empty());
         assert_eq!(crate::installed(&cfg).len(), 1);
+        let _ = crate::status(&cfg);
+        let _ = crate::package_provenance(&cfg, "me/pkg-inv", None);
     });
     assert_eq!(crate::verify_hash_call_count() - base, 1);
+    assert_eq!(
+        crate::worktree_status_call_count() - status_base,
+        1,
+        "IntegrityCache scope must invoke git status only once across hash verify, status, and provenance"
+    );
 
     // Explicit checkout invalidation triggers fresh verification on next read.
     cache.invalidate_checkout(&checkout);
     crate::with_integrity_cache(&cache, || {
         assert!(crate::problems(&cfg).is_empty());
         assert_eq!(crate::installed(&cfg).len(), 1);
+        let _ = crate::status(&cfg);
     });
     assert_eq!(crate::verify_hash_call_count() - base, 2);
+    assert_eq!(crate::worktree_status_call_count() - status_base, 2);
 
     // A checkout mutation (updating to a new commit) within the same cache scope invalidates
     // cached HEAD/hash entries and avoids returning stale results.

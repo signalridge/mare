@@ -8,6 +8,7 @@ use super::roots::{SYSTEM_READ_ROOTS, is_write_device};
 use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{expand, path_within, resolve};
 
+#[derive(Clone)]
 pub(crate) struct ProtectedHostMatcher {
     entries: Vec<(PathBuf, Option<PathBuf>, super::protected::HostShape)>,
 }
@@ -370,28 +371,22 @@ impl Policy {
         is_protected_host_token_path(path, false)
     }
 
+    /// Compile an owned, reusable read matcher for directory walks/watches so protected host
+    /// paths, `deny_read` validation, and canonical `read_roots` are resolved once per scan.
+    pub(crate) fn read_matcher(&self) -> PolicyReadMatcher {
+        #[cfg(test)]
+        READ_MATCHER_BUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let protected = ProtectedHostMatcher::load();
+        let deny_valid = self.deny_read.is_empty()
+            || !self.deny_read.iter().any(|d| d.is_dir.is_none() || super::deny_path::validate(d).is_err());
+        let deny_targets =
+            if deny_valid { self.deny_read.iter().map(|d| d.target.clone()).collect() } else { Vec::new() };
+        let read_roots = if self.restrict_read { self.read_roots().unwrap_or_default() } else { Vec::new() };
+        PolicyReadMatcher { protected, deny_valid, deny_targets, restrict_read: self.restrict_read, read_roots }
+    }
+
     pub fn can_read(&self, path: &Path) -> bool {
-        if is_protected_host_token_path(path, false) {
-            return false;
-        }
-        if !self.deny_read.is_empty() {
-            if self.deny_read.iter().any(|d| d.is_dir.is_none()) {
-                return false;
-            }
-            if self.deny_read.iter().any(|d| super::deny_path::validate(d).is_err()) {
-                return false;
-            }
-            let Some(p) = super::deny_path::access_path(path) else { return false };
-            if self.deny_read.iter().any(|d| path_within(&p, &d.target)) {
-                return false;
-            }
-        }
-        if !self.restrict_read {
-            return true;
-        }
-        let Ok(p) = resolve(path) else { return false };
-        self.read_roots().unwrap_or_default().iter().any(|r| p.starts_with(r))
-            || SYSTEM_READ_ROOTS.iter().any(|r| p.starts_with(r))
+        self.read_matcher().can_read(path)
     }
 
     fn path_in_allowed_read_roots(&self, candidate: &Path) -> bool {
@@ -424,7 +419,50 @@ impl Policy {
             Err(ReadPoliciesError::Io(err)) => Err(ReadCheckError::Io(err)),
         }
     }
+}
 
+#[cfg(test)]
+static READ_MATCHER_BUILD_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn take_read_matcher_build_count() -> usize {
+    READ_MATCHER_BUILD_COUNT.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Precompiled per-scan read policy matcher avoiding repeated `ProtectedHostMatcher::load()`,
+/// `deny_read` validation, `read_roots()` canonicalization, and duplicate path resolution.
+#[derive(Clone)]
+pub(crate) struct PolicyReadMatcher {
+    protected: ProtectedHostMatcher,
+    deny_valid: bool,
+    deny_targets: Vec<PathBuf>,
+    restrict_read: bool,
+    read_roots: Vec<PathBuf>,
+}
+
+impl PolicyReadMatcher {
+    pub(crate) fn can_read(&self, path: &Path) -> bool {
+        if !self.deny_valid {
+            return false;
+        }
+        let Some(resolved) = super::deny_path::access_path(path) else {
+            return false;
+        };
+        if self.protected.matches_resolved(&resolved, false) {
+            return false;
+        }
+        if self.deny_targets.iter().any(|target| path_within(&resolved, target)) {
+            return false;
+        }
+        if !self.restrict_read {
+            return true;
+        }
+        self.read_roots.iter().any(|r| resolved.starts_with(r))
+            || SYSTEM_READ_ROOTS.iter().any(|r| resolved.starts_with(r))
+    }
+}
+
+impl Policy {
     /// Resolve `path` component-by-component while enforcing protected host paths and `deny_read`
     /// across `policies` before touching metadata on any component, failing closed for restricted
     /// reads outside allowed read roots while preserving genuine OS I/O errors (`EACCES`, `ELOOP`,

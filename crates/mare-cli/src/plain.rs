@@ -109,13 +109,13 @@ impl<W: Write> Plain<'_, W> {
 
     fn print_lines(&mut self, lines: &[Line]) {
         for l in lines {
-            let _ = writeln!(self.out, "{}", l.plain().trim_end());
+            let _ = writeln!(self.out, "{}", mare_shared::ansi::sanitize(l.plain().trim_end(), false));
         }
         let _ = self.out.flush();
     }
 
     fn say(&mut self, text: &str) {
-        let _ = writeln!(self.out, "{text}");
+        let _ = writeln!(self.out, "{}", mare_shared::ansi::sanitize(text, false));
         let _ = self.out.flush();
     }
 
@@ -232,8 +232,9 @@ impl<W: Write> Plain<'_, W> {
                     self.say(&format!("  {b}"));
                 }
                 if confirm {
-                    let yes = items.first().map(|i| i.label.clone()).unwrap_or_else(|| "Yes".into());
-                    let no = items.get(1).map(|i| i.label.clone()).unwrap_or_else(|| "No".into());
+                    let yes =
+                        mare_shared::ansi::sanitize(items.first().map(|i| i.label.as_str()).unwrap_or("Yes"), false);
+                    let no = mare_shared::ansi::sanitize(items.get(1).map(|i| i.label.as_str()).unwrap_or("No"), false);
                     let _ = write!(self.out, "{yes} / {no} [y/n]> ");
                 } else {
                     let choices: Vec<_> =
@@ -314,10 +315,12 @@ impl<W: Write> Plain<'_, W> {
                 if secret {
                     self.say("(this terminal can't hide what you type)");
                 }
-                if default.is_empty() {
-                    let _ = write!(self.out, "{title}> ");
+                let safe_title = mare_shared::ansi::sanitize(&title, false);
+                if secret || default.is_empty() {
+                    let _ = write!(self.out, "{safe_title}> ");
                 } else {
-                    let _ = write!(self.out, "{title} [default: {default}]> ");
+                    let safe_default = mare_shared::ansi::sanitize(&default, false);
+                    let _ = write!(self.out, "{safe_title} [default: {safe_default}]> ");
                 }
                 let _ = self.out.flush();
                 self.pending = Some(Pending::Input { modal_id, default, reply });
@@ -896,5 +899,66 @@ mod tests {
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn plain_sanitizes_ansi_and_hides_secret_input_default() {
+        let ui = UiShared::new();
+        let mut out = Vec::new();
+        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+        p.handle(UiCmd::Notify {
+            text: "alert\x1b]52;c;pwnd\x07\x1b[31m text".into(),
+            level: "warn\x1b[2J".into(),
+            id: None,
+        });
+        let (tx_conf, _rx_conf) = oneshot::channel();
+        p.handle(UiCmd::Select {
+            title: "Confirm\x1b[31m?".into(),
+            title_right: vec![],
+            split: Default::default(),
+            items: vec![
+                SelectItem { label: "Yes\x1b[32m".into(), ..Default::default() },
+                SelectItem { label: "No\x1b[31m".into(), ..Default::default() },
+            ],
+            selected: 0,
+            multi: false,
+            accept_label: None,
+            allow_search: false,
+            filter: String::new(),
+            tabs: vec![],
+            tab: 0,
+            kind: "confirm".into(),
+            keys: vec![],
+            body: vec!["line\x1b[2J".into()],
+            vim: false,
+            highlight: None,
+            reply: tx_conf,
+            token: 0,
+            modal_id: 0,
+            approval: false,
+            approval_subagent_id: None,
+            background: false,
+            preserve_selection: false,
+        });
+        p.answer("n");
+
+        let (tx_sec, mut rx_sec) = oneshot::channel();
+        p.handle(UiCmd::Input {
+            title: "Token\x1b[33m".into(),
+            placeholder: "".into(),
+            default: "sk-secret-default\x1b[31m".into(),
+            secret: true,
+            reply: tx_sec,
+            modal_id: 0,
+            approval_subagent_id: None,
+            background: false,
+        });
+        assert!(p.answer(""));
+        assert_eq!(rx_sec.try_recv().unwrap(), Ok("sk-secret-default\x1b[31m".to_string()));
+
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(!rendered.contains('\x1b') && !rendered.contains('\x07'), "plain leaked escape chars: {rendered:?}");
+        assert!(rendered.contains("Token> "), "{rendered}");
+        assert!(!rendered.contains("sk-secret-default"), "secret default must never be printed: {rendered}");
     }
 }

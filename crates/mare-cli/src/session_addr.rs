@@ -58,9 +58,13 @@ struct SessionHit {
     archived: bool,
 }
 
+fn safe_terminal(s: &str) -> String {
+    mare_shared::ansi::sanitize(s, false)
+}
+
 fn check_archived(id: &str, exact_match: bool, archived: bool, include_archived: bool) -> Result<()> {
     if archived && !include_archived {
-        let short: String = id.chars().take(8).collect();
+        let short = safe_terminal(&id.chars().take(8).collect::<String>());
         let detail = format!("session `{short}` is archived — unarchive it first");
         if exact_match {
             return Err(SelectorError::same(detail).into());
@@ -100,28 +104,29 @@ where
     }
 
     match hits.len() {
-        0 => Err(SelectorError::same(format!("no session matches `{s}`")).into()),
+        0 => Err(SelectorError::same(format!("no session matches `{}`", safe_terminal(s))).into()),
         1 => {
             let hit = hits.into_iter().next().expect("len == 1");
             check_archived(&hit.id, hit.id == s, hit.archived, include_archived)?;
             Ok(hit.path)
         }
         n => {
+            let safe_s = safe_terminal(s);
             let desc: Vec<String> = hits
                 .iter()
                 .take(5)
                 .map(|h| {
-                    let short: String = h.id.chars().take(8).collect();
+                    let short = safe_terminal(&h.id.chars().take(8).collect::<String>());
                     match h.title.as_deref() {
-                        Some(t) if !short.is_empty() => format!("{t} ({short})"),
-                        Some(t) => t.to_string(),
+                        Some(t) if !short.is_empty() => format!("{} ({short})", safe_terminal(t)),
+                        Some(t) => safe_terminal(t),
                         None => short,
                     }
                 })
                 .collect();
             let suffix = if n > 5 { ", …" } else { "" };
-            let detail = format!("`{s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", "));
-            let redacted = format!("`{s}` matches more than one session — give more of the id");
+            let detail = format!("`{safe_s}` matches {n} sessions: {}{suffix} — give more of the id", desc.join(", "));
+            let redacted = format!("`{safe_s}` matches more than one session — give more of the id");
             Err(SelectorError::scoped(detail, redacted).into())
         }
     }
@@ -193,7 +198,7 @@ pub(crate) async fn resolve_session(host: &Host, s: &str, allow_path: bool, incl
     }
     if is_path_like_session_selector(s) {
         if !allow_path {
-            return Err(SelectorError::same(format!("no session matches `{s}`")).into());
+            return Err(SelectorError::same(format!("no session matches `{}`", safe_terminal(s))).into());
         }
         let p = s.to_string();
         if let Some(existing) =
@@ -340,5 +345,21 @@ mod tests {
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn selector_errors_strip_ansi_and_control_sequences() {
+        let evil_title = "alpha\x1b]52;c;cHdvbmVk\x07\x1b[31m-name\r\n";
+        let evil_query = "alpha\x1b[2J";
+        let entries = vec![
+            json!({ "session_id": "aaaa\x1b[31m11-0000-0000-0000-000000000001", "path": "/s/1.jsonl", "name": evil_title }),
+            json!({ "session_id": "aaaa\x1b[32m22-0000-0000-0000-000000000002", "path": "/s/2.jsonl", "name": evil_title }),
+        ];
+        let amb = resolve_session_from_service_entries(&entries, "aaaa", false).unwrap_err().to_string();
+        assert!(!amb.contains('\x1b') && !amb.contains('\x07') && !amb.contains('\r'), "escaped ANSI leaked: {amb:?}");
+
+        let missing = resolve_session_from_service_entries(&entries, evil_query, false).unwrap_err().to_string();
+        assert!(!missing.contains('\x1b'), "query ANSI leaked: {missing:?}");
+        assert!(missing.contains("alpha"), "{missing}");
     }
 }

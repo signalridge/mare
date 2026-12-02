@@ -4,7 +4,7 @@ use super::find_spec;
 use crate::effective::health::blocked;
 use crate::effective::specs::validate_checkout_constraints;
 use crate::lock::checkout_lock;
-use crate::repo::checkout::{cached_head, head, new_commits, resolve, short, worktree_status};
+use crate::repo::checkout::{cached_head, cached_worktree_status, head, new_commits, resolve, short};
 use crate::repo::hash::{HashCheck, verify_hash};
 use crate::*;
 
@@ -74,7 +74,7 @@ fn status_inner(cfg: &serde_json::Value) -> Result<Vec<Status>> {
             commit: if git_checkout { cached_head(&o, &checkout) } else { None },
             locked: entry.map(|e| e.commit.clone()),
             branch: entry.and_then(|e| e.branch.clone()),
-            dirty: git_checkout && !worktree_status(&o, &checkout).is_clean(),
+            dirty: git_checkout && !cached_worktree_status(&o, &checkout).is_clean(),
             problem,
             constraint: s.target.descriptor(),
             dir: dir.to_string_lossy().into_owned(),
@@ -276,7 +276,7 @@ pub fn doctor_for(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
             Err(err) => out.push((spec.name.clone(), false, format!("cannot read origin: {err:#}"))),
             _ => {}
         }
-        let state = worktree_status(&options, &dir);
+        let state = cached_worktree_status(&options, &dir);
         if !state.is_clean() {
             out.push((
                 spec.name.clone(),
@@ -494,10 +494,10 @@ pub fn dir_git_provenance(dir: &Path) -> (Option<String>, Option<bool>) {
         return (None, None);
     }
     let o = PkgOptions::default();
-    let Some(commit) = head(&o, dir) else {
+    let Some(commit) = cached_head(&o, dir) else {
         return (None, None);
     };
-    let ws = worktree_status(&o, dir);
+    let ws = cached_worktree_status(&o, dir);
     let dirty = ws.error.is_none().then_some(!ws.is_clean());
     (Some(commit), dirty)
 }
@@ -538,7 +538,7 @@ pub fn package_provenance(
     let locked_commit = entry.map(|e| e.commit.clone());
     let branch = entry.and_then(|e| e.branch.clone());
     let dirty = if git_checkout {
-        let ws = worktree_status(&o, &checkout);
+        let ws = cached_worktree_status(&o, &checkout);
         ws.error.is_none().then_some(!ws.is_clean())
     } else {
         None

@@ -32,6 +32,8 @@ pub(crate) struct Output {
     sender: mpsc::Sender<Record>,
     projector: Option<WireProjector>,
     first_error: Arc<Mutex<Option<StdoutError>>>,
+    stdout_is_tty: bool,
+    stderr_is_tty: bool,
     #[cfg(test)]
     stderr_sink: Option<Arc<Mutex<Vec<u8>>>>,
 }
@@ -45,12 +47,23 @@ pub(crate) enum Line {
 
 impl Output {
     pub fn new(projector: Option<WireProjector>) -> io::Result<Self> {
+        use std::io::IsTerminal;
         // Use an owned duplicate, not stdout().lock(): a blocked writer must not hold the
         // process-wide stdio lock during shutdown, and must not occupy Tokio's blocking pool.
         let file = crate::clone_protocol_stdout()?;
-        Self::from_writer(file, projector)
+        let stdout_is_tty = file.is_terminal();
+        let stderr_is_tty = io::stderr().is_terminal();
+        Self::from_writer_inner(
+            file,
+            projector,
+            stdout_is_tty,
+            stderr_is_tty,
+            #[cfg(test)]
+            None,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn from_writer<W: Write + Send + 'static>(
         file: W,
         projector: Option<WireProjector>,
@@ -58,6 +71,8 @@ impl Output {
         Self::from_writer_inner(
             file,
             projector,
+            false,
+            false,
             #[cfg(test)]
             None,
         )
@@ -69,12 +84,20 @@ impl Output {
         projector: Option<WireProjector>,
         stderr_sink: Arc<Mutex<Vec<u8>>>,
     ) -> io::Result<Self> {
-        Self::from_writer_inner(file, projector, Some(stderr_sink))
+        Self::from_writer_inner(file, projector, false, false, Some(stderr_sink))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_tty_for_test(&mut self, stdout_is_tty: bool, stderr_is_tty: bool) {
+        self.stdout_is_tty = stdout_is_tty;
+        self.stderr_is_tty = stderr_is_tty;
     }
 
     fn from_writer_inner<W: Write + Send + 'static>(
         mut file: W,
         projector: Option<WireProjector>,
+        stdout_is_tty: bool,
+        stderr_is_tty: bool,
         #[cfg(test)] stderr_sink: Option<Arc<Mutex<Vec<u8>>>>,
     ) -> io::Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Record>(1);
@@ -96,9 +119,16 @@ impl Output {
             sender,
             projector,
             first_error,
+            stdout_is_tty,
+            stderr_is_tty,
             #[cfg(test)]
             stderr_sink,
         })
+    }
+
+    fn format_terminal_text(&self, text: &str, is_tty: bool) -> String {
+        let projected = self.project_text(text);
+        if is_tty { mare_shared::ansi::sanitize(&projected, false) } else { projected }
     }
 
     pub fn record_error(&self, err: &io::Error) {
@@ -125,7 +155,7 @@ impl Output {
                 }
                 value.to_string()
             }
-            Line::Text(text) => self.project_text(&text),
+            Line::Text(text) => self.format_terminal_text(&text, self.stdout_is_tty),
             Line::Event(text) => text,
         };
         let (done, acknowledged) = oneshot::channel();
@@ -155,7 +185,7 @@ impl Output {
     }
 
     fn write_stderr(&self, text: &str, mut writer: impl Write) -> io::Result<()> {
-        writeln!(writer, "{}", self.project_text(text))
+        writeln!(writer, "{}", self.format_terminal_text(text, self.stderr_is_tty))
     }
 }
 
@@ -343,5 +373,53 @@ pub(crate) mod tests {
             "writer thread Io error must not be lost or overwritten: {:?}",
             output.first_error()
         );
+    }
+
+    #[tokio::test]
+    async fn tty_sanitizes_ansi_after_secret_projection_while_piped_and_json_stay_raw() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        mare_binding::projection::install(&lua, &mare).unwrap();
+        let ansi_secret = "tok-\x1b[31mhidden";
+        lua.globals().set("SECRET", ansi_secret).unwrap();
+        let _lease: mlua::Value = lua.load("return mare.projection.register(SECRET)").eval().unwrap();
+        let projector = mare_shared::wire_projection::hook(&lua).unwrap();
+
+        // 1. TTY mode: projects secrets BEFORE stripping ANSI escapes, preserves Line::Json raw, strips stderr ANSI.
+        let tty_bytes = Arc::new(Mutex::new(Vec::new()));
+        let mut tty_out =
+            Output::from_writer(GatedWriter::new(tty_bytes.clone(), None, None), Some(projector.clone())).unwrap();
+        tty_out.set_tty_for_test(true, true);
+        tty_out
+            .line(Line::Json(
+                serde_json::json!({ "type": "msg", "data": { "raw": "keep\x1b[32mcolor", "s": ansi_secret } }),
+            ))
+            .await
+            .unwrap();
+        tty_out.line(Line::Text(format!("out {ansi_secret} and \x1b]52;c;pwnd\x07\x1b[31mend"))).await.unwrap();
+        let mut tty_err = Vec::new();
+        tty_out.write_stderr(&format!("err {ansi_secret} \x1b[2Jclear"), &mut tty_err).unwrap();
+
+        let written_tty = String::from_utf8(tty_bytes.lock().unwrap().clone()).unwrap();
+        let mut tty_lines = written_tty.lines();
+        let json_line: serde_json::Value = serde_json::from_str(tty_lines.next().unwrap()).unwrap();
+        assert_eq!(json_line["data"]["raw"], "keep\x1b[32mcolor");
+        assert!(!json_line["data"]["s"].as_str().unwrap().contains("hidden"));
+        let text_line = tty_lines.next().unwrap();
+        assert!(!text_line.contains('\x1b') && !text_line.contains('\x07'), "{text_line:?}");
+        assert!(!text_line.contains("hidden"), "projection must run before sanitize: {text_line}");
+        assert!(text_line.contains("[[mare-value:"), "{text_line}");
+        let err_line = String::from_utf8(tty_err).unwrap();
+        assert!(!err_line.contains('\x1b') && !err_line.contains("hidden"), "{err_line:?}");
+
+        // 2. Non-TTY piped mode: Text and stderr stay raw (only projected), preserving pipe contract.
+        let pipe_bytes = Arc::new(Mutex::new(Vec::new()));
+        let pipe_out = Output::from_writer(GatedWriter::new(pipe_bytes.clone(), None, None), Some(projector)).unwrap();
+        pipe_out.line(Line::Text("plain \x1b[32mok".into())).await.unwrap();
+        let mut pipe_err = Vec::new();
+        pipe_out.write_stderr("err \x1b[32mok", &mut pipe_err).unwrap();
+        assert_eq!(String::from_utf8(pipe_bytes.lock().unwrap().clone()).unwrap(), "plain \x1b[32mok\n");
+        assert_eq!(String::from_utf8(pipe_err).unwrap(), "err \x1b[32mok\n");
     }
 }

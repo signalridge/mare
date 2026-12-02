@@ -8,9 +8,11 @@ use mare_shared::lua::{reg, rt_err};
 
 use super::dir::{WalkOpts, build_glob, walk};
 use super::error::{FsFailure, FsResult};
-use super::read::{MAX_SNIFF_BYTES, open_regular_nonblocking, read_window, sniff_kind};
 #[cfg(not(any(test, debug_assertions)))]
-use super::read::{read_capped_typed, read_file_capped_typed};
+use super::read::read_file_capped_typed;
+use super::read::{
+    MAX_SNIFF_BYTES, ReadOpenError, ReadWindowOpts, open_authorized_regular, read_window_file, sniff_kind,
+};
 use super::write::{Beneath, WriteOptions, anchored_mkdir_all, anchored_remove, anchored_rename, write_file_typed};
 use super::{mtime, resolve};
 
@@ -30,6 +32,14 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 
 fn opt<T: mlua::FromLua>(opts: Option<&Table>, key: &str) -> mlua::Result<Option<T>> {
     Ok(opts.map(|o| o.get::<Option<T>>(key)).transpose()?.flatten())
+}
+
+fn opt_usize(opts: Option<&Table>, key: &str) -> mlua::Result<Option<usize>> {
+    match opt::<i64>(opts, key)? {
+        Some(n) if n < 0 => Err(rt_err(format!("{key} must be a non-negative integer"))),
+        Some(n) => usize::try_from(n).map(Some).map_err(|_| rt_err(format!("{key} is too large"))),
+        None => Ok(None),
+    }
 }
 
 fn bool_opt(opts: Option<&Table>, key: &str) -> mlua::Result<bool> {
@@ -485,6 +495,8 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let no_follow = bool_opt(opts.as_ref(), "no_follow");
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
             let policies = policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
+            let active_pair =
+                active.as_ref().ok().and_then(|opt| opt.as_ref().map(|a| (a.policy.clone(), a.cwd.clone())));
             let physical = match (&active, &policy_cwd, &policies) {
                 (Ok(active), Ok(pcwd), Some(Ok(pols))) => {
                     Some(resolve_and_check_read_effective(&lua, active.as_ref(), pols, &path, pcwd))
@@ -495,7 +507,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 if sync_capture {
                     return Err(mlua::Error::RuntimeError("attempt to yield across a C-call boundary".into()));
                 }
-                let _active = active?;
+                let active = active?;
                 let max = max?;
                 let no_follow = no_follow?;
                 let policy_cwd = policy_cwd?;
@@ -507,31 +519,26 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let shown = p.clone();
                 #[cfg(any(test, debug_assertions))]
                 let after_stat_hook = max.and_then(|_| super::read::testing::clone_lua_after_stat_hook(&lua));
+                #[cfg(any(test, debug_assertions))]
+                let before_open_hook = super::read::testing::clone_lua_before_open_hook(&lua);
                 // the room for the NUL an external string appends is made here, off the Lua thread
-                let r = tokio::task::spawn_blocking(move || -> FsResult<Vec<u8>> {
-                    let mut b = if no_follow {
-                        let file = super::open_no_follow(&path, None)?;
-                        let opened = super::opened_path(&file)?;
-                        super::read::check_policies_read(&policies, &opened, &policy_cwd)?;
+                let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ReadOpenError> {
+                    let file = open_authorized_regular(
+                        &path,
+                        &physical,
+                        no_follow,
+                        active_pair.as_ref(),
+                        &policies,
+                        &policy_cwd,
+                        &shown,
                         #[cfg(any(test, debug_assertions))]
-                        {
-                            super::read::read_file_capped_typed_with_hook(file, max, &shown, after_stat_hook)?
-                        }
-                        #[cfg(not(any(test, debug_assertions)))]
-                        {
-                            read_file_capped_typed(file, max, &shown)?
-                        }
-                    } else {
-                        super::read::check_read_resolved(&policies, &path, &physical, &policy_cwd)?;
-                        #[cfg(any(test, debug_assertions))]
-                        {
-                            super::read::read_capped_typed_with_hook(&physical, max, &shown, after_stat_hook)?
-                        }
-                        #[cfg(not(any(test, debug_assertions)))]
-                        {
-                            read_capped_typed(&physical, max, &shown)?
-                        }
-                    };
+                        before_open_hook,
+                    )?;
+                    #[cfg(any(test, debug_assertions))]
+                    let mut b = super::read::read_file_capped_typed_with_hook(file, max, &shown, after_stat_hook)
+                        .map_err(ReadOpenError::Failure)?;
+                    #[cfg(not(any(test, debug_assertions)))]
+                    let mut b = read_file_capped_typed(file, max, &shown).map_err(ReadOpenError::Failure)?;
                     b.reserve_exact(1);
                     Ok(b)
                 })
@@ -542,15 +549,20 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     // thread: copying 128 MiB into fresh Lua memory stalled timers ~160 ms on
                     // Windows, where first-touch page faults are slow
                     Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_external_string(b)?)])),
-                    Err(failure) => fs_failure_tuple(&lua, &failure),
+                    Err(ReadOpenError::ActiveDenied(denial)) => {
+                        let a = active.as_ref().expect("active policy present when ActiveDenied");
+                        Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"))
+                    }
+                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure),
                 }
             }
         })?,
     )?;
-    // read_window(path, {offset=1, limit, max_bytes?}) -> {lines, total, size, hash} | nil, err
-    // — streams the file line by line: only the window
-    // is kept, the whole content is hashed (sha256 hex, same as mare.crypto.sha256) for the
-    // read-before-edit record; a line that isn't UTF-8 is a refusal ending in "(not_text)".
+    // read_window(path, {offset=1, limit, max_bytes?, max_output_bytes?, max_line_bytes?})
+    // -> {lines, total, size, hash, truncated, truncated_lines} | nil, err, kind
+    // — streams the file line by line: only the bounded window is kept, the whole content is
+    // hashed (sha256 hex, same as mare.crypto.sha256) for the read-before-edit record; a line that
+    // isn't UTF-8 is a refusal ending in "(not_text)".
     let c = cwd.to_path_buf();
     t.set(
         "read_window",
@@ -560,8 +572,12 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten());
             let (offset, limit) = (get("offset").unwrap_or(1).max(1), get("limit").unwrap_or(usize::MAX));
             let max_bytes = opt::<u64>(opts.as_ref(), "max_bytes");
+            let max_output_bytes = opt_usize(opts.as_ref(), "max_output_bytes");
+            let max_line_bytes = opt_usize(opts.as_ref(), "max_line_bytes");
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
             let policies = policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
+            let active_pair =
+                active.as_ref().ok().and_then(|opt| opt.as_ref().map(|a| (a.policy.clone(), a.cwd.clone())));
             let physical = match (&active, &policy_cwd, &policies) {
                 (Ok(active), Ok(pcwd), Some(Ok(pols))) => {
                     Some(resolve_and_check_read_effective(&lua, active.as_ref(), pols, &path, pcwd))
@@ -569,8 +585,10 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 _ => None,
             };
             async move {
-                let _active = active?;
+                let active = active?;
                 let max_bytes = max_bytes?;
+                let max_output_bytes = max_output_bytes?;
+                let max_line_bytes = max_line_bytes?;
                 let policy_cwd = policy_cwd?;
                 let policies = policies.expect("policy_cwd succeeded")?;
                 let physical = match physical.expect("policy inputs succeeded")? {
@@ -578,22 +596,45 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     Err(failure) => return fs_failure_tuple(&lua, &failure),
                 };
                 let shown = p.clone();
-                let r = tokio::task::spawn_blocking(move || {
-                    super::read::check_read_resolved(&policies, &path, &physical, &policy_cwd)?;
-                    read_window(&physical, offset, limit, max_bytes, &shown)
+                #[cfg(any(test, debug_assertions))]
+                let before_open_hook = super::read::testing::clone_lua_before_open_hook(&lua);
+                let r = tokio::task::spawn_blocking(move || -> Result<super::read::ReadWindowResult, ReadOpenError> {
+                    let file = open_authorized_regular(
+                        &path,
+                        &physical,
+                        false,
+                        active_pair.as_ref(),
+                        &policies,
+                        &policy_cwd,
+                        &shown,
+                        #[cfg(any(test, debug_assertions))]
+                        before_open_hook,
+                    )?;
+                    read_window_file(
+                        file,
+                        ReadWindowOpts { offset, limit, max_bytes, max_output_bytes, max_line_bytes },
+                        &shown,
+                    )
+                    .map_err(ReadOpenError::Failure)
                 })
                 .await
                 .map_err(rt_err)?;
                 match r {
-                    Ok((lines, total, size, hash)) => {
+                    Ok(res) => {
                         let t = lua.create_table()?;
-                        t.set("lines", lines)?;
-                        t.set("total", total)?;
-                        t.set("size", size)?;
-                        t.set("hash", hash)?;
+                        t.set("lines", res.lines)?;
+                        t.set("total", res.total)?;
+                        t.set("size", res.size)?;
+                        t.set("hash", res.hash)?;
+                        t.set("truncated", res.truncated)?;
+                        t.set("truncated_lines", res.truncated_lines)?;
                         Ok(MultiValue::from_vec(vec![Value::Table(t)]))
                     }
-                    Err(failure) => fs_failure_tuple(&lua, &failure),
+                    Err(ReadOpenError::ActiveDenied(denial)) => {
+                        let a = active.as_ref().expect("active policy present when ActiveDenied");
+                        Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"))
+                    }
+                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure),
                 }
             }
         })?,
@@ -606,24 +647,47 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         reg::async_fn(lua, "mare.fs.sniff", move |lua, p: String| {
             let path = resolve(&c, &p);
             let active = crate::exec_ctx::active(&lua);
+            let active_pair =
+                active.as_ref().ok().and_then(|opt| opt.as_ref().map(|a| (a.policy.clone(), a.cwd.clone())));
             let physical =
                 active.as_ref().ok().map(|a| resolve_and_check_read_effective(&lua, a.as_ref(), &[], &path, &c));
+            let policy_cwd = c.clone();
             async move {
-                let _active = active?;
+                let active = active?;
                 let physical = physical.expect("active succeeded")?.map_err(rt_err)?;
                 let shown = p.clone();
-                let (head, size) = tokio::task::spawn_blocking(move || -> FsResult<(Vec<u8>, u64)> {
-                    use std::io::Read;
-                    let mut f = open_regular_nonblocking(&physical, &shown)?;
-                    let size = f.metadata()?.len();
-                    let mut buf = vec![0u8; MAX_SNIFF_BYTES];
-                    let n = f.read(&mut buf)?;
-                    buf.truncate(n);
-                    Ok((buf, size))
-                })
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
+                #[cfg(any(test, debug_assertions))]
+                let before_open_hook = super::read::testing::clone_lua_before_open_hook(&lua);
+                let (head, size) =
+                    match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64), ReadOpenError> {
+                        use std::io::Read;
+                        let mut f = open_authorized_regular(
+                            &path,
+                            &physical,
+                            false,
+                            active_pair.as_ref(),
+                            &[],
+                            &policy_cwd,
+                            &shown,
+                            #[cfg(any(test, debug_assertions))]
+                            before_open_hook,
+                        )?;
+                        let size = f.metadata().map_err(|e| ReadOpenError::Failure(FsFailure::from_io(e)))?.len();
+                        let mut buf = vec![0u8; MAX_SNIFF_BYTES];
+                        let n = f.read(&mut buf).map_err(|e| ReadOpenError::Failure(FsFailure::from_io(e)))?;
+                        buf.truncate(n);
+                        Ok((buf, size))
+                    })
+                    .await
+                    .map_err(rt_err)?
+                    {
+                        Ok(v) => v,
+                        Err(ReadOpenError::ActiveDenied(denial)) => {
+                            let a = active.as_ref().expect("active policy present when ActiveDenied");
+                            return Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"));
+                        }
+                        Err(ReadOpenError::Failure(failure)) => return Err(rt_err(failure.into_io_error())),
+                    };
                 let kind = sniff_kind(&head);
                 let binary = kind.is_some() || head.contains(&0);
                 let t = lua.create_table()?;
@@ -789,26 +853,46 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         })?,
     )?;
     let c = cwd.to_path_buf();
+    let is_yieldable_fn: mlua::Function = lua.globals().get::<Table>("coroutine")?.get("isyieldable")?;
     t.set(
         "rename",
-        reg::sync_fn(lua, "mare.fs.rename", move |lua, (a, b): (String, String)| {
+        reg::async_fn(lua, "mare.fs.rename", move |lua, (a, b): (String, String)| {
             let (a, b) = (resolve(&c, &a), resolve(&c, &b));
             // Moving an unreadable file to a readable location would expose its contents;
             // snapshot capture also reads both paths before the rename.
-            crate::exec_ctx::check_all(lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
-            crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
-            let policy = crate::exec_ctx::active(lua)?.map(|x| x.policy);
-            let snap = crate::snapshot::capture_context(lua, None);
-            if let Some(s) = &snap {
-                s.capture(&a);
-                s.capture(&b);
+            let allowed = crate::exec_ctx::check_all(&lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])
+                .and_then(|()| {
+                    crate::exec_ctx::check_all(&lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])
+                })
+                .and_then(|()| Ok(crate::exec_ctx::active(&lua)?.map(|x| x.policy)));
+            let snap = crate::snapshot::capture_context(&lua, None);
+            let yieldable = !crate::activity::in_sync_capture() && is_yieldable_fn.call::<bool>(()).unwrap_or(false);
+            async move {
+                let policy = allowed?;
+                let do_rename = move || -> std::io::Result<()> {
+                    if let Some(s) = &snap {
+                        s.capture(&a);
+                        s.capture(&b);
+                    }
+                    anchored_rename(&a, &b, policy.as_ref())?;
+                    if let Some(s) = &snap {
+                        s.after(&a);
+                        s.after(&b);
+                    }
+                    Ok(())
+                };
+                if yieldable {
+                    tokio::task::spawn_blocking(do_rename).await.map_err(rt_err)?.map_err(rt_err)
+                } else {
+                    match tokio::runtime::Handle::try_current() {
+                        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                            tokio::task::block_in_place(do_rename)
+                        }
+                        _ => do_rename(),
+                    }
+                    .map_err(rt_err)
+                }
             }
-            anchored_rename(&a, &b, policy.as_ref()).map_err(rt_err)?;
-            if let Some(s) = &snap {
-                s.after(&a);
-                s.after(&b);
-            }
-            Ok(())
         })?,
     )?;
     Ok(())
