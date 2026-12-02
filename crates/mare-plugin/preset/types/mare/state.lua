@@ -16,8 +16,9 @@ function mare.state.read_async() end
 ---@param fn fun(state: table): table|nil
 ---@return table
 function mare.state.update(fn) end
---- Non-blocking counterpart to `mare.state.update(fn)`: acquires lock and disk I/O off the
---- reactor while executing the synchronous `fn(state)` transform in Lua; must not yield.
+--- Non-blocking counterpart to `mare.state.update(fn)`: performs disk I/O off the reactor with
+--- optimistic CAS retries under the file lock, so `fn(state)` must not yield and may be re-run
+--- if another writer updates `state.json` concurrently.
 ---@async
 ---@param fn fun(state: table): table|nil
 ---@return table

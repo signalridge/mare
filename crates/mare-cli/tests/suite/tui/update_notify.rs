@@ -109,6 +109,18 @@ async fn faux_tui_combines_release_and_plugin_notice_and_notifies_once_per_revis
         );
         assert_eq!(eval::<i64>(&vt.host, "return #_G.CAPTURED_NOTICES").await, 1);
 
+        wait_until(WAIT_SECS, "first update_notices persisted", || {
+            let h = vt.host.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    "local n = mare.state.read().update_notices; return type(n) == 'table' and n.self_version == 'v99.0.0' and type(n.plugins) == 'table' and (n.plugins['me/alpha'] or '') ~= ''",
+                )
+                .await
+            }
+        })
+        .await;
+
         // Expire interval only (keep update_notices state): repeat check must NOT duplicate notice.
         exec(
             &vt.host,
@@ -337,6 +349,17 @@ async fn background_plugin_auto_update_respects_pin_and_keeps_live_session_modul
             !failed_queue_notice.contains("ready (/reload to apply)"),
             "failed queue_auto_update must NOT emit a false 'ready (/reload to apply)' notice: {failed_queue_notice:?}"
         );
+        wait_until(WAIT_SECS, "default plugin update_notices persisted", || {
+            let h = vt.host.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    "local n = mare.state.read().update_notices; return type(n) == 'table' and type(n.plugins) == 'table' and (n.plugins['me/default'] or '') ~= ''",
+                )
+                .await
+            }
+        })
+        .await;
         let auto_recorded_after_fail: String =
             eval(&vt.host, "return ((mare.state.read().update_notices or {}).plugins or {})['me/auto'] or ''").await;
         assert!(

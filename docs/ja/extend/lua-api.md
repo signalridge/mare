@@ -1309,7 +1309,7 @@
 | `mare.state.read()` | The whole state (`{}` when missing); nil + error when the file is corrupt. |
 | `mare.state.read_async()` | Non-blocking counterpart to `mare.state.read()` for yieldable coroutines. |
 | `mare.state.update(fn)` | `fn(state)` edits the table in place or returns a replacement; must not yield. Existing JSON nulls are passed as `mare.json.null` so unchanged values survive an update. |
-| `mare.state.update_async(fn)` | Non-blocking counterpart to `mare.state.update(fn)`: acquires lock and disk I/O off the reactor while executing the synchronous `fn(state)` transform in Lua; must not yield. |
+| `mare.state.update_async(fn)` | Non-blocking counterpart to `mare.state.update(fn)`: performs disk I/O off the reactor with optimistic CAS retries under the file lock, so `fn(state)` must not yield and may be re-run if another writer updates `state.json` concurrently. |
 | `mare.state.set(key, value)` | Set (nil removes) one key. |
 | `mare.state.set_async(key, value)` | Non-blocking counterpart to `mare.state.set(key, value)` for yieldable coroutines. |
 | `mare.state.snapshot(request)` | Read one isolated private namespace under &lt;state&gt;/domains, without modifying legacy state.json. Namespace names are 1..128 ASCII letters/digits/._-, first character alphanumeric, never paths or authority. Null and empty object/array identities are preserved; malformed/unknown versions reject. No callbacks, resources or handles survive this call. Caller read restrictions still apply. |
