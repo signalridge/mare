@@ -792,6 +792,14 @@
 | `ctx.workspace:get()` | Return the canonical workspace root, trust state, and workspace directory list. |
 | `ctx.workspace:set_trust(trusted, save)` | Update project trust for this workspace across all active sessions attached to it. |
 
+## ctx:get("update-check")
+
+定義元 `types/mare/services/update-check.gen.lua`.
+
+| | |
+|---|---|
+| `ctx:get("update-check"):check()` | Query the configured release endpoint for a newer mare version; returns `{latest, current, newer, channel?, managed?, command?, manual_hint?, release_url?, policy?}` or `nil, reason`. |
+
 ## mare
 
 定義元 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/profile.lua`.
@@ -960,7 +968,7 @@
 | `mare.fs.resolve(p)` |  |
 | `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
 | `mare.fs.read(p, opts)` | Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure. Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file). Active tool execution context policy refusals and malformed arguments raise a Lua error. |
-| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
 | `mare.fs.write(p, data, opts)` | Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure. Active tool execution context policy refusals and malformed arguments raise a Lua error. `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. `case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix). |

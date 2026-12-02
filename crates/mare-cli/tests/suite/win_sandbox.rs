@@ -823,3 +823,118 @@ async fn sequential_sandbox_runs_with_changing_and_deleted_temp_succeed_in_one_p
     })
     .await;
 }
+
+/// Acceptance probe for #760 (`A-P1-28`): empty `write = {}` workspace-write sandboxes produce only
+/// the shared session temp capability SID, so concurrent runs must keep `\\.\NUL` accessible after
+/// an earlier sandbox exits (both `write = {}` vs `write = {}` and `write = {}` vs `{CWD}`).
+#[tokio::test]
+async fn concurrent_empty_write_sandboxes_keep_nul_device_accessible_after_first_exits() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let h = env.host().no_session().build().await;
+        let cwd = env.cwd.clone();
+        let temp_dir = mare_binding::winsandbox::session_temp_dir().unwrap();
+        h.lua().globals().set("CWD", cwd.to_string_lossy().to_string()).unwrap();
+        h.lua().globals().set("SESSION_TEMP", temp_dir.to_string_lossy().to_string()).unwrap();
+
+        let (ok, detail): (bool, String) = eval(
+            &h,
+            r#"
+            local function file_exists(path)
+                local f = io.open(path, "r")
+                if f then
+                    f:close()
+                    return true
+                end
+                return false
+            end
+
+            local function probe_pair(name, a_write, b_write)
+                local ready_path = SESSION_TEMP .. "\\mare-nul-ready-" .. name
+                local go_path = SESSION_TEMP .. "\\mare-nul-go-" .. name
+                os.remove(ready_path)
+                os.remove(go_path)
+                local script_b = [[
+$ErrorActionPreference = 'Stop'
+$ready = $env:MARE_NUL_READY
+$go = $env:MARE_NUL_GO
+Set-Content -Path $ready -Value 'ready'
+for ($i = 0; $i -lt 400; $i++) {
+    if (Test-Path $go) { break }
+    Start-Sleep -Milliseconds 50
+}
+if (-not (Test-Path $go)) {
+    Write-Output 'TIMEOUT_WAIT_GO'
+    exit 99
+}
+cmd.exe /d /c 'ver >nul'
+$rc = $LASTEXITCODE
+Write-Output ("B_NUL_RC=" + $rc)
+exit $rc
+]]
+                local job_b = mare.proc.start({
+                    cmd = "powershell.exe",
+                    args = { "-NoProfile", "-NonInteractive", "-Command", script_b },
+                    cwd = CWD,
+                    env = { MARE_NUL_READY = ready_path, MARE_NUL_GO = go_path },
+                    sandbox = { level = "workspace-write", write = b_write, network = true, accept_partial = { "fs_protect" } },
+                })
+                local deadline = mare.task.clock() + 30000
+                while not file_exists(ready_path) do
+                    if mare.task.clock() >= deadline then
+                        pcall(job_b.stop, job_b, { grace_ms = 0 })
+                        os.remove(ready_path)
+                        os.remove(go_path)
+                        return false, name .. " b never became ready"
+                    end
+                    mare.task.sleep(30)
+                end
+
+                -- Process A runs `cmd.exe /d /c 'ver >nul'` and exits while B stays alive.
+                local res_a = mare.proc.run({
+                    cmd = "powershell.exe",
+                    args = { "-NoProfile", "-NonInteractive", "-Command", "cmd.exe /d /c 'ver >nul'; exit $LASTEXITCODE" },
+                    cwd = CWD,
+                    sandbox = { level = "workspace-write", write = a_write, network = true, accept_partial = { "fs_protect" } },
+                    timeout_ms = 60000,
+                })
+                if res_a.sandbox_failed or res_a.code ~= 0 then
+                    pcall(job_b.stop, job_b, { grace_ms = 0 })
+                    os.remove(ready_path)
+                    os.remove(go_path)
+                    return false, name .. " process A failed: code=" .. tostring(res_a.code) .. " sbx=" .. tostring(res_a.sandbox_failed) .. " err=" .. tostring(res_a.stderr)
+                end
+
+                -- Trigger B after A has fully exited and dropped its NullDeviceGuard.
+                local gf = assert(io.open(go_path, "w"))
+                gf:write("go")
+                gf:close()
+
+                local st_b = job_b:wait({ timeout_ms = 60000 })
+                local out_b = job_b:read({ max_bytes = 4096 })
+                os.remove(ready_path)
+                os.remove(go_path)
+                if st_b.code ~= 0 or not (out_b.text or ""):find("B_NUL_RC=0", 1, true) then
+                    return false, name .. " process B NUL open failed after A exited: code=" .. tostring(st_b.code) .. " out=" .. tostring(out_b.text)
+                end
+                return true, "ok"
+            end
+
+            local ok1, err1 = probe_pair("empty_vs_empty", {}, {})
+            if not ok1 then return false, err1 end
+            local ok2, err2 = probe_pair("empty_vs_cwd", {}, { CWD })
+            if not ok2 then return false, err2 end
+            return true, "ok"
+            "#,
+        )
+        .await;
+        assert!(ok, "{detail}");
+        h.shutdown().await;
+    })
+    .await;
+}

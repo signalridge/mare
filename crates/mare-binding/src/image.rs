@@ -250,9 +250,6 @@ const WL_PASTE_IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 #[cfg(any(target_os = "linux", test))]
 const WSL_POWERSHELL_IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[cfg(any(target_os = "linux", test))]
-const WSL_POWERSHELL_FALLBACK_EXE: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
-
 /// Static PowerShell script for WSL Windows clipboard image reads (zero user interpolation).
 /// Prefers the registered `"PNG"` clipboard stream (preserving alpha/lossless bytes), falling back
 /// to `System.Windows.Forms.Clipboard::GetImage()` saved as PNG, writing raw PNG bytes to stdout.
@@ -447,12 +444,9 @@ where
     use crate::clipboard::BoundedCommandError;
 
     let args = ["-NoProfile", "-NonInteractive", "-Sta", "-Command", WSL_POWERSHELL_IMAGE_SCRIPT];
-    let result = match run_cmd("powershell.exe", &args, WSL_POWERSHELL_IMAGE_TIMEOUT, MAX_INPUT_BYTES) {
-        Err(BoundedCommandError::NotFound(_)) if fallback_exe_exists => {
-            run_cmd(WSL_POWERSHELL_FALLBACK_EXE, &args, WSL_POWERSHELL_IMAGE_TIMEOUT, MAX_INPUT_BYTES)
-        }
-        other => other,
-    };
+    let result = crate::clipboard::run_with_wsl_powershell_fallback(fallback_exe_exists, |exe| {
+        run_cmd(exe, &args, WSL_POWERSHELL_IMAGE_TIMEOUT, MAX_INPUT_BYTES)
+    });
 
     match result {
         Ok(bytes) if bytes.is_empty() => ClipboardImageAttempt::NoImage,
@@ -546,76 +540,9 @@ fn read_linux_clipboard_image(
     }
 }
 
-/// Single-slot bounded native clipboard image reader for WSL: keeps at most one in-flight worker
-/// thread, bounds waiting without holding the mutex across blocking I/O, and discards timed-out
-/// receivers so a late result from an earlier paste is never returned to a subsequent caller.
-#[cfg(any(target_os = "linux", test))]
-struct BoundedNativeSlot {
-    busy: std::sync::Mutex<bool>,
-    ready: std::sync::Condvar,
-}
-
-#[cfg(any(target_os = "linux", test))]
-impl BoundedNativeSlot {
-    const fn new() -> Self {
-        Self { busy: std::sync::Mutex::new(false), ready: std::sync::Condvar::new() }
-    }
-
-    fn run_with_timeout<T: Send + 'static>(
-        &'static self,
-        timeout: std::time::Duration,
-        op: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        let deadline = std::time::Instant::now() + timeout;
-        {
-            let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
-            while *busy {
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    return Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()));
-                }
-                let (guard, wait_res) = self.ready.wait_timeout(busy, remaining).unwrap_or_else(|p| p.into_inner());
-                busy = guard;
-                if wait_res.timed_out() && *busy {
-                    return Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()));
-                }
-            }
-            *busy = true;
-        }
-
-        struct SlotGuard(&'static BoundedNativeSlot);
-        impl Drop for SlotGuard {
-            fn drop(&mut self) {
-                let mut busy = self.0.busy.lock().unwrap_or_else(|p| p.into_inner());
-                *busy = false;
-                self.0.ready.notify_all();
-            }
-        }
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let guard = SlotGuard(self);
-        if let Err(err) = std::thread::Builder::new().name("mare-wsl-clipboard-image".into()).spawn(move || {
-            let _guard = guard;
-            let _ = tx.send(op());
-        }) {
-            return Err(format!("failed to start native clipboard read: {err}"));
-        }
-
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        match rx.recv_timeout(remaining) {
-            Ok(inner) => inner,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()))
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                Err("native clipboard read exited unexpectedly".into())
-            }
-        }
-    }
-}
-
 #[cfg(target_os = "linux")]
-static WSL_NATIVE_IMAGE_READ: BoundedNativeSlot = BoundedNativeSlot::new();
+static WSL_NATIVE_IMAGE_READ: crate::clipboard::BoundedNativeSlot =
+    crate::clipboard::BoundedNativeSlot::new("native clipboard read", "mare-wsl-clipboard-image");
 
 #[cfg(target_os = "linux")]
 fn read_arboard_linux_attempt(wsl: bool, max_dim: u32) -> ClipboardImageAttempt {
@@ -655,7 +582,7 @@ fn from_linux_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
         || {
             read_wsl_clipboard_image_with(
                 crate::clipboard::run_command_bytes_bounded,
-                Path::new(WSL_POWERSHELL_FALLBACK_EXE).is_file(),
+                Path::new(crate::clipboard::WSL_POWERSHELL_FALLBACK_EXE).is_file(),
                 max_dim,
             )
         },
@@ -716,21 +643,99 @@ fn decode_mac_pasteboard_bytes(
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct MacNativeBytes {
+    png_bytes: Option<Vec<u8>>,
+    jpeg_bytes: Option<Vec<u8>>,
+    oversized_bytes: Option<usize>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacNativeBytes {
+    #[cfg(test)]
+    fn from_bytes(png_bytes: Option<Vec<u8>>, jpeg_bytes: Option<Vec<u8>>) -> Self {
+        Self { png_bytes, jpeg_bytes, oversized_bytes: None }
+    }
+
+    fn has_bytes(&self) -> bool {
+        self.png_bytes.as_deref().is_some_and(|b| !b.is_empty())
+            || self.jpeg_bytes.as_deref().is_some_and(|b| !b.is_empty())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+trait MacNativeSource {
+    fn visit_png(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>));
+    fn visit_jpeg(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>));
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn try_fill_native_slot(
+    slot: &mut Option<Vec<u8>>,
+    oversized_bytes: &mut Option<usize>,
+    len: usize,
+    copy: &dyn Fn() -> Vec<u8>,
+) {
+    if slot.is_some() || len == 0 {
+        return;
+    }
+    if len > MAX_INPUT_BYTES {
+        *oversized_bytes = (*oversized_bytes).or(Some(len));
+        return;
+    }
+    *slot = Some(copy());
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn visit_native_pair(out: &mut MacNativeBytes, src: &impl MacNativeSource) {
+    if out.png_bytes.is_none() {
+        src.visit_png(|len, copy| try_fill_native_slot(&mut out.png_bytes, &mut out.oversized_bytes, len, copy));
+    }
+    if out.jpeg_bytes.is_none() {
+        src.visit_jpeg(|len, copy| try_fill_native_slot(&mut out.jpeg_bytes, &mut out.oversized_bytes, len, copy));
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn collect_bounded_mac_native_bytes<I: MacNativeSource, B: MacNativeSource>(
+    items: impl IntoIterator<Item = I>,
+    board: Option<&B>,
+) -> MacNativeBytes {
+    let mut out = MacNativeBytes::default();
+    for item in items {
+        if out.collect_item(&item) {
+            break;
+        }
+    }
+    if let Some(board) = board {
+        visit_native_pair(&mut out, board);
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacNativeBytes {
+    fn collect_item(&mut self, src: &impl MacNativeSource) -> bool {
+        visit_native_pair(self, src);
+        self.png_bytes.is_some()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 struct MacPasteboardRaw<'a> {
     has_file_types: bool,
     file_paths: Vec<std::path::PathBuf>,
-    png_bytes: Option<Vec<u8>>,
-    jpeg_bytes: Option<Vec<u8>>,
+    native: MacNativeBytes,
     arboard_res: Result<arboard::ImageData<'a>, arboard::Error>,
 }
 
 /// Read raw pasteboard sources in precedence order, skipping lower-priority readers
-/// once file entries or native PNG/JPEG bytes are present.
+/// once file entries or native PNG/JPEG bytes (including oversized native candidates) are present.
 #[cfg(any(target_os = "macos", test))]
 fn collect_mac_pasteboard_raw<'a, S>(
     state: &mut S,
     read_files: impl FnOnce(&mut S) -> (bool, Vec<std::path::PathBuf>),
-    read_native: impl FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>),
+    read_native: impl FnOnce() -> MacNativeBytes,
     read_arboard: impl FnOnce(&mut S) -> Result<arboard::ImageData<'a>, arboard::Error>,
 ) -> MacPasteboardRaw<'a> {
     let (has_file_types, file_paths) = read_files(state);
@@ -738,16 +743,14 @@ fn collect_mac_pasteboard_raw<'a, S>(
         return MacPasteboardRaw {
             has_file_types,
             file_paths,
-            png_bytes: None,
-            jpeg_bytes: None,
+            native: MacNativeBytes::default(),
             arboard_res: Err(arboard::Error::ContentNotAvailable),
         };
     }
-    let (png_bytes, jpeg_bytes) = read_native();
-    let has_native =
-        png_bytes.as_deref().is_some_and(|b| !b.is_empty()) || jpeg_bytes.as_deref().is_some_and(|b| !b.is_empty());
+    let native = read_native();
+    let has_native = native.has_bytes() || native.oversized_bytes.is_some();
     let arboard_res = if has_native { Err(arboard::Error::ContentNotAvailable) } else { read_arboard(state) };
-    MacPasteboardRaw { has_file_types, file_paths, png_bytes, jpeg_bytes, arboard_res }
+    MacPasteboardRaw { has_file_types, file_paths, native, arboard_res }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -763,8 +766,13 @@ fn resolve_mac_pasteboard_raw(raw: MacPasteboardRaw<'_>, max_dim: u32) -> anyhow
 
     // 2. Prefer native PNG/JPEG pasteboard representations via Mare's bounded loader before
     // falling back to arboard's TIFF-only reader.
-    if let Some(img) = decode_mac_pasteboard_bytes(raw.png_bytes.as_deref(), raw.jpeg_bytes.as_deref(), max_dim)? {
+    if let Some(img) =
+        decode_mac_pasteboard_bytes(raw.native.png_bytes.as_deref(), raw.native.jpeg_bytes.as_deref(), max_dim)?
+    {
         return Ok(Some(img));
+    }
+    if let Some(len) = raw.native.oversized_bytes {
+        anyhow::bail!("image payload ({len} bytes) exceeds {MAX_INPUT_BYTES} byte limit");
     }
 
     // 3. Fall back to arboard (TIFF / NSImage) when native PNG/JPEG is absent.
@@ -774,7 +782,7 @@ fn resolve_mac_pasteboard_raw(raw: MacPasteboardRaw<'_>, max_dim: u32) -> anyhow
 #[cfg(test)]
 fn read_mac_pasteboard_image<'a>(
     read_files: impl FnOnce() -> (bool, Vec<std::path::PathBuf>),
-    read_native: impl FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>),
+    read_native: impl FnOnce() -> MacNativeBytes,
     read_arboard: impl FnOnce() -> Result<arboard::ImageData<'a>, arboard::Error>,
     max_dim: u32,
 ) -> anyhow::Result<Option<Encoded>> {
@@ -863,51 +871,74 @@ fn macos_pasteboard_files(cb: &mut arboard::Clipboard) -> (bool, Vec<std::path::
 }
 
 #[cfg(target_os = "macos")]
-fn macos_pasteboard_image_bytes_on(pb: &objc2_app_kit::NSPasteboard) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+struct MacPasteboardNsItem<'a> {
+    item: &'a objc2_app_kit::NSPasteboardItem,
+    png_uti: &'a objc2_foundation::NSString,
+    jpeg_uti: &'a objc2_foundation::NSString,
+}
+
+#[cfg(target_os = "macos")]
+impl MacNativeSource for MacPasteboardNsItem<'_> {
+    fn visit_png(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+        if let Some(data) = self.item.dataForType(self.png_uti) {
+            visit(data.len(), &|| data.to_vec());
+        }
+    }
+
+    fn visit_jpeg(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+        if let Some(data) = self.item.dataForType(self.jpeg_uti) {
+            visit(data.len(), &|| data.to_vec());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct MacPasteboardNsBoard<'a> {
+    pb: &'a objc2_app_kit::NSPasteboard,
+    png_uti: &'a objc2_foundation::NSString,
+    jpeg_uti: &'a objc2_foundation::NSString,
+}
+
+#[cfg(target_os = "macos")]
+impl MacNativeSource for MacPasteboardNsBoard<'_> {
+    fn visit_png(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+        if let Some(data) = self.pb.dataForType(self.png_uti) {
+            visit(data.len(), &|| data.to_vec());
+        }
+    }
+
+    fn visit_jpeg(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+        if let Some(data) = self.pb.dataForType(self.jpeg_uti) {
+            visit(data.len(), &|| data.to_vec());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pasteboard_image_bytes_on(pb: &objc2_app_kit::NSPasteboard) -> MacNativeBytes {
     use objc2::rc::autoreleasepool;
     use objc2_foundation::ns_string;
 
     autoreleasepool(|_| {
         let png_uti = ns_string!("public.png");
         let jpeg_uti = ns_string!("public.jpeg");
-        let mut png = None;
-        let mut jpeg = None;
-
+        let mut out = MacNativeBytes::default();
         if let Some(items) = pb.pasteboardItems() {
             for item in items.iter() {
-                if png.is_none()
-                    && let Some(data) = item.dataForType(png_uti)
-                {
-                    png = Some(data.to_vec());
-                }
-                if jpeg.is_none()
-                    && let Some(data) = item.dataForType(jpeg_uti)
-                {
-                    jpeg = Some(data.to_vec());
-                }
-                if png.is_some() {
+                if out.collect_item(&MacPasteboardNsItem { item: &*item, png_uti, jpeg_uti }) {
                     break;
                 }
             }
         }
-        if png.is_none()
-            && let Some(data) = pb.dataForType(png_uti)
-        {
-            png = Some(data.to_vec());
-        }
-        if jpeg.is_none()
-            && let Some(data) = pb.dataForType(jpeg_uti)
-        {
-            jpeg = Some(data.to_vec());
-        }
-        (png, jpeg)
+        visit_native_pair(&mut out, &MacPasteboardNsBoard { pb, png_uti, jpeg_uti });
+        out
     })
 }
 
 #[cfg(target_os = "macos")]
-fn macos_pasteboard_image_bytes() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+fn macos_pasteboard_image_bytes() -> MacNativeBytes {
     let Some(pb) = general_pasteboard() else {
-        return (None, None);
+        return MacNativeBytes::default();
     };
     macos_pasteboard_image_bytes_on(&pb)
 }
@@ -1376,27 +1407,36 @@ mod tests {
         assert_eq!((encoded.width, encoded.height, encoded.mime), (10, 6, "image/png"));
 
         // Multiple copied paths skip non-image files and load the supported image file.
-        let mixed =
-            read_mac_pasteboard_image(|| (true, vec![notes.clone(), photo.clone()]), || (None, None), preview, 2000)
-                .unwrap()
-                .expect("supported image after non-image file must load");
+        let mixed = read_mac_pasteboard_image(
+            || (true, vec![notes.clone(), photo.clone()]),
+            MacNativeBytes::default,
+            preview,
+            2000,
+        )
+        .unwrap()
+        .expect("supported image after non-image file must load");
         assert_eq!((mixed.width, mixed.height), (10, 6));
 
         // Copied non-image file must NOT attach Finder's icon preview TIFF.
-        let non_image = read_mac_pasteboard_image(|| (true, vec![notes]), || (None, None), preview, 2000).unwrap();
+        let non_image =
+            read_mac_pasteboard_image(|| (true, vec![notes]), MacNativeBytes::default, preview, 2000).unwrap();
         assert!(non_image.is_none(), "non-image file copy must not fall back to Finder icon preview");
 
         // File-like pasteboard with unreadable/missing file must NOT attach Finder preview.
-        let missing =
-            read_mac_pasteboard_image(|| (true, vec![dir.path().join("missing.png")]), || (None, None), preview, 2000)
-                .unwrap();
+        let missing = read_mac_pasteboard_image(
+            || (true, vec![dir.path().join("missing.png")]),
+            MacNativeBytes::default,
+            preview,
+            2000,
+        )
+        .unwrap();
         assert!(missing.is_none(), "file-like pasteboard with missing file must not consume preview");
 
         // Bounded loader enforces pixel budget on copied image files.
         let over_budget = dir.path().join("huge.png");
         std::fs::write(&over_budget, STANDARD.decode(encode_rgba_png_b64(4500, 4500, false)).unwrap()).unwrap();
         assert!(
-            read_mac_pasteboard_image(|| (true, vec![over_budget]), || (None, None), preview, 2000).is_err(),
+            read_mac_pasteboard_image(|| (true, vec![over_budget]), MacNativeBytes::default, preview, 2000).is_err(),
             "oversized copied image file must be rejected by bounded loader"
         );
 
@@ -1406,7 +1446,7 @@ mod tests {
             let link = dir.path().join("link.png");
             std::os::unix::fs::symlink(&photo, &link).unwrap();
             assert!(
-                read_mac_pasteboard_image(|| (true, vec![link]), || (None, None), preview, 2000).is_err(),
+                read_mac_pasteboard_image(|| (true, vec![link]), MacNativeBytes::default, preview, 2000).is_err(),
                 "symlink image file URL must be rejected by load_path"
             );
         }
@@ -1419,7 +1459,7 @@ mod tests {
         // Native PNG is preferred directly through production read-order collection (without calling arboard TIFF reader).
         let from_png = read_mac_pasteboard_image(
             || (false, Vec::new()),
-            || (Some(png_bytes.clone()), None),
+            || MacNativeBytes::from_bytes(Some(png_bytes.clone()), None),
             || panic!("arboard TIFF reader should not run when native public.png is present"),
             2000,
         )
@@ -1434,7 +1474,7 @@ mod tests {
             .unwrap();
         let from_jpeg = read_mac_pasteboard_image(
             || (false, Vec::new()),
-            || (None, Some(jpeg_bytes)),
+            || MacNativeBytes::from_bytes(None, Some(jpeg_bytes.clone())),
             || panic!("arboard TIFF reader should not run when native public.jpeg is present"),
             2000,
         )
@@ -1445,7 +1485,7 @@ mod tests {
         // When native PNG/JPEG are absent, falls back to arboard TIFF reader.
         let from_tiff = read_mac_pasteboard_image(
             || (false, Vec::new()),
-            || (None, None),
+            MacNativeBytes::default,
             || Ok(arboard::ImageData { width: 3, height: 2, bytes: std::borrow::Cow::Owned(vec![42; 3 * 2 * 4]) }),
             2000,
         )
@@ -1458,7 +1498,7 @@ mod tests {
         assert!(
             read_mac_pasteboard_image(
                 || (false, Vec::new()),
-                || (Some(huge_png), None),
+                || MacNativeBytes::from_bytes(Some(huge_png), None),
                 || panic!("arboard TIFF reader should not run when oversized native PNG is present"),
                 2000,
             )
@@ -1466,11 +1506,81 @@ mod tests {
             "oversized native PNG payload must be rejected"
         );
 
+        // Oversized native payloads (> MAX_INPUT_BYTES) are rejected BEFORE copying to Rust memory,
+        // while preserving format fallback when a compact secondary format is present.
+        enum NativeEntry {
+            Small(Vec<u8>),
+            Oversized(usize),
+        }
+        struct FakeNativePair {
+            png: Option<NativeEntry>,
+            jpeg: Option<NativeEntry>,
+        }
+        impl MacNativeSource for FakeNativePair {
+            fn visit_png(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+                match &self.png {
+                    Some(NativeEntry::Small(b)) => visit(b.len(), &|| b.clone()),
+                    Some(NativeEntry::Oversized(len)) => visit(*len, &|| panic!("must not copy oversized PNG")),
+                    None => {}
+                }
+            }
+            fn visit_jpeg(&self, visit: impl FnOnce(usize, &dyn Fn() -> Vec<u8>)) {
+                match &self.jpeg {
+                    Some(NativeEntry::Small(b)) => visit(b.len(), &|| b.clone()),
+                    Some(NativeEntry::Oversized(len)) => visit(*len, &|| panic!("must not copy oversized JPEG")),
+                    None => {}
+                }
+            }
+        }
+
+        // Case 1: item 1 has oversized PNG + compact JPEG; board has compact PNG? No, test item 1
+        // oversized PNG falling back to compact JPEG without copying oversized PNG.
+        let fallback_jpeg = read_mac_pasteboard_image(
+            || (false, Vec::new()),
+            || {
+                collect_bounded_mac_native_bytes(
+                    [FakeNativePair {
+                        png: Some(NativeEntry::Oversized(MAX_INPUT_BYTES + 1)),
+                        jpeg: Some(NativeEntry::Small(jpeg_bytes.clone())),
+                    }],
+                    Option::<&FakeNativePair>::None,
+                )
+            },
+            || panic!("arboard TIFF reader should not run when native public.jpeg succeeds"),
+            2000,
+        )
+        .unwrap()
+        .expect("must fall back to compact JPEG without copying oversized PNG");
+        assert_eq!((fallback_jpeg.width, fallback_jpeg.height, fallback_jpeg.mime), (9, 4, "image/jpeg"));
+
+        // Case 2: both item-level and pasteboard-level PNG/JPEG exceed MAX_INPUT_BYTES ->
+        // reject before copying OR touching arboard.
+        let over_byte_budget = read_mac_pasteboard_image(
+            || (false, Vec::new()),
+            || {
+                collect_bounded_mac_native_bytes(
+                    [FakeNativePair {
+                        png: Some(NativeEntry::Oversized(MAX_INPUT_BYTES + 128)),
+                        jpeg: Some(NativeEntry::Oversized(MAX_INPUT_BYTES + 64)),
+                    }],
+                    Some(&FakeNativePair {
+                        png: Some(NativeEntry::Oversized(MAX_INPUT_BYTES + 256)),
+                        jpeg: Some(NativeEntry::Oversized(MAX_INPUT_BYTES + 512)),
+                    }),
+                )
+            },
+            || panic!("arboard TIFF reader should not run when oversized native payload is present"),
+            2000,
+        )
+        .err()
+        .expect("oversized native payload without fallback must fail");
+        assert!(over_byte_budget.to_string().contains(&format!("{MAX_INPUT_BYTES} byte limit")), "{over_byte_budget}");
+
         // Real arboard errors propagate when native PNG/JPEG are absent.
         assert!(
             read_mac_pasteboard_image(
                 || (false, Vec::new()),
-                || (None, None),
+                MacNativeBytes::default,
                 || Err(arboard::Error::ClipboardOccupied),
                 2000,
             )
@@ -1488,7 +1598,7 @@ mod tests {
             Ok(arboard::ImageData { width: 2, height: 2, bytes: std::borrow::Cow::Owned(vec![77; 2 * 2 * 4]) })
         }
         let mut dummy = DummyClipboard(false);
-        let raw = collect_mac_pasteboard_raw(&mut dummy, dummy_files, || (None, None), dummy_get_image);
+        let raw = collect_mac_pasteboard_raw(&mut dummy, dummy_files, MacNativeBytes::default, dummy_get_image);
         let from_stateful = resolve_mac_pasteboard_raw(raw, 2000).unwrap().unwrap();
         assert_eq!((from_stateful.width, from_stateful.height, from_stateful.mime), (2, 2, "image/png"));
     }
@@ -1906,7 +2016,7 @@ mod tests {
             2000,
         );
         assert!(matches!(attempt, ClipboardImageAttempt::Image(_)));
-        assert_eq!(seen, vec!["powershell.exe", WSL_POWERSHELL_FALLBACK_EXE]);
+        assert_eq!(seen, vec!["powershell.exe", crate::clipboard::WSL_POWERSHELL_FALLBACK_EXE]);
 
         // Exit code 2 (byte limit), exit code 3 (dimension/pixel limit), or OutputTooLarge -> InvalidPayload.
         assert!(matches!(
@@ -1975,7 +2085,8 @@ mod tests {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
-        static TEST_SLOT: BoundedNativeSlot = BoundedNativeSlot::new();
+        static TEST_SLOT: crate::clipboard::BoundedNativeSlot =
+            crate::clipboard::BoundedNativeSlot::new("native clipboard read", "mare-test-wsl-clip-img");
 
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();

@@ -994,7 +994,11 @@ pub async fn run(
     drop(state.askpass);
     drop(state.events.take());
     shutdown(&mut app, &host, guard).await;
-    Ok(0)
+    Ok(resolve_shutdown_code(state.shutdown_code))
+}
+
+fn resolve_shutdown_code(shutdown_code: Option<i32>) -> i32 {
+    shutdown_code.unwrap_or(0)
 }
 
 /// The resume line printed on exit: only for a session that is on disk — nothing for
@@ -1036,6 +1040,14 @@ mod tests {
         assert_eq!(image_hold_select_deadline(false, true, Some(deadline)), None);
         assert_eq!(image_hold_select_deadline(true, false, Some(deadline)), None);
         assert_eq!(image_hold_select_deadline(false, false, None), None);
+    }
+
+    #[test]
+    fn resolve_shutdown_code_preserves_nonzero_and_graceful_zero_exits() {
+        assert_eq!(resolve_shutdown_code(Some(130)), 130);
+        assert_eq!(resolve_shutdown_code(Some(1)), 1);
+        assert_eq!(resolve_shutdown_code(Some(0)), 0);
+        assert_eq!(resolve_shutdown_code(None), 0);
     }
 
     #[tokio::test]

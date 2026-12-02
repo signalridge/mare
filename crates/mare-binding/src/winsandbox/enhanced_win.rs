@@ -342,46 +342,67 @@ fn record_runtime_grant(path: &Path, add: bool) {
     }
 }
 
-type ActiveGroupGrants = std::sync::Mutex<super::GroupGrantTracker>;
-
-fn active_group_grants() -> &'static ActiveGroupGrants {
-    static ACTIVE: std::sync::OnceLock<ActiveGroupGrants> = std::sync::OnceLock::new();
-    ACTIVE.get_or_init(Default::default)
+fn group_grants_ledger_path(path: &Path) -> PathBuf {
+    let hex = crate::winsandbox::grants::acl_lock_stem(path);
+    mare_shared::paths::state_dir().join("acl-locks").join(format!("{hex}.group-grants.json"))
 }
 
-/// RAII guard tracking runtime `grant_group` ACEs for the sandbox accounts and downgrading or
-/// revoking them on teardown according to the remaining effective mask union for `(path, group_sid)`.
+fn load_group_grants_ledger(path: &Path) -> super::GroupGrantLedger {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_group_grants_ledger(path: &Path, ledger: &super::GroupGrantLedger) {
+    if ledger.entries.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(ledger) {
+        let _ = mare_shared::paths::write_atomic(path, &bytes, mare_shared::paths::WriteMode::Private);
+    }
+}
+
+/// RAII guard coordinating cross-process runtime `grant_group` ACEs for the sandbox accounts and
+/// downgrading or revoking them on teardown according to the remaining live union mask across all
+/// concurrent Mare processes for `(path, group_sid)`.
 pub struct GroupGrantGuard {
+    guard_id: String,
     group_sid: String,
-    applied: Vec<(PathBuf, u32)>,
+    applied: Vec<(PathBuf, String)>,
 }
 
 impl Drop for GroupGrantGuard {
     fn drop(&mut self) {
-        let mut active = active_group_grants().lock().unwrap_or_else(|e| e.into_inner());
-        for (path, mask) in &self.applied {
-            let path_key = super::path_key(path);
-            match active.release(&path_key, &self.group_sid, *mask) {
-                Some(super::GrantTransition::SetMask(effective)) => {
-                    if path.exists() {
-                        let _ = set_ace(path, &self.group_sid, SET_ACCESS, effective);
+        for (path, lease_id) in self.applied.iter().rev() {
+            let ledger_path = group_grants_ledger_path(path);
+            let _ = crate::winsandbox::win::with_path_acl_lock(path, || {
+                let mut ledger = load_group_grants_ledger(&ledger_path);
+                let transition = ledger.release(lease_id, &self.group_sid, crate::winsandbox::grants::owner_is_live);
+                match transition {
+                    Some(super::GrantTransition::SetMask(effective)) => {
+                        if path.exists() {
+                            let _ = set_ace_locked(path, &self.group_sid, SET_ACCESS, effective);
+                        }
                     }
+                    Some(super::GrantTransition::Revoke) => {
+                        if path.exists() {
+                            let _ = set_ace_locked(path, &self.group_sid, REVOKE_ACCESS, 0);
+                        }
+                    }
+                    None => {}
                 }
-                Some(super::GrantTransition::Revoke) => {
-                    if path.exists() {
-                        let _ = set_ace(path, &self.group_sid, REVOKE_ACCESS, 0);
-                    }
+                if ledger.entries.is_empty() {
                     record_runtime_grant(path, false);
                 }
-                None => {}
-            }
+                save_group_grants_ledger(&ledger_path, &ledger);
+                Ok(())
+            });
         }
     }
 }
 
 /// Scoped runtime grants for the sandbox accounts: `MODIFY_MASK` on `writable_rw`, `WRITE_ONLY_MASK`
 /// (without `READ_MASK`) on `writable_wo`, and `READ_MASK` on `readable`. Downgraded or revoked when
-/// the returned [`GroupGrantGuard`] drops.
+/// the last live process holding each capability drops its [`GroupGrantGuard`].
 pub fn grant_group_scoped(
     group_sid: &str,
     writable_rw: &[PathBuf],
@@ -398,22 +419,32 @@ pub fn grant_group_scoped(
     for p in readable {
         desired.push((p.clone(), READ_MASK));
     }
-    let mut guard = GroupGrantGuard { group_sid: group_sid.to_string(), applied: Vec::new() };
-    let mut active = active_group_grants().lock().unwrap_or_else(|e| e.into_inner());
-    for (p, mask) in desired {
-        let path_key = super::path_key(&p);
-        let (was_empty, next_mask) = active.acquire(path_key.clone(), group_sid.to_string(), mask);
-        if let Some(effective) = next_mask {
-            if let Err(err) = set_ace(&p, group_sid, SET_ACCESS, effective) {
-                let _ = active.release(&path_key, group_sid, mask);
-                drop(active);
-                return Err(err);
+    let guard_id = uuid::Uuid::new_v4().to_string();
+    let owner = crate::winsandbox::grants::current_process_owner();
+    let mut guard =
+        GroupGrantGuard { guard_id: guard_id.clone(), group_sid: group_sid.to_string(), applied: Vec::new() };
+    for (idx, (p, mask)) in desired.into_iter().enumerate() {
+        let lease_id = format!("{guard_id}:{idx}");
+        let ledger_path = group_grants_ledger_path(&p);
+        crate::winsandbox::win::with_path_acl_lock(&p, || {
+            let mut ledger = load_group_grants_ledger(&ledger_path);
+            let outcome = ledger.acquire(
+                lease_id.clone(),
+                owner.clone(),
+                group_sid.to_string(),
+                mask,
+                crate::winsandbox::grants::owner_is_live,
+            );
+            if let Some(effective) = outcome.set_mask {
+                set_ace_locked(&p, group_sid, SET_ACCESS, effective)?;
             }
-            if was_empty {
+            if outcome.was_empty_for_sid {
                 record_runtime_grant(&p, true);
             }
-        }
-        guard.applied.push((p, mask));
+            save_group_grants_ledger(&ledger_path, &ledger);
+            Ok(())
+        })?;
+        guard.applied.push((p, lease_id));
     }
     Ok(guard)
 }

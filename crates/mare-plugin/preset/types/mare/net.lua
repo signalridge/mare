@@ -25,6 +25,10 @@ function Response:next_event() end
 --- window. Call after `next_event()` returns real progress, not a keepalive/ping or an empty delta.
 --- In automatic mode, each dispatched SSE data event counts as progress without calling this method.
 function Response:mark_progress() end
+--- Return all values for header `name` (case-insensitive) in wire order.
+---@param name string
+---@return string[]
+function Response:header_values(name) end
 ---@async
 function Response:close() end
 
@@ -217,7 +221,8 @@ function mare.peers.connect(target, opts) end
 local WebSocket = {}
 ---@async
 ---@param text string
-function WebSocket:send(text) end
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+function WebSocket:send(text, opts) end
 --- Receive the next text frame; unexpected binary frames close the connection and raise `malformed_response:`.
 ---@async
 ---@param opts? {idle_ms?: number, cancel?: mare.Token}
@@ -228,7 +233,8 @@ function WebSocket:recv(opts) end
 ---@return boolean alive, string|nil reason
 function WebSocket:ping(opts) end
 ---@async
-function WebSocket:close() end
+---@param opts? {timeout_ms?: number}
+function WebSocket:close(opts) end
 ---@async
 ---@return boolean
 function WebSocket:is_closed() end

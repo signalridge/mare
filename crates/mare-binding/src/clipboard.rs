@@ -33,9 +33,15 @@ const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Maximum time for bounded tmux environment/client metadata queries.
 const TMUX_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Maximum time for native clipboard initialization (`arboard::Clipboard::new`) on WSL before
-/// timing out so an unresponsive WSLg X11 display cannot prevent fallback.
-#[cfg(target_os = "linux")]
+/// Fallback PowerShell path on WSL when `powershell.exe` is not on `PATH` (for example under `sudo`
+/// or stripped PATH in minimal shells).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const WSL_POWERSHELL_FALLBACK_EXE: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+
+/// Maximum time for native clipboard initialization and copy (`arboard::Clipboard::new` +
+/// `set_text`) on WSL before timing out so an unresponsive WSLg X11 display cannot prevent
+/// fallback.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) const WSL_NATIVE_INIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Which path put the text on a clipboard.
@@ -208,43 +214,79 @@ pub(crate) fn is_wsl() -> bool {
 #[cfg(target_os = "linux")]
 static LEASE: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
-/// Linux (WSL): single-slot pending native clipboard initializer so an unresponsive WSLg X11
-/// display cannot block fallback or accumulate hung setup threads across retries.
-#[cfg(target_os = "linux")]
-type PendingNative = std::sync::Mutex<Option<std::sync::mpsc::Receiver<Result<arboard::Clipboard, String>>>>;
+/// Single-caller bounded native clipboard gate. Prevents hung WSLg X11 displays from stalling
+/// callers or leaking parallel threads, avoids holding the mutex across blocking I/O, and
+/// discards timed-out receivers so a late result from an earlier attempt is never returned to a
+/// subsequent caller.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct BoundedNativeSlot {
+    busy: std::sync::Mutex<bool>,
+    ready: std::sync::Condvar,
+    op_label: &'static str,
+    thread_name: &'static str,
+}
 
-#[cfg(target_os = "linux")]
-static WSL_NATIVE_SETUP: PendingNative = std::sync::Mutex::new(None);
+#[cfg(any(target_os = "linux", test))]
+impl BoundedNativeSlot {
+    pub(crate) const fn new(op_label: &'static str, thread_name: &'static str) -> Self {
+        Self { busy: std::sync::Mutex::new(false), ready: std::sync::Condvar::new(), op_label, thread_name }
+    }
 
-#[cfg(target_os = "linux")]
-fn open_native_clipboard_with_timeout<T: Send + 'static>(
-    pending: &std::sync::Mutex<Option<std::sync::mpsc::Receiver<Result<T, String>>>>,
-    timeout: Duration,
-    open: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let mut slot = pending.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("mare-wsl-clipboard-init".into())
-            .spawn(move || {
-                let _ = tx.send(open());
-            })
-            .map_err(|e| format!("failed to start clipboard init: {e}"))?;
-        *slot = Some(rx);
-    }
-    let res = slot.as_ref().expect("setup channel initialized above").recv_timeout(timeout);
-    if !matches!(res, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-        *slot = None;
-    }
-    match res {
-        Ok(inner) => inner,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err(format!("native clipboard init timed out after {}ms", timeout.as_millis()))
+    pub(crate) fn run_with_timeout<T: Send + 'static>(
+        &'static self,
+        timeout: Duration,
+        op: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let deadline = Instant::now() + timeout;
+        {
+            let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+            while *busy {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(format!("{} timed out after {}ms", self.op_label, timeout.as_millis()));
+                }
+                let (guard, wait_res) = self.ready.wait_timeout(busy, remaining).unwrap_or_else(|p| p.into_inner());
+                busy = guard;
+                if wait_res.timed_out() && *busy {
+                    return Err(format!("{} timed out after {}ms", self.op_label, timeout.as_millis()));
+                }
+            }
+            *busy = true;
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("native clipboard init exited unexpectedly".into()),
+
+        struct SlotGuard(&'static BoundedNativeSlot);
+        impl Drop for SlotGuard {
+            fn drop(&mut self) {
+                let mut busy = self.0.busy.lock().unwrap_or_else(|p| p.into_inner());
+                *busy = false;
+                self.0.ready.notify_all();
+            }
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = SlotGuard(self);
+        if let Err(err) = std::thread::Builder::new().name(self.thread_name.into()).spawn(move || {
+            let _guard = guard;
+            let _ = tx.send(op());
+        }) {
+            return Err(format!("failed to start {}: {err}", self.op_label));
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(inner) => inner,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("{} timed out after {}ms", self.op_label, timeout.as_millis()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(format!("{} exited unexpectedly", self.op_label))
+            }
+        }
     }
 }
+
+#[cfg(target_os = "linux")]
+static WSL_NATIVE_COPY: BoundedNativeSlot = BoundedNativeSlot::new("native clipboard copy", "mare-wsl-clipboard-copy");
 
 /// Read text when present; an incompatible or empty clipboard is not an error.
 pub fn read_text() -> anyhow::Result<Option<String>> {
@@ -256,12 +298,17 @@ pub fn read_text() -> anyhow::Result<Option<String>> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn store_linux_lease(cb: arboard::Clipboard) {
+    *LEASE.lock().unwrap_or_else(|p| p.into_inner()) = Some(cb);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn store_linux_lease(_cb: arboard::Clipboard) {}
+
 fn finish_native_copy(mut cb: arboard::Clipboard, text: &str) -> Result<(), String> {
     cb.set_text(text).map_err(|e| format!("failed to set clipboard text: {e}"))?;
-    #[cfg(target_os = "linux")]
-    {
-        *LEASE.lock().unwrap_or_else(|p| p.into_inner()) = Some(cb);
-    }
+    store_linux_lease(cb);
     Ok(())
 }
 
@@ -272,15 +319,29 @@ pub fn native_copy(text: &str) -> Result<(), String> {
     finish_native_copy(cb, text)
 }
 
-/// Bounded native clipboard path used exclusively on WSL so a stalled WSLg X11 display cannot
-/// prevent fallback to terminal / OSC 52.
+#[cfg(any(target_os = "linux", test))]
+fn wsl_native_copy_with<C: Send + 'static>(
+    slot: &'static BoundedNativeSlot,
+    timeout: Duration,
+    text: &str,
+    open_and_set: impl FnOnce(String) -> Result<C, String> + Send + 'static,
+) -> Result<C, String> {
+    let owned = text.to_owned();
+    slot.run_with_timeout(timeout, move || open_and_set(owned))
+}
+
+/// Bounded native clipboard path used exclusively on WSL so a stalled WSLg X11 display (either
+/// during initialization or during `set_text`) cannot prevent fallback to terminal / OSC 52.
 fn wsl_native_copy(text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let cb = open_native_clipboard_with_timeout(&WSL_NATIVE_SETUP, WSL_NATIVE_INIT_TIMEOUT, || {
-            arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))
+        let cb = wsl_native_copy_with(&WSL_NATIVE_COPY, WSL_NATIVE_INIT_TIMEOUT, text, |owned| {
+            let mut cb = arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
+            cb.set_text(&owned).map_err(|e| format!("failed to set clipboard text: {e}"))?;
+            Ok(cb)
         })?;
-        finish_native_copy(cb, text)
+        store_linux_lease(cb);
+        Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -372,7 +433,12 @@ fn wait_child_with_timeout(
     Ok(std::process::Output { status, stdout, stderr })
 }
 
-fn spawn_helper(cmd: &str, args: &[&str], pipe_stdin: bool, pipe_stdout: bool) -> Result<std::process::Child, String> {
+fn spawn_helper(
+    cmd: &str,
+    args: &[&str],
+    pipe_stdin: bool,
+    pipe_stdout: bool,
+) -> Result<std::process::Child, BoundedCommandError> {
     let mut command = std::process::Command::new(cmd);
     command
         .args(args)
@@ -384,10 +450,15 @@ fn spawn_helper(cmd: &str, args: &[&str], pipe_stdin: bool, pipe_stdout: bool) -
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command.spawn().map_err(|e| format!("failed to spawn {cmd}: {e}"))
+    command.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            BoundedCommandError::NotFound(format!("{cmd} not found: {e}"))
+        } else {
+            BoundedCommandError::Spawn(format!("failed to spawn {cmd}: {e}"))
+        }
+    })
 }
 
-#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BoundedCommandError {
     NotFound(String),
@@ -397,7 +468,6 @@ pub(crate) enum BoundedCommandError {
     NonZero { cmd: String, code: Option<i32>, stderr: String },
 }
 
-#[cfg(any(target_os = "linux", test))]
 impl std::fmt::Display for BoundedCommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -416,8 +486,21 @@ impl std::fmt::Display for BoundedCommandError {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
 impl std::error::Error for BoundedCommandError {}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn run_with_wsl_powershell_fallback<T, F>(
+    fallback_exe_exists: bool,
+    mut run_cmd: F,
+) -> Result<T, BoundedCommandError>
+where
+    F: FnMut(&str) -> Result<T, BoundedCommandError>,
+{
+    match run_cmd("powershell.exe") {
+        Err(BoundedCommandError::NotFound(_)) if fallback_exe_exists => run_cmd(WSL_POWERSHELL_FALLBACK_EXE),
+        other => other,
+    }
+}
 
 /// Run `cmd args` with bounded wall-clock timeout and bounded stdout/stderr reads, killing the
 /// child (and its Unix process group) promptly on timeout or stdout cap overflow — including if a
@@ -581,14 +664,27 @@ pub(crate) fn run_command_bytes_bounded(
     Ok(stdout)
 }
 
-fn pipe_to_with_timeout(cmd: &str, args: &[&str], text: &str, timeout: Duration) -> Result<(), String> {
+fn pipe_to_checked_with_timeout(
+    cmd: &str,
+    args: &[&str],
+    text: &str,
+    timeout: Duration,
+) -> Result<(), BoundedCommandError> {
     let child = spawn_helper(cmd, args, true, false)?;
-    let out = wait_child_with_timeout(child, cmd, Some(text.as_bytes().to_vec()), timeout)?;
+    let out = wait_child_with_timeout(child, cmd, Some(text.as_bytes().to_vec()), timeout)
+        .map_err(BoundedCommandError::Spawn)?;
     if out.status.success() {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(if err.is_empty() { format!("{cmd} exited with {}", out.status) } else { format!("{cmd} failed: {err}") })
+    Err(BoundedCommandError::NonZero {
+        cmd: cmd.to_string(),
+        code: out.status.code(),
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+fn pipe_to_with_timeout(cmd: &str, args: &[&str], text: &str, timeout: Duration) -> Result<(), String> {
+    pipe_to_checked_with_timeout(cmd, args, text, timeout).map_err(|e| e.to_string())
 }
 
 /// Run `cmd args` with `text` on stdin; the error carries its stderr.
@@ -596,25 +692,30 @@ fn pipe_to(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
     pipe_to_with_timeout(cmd, args, text, SUBPROCESS_TIMEOUT)
 }
 
+#[cfg(any(target_os = "linux", test))]
+const WSL_COPY_POWERSHELL_SCRIPT: &str = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; $text = [Console]::In.ReadToEnd(); Set-Clipboard -Value $text";
+
+#[cfg(any(target_os = "linux", test))]
+fn wsl_copy_with<F>(text: &str, fallback_exe_exists: bool, mut run_pipe: F) -> Result<(), String>
+where
+    F: FnMut(&str, &[&str], &str) -> Result<(), BoundedCommandError>,
+{
+    let args = ["-NoProfile", "-NonInteractive", "-Command", WSL_COPY_POWERSHELL_SCRIPT];
+    run_with_wsl_powershell_fallback(fallback_exe_exists, |exe| run_pipe(exe, &args, text)).map_err(|e| e.to_string())
+}
+
 /// The Windows clipboard from a WSL process.
 pub fn wsl_copy(text: &str) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         return Err("WSL clipboard fallback unavailable on this platform".into());
     }
-    pipe_to(
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-Command",
-            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; \
-             $text = [Console]::In.ReadToEnd(); Set-Clipboard -Value $text",
-        ],
-        text,
-    )
+    wsl_copy_with(text, std::path::Path::new(WSL_POWERSHELL_FALLBACK_EXE).is_file(), |exe, args, text| {
+        pipe_to_checked_with_timeout(exe, args, text, SUBPROCESS_TIMEOUT)
+    })
 }
 
 fn command_output_with_timeout(cmd: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let child = spawn_helper(cmd, args, false, true)?;
+    let child = spawn_helper(cmd, args, false, true).map_err(|e| e.to_string())?;
     let out = wait_child_with_timeout(child, cmd, None, timeout)?;
     if out.status.success() {
         return String::from_utf8(out.stdout).map_err(|e| format!("{cmd} output was not UTF-8: {e}"));
@@ -2669,5 +2770,71 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verbose_stderr, b"ok-after-stderr");
+    }
+
+    #[test]
+    fn wsl_native_copy_bounds_slow_set_text_and_discards_late_completion() {
+        static TEST_COPY_SLOT: BoundedNativeSlot =
+            BoundedNativeSlot::new("native clipboard copy", "mare-test-wsl-clip-copy");
+        let started = Instant::now();
+        let err = wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(60), "hello", |_| {
+            std::thread::sleep(Duration::from_millis(220));
+            Ok::<_, String>(99usize)
+        })
+        .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected timeout err: {err}");
+        assert!(started.elapsed() < Duration::from_millis(200), "stalled set_text must time out promptly");
+
+        // Second caller starts immediately within a short timeout: must bound cleanly and not hang
+        // behind a held mutex, then once the slow worker exits the slot recovers cleanly.
+        let busy_err =
+            wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(30), "second", |_| Ok(1usize)).unwrap_err();
+        assert!(busy_err.contains("timed out"), "second caller must bound cleanly: {busy_err}");
+
+        std::thread::sleep(Duration::from_millis(240));
+        let ok =
+            wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(200), "recovered", |_| Ok(42usize)).unwrap();
+        assert_eq!(ok, 42, "late 99 result must be discarded and recovered call must return 42");
+    }
+
+    #[test]
+    fn wsl_copy_uses_noninteractive_and_falls_back_to_system_powershell_on_not_found() {
+        let mut seen = Vec::new();
+        wsl_copy_with("hello", true, |exe, args, text| {
+            seen.push((exe.to_string(), args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(), text.to_string()));
+            if exe == "powershell.exe" {
+                Err(BoundedCommandError::NotFound("powershell.exe not found".into()))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "powershell.exe");
+        assert_eq!(seen[1].0, WSL_POWERSHELL_FALLBACK_EXE);
+        assert!(seen[0].1.contains(&"-NoProfile".to_string()));
+        assert!(seen[0].1.contains(&"-NonInteractive".to_string()));
+        assert_eq!(seen[0].1, seen[1].1);
+        assert_eq!(seen[1].2, "hello");
+
+        let mut no_retry_calls = 0usize;
+        let err = wsl_copy_with("hello", false, |exe, _, _| {
+            no_retry_calls += 1;
+            assert_eq!(exe, "powershell.exe");
+            Err(BoundedCommandError::NotFound("powershell.exe not found".into()))
+        })
+        .unwrap_err();
+        assert_eq!(no_retry_calls, 1);
+        assert!(err.contains("not found"), "{err}");
+
+        let mut err_calls = 0usize;
+        let err2 = wsl_copy_with("hello", true, |exe, _, _| {
+            err_calls += 1;
+            assert_eq!(exe, "powershell.exe");
+            Err(BoundedCommandError::Spawn("permission denied".into()))
+        })
+        .unwrap_err();
+        assert_eq!(err_calls, 1);
+        assert!(err2.contains("permission denied"), "{err2}");
     }
 }

@@ -858,3 +858,22 @@ fn streaming_markdown_handles_set_text_prefix_list_switches_and_safe_cut_context
         "block-like tokens mid-paragraph must match full render across incremental cuts"
     );
 }
+
+#[test]
+fn narrow_header_only_table_falls_back_to_source_instead_of_dropping_rows() {
+    let theme = Theme::default();
+    let header_only = "| ColumnAlpha | ColumnBeta | ColumnGamma |\n| --- | --- | --- |\n";
+    let lines = render_markdown(header_only, 20, &theme);
+    let plain: String = lines.iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(plain.contains("ColumnAlpha"), "header-only narrow table dropped output: {plain:?}");
+    assert!(plain.contains("ColumnBeta"), "header-only narrow table dropped output: {plain:?}");
+    assert!(plain.contains("ColumnGamma"), "header-only narrow table dropped output: {plain:?}");
+
+    let with_body = "| ColumnAlpha | ColumnBeta | ColumnGamma |\n| --- | --- | --- |\n| one | two | three |\n";
+    let kv_lines = render_markdown(with_body, 20, &theme);
+    let kv_plain: String = kv_lines.iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(
+        kv_plain.contains("ColumnAlpha: one"),
+        "narrow table with body row should still use KV layout: {kv_plain:?}"
+    );
+}

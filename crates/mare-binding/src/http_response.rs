@@ -217,7 +217,14 @@ fn parse_text_max_bytes(opts: Option<Table>) -> mlua::Result<Option<usize>> {
 fn headers_table(lua: &Lua, h: &[(String, String)]) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     for (k, v) in h {
-        t.set(k.as_str(), v.as_str())?;
+        let key = k.to_ascii_lowercase();
+        if let Some(prev) = t.get::<Option<String>>(key.as_str())? {
+            // Set-Cookie values can contain commas in Expires attributes (RFC 9110 §5.3).
+            let sep = if key == "set-cookie" { "\n" } else { ", " };
+            t.set(key.as_str(), format!("{prev}{sep}{v}"))?;
+        } else {
+            t.set(key.as_str(), v.as_str())?;
+        }
     }
     Ok(t)
 }
@@ -332,6 +339,11 @@ impl UserData for Response {
                 }
                 return Ok(Value::Table(t));
             }
+        });
+        reg::sync_method(m, "mare.Response", "header_values", |_, this, name: String| {
+            let vals: Vec<String> =
+                this.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, v)| v.clone()).collect();
+            Ok(vals)
         });
         reg::sync_method(m, "mare.Response", "mark_progress", |_, this, ()| {
             this.seen_progress.store(true, std::sync::atomic::Ordering::SeqCst);

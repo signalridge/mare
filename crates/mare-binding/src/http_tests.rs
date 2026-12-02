@@ -1182,3 +1182,142 @@ async fn trusted_self_signed_ca_leaf_certificate_works_without_weakening_securit
     expired_srv.abort();
     client_eku_srv.abort();
 }
+
+#[tokio::test]
+async fn response_headers_preserve_repeated_values_and_header_values_method() {
+    use tokio::io::AsyncWriteExt;
+
+    let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = srv.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = srv.accept().await {
+            let _ = read_http_request(&mut s).await;
+            let resp = "HTTP/1.1 200 OK\r\n\
+                Set-Cookie: a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/\r\n\
+                Set-Cookie: b=2; HttpOnly\r\n\
+                X-Custom: one\r\n\
+                X-Custom: two\r\n\
+                Content-Length: 2\r\n\r\nok";
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.globals().set("URL", format!("http://127.0.0.1:{port}/cookies")).unwrap();
+
+    let (cookie_joined, custom_joined, cookie_list, custom_list): (String, String, Vec<String>, Vec<String>) = lua
+        .load(
+            r#"
+            local r = mare.http.request({ url = URL })
+            return r.headers["set-cookie"], r.headers["x-custom"],
+                r:header_values("Set-Cookie"), r:header_values("x-custom")
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert_eq!(cookie_joined, "a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/\nb=2; HttpOnly");
+    assert_eq!(custom_joined, "one, two");
+    assert_eq!(
+        cookie_list,
+        vec!["a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/".to_string(), "b=2; HttpOnly".to_string()]
+    );
+    assert_eq!(custom_list, vec!["one".to_string(), "two".to_string()]);
+}
+
+#[tokio::test]
+async fn authorized_redirect_strips_body_headers_on_301_302_303_and_preserves_on_307_308() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = recorded.clone();
+    let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = srv.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = srv.accept().await {
+            let req = read_http_request(&mut s).await;
+            let first_line = req.lines().next().unwrap_or("").to_string();
+            recorded_srv.lock().unwrap().push(req);
+            let resp = if first_line.starts_with("POST /r303 ") {
+                format!(
+                    "HTTP/1.1 303 See Other\r\nLocation: http://127.0.0.1:{port}/after-303\r\nContent-Length: 0\r\n\r\n"
+                )
+            } else if first_line.starts_with("POST /r302 ") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/after-302\r\nContent-Length: 0\r\n\r\n"
+                )
+            } else if first_line.starts_with("POST /r307 ") {
+                format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/after-307\r\nContent-Length: 0\r\n\r\n"
+                )
+            } else if first_line.starts_with("POST /r308 ") {
+                format!(
+                    "HTTP/1.1 308 Permanent Redirect\r\nLocation: http://127.0.0.1:{port}/after-308\r\nContent-Length: 0\r\n\r\n"
+                )
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", first_line.len(), first_line)
+            };
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.globals().set("BASE", format!("http://127.0.0.1:{port}")).unwrap();
+
+    let (t303, t302, t307, t308): (String, String, String, String) = lua
+        .load(
+            r#"
+            return mare.exec.run({
+                sandbox = { level = "workspace-write", network = { default = "allow", allow_local = true } }
+            }, function()
+                local hdrs = {
+                    ["Content-Encoding"] = "identity",
+                    ["Content-Digest"] = "sha-256=:abcd:",
+                    ["Content-Language"] = "en",
+                    ["X-Trace"] = "keep-me",
+                }
+                local r303 = mare.http.request({ method = "POST", url = BASE .. "/r303", headers = hdrs, json = { ok = 303 } })
+                local r302 = mare.http.request({ method = "POST", url = BASE .. "/r302", headers = hdrs, body = "payload-302" })
+                local r307 = mare.http.request({ method = "POST", url = BASE .. "/r307", headers = hdrs, json = { ok = 307 } })
+                local r308 = mare.http.request({ method = "POST", url = BASE .. "/r308", headers = hdrs, body = "payload-308" })
+                return r303:text(), r302:text(), r307:text(), r308:text()
+            end)
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+
+    assert!(t303.starts_with("GET /after-303 "), "{t303}");
+    assert!(t302.starts_with("GET /after-302 "), "{t302}");
+    assert!(t307.starts_with("POST /after-307 "), "{t307}");
+    assert!(t308.starts_with("POST /after-308 "), "{t308}");
+
+    let log = recorded.lock().unwrap();
+    for path in ["/after-303", "/after-302"] {
+        let req = log.iter().find(|r| r.starts_with(&format!("GET {path} "))).unwrap().to_ascii_lowercase();
+        assert!(!req.contains("content-type:"), "{path} must strip content-type: {req}");
+        assert!(!req.contains("content-encoding:"), "{path} must strip content-encoding: {req}");
+        assert!(!req.contains("content-digest:"), "{path} must strip content-digest: {req}");
+        assert!(!req.contains("content-language:"), "{path} must strip content-language: {req}");
+        assert!(req.contains("x-trace: keep-me"), "{path} must preserve non-body header: {req}");
+    }
+    let after307 = log.iter().find(|r| r.starts_with("POST /after-307 ")).unwrap().to_ascii_lowercase();
+    assert!(after307.contains("content-type: application/json"), "307 must preserve content-type: {after307}");
+    assert!(after307.contains("content-encoding: identity"), "307 must preserve content-encoding: {after307}");
+    assert!(after307.contains("content-digest: sha-256=:abcd:"), "307 must preserve content-digest: {after307}");
+    assert!(after307.contains(r#"{"ok":307}"#), "307 must preserve json body: {after307}");
+
+    let after308 = log.iter().find(|r| r.starts_with("POST /after-308 ")).unwrap().to_ascii_lowercase();
+    assert!(after308.contains("content-encoding: identity"), "308 must preserve content-encoding: {after308}");
+    assert!(after308.contains("payload-308"), "308 must preserve raw body: {after308}");
+}

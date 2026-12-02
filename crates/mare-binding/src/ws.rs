@@ -8,7 +8,7 @@
 //! connection is refused: WebSockets don't go through the shared authorization layer.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -118,74 +118,208 @@ async fn connect(
 }
 
 static PING_SEQ: AtomicU64 = AtomicU64::new(1);
+const DEFAULT_PING_TIMEOUT_MS: u64 = 1_500;
+const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 1_500;
+
+fn parse_timeout_ms(opts: &Option<Table>, field: &str) -> Option<Duration> {
+    opts.as_ref()
+        .and_then(|o| o.get::<Option<f64>>(field).ok().flatten())
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .map(|ms| Duration::from_millis(ms as u64))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundErr {
+    Cancelled,
+    Closed,
+    TimedOut,
+}
+
+async fn await_bounded<F, T>(
+    fut: F,
+    tok: Option<&CancellationToken>,
+    close_tok: &CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<T, BoundErr>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        _ = mare_shared::cancel::cancel_or_pending(tok) => Err(BoundErr::Cancelled),
+        _ = close_tok.cancelled() => Err(BoundErr::Closed),
+        _ = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending().await,
+            }
+        } => Err(BoundErr::TimedOut),
+        v = fut => Ok(v),
+    }
+}
 
 /// One connection; methods serialize on the inner lock (one request stream at a time).
 pub struct Ws {
     inner: Arc<AsyncMutex<Option<Stream>>>,
+    closed: Arc<AtomicBool>,
+    close_token: CancellationToken,
+}
+
+impl Ws {
+    fn from_stream(s: Stream) -> Self {
+        Self {
+            inner: Arc::new(AsyncMutex::new(Some(s))),
+            closed: Arc::new(AtomicBool::new(false)),
+            close_token: CancellationToken::new(),
+        }
+    }
+
+    fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.close_token.cancel();
+    }
+
+    fn clear_stream(&self, g: &mut Option<Stream>) {
+        *g = None;
+        self.mark_closed();
+    }
 }
 
 impl UserData for Ws {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        // send(text): one text frame
-        reg::async_method(m, "mare.WebSocket", "send", |lua, this, text: String| async move {
+        // send(text, opts?): one text frame with optional { timeout_ms?, cancel? }.
+        reg::async_method(m, "mare.WebSocket", "send", |lua, this, (text, opts): (String, Option<Table>)| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;
-            let mut g = this.inner.lock().await;
-            let Some(s) = g.as_mut() else { return Err(rt_err("transport: websocket is closed")) };
-            crate::exec_gate::check_unpoisoned(&lua)?;
-            if let Err(e) = s.send(Message::Text(text.into())).await {
-                *g = None;
-                return Err(rt_err(redact_str(&format!("transport: websocket send: {e}"))));
+            let tok: Option<CancellationToken> = opt_token(&opts);
+            let deadline = parse_timeout_ms(&opts, "timeout_ms").map(|d| tokio::time::Instant::now() + d);
+            if tok.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(rt_err("aborted"));
             }
-            Ok(())
+            if this.closed.load(Ordering::Acquire) {
+                return Err(rt_err("transport: websocket is closed"));
+            }
+            let mut g = match await_bounded(this.inner.lock(), tok.as_ref(), &this.close_token, deadline).await {
+                Ok(g) => g,
+                Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
+                Err(BoundErr::Closed) => return Err(rt_err("transport: websocket is closed")),
+                Err(BoundErr::TimedOut) => {
+                    this.mark_closed();
+                    return Err(rt_err("transport: websocket send timed out"));
+                }
+            };
+            let Some(s) = g.as_mut() else {
+                this.mark_closed();
+                return Err(rt_err("transport: websocket is closed"));
+            };
+            crate::exec_gate::check_unpoisoned(&lua)?;
+            match await_bounded(s.send(Message::Text(text.into())), tok.as_ref(), &this.close_token, deadline).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => {
+                    this.clear_stream(&mut g);
+                    Err(rt_err(redact_str(&format!("transport: websocket send: {e}"))))
+                }
+                Err(BoundErr::Cancelled) => {
+                    this.clear_stream(&mut g);
+                    Err(rt_err("aborted"))
+                }
+                Err(BoundErr::Closed) => {
+                    this.clear_stream(&mut g);
+                    Err(rt_err("transport: websocket is closed"))
+                }
+                Err(BoundErr::TimedOut) => {
+                    this.clear_stream(&mut g);
+                    Err(rt_err("transport: websocket send timed out"))
+                }
+            }
         });
         // recv({idle_ms?, cancel?}) -> text | nil, reason: the next text frame. Pings are
         // answered; unexpected binary frames close the connection and raise `malformed_response:`;
         // a close frame or EOF returns nil + reason (the connection is gone); the idle
         // watchdog raises a retryable `transport:` error, a cancel raises "aborted".
         reg::async_method(m, "mare.WebSocket", "recv", |_, this, opts: Option<Table>| async move {
-            let idle =
-                opts.as_ref().and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten()).map(Duration::from_millis);
+            let idle = parse_timeout_ms(&opts, "idle_ms");
             let tok: Option<CancellationToken> = opt_token(&opts);
-            let mut g = this.inner.lock().await;
+            if tok.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(rt_err("aborted"));
+            }
+            if this.closed.load(Ordering::Acquire) {
+                return Ok((None, Some("websocket is closed".to_string())));
+            }
+            let lock_deadline = idle.map(|d| tokio::time::Instant::now() + d);
+            let mut g = match await_bounded(this.inner.lock(), tok.as_ref(), &this.close_token, lock_deadline).await {
+                Ok(g) => g,
+                Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
+                Err(BoundErr::Closed) => return Ok((None, Some("websocket is closed".to_string()))),
+                Err(BoundErr::TimedOut) => {
+                    this.mark_closed();
+                    return Err(rt_err("transport: idle timeout waiting for websocket"));
+                }
+            };
             loop {
-                let Some(s) = g.as_mut() else { return Ok((None, Some("websocket is closed".to_string()))) };
-                let next = s.next();
-                let msg = tokio::select! {
-                    m = next => m,
-                    _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
-                        return Err(rt_err("aborted"));
+                let Some(s) = g.as_mut() else {
+                    this.mark_closed();
+                    return Ok((None, Some("websocket is closed".to_string())));
+                };
+                let frame_deadline = idle.map(|d| tokio::time::Instant::now() + d);
+                let msg = match await_bounded(s.next(), tok.as_ref(), &this.close_token, frame_deadline).await {
+                    Ok(m) => m,
+                    Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
+                    Err(BoundErr::Closed) => {
+                        this.clear_stream(&mut g);
+                        return Ok((None, Some("websocket is closed".to_string())));
                     }
-                    _ = async { match idle { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } } => {
-                        *g = None;
+                    Err(BoundErr::TimedOut) => {
+                        this.clear_stream(&mut g);
                         return Err(rt_err("transport: idle timeout waiting for websocket"));
                     }
                 };
                 match msg {
                     Some(Ok(Message::Text(t))) => return Ok((Some(t.to_string()), None)),
                     Some(Ok(Message::Binary(_))) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Err(rt_err("malformed_response: unexpected binary websocket frame"));
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        if let Err(e) = s.send(Message::Pong(p)).await {
-                            *g = None;
-                            return Err(rt_err(redact_str(&format!("transport: websocket pong: {e}"))));
+                        let Some(s) = g.as_mut() else {
+                            this.mark_closed();
+                            return Ok((None, Some("websocket is closed".to_string())));
+                        };
+                        match await_bounded(s.send(Message::Pong(p)), tok.as_ref(), &this.close_token, frame_deadline)
+                            .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                this.clear_stream(&mut g);
+                                return Err(rt_err(redact_str(&format!("transport: websocket pong: {e}"))));
+                            }
+                            Err(BoundErr::Cancelled) => {
+                                this.clear_stream(&mut g);
+                                return Err(rt_err("aborted"));
+                            }
+                            Err(BoundErr::Closed) => {
+                                this.clear_stream(&mut g);
+                                return Ok((None, Some("websocket is closed".to_string())));
+                            }
+                            Err(BoundErr::TimedOut) => {
+                                this.clear_stream(&mut g);
+                                return Err(rt_err("transport: idle timeout waiting for websocket"));
+                            }
                         }
                     }
                     Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
                     Some(Ok(Message::Close(frame))) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         let why = frame
                             .map(|f| redact_str(&format!("closed ({}: {})", u16::from(f.code), f.reason)))
                             .unwrap_or_else(|| "closed".to_string());
                         return Ok((None, Some(why)));
                     }
                     Some(Err(e)) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Err(rt_err(redact_str(&format!("transport: websocket: {e}"))));
                     }
                     None => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Ok((None, Some("closed".to_string())));
                     }
                 }
@@ -196,51 +330,72 @@ impl UserData for Ws {
         // and closes the connection on timeout, close, unexpected frame, or I/O error.
         reg::async_method(m, "mare.WebSocket", "ping", |lua, this, opts: Option<Table>| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;
-            let timeout = Duration::from_millis(
-                opts.as_ref()
-                    .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
-                    .filter(|ms| ms.is_finite() && *ms >= 0.0)
-                    .map_or(1_500, |ms| ms as u64),
-            );
+            let timeout =
+                parse_timeout_ms(&opts, "timeout_ms").unwrap_or_else(|| Duration::from_millis(DEFAULT_PING_TIMEOUT_MS));
             let tok: Option<CancellationToken> = opt_token(&opts);
             if tok.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(rt_err("aborted"));
             }
-            let mut g = this.inner.lock().await;
+            if this.closed.load(Ordering::Acquire) {
+                return Ok((false, Some("websocket is closed".to_string())));
+            }
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut g = match await_bounded(this.inner.lock(), tok.as_ref(), &this.close_token, Some(deadline)).await {
+                Ok(g) => g,
+                Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
+                Err(BoundErr::Closed) => return Ok((false, Some("websocket is closed".to_string()))),
+                Err(BoundErr::TimedOut) => {
+                    this.mark_closed();
+                    return Ok((false, Some(format!("ping timed out after {} ms", timeout.as_millis()))));
+                }
+            };
             let Some(s) = g.as_mut() else {
+                this.mark_closed();
                 return Ok((false, Some("websocket is closed".to_string())));
             };
             crate::exec_gate::check_unpoisoned(&lua)?;
             let payload = format!("mare-ping-{}", PING_SEQ.fetch_add(1, Ordering::Relaxed)).into_bytes();
-            let deadline = tokio::time::Instant::now() + timeout;
-            let send_res = tokio::select! {
-                biased;
-                _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
-                    *g = None;
+            let send_res = match await_bounded(
+                s.send(Message::Ping(payload.clone().into())),
+                tok.as_ref(),
+                &this.close_token,
+                Some(deadline),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(BoundErr::Cancelled) => {
+                    this.clear_stream(&mut g);
                     return Err(rt_err("aborted"));
                 }
-                _ = tokio::time::sleep_until(deadline) => {
-                    *g = None;
+                Err(BoundErr::Closed) => {
+                    this.clear_stream(&mut g);
+                    return Ok((false, Some("websocket is closed".to_string())));
+                }
+                Err(BoundErr::TimedOut) => {
+                    this.clear_stream(&mut g);
                     return Ok((false, Some(format!("ping timed out after {} ms", timeout.as_millis()))));
                 }
-                r = s.send(Message::Ping(payload.clone().into())) => r,
             };
             if let Err(e) = send_res {
-                *g = None;
+                this.clear_stream(&mut g);
                 return Ok((false, Some(redact_str(&format!("ping send: {e}")))));
             }
             loop {
-                let msg = tokio::select! {
-                    biased;
-                    _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
-                        *g = None;
+                let msg = match await_bounded(s.next(), tok.as_ref(), &this.close_token, Some(deadline)).await {
+                    Ok(m) => m,
+                    Err(BoundErr::Cancelled) => {
+                        this.clear_stream(&mut g);
                         return Err(rt_err("aborted"));
                     }
-                    _ = tokio::time::sleep_until(deadline) => {
-                        *g = None;
+                    Err(BoundErr::Closed) => {
+                        this.clear_stream(&mut g);
+                        return Ok((false, Some("websocket is closed".to_string())));
+                    }
+                    Err(BoundErr::TimedOut) => {
+                        this.clear_stream(&mut g);
                         return Ok((false, Some(format!("pong timed out after {} ms", timeout.as_millis()))));
                     }
-                    m = s.next() => m,
                 };
                 match msg {
                     Some(Ok(Message::Pong(p))) if p.as_ref() == payload.as_slice() => {
@@ -248,53 +403,70 @@ impl UserData for Ws {
                     }
                     Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Ping(p))) => {
-                        let pong_res = tokio::select! {
-                            biased;
-                            _ = mare_shared::cancel::cancel_or_pending(tok.as_ref()) => {
-                                *g = None;
+                        match await_bounded(s.send(Message::Pong(p)), tok.as_ref(), &this.close_token, Some(deadline))
+                            .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                this.clear_stream(&mut g);
+                                return Ok((false, Some(redact_str(&format!("pong reply: {e}")))));
+                            }
+                            Err(BoundErr::Cancelled) => {
+                                this.clear_stream(&mut g);
                                 return Err(rt_err("aborted"));
                             }
-                            _ = tokio::time::sleep_until(deadline) => {
-                                *g = None;
-                                return Ok((false, Some(format!("pong reply timed out after {} ms", timeout.as_millis()))));
+                            Err(BoundErr::Closed) => {
+                                this.clear_stream(&mut g);
+                                return Ok((false, Some("websocket is closed".to_string())));
                             }
-                            r = s.send(Message::Pong(p)) => r,
-                        };
-                        if let Err(e) = pong_res {
-                            *g = None;
-                            return Ok((false, Some(redact_str(&format!("pong reply: {e}")))));
+                            Err(BoundErr::TimedOut) => {
+                                this.clear_stream(&mut g);
+                                return Ok((
+                                    false,
+                                    Some(format!("pong reply timed out after {} ms", timeout.as_millis())),
+                                ));
+                            }
                         }
                     }
                     Some(Ok(Message::Close(frame))) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         let why = frame
                             .map(|f| redact_str(&format!("closed ({}: {})", u16::from(f.code), f.reason)))
                             .unwrap_or_else(|| "closed".to_string());
                         return Ok((false, Some(why)));
                     }
                     Some(Ok(_)) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Ok((false, Some("unexpected frame during ping".to_string())));
                     }
                     Some(Err(e)) => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Ok((false, Some(redact_str(&format!("ping recv: {e}")))));
                     }
                     None => {
-                        *g = None;
+                        this.clear_stream(&mut g);
                         return Ok((false, Some("closed".to_string())));
                     }
                 }
             }
         });
-        reg::async_method(m, "mare.WebSocket", "close", |_, this, ()| async move {
-            if let Some(mut s) = this.inner.lock().await.take() {
-                let _ = s.close(None).await;
+        reg::async_method(m, "mare.WebSocket", "close", |_, this, opts: Option<Table>| async move {
+            this.mark_closed();
+            let timeout = parse_timeout_ms(&opts, "timeout_ms")
+                .unwrap_or_else(|| Duration::from_millis(DEFAULT_CLOSE_TIMEOUT_MS));
+            let deadline = tokio::time::Instant::now() + timeout;
+            let stream = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => None,
+                mut g = this.inner.lock() => g.take(),
+            };
+            if let Some(mut s) = stream {
+                let _ = tokio::time::timeout_at(deadline, s.close(None)).await;
             }
             Ok(())
         });
         reg::async_method(m, "mare.WebSocket", "is_closed", |_, this, ()| async move {
-            Ok(this.inner.lock().await.is_none())
+            Ok(this.closed.load(Ordering::Acquire) || this.inner.try_lock().is_ok_and(|g| g.is_none()))
         });
     }
 }
@@ -335,7 +507,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
             }
             crate::exec_gate::check_unpoisoned(&lua)?;
             let s = connect(&url, headers, timeout, tok.as_ref()).await.map_err(|e| rt_err(redact_str(&e)))?;
-            Ok(Ws { inner: Arc::new(AsyncMutex::new(Some(s))) })
+            Ok(Ws::from_stream(s))
         }
     })
 }
@@ -345,6 +517,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use futures_util::{SinkExt, StreamExt};
+    use mlua::ObjectLike;
     use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
@@ -604,6 +777,107 @@ mod tests {
                 assert!(!bin_ok, "binary frame must be rejected per text-frame contract");
                 assert!(bin_err.contains("malformed_response:"), "expected malformed_response error, got: {bin_err}");
                 assert!(closed_after_bin, "connection must close after unexpected binary frame");
+                srv.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn ws_ping_bounds_lock_wait_and_cancel_and_close_is_bounded() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let srv = tokio::spawn(async move {
+                    let mut sockets = Vec::new();
+                    while let Ok((tcp, _)) = listener.accept().await {
+                        if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await {
+                            sockets.push(ws);
+                        }
+                    }
+                    std::future::pending::<()>().await;
+                });
+
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let http = lua.create_table().unwrap();
+                crate::task::install(&lua, &mare).unwrap();
+                install(&lua, &http).unwrap();
+                mare.set("http", http).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let started = tokio::time::Instant::now();
+                let (alive, why, closed_after_ping, tok_ok, tok_err, send_ok, send_err): (
+                    bool,
+                    Option<String>,
+                    bool,
+                    bool,
+                    String,
+                    bool,
+                    String,
+                ) = lua
+                    .load(format!(
+                        r#"
+                        -- 1) ping timeout bounds lock contention on Ws.inner
+                        local c1 = mare.http.websocket({{ url = "ws://127.0.0.1:{port}/" }})
+                        local reader = mare.task.spawn(function()
+                            return pcall(c1.recv, c1, {{ idle_ms = 5000 }})
+                        end)
+                        mare.task.sleep(20)
+                        local alive, why = c1:ping({{ timeout_ms = 60 }})
+                        local closed_after_ping = c1:is_closed()
+                        reader:wait()
+
+                        -- 2) cancel interrupts ping and send while another task holds Ws.inner
+                        local c2 = mare.http.websocket({{ url = "ws://127.0.0.1:{port}/" }})
+                        local reader2 = mare.task.spawn(function()
+                            return pcall(c2.recv, c2, {{ idle_ms = 5000 }})
+                        end)
+                        local tok = mare.task.token()
+                        local canceller = mare.task.spawn(function()
+                            mare.task.sleep(30)
+                            tok:cancel()
+                        end)
+                        local pok, perr = pcall(c2.ping, c2, {{ timeout_ms = 5000, cancel = tok }})
+                        local sok, serr = pcall(c2.send, c2, "hello", {{ timeout_ms = 5000, cancel = tok }})
+                        canceller:wait()
+                        c2:close({{ timeout_ms = 40 }})
+                        reader2:wait()
+                        return alive, why, closed_after_ping, pok, tostring(perr), sok, tostring(serr)
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+                let elapsed = started.elapsed();
+
+                assert!(!alive, "ping under contended lock must time out");
+                assert!(why.as_deref().is_some_and(|w| w.contains("timed out")), "unexpected ping reason: {why:?}");
+                assert!(closed_after_ping, "timed-out ping must close the connection");
+                assert!(!tok_ok && tok_err.contains("aborted"), "cancelled ping must abort: ok={tok_ok} err={tok_err}");
+                assert!(
+                    !send_ok && send_err.contains("aborted"),
+                    "cancelled send must abort: ok={send_ok} err={send_err}"
+                );
+                assert!(elapsed < Duration::from_secs(2), "ping/send/close should stay tightly bounded: {elapsed:?}");
+
+                // 3) close({ timeout_ms }) never blocks indefinitely when inner mutex is externally held.
+                let s =
+                    connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None).await.unwrap();
+                let ws = Ws::from_stream(s);
+                let hold = ws.inner.clone();
+                let _held = hold.lock().await;
+                let ud = lua.create_userdata(ws).unwrap();
+                let close_started = tokio::time::Instant::now();
+                let close_fn: mlua::Function = ud.get("close").unwrap();
+                let opts = lua.create_table().unwrap();
+                opts.set("timeout_ms", 40).unwrap();
+                close_fn.call_async::<()>((&ud, opts)).await.unwrap();
+                let close_elapsed = close_started.elapsed();
+                assert!(close_elapsed < Duration::from_millis(500), "close must stay bounded: {close_elapsed:?}");
+                let is_closed_fn: mlua::Function = ud.get("is_closed").unwrap();
+                assert!(is_closed_fn.call_async::<bool>(&ud).await.unwrap());
+
                 srv.abort();
             })
             .await;
