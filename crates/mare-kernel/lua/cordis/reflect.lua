@@ -23,7 +23,6 @@ local traceables = trace._traceables
 local classes = classlib._classes
 local classLookup = classlib.lookup
 local classHasGetters = classlib._hasGetters
-local Symbol = symbols._Symbol
 
 proto._watchKey(S.shadow, 1)
 proto._watchKey(S.receiver, 2)
@@ -40,7 +39,7 @@ local setmetatable = setmetatable
 local WEAK_KEYS = { __mode = "k" }
 local mixinGetters = setmetatable({}, WEAK_KEYS)
 local mixinBound = setmetatable({}, WEAK_KEYS)
-local mixinTargets = {}
+local mixinTargets = setmetatable({}, WEAK_KEYS)
 local mixinEpoch = 1
 
 local M = {}
@@ -362,8 +361,14 @@ M.handler = {
         local res = getter(ctx, receiver)
         -- cache bound mixin methods on non-service root/plain-chain targets (e.g. events,
         -- reflect, registry, fiber) when there is no overriding receiver
-        if receiver == nil and type(res) == "function" and resolveEpoch.n == epoch and not tReflect.props[meta.key] then
-          local rawSvc = (tkv and tkv[meta.key]) or ctx[meta.key]
+        if
+          receiver == nil
+          and type(res) == "function"
+          and resolveEpoch.n == epoch
+          and not tReflect.props[meta.key]
+          and protoState[ctx] ~= nil
+        then
+          local rawSvc = ctx[meta.key]
           local ss = protoState[rawSvc]
           while ss and ss.handler do
             rawSvc = ss.target
@@ -694,9 +699,11 @@ rootHandler = {
         -- there is no overriding receiver and no string own key on `ctx` shadows `srcKey`.
         if receiver == nil and not tReflect.props[srcKey] then
           local cs = protoState[ctx]
-          local noShadowKey = cs == nil
-            or cs.handler ~= nil
-            or (cs.strEpoch == proto._strSkipEpoch() and cs.k1 ~= srcKey and cs.strOwnOnly ~= srcKey)
+          local noShadowKey = cs ~= nil
+            and (
+              rawequal(cs.target, target)
+              or (cs.strEpoch == proto._strSkipEpoch() and cs.k1 ~= srcKey and cs.strOwnOnly ~= srcKey)
+            )
           if noShadowKey then
             local rawSvc = tkv[srcKey]
             if type(rawSvc) == "table" then
@@ -757,11 +764,14 @@ rootHandler = {
           end
         end
         local res = getter(ctx, receiver)
-        if receiver == nil and type(res) == "function" and resolveEpoch.n == epoch and not tReflect.props[srcKey] then
-          local rawSvc = tkv[srcKey]
-          if rawSvc == nil then
-            rawSvc = ctx[srcKey]
-          end
+        if
+          receiver == nil
+          and type(res) == "function"
+          and resolveEpoch.n == epoch
+          and not tReflect.props[srcKey]
+          and protoState[ctx] ~= nil
+        then
+          local rawSvc = ctx[srcKey]
           local ss = protoState[rawSvc]
           while ss and ss.handler do
             rawSvc = ss.target
@@ -862,16 +872,18 @@ end
 local ReflectService = class("ReflectService")
 M.ReflectService = ReflectService
 
+local TRACEABLE_HANDLER = trace._TRACEABLE_HANDLER
+
 local function unwrapReflect(self)
   local s = protoState[self]
-  if s and s.handler then
+  if s and rawequal(s.handler, TRACEABLE_HANDLER) then
     local raw = s.target
-    if getmetatable(raw) == ReflectService then
+    if rawequal(getmetatable(raw), ReflectService) then
       local tc = s.context
       local ctx = tc and tc.tracker and tc.tracker.property == "ctx" and tc.useSite or self.ctx
       return raw, ctx
     end
-  elseif getmetatable(self) == ReflectService then
+  elseif rawequal(getmetatable(self), ReflectService) then
     return self, rawget(self, "ctx")
   end
   return self, self.ctx
@@ -941,102 +953,12 @@ local function label(fmt, name)
   return string.format(fmt, tostring(name))
 end
 
-function ReflectService:provide(name, value, check)
-  local this = self
-  local ctx = self.ctx
-  local Iter = require("cordis.fiber")
-  local scope = future.capture(ctx.host)
-  return ctx.fiber:effect(
-    Iter.iter(function(yield)
-      emitInternalProvide(ctx, name, value)
-      local props = this.props
-      if not props[name] then
-        props[name] = { type = "service" }
-        if mixinTargets[name] then
-          mixinEpoch = mixinEpoch + 1
-        end
-      elseif props[name].type ~= "service" then
-        error(errors.Error.new(string.format('property "%s" is already declared as %s', name, props[name].type)), 0)
-      end
-      props[name] = { type = "service" }
-      if mixinTargets[name] then
-        mixinEpoch = mixinEpoch + 1
-      end
-
-      local rootIsolate = ctx[S.root][S.isolate]
-      if rootIsolate[name] == nil then
-        rootIsolate[name] = symbols.symbol(name)
-      end
-      local key = ctx[S.isolate][name]
-      local impl = {
-        uid = this._implCounter + 1,
-        name = name,
-        value = value,
-        ctx = ctx,
-        check = check,
-        scope = scope,
-        isolate = key,
-        dependents = Set.new(),
-      }
-      this._implCounter = impl.uid
-      if this.store[key] then
-        error(
-          errors.Error.new(
-            string.format('service "%s" has been registered at <%s>', name, this.store[key].ctx.fiber.name)
-          ),
-          0
-        )
-      end
-      this.store[key] = impl
-      ctx.fiber.provisions:add(impl)
-      resolveEpoch.bump() -- `locate` reads provisions
-      yield(future.internal(function()
-        if this.store[impl.isolate] == impl then
-          this.store[impl.isolate] = nil
-        end
-        local notifyOk, notifyErr = pcall(function()
-          ctx:isolate(name, impl.isolate).reflect:notify({ name })
-        end)
-        -- Retired bindings cannot gain new dependents. Wait only for their
-        -- cleanup, even if a fiber has left the registry or starts a new load.
-        -- Yield even without direct dependents so child cleanup can still
-        -- access the inherited service before its provision is removed.
-        local host = ctx.host
-        local released, release = Future.withResolvers(host)
-        impl.release = release
-        if impl.dependents:size() == 0 then
-          release()
-        end
-        return released
-          :_next(function()
-            -- one hop, so that child cleanup started meanwhile still sees the service
-            return future.hop(host)
-          end)
-          :_next(function()
-            impl.release = nil
-            -- ensure self access before dependencies cleanup
-            ctx.fiber.provisions:delete(impl)
-            resolveEpoch.bump() -- invalidate cached lookups
-            if not notifyOk then
-              error(notifyErr, 0)
-            end
-          end)
-      end))
-      if ctx.fiber.state == state().ACTIVE then
-        this:notify({ name })
-      end
-    end),
-    label("ctx.provide(%s)", name)
-  )
-end
-
-function ReflectService:notify(names, filter)
+local function notifyWith(raw, selfCtx, names, filter)
   -- no names, nothing to notify
   local nNames = #names
   if nNames == 0 then
     return
   end
-  local raw, selfCtx = unwrapReflect(self)
   local defaultFilter = filter == nil
   local thisIso, singleName, singleKey
   if defaultFilter then
@@ -1053,6 +975,9 @@ function ReflectService:notify(names, filter)
   local function record(ok, err)
     if not ok then
       errs = errs or {}
+      if err == nil then
+        err = symbols.null
+      end
       errs[#errs + 1] = err
     end
   end
@@ -1095,28 +1020,128 @@ function ReflectService:notify(names, filter)
   end
 end
 
-function ReflectService:accessor(name, options)
+function ReflectService:provide(name, value, check)
+  local raw, ctx = unwrapReflect(self)
   local this = self
-  return self.ctx.fiber:effect(function()
-    emitInternalProvide(this.ctx, name, options)
-    if this.props[name] then
-      error(errors.Error.new(string.format('property "%s" is already declared as %s', name, this.props[name].type)), 0)
+  local Iter = require("cordis.fiber")
+  local scope = future.capture(ctx.host)
+  return ctx.fiber:effect(
+    Iter.iter(function(yield)
+      emitInternalProvide(ctx, name, value)
+      local props = raw.props
+      if not props[name] then
+        props[name] = { type = "service" }
+        if mixinTargets[name] then
+          mixinEpoch = mixinEpoch + 1
+        end
+      elseif props[name].type ~= "service" then
+        error(errors.Error.new(string.format('property "%s" is already declared as %s', name, props[name].type)), 0)
+      end
+
+      local rootIsolate = ctx[S.root][S.isolate]
+      if rootIsolate[name] == nil then
+        rootIsolate[name] = symbols.symbol(name)
+      end
+      local key = ctx[S.isolate][name]
+      local impl = {
+        uid = raw._implCounter + 1,
+        name = name,
+        value = value,
+        ctx = ctx,
+        check = check,
+        scope = scope,
+        isolate = key,
+        dependents = Set.new(),
+      }
+      raw._implCounter = impl.uid
+      if raw.store[key] then
+        error(
+          errors.Error.new(
+            string.format('service "%s" has been registered at <%s>', name, raw.store[key].ctx.fiber.name)
+          ),
+          0
+        )
+      end
+      raw.store[key] = impl
+      ctx.fiber.provisions:add(impl)
+      resolveEpoch.bump() -- `locate` reads provisions
+      yield(future.internal(function()
+        if raw.store[impl.isolate] == impl then
+          raw.store[impl.isolate] = nil
+        end
+        local notifyOk, notifyErr = pcall(function()
+          ctx:isolate(name, impl.isolate).reflect:notify({ name })
+        end)
+        -- Retired bindings cannot gain new dependents. Wait only for their
+        -- cleanup, even if a fiber has left the registry or starts a new load.
+        -- Yield even without direct dependents so child cleanup can still
+        -- access the inherited service before its provision is removed.
+        local host = ctx.host
+        local released, release = Future.withResolvers(host)
+        impl.release = release
+        if impl.dependents:size() == 0 then
+          release()
+        end
+        return released
+          :_next(function()
+            -- one hop, so that child cleanup started meanwhile still sees the service
+            return future.hop(host)
+          end)
+          :_next(function()
+            impl.release = nil
+            -- ensure self access before dependencies cleanup
+            ctx.fiber.provisions:delete(impl)
+            resolveEpoch.bump() -- invalidate cached lookups
+            if not notifyOk then
+              error(notifyErr, 0)
+            end
+          end)
+      end))
+      if ctx.fiber.state == state().ACTIVE then
+        if rawequal(getmetatable(raw), ReflectService) and rawget(raw, "notify") == nil then
+          notifyWith(raw, ctx, { name })
+        else
+          this:notify({ name })
+        end
+      end
+    end),
+    label("ctx.provide(%s)", name)
+  )
+end
+
+function ReflectService:notify(names, filter)
+  local raw, selfCtx = unwrapReflect(self)
+  return notifyWith(raw, selfCtx, names, filter)
+end
+
+local function accessorWith(raw, ctx, name, options)
+  return ctx.fiber:effect(function()
+    emitInternalProvide(ctx, name, options)
+    if raw.props[name] then
+      error(errors.Error.new(string.format('property "%s" is already declared as %s', name, raw.props[name].type)), 0)
     end
-    this.props[name] = { type = "accessor", get = options.get, set = options.set }
+    raw.props[name] = { type = "accessor", get = options.get, set = options.set }
     mixinEpoch = mixinEpoch + 1
     resolveEpoch.bump()
     return future.internal(function()
-      this.props[name] = nil
+      raw.props[name] = nil
       mixinEpoch = mixinEpoch + 1
       resolveEpoch.bump()
     end)
   end, label("ctx.accessor(%s)", name))
 end
 
+function ReflectService:accessor(name, options)
+  local raw, ctx = unwrapReflect(self)
+  return accessorWith(raw, ctx, name, options)
+end
+
 function ReflectService:mixin(source, mixins)
+  local raw, ctx = unwrapReflect(self)
   local this = self
   local Iter = require("cordis.fiber")
-  return self.ctx.fiber:effect(
+  local directAccessor = rawequal(getmetatable(raw), ReflectService) and rawget(raw, "accessor") == nil
+  return ctx.fiber:effect(
     Iter.iter(function(yield)
       local entries = {}
       if mixins[1] ~= nil then
@@ -1140,20 +1165,24 @@ function ReflectService:mixin(source, mixins)
       if type(source) ~= "string" and not symbols.isSymbol(source) then
         key = "[object Object]"
       end
-      mixinTargets[key] = true
-      local function getTarget(ctx)
-        return ctx[key]
+      mixinTargets[key] = (mixinTargets[key] or 0) + 1
+      yield(future.internal(function()
+        local count = (mixinTargets[key] or 0) - 1
+        mixinTargets[key] = count > 0 and count or nil
+      end))
+      local function getTarget(targetCtx)
+        return targetCtx[key]
       end
       for _, entry in ipairs(entries) do
         local propKey, alias = entry[1], entry[2]
-        local getter = function(ctx, receiver)
-          local service = getTarget(ctx)
+        local getter = function(targetCtx, receiver)
+          local service = getTarget(targetCtx)
           if service == nil then
             return service
           end
           local mixin = receiver and trace.withProps(receiver, service) or service
           local value = get(service, propKey, mixin)
-          if not proto.callable(value) or getmetatable(value) == Symbol then
+          if not proto.callable(value) or symbols.isSymbol(value) then
             return value
           end
           -- bound method: the receiver passed by the caller is replaced; reuse per
@@ -1179,14 +1208,19 @@ function ReflectService:mixin(source, mixins)
           end
         end
         mixinGetters[getter] = { key = key, propKey = propKey }
-        yield(this:accessor(alias, {
+        local opts = {
           get = getter,
-          set = function(ctx, value, receiver)
-            local service = getTarget(ctx)
+          set = function(targetCtx, value, receiver)
+            local service = getTarget(targetCtx)
             local mixin = receiver and trace.withProps(receiver, service) or service
             return set(service, propKey, value, mixin)
           end,
-        }))
+        }
+        if directAccessor then
+          yield(accessorWith(raw, ctx, alias, opts))
+        else
+          yield(this:accessor(alias, opts))
+        end
       end
     end),
     label("ctx.mixin(%s)", source)
@@ -1194,7 +1228,8 @@ function ReflectService:mixin(source, mixins)
 end
 
 function ReflectService:trace(value)
-  return getTraceable(self.ctx, value)
+  local _, ctx = unwrapReflect(self)
+  return getTraceable(ctx, value)
 end
 
 local function traceArgs(ctx, n, a, b, c, ...)

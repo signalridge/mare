@@ -33,9 +33,28 @@ EntryGroup.__get.context = function(self)
   return self.ctx
 end
 
+function EntryGroup:_isAlive()
+  if self._stopped or (self.ctx.fiber and self.ctx.fiber.uid == nil) then
+    return false
+  end
+  if rawequal(self, self.tree.root) then
+    return true
+  end
+  local entry = self.ctx[Entry.key]
+  if entry then
+    if not rawequal(entry.subgroup, self) or not entry:_isGroupEntry() then
+      return false
+    end
+  end
+  return true
+end
+
 -- `async create(options)`; the prelude up to `entry.update()` runs now
 function EntryGroup:create(options)
   return utils.try(self.ctx.host, function()
+    if not self:_isAlive() then
+      error(cordis.Error.new("cannot add entry to disposed group"), 0)
+    end
     local issues = utils.validateOptions(options, EntryTree.sep)
     if #issues > 0 then
       error(self:_reject(options, issues), 0)
@@ -74,14 +93,14 @@ end
 function EntryGroup:_reject(options, issues)
   local err = utils.EntryValidationError.new(issues)
   local id = type(options) == "table" and options.id or nil
-  if cordis.isNullable(id) then
+  if type(id) ~= "string" or id == "" then
     return err
   end
   -- unregistered first, so the disposal is not taken for a self-dispose
   local entry = self.tree.store[id]
   if entry then
     proto.delete(self.tree.store, id)
-    entry:dispose()
+    self.tree:_trackRemovedEntry(entry)
   end
   local frames = self:getOuterStack(id)
   if #frames == 0 then
@@ -105,6 +124,9 @@ function EntryGroup:unlink(options)
 end
 
 function EntryGroup:remove(id, isDispose)
+  if type(id) ~= "string" then
+    return
+  end
   local entry = self.tree.store[id]
   -- an entry that another group already adopted (a file-driven transfer) belongs
   -- to that group now
@@ -115,7 +137,7 @@ function EntryGroup:remove(id, isDispose)
   -- distinguishes "removed by the loader" from "disposed itself" by checking
   -- whether the entry is still in the store.
   proto.delete(self.tree.store, id)
-  entry:dispose()
+  self.tree:_trackRemovedEntry(entry)
   if not isDispose then
     self:unlink(entry.options)
   end
@@ -124,6 +146,11 @@ end
 -- `async update(config)`
 function EntryGroup:update(config)
   local host = self.ctx.host
+  if not self:_isAlive() then
+    return utils.try(host, function()
+      error(cordis.Error.new("cannot update disposed group"), 0)
+    end)
+  end
   local oldConfig = self.data
   self.data = config
   -- ids in `Reflect.ownKeys({ ...oldMap, ...newMap })` order
@@ -135,15 +162,15 @@ function EntryGroup:update(config)
   end
   for _, options in ipairs(oldConfig) do
     local id = type(options) == "table" and options.id or nil
-    if id ~= nil then
+    if type(id) == "string" and id ~= "" then
       add(id)
       oldMap[id] = options
     end
   end
   for _, options in ipairs(config) do
-    -- non-objects are rejected by `create`
+    -- non-objects and invalid ids are rejected by `create`
     local id = type(options) == "table" and options.id or nil
-    if id == nil then
+    if type(id) ~= "string" or id == "" then
       id = cordis.symbol("anonymous")
     end
     add(id)
@@ -165,8 +192,12 @@ function EntryGroup:update(config)
 end
 
 function EntryGroup:stop()
+  self._stopped = true
   for _, options in ipairs(self.data) do
-    self:remove(options.id, true)
+    local id = type(options) == "table" and options.id or nil
+    if type(id) == "string" and id ~= "" then
+      self:remove(id, true)
+    end
   end
 end
 
@@ -191,6 +222,11 @@ end
 Group[cordis.symbols.init] = function(self)
   return cordis.asyncIter(function(yield)
     yield(function()
+      self._stopped = true
+      local entry = self.ctx[Entry.key]
+      if entry and rawequal(entry.subgroup, self) and not entry:_isGroupEntry() then
+        entry.subgroup = nil
+      end
       self:stop()
     end)
     self:update(self.config):await()

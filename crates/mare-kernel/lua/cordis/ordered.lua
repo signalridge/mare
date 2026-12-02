@@ -17,7 +17,7 @@ function Map.new()
 end
 
 function Map.is(x)
-  return getmetatable(x) == Map
+  return rawequal(getmetatable(x), Map)
 end
 
 function Map:get(k)
@@ -202,7 +202,7 @@ function Set.new(list)
 end
 
 function Set.is(x)
-  return getmetatable(x) == Set
+  return rawequal(getmetatable(x), Set)
 end
 
 function Set:add(v)

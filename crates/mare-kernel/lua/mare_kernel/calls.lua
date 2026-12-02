@@ -124,6 +124,48 @@ function M.disposed(fiber)
 	return fiber.state == DISPOSED or (fiber.uid == nil and fiber.state ~= UNLOADING)
 end
 
+---Return a Future that resolves once `fiber` reaches `DISPOSED` (or `nil` if already `DISPOSED`).
+---Assumes disposal of `fiber` has already been initiated (e.g. a repeat `fiber:dispose()` returned `nil`).
+function M.wait_disposed(host, fiber)
+	if not fiber or fiber.state == DISPOSED then
+		return nil
+	end
+	local f, resolve, reject = cordis.Future.withResolvers(host)
+	local function step()
+		if fiber.state == DISPOSED then
+			resolve(nil)
+			return
+		end
+		local inertia = fiber.inertia
+		if inertia then
+			inertia:next(step, function(err)
+				if rawequal(fiber.inertia, inertia) then
+					reject(err)
+				else
+					step()
+				end
+			end)
+		else
+			cordis.Future.resolve(host, nil):next(step, reject)
+		end
+	end
+	step()
+	return f
+end
+
+---Dispose `fiber` and return a Future that waits for `DISPOSED` (or `nil` if already `DISPOSED`),
+---even when another caller already initiated disposal so repeat `fiber:dispose()` returns `nil`.
+function M.dispose_settled(host, fiber)
+	if not fiber then
+		return nil
+	end
+	local done = fiber:dispose()
+	if done then
+		return done
+	end
+	return M.wait_disposed(host, fiber)
+end
+
 ---Format a cordis/Lua error value into a message string.
 function M.error_message(err)
 	return tostring(type(err) == "table" and err.message or err)

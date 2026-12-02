@@ -11,10 +11,13 @@ function Symbol.__tostring(self)
 end
 
 local registry = {}
+local isSym = setmetatable({}, { __mode = "k" })
 
 ---`Symbol(description)`: a fresh unique symbol.
 function M.symbol(description)
-  return setmetatable({ description = description }, Symbol)
+  local s = setmetatable({ description = description }, Symbol)
+  isSym[s] = true
+  return s
 end
 
 ---`Symbol.for(key)`: the symbol registered under `key` in this Lua state.
@@ -22,13 +25,14 @@ function M.symbolFor(key)
   local s = registry[key]
   if not s then
     s = setmetatable({ description = key, key = key }, Symbol)
+    isSym[s] = true
     registry[key] = s
   end
   return s
 end
 
 function M.isSymbol(x)
-  return getmetatable(x) == Symbol
+  return x ~= nil and isSym[x] == true
 end
 
 local S = M.symbolFor
@@ -69,7 +73,7 @@ M.null = setmetatable({}, {
 })
 
 function M.isNullable(v)
-  return v == nil or v == M.null
+  return v == nil or rawequal(v, M.null)
 end
 
 return M
