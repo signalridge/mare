@@ -222,13 +222,444 @@ pub fn from_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
                 arboard::Clipboard::get_image,
             )
         };
-        return resolve_mac_pasteboard_raw(raw, max_dim);
+        resolve_mac_pasteboard_raw(raw, max_dim)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        from_linux_clipboard(max_dim)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let mut cb = arboard::Clipboard::new()?;
         clipboard_image(cb.get_image(), max_dim)
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+const WAYLAND_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/bmp"];
+
+#[cfg(any(target_os = "linux", test))]
+const WL_PASTE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(any(target_os = "linux", test))]
+const WL_PASTE_LIST_MAX_BYTES: usize = 64 * 1024;
+
+#[cfg(any(target_os = "linux", test))]
+const WL_PASTE_IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(any(target_os = "linux", test))]
+const WSL_POWERSHELL_IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(any(target_os = "linux", test))]
+const WSL_POWERSHELL_FALLBACK_EXE: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+
+/// Static PowerShell script for WSL Windows clipboard image reads (zero user interpolation).
+/// Prefers the registered `"PNG"` clipboard stream (preserving alpha/lossless bytes), falling back
+/// to `System.Windows.Forms.Clipboard::GetImage()` saved as PNG, writing raw PNG bytes to stdout.
+/// Exits 0 with empty stdout when no image is on the clipboard, exits 2 when over `MAX_INPUT_BYTES`,
+/// or exits 3 when bitmap dimensions exceed `MAX_IMAGE_DIM` / `MAX_DECODED_PIXELS`.
+#[cfg(any(target_os = "linux", test))]
+const WSL_POWERSHELL_IMAGE_SCRIPT: &str = "\
+$ErrorActionPreference = 'Stop'; \
+Add-Type -AssemblyName System.Windows.Forms; \
+Add-Type -AssemblyName System.Drawing; \
+$max = 33554432; \
+$stdout = [Console]::OpenStandardOutput(); \
+$data = [System.Windows.Forms.Clipboard]::GetDataObject(); \
+if ($null -ne $data -and $data.GetDataPresent('PNG')) { \
+  $png = $data.GetData('PNG'); \
+  if ($png -is [System.IO.MemoryStream]) { \
+    try { \
+      if ($png.Length -gt $max) { exit 2 }; \
+      if ($png.Length -gt 0) { $png.WriteTo($stdout); $stdout.Flush(); exit 0 } \
+    } finally { $png.Dispose() } \
+  } elseif ($png -is [System.IO.Stream]) { \
+    try { \
+      $ms = New-Object System.IO.MemoryStream; \
+      try { \
+        $buf = New-Object byte[] 65536; \
+        while (($n = $png.Read($buf, 0, $buf.Length)) -gt 0) { \
+          if (($ms.Length + $n) -gt $max) { exit 2 }; \
+          $ms.Write($buf, 0, $n) \
+        }; \
+        if ($ms.Length -gt 0) { $ms.WriteTo($stdout); $stdout.Flush(); exit 0 } \
+      } finally { $ms.Dispose() } \
+    } finally { $png.Dispose() } \
+  } \
+}; \
+$img = [System.Windows.Forms.Clipboard]::GetImage(); \
+if ($null -ne $img) { \
+  try { \
+    if ($img.Width -le 0 -or $img.Height -le 0 -or $img.Width -gt 16384 -or $img.Height -gt 16384 -or ([int64]$img.Width * [int64]$img.Height) -gt 16777216) { exit 3 }; \
+    $ms = New-Object System.IO.MemoryStream; \
+    try { \
+      $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); \
+      if ($ms.Length -gt $max) { exit 2 }; \
+      if ($ms.Length -gt 0) { $ms.WriteTo($stdout); $stdout.Flush() } \
+    } finally { $ms.Dispose() } \
+  } finally { $img.Dispose() } \
+}";
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug)]
+struct LinuxClipboardEnv {
+    wayland_display: bool,
+    x11_display: bool,
+    wsl: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxClipboardEnv {
+    fn detect() -> Self {
+        let non_empty = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        Self {
+            wayland_display: non_empty("WAYLAND_DISPLAY"),
+            x11_display: non_empty("DISPLAY"),
+            wsl: crate::clipboard::is_wsl(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+enum ClipboardImageAttempt {
+    /// Decoded and validated image ready to attach.
+    Image(Encoded),
+    /// Backend succeeded and confirmed no supported image is on the clipboard.
+    NoImage,
+    /// Backend could not be reached or failed operationally; caller may try a fallback.
+    Unavailable(anyhow::Error),
+    /// A real image payload violated Mare's hard limits (size/pixel budget/corrupt); must propagate.
+    InvalidPayload(anyhow::Error),
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn base_mime_type(raw: &str) -> String {
+    raw.split(';').next().unwrap_or(raw).trim().to_ascii_lowercase()
+}
+
+/// Select offered Wayland MIME types supported by Mare's image loader, in preference order.
+/// Preserves the exact advertised MIME string for `wl-paste --type <mime>` while deduplicating
+/// by normalized base type.
+#[cfg(any(target_os = "linux", test))]
+fn select_wayland_image_mimes(list_types_output: &str) -> Vec<String> {
+    let offered: Vec<(&str, String)> = list_types_output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|raw| (raw, base_mime_type(raw)))
+        .collect();
+
+    let mut selected = Vec::new();
+    for &preferred in WAYLAND_IMAGE_MIMES {
+        if let Some((raw, _)) = offered.iter().find(|(_, base)| base == preferred) {
+            selected.push((*raw).to_string());
+        }
+    }
+    selected
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_wl_paste_empty_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("nothing is copied")
+        || lower.contains("no selection")
+        || lower.contains("no suitable type of content")
+        || lower.contains("not available as requested type")
+        || lower.contains("clipboard is empty")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_image_limit_error(err: &anyhow::Error) -> bool {
+    if err.downcast_ref::<image::ImageError>().is_some_and(|e| matches!(e, image::ImageError::Limits(_))) {
+        return true;
+    }
+    let msg = err.to_string();
+    msg.contains("byte limit") || msg.contains("pixel limit") || msg.contains("dimension limit")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_wayland_clipboard_image_with<F>(mut run_cmd: F, max_dim: u32) -> ClipboardImageAttempt
+where
+    F: FnMut(&str, &[&str], std::time::Duration, usize) -> Result<Vec<u8>, crate::clipboard::BoundedCommandError>,
+{
+    use crate::clipboard::BoundedCommandError;
+
+    let list_bytes = match run_cmd("wl-paste", &["--list-types"], WL_PASTE_LIST_TIMEOUT, WL_PASTE_LIST_MAX_BYTES) {
+        Ok(bytes) => bytes,
+        Err(BoundedCommandError::NonZero { stderr, .. }) if is_wl_paste_empty_error(&stderr) => {
+            return ClipboardImageAttempt::NoImage;
+        }
+        Err(err) => return ClipboardImageAttempt::Unavailable(anyhow::anyhow!("Wayland clipboard: {err}")),
+    };
+
+    let list_text = String::from_utf8_lossy(&list_bytes);
+    let mimes = select_wayland_image_mimes(&list_text);
+    if mimes.is_empty() {
+        return ClipboardImageAttempt::NoImage;
+    }
+
+    let mut first_decode_err: Option<anyhow::Error> = None;
+    let mut first_unavailable_err: Option<anyhow::Error> = None;
+    for mime in &mimes {
+        match run_cmd("wl-paste", &["--no-newline", "--type", mime.as_str()], WL_PASTE_IMAGE_TIMEOUT, MAX_INPUT_BYTES) {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    continue;
+                }
+                match load_bytes(&bytes, max_dim) {
+                    Ok(encoded) => return ClipboardImageAttempt::Image(encoded),
+                    Err(err) if is_image_limit_error(&err) => return ClipboardImageAttempt::InvalidPayload(err),
+                    Err(err) => {
+                        if first_decode_err.is_none() {
+                            first_decode_err = Some(err);
+                        }
+                    }
+                }
+            }
+            Err(BoundedCommandError::OutputTooLarge { limit, .. }) => {
+                return ClipboardImageAttempt::InvalidPayload(anyhow::anyhow!(
+                    "clipboard image payload exceeds {limit} byte limit"
+                ));
+            }
+            Err(BoundedCommandError::NonZero { stderr, .. }) if is_wl_paste_empty_error(&stderr) => continue,
+            Err(err) => {
+                if first_unavailable_err.is_none() {
+                    first_unavailable_err = Some(anyhow::anyhow!("Wayland clipboard: {err}"));
+                }
+            }
+        }
+    }
+
+    if let Some(err) = first_decode_err {
+        return ClipboardImageAttempt::InvalidPayload(err);
+    }
+    if let Some(err) = first_unavailable_err {
+        return ClipboardImageAttempt::Unavailable(err);
+    }
+    ClipboardImageAttempt::NoImage
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_wsl_clipboard_image_with<F>(mut run_cmd: F, fallback_exe_exists: bool, max_dim: u32) -> ClipboardImageAttempt
+where
+    F: FnMut(&str, &[&str], std::time::Duration, usize) -> Result<Vec<u8>, crate::clipboard::BoundedCommandError>,
+{
+    use crate::clipboard::BoundedCommandError;
+
+    let args = ["-NoProfile", "-NonInteractive", "-Sta", "-Command", WSL_POWERSHELL_IMAGE_SCRIPT];
+    let result = match run_cmd("powershell.exe", &args, WSL_POWERSHELL_IMAGE_TIMEOUT, MAX_INPUT_BYTES) {
+        Err(BoundedCommandError::NotFound(_)) if fallback_exe_exists => {
+            run_cmd(WSL_POWERSHELL_FALLBACK_EXE, &args, WSL_POWERSHELL_IMAGE_TIMEOUT, MAX_INPUT_BYTES)
+        }
+        other => other,
+    };
+
+    match result {
+        Ok(bytes) if bytes.is_empty() => ClipboardImageAttempt::NoImage,
+        Ok(bytes) => match load_bytes(&bytes, max_dim) {
+            Ok(encoded) => ClipboardImageAttempt::Image(encoded),
+            Err(err) => ClipboardImageAttempt::InvalidPayload(err),
+        },
+        Err(BoundedCommandError::OutputTooLarge { limit, .. }) => {
+            ClipboardImageAttempt::InvalidPayload(anyhow::anyhow!("clipboard image payload exceeds {limit} byte limit"))
+        }
+        Err(BoundedCommandError::NonZero { code: Some(2), .. }) => ClipboardImageAttempt::InvalidPayload(
+            anyhow::anyhow!("clipboard image payload exceeds {MAX_INPUT_BYTES} byte limit"),
+        ),
+        Err(BoundedCommandError::NonZero { code: Some(3), .. }) => {
+            ClipboardImageAttempt::InvalidPayload(anyhow::anyhow!(
+                "clipboard image dimensions exceed {MAX_IMAGE_DIM}x{MAX_IMAGE_DIM} / {MAX_DECODED_PIXELS} pixel limit"
+            ))
+        }
+        Err(err) => ClipboardImageAttempt::Unavailable(anyhow::anyhow!("WSL clipboard: {err}")),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_linux_clipboard_image(
+    env: LinuxClipboardEnv,
+    read_wayland: impl FnOnce() -> ClipboardImageAttempt,
+    read_arboard: impl FnOnce() -> ClipboardImageAttempt,
+    read_wsl: impl FnOnce() -> ClipboardImageAttempt,
+) -> anyhow::Result<Option<Encoded>> {
+    let mut saw_no_image = false;
+    let mut last_err: Option<anyhow::Error> = None;
+
+    if env.wayland_display {
+        match read_wayland() {
+            ClipboardImageAttempt::Image(encoded) => return Ok(Some(encoded)),
+            ClipboardImageAttempt::InvalidPayload(err) => return Err(err),
+            ClipboardImageAttempt::NoImage => {
+                if !env.wsl {
+                    return Ok(None);
+                }
+                saw_no_image = true;
+            }
+            ClipboardImageAttempt::Unavailable(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+
+    let try_arboard = !saw_no_image && (env.wayland_display || env.x11_display || !env.wsl);
+    if try_arboard {
+        match read_arboard() {
+            ClipboardImageAttempt::Image(encoded) => return Ok(Some(encoded)),
+            ClipboardImageAttempt::InvalidPayload(err) => return Err(err),
+            ClipboardImageAttempt::NoImage => {
+                if !env.wsl {
+                    return Ok(None);
+                }
+                saw_no_image = true;
+            }
+            ClipboardImageAttempt::Unavailable(err) => {
+                if !env.wsl {
+                    return Err(err);
+                }
+                if last_err.is_none() {
+                    last_err = Some(err);
+                }
+            }
+        }
+    }
+
+    if env.wsl {
+        match read_wsl() {
+            ClipboardImageAttempt::Image(encoded) => return Ok(Some(encoded)),
+            ClipboardImageAttempt::InvalidPayload(err) => return Err(err),
+            ClipboardImageAttempt::NoImage => return Ok(None),
+            ClipboardImageAttempt::Unavailable(wsl_err) => {
+                if saw_no_image {
+                    return Ok(None);
+                }
+                return match last_err {
+                    Some(native_err) => Err(anyhow::anyhow!("{native_err}; {wsl_err}")),
+                    None => Err(wsl_err),
+                };
+            }
+        }
+    }
+
+    match last_err {
+        Some(err) => Err(err),
+        None => Ok(None),
+    }
+}
+
+/// Single-slot bounded native clipboard image reader for WSL: keeps at most one in-flight worker
+/// thread, bounds waiting without holding the mutex across blocking I/O, and discards timed-out
+/// receivers so a late result from an earlier paste is never returned to a subsequent caller.
+#[cfg(any(target_os = "linux", test))]
+struct BoundedNativeSlot {
+    busy: std::sync::Mutex<bool>,
+    ready: std::sync::Condvar,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl BoundedNativeSlot {
+    const fn new() -> Self {
+        Self { busy: std::sync::Mutex::new(false), ready: std::sync::Condvar::new() }
+    }
+
+    fn run_with_timeout<T: Send + 'static>(
+        &'static self,
+        timeout: std::time::Duration,
+        op: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        {
+            let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+            while *busy {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()));
+                }
+                let (guard, wait_res) = self.ready.wait_timeout(busy, remaining).unwrap_or_else(|p| p.into_inner());
+                busy = guard;
+                if wait_res.timed_out() && *busy {
+                    return Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()));
+                }
+            }
+            *busy = true;
+        }
+
+        struct SlotGuard(&'static BoundedNativeSlot);
+        impl Drop for SlotGuard {
+            fn drop(&mut self) {
+                let mut busy = self.0.busy.lock().unwrap_or_else(|p| p.into_inner());
+                *busy = false;
+                self.0.ready.notify_all();
+            }
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = SlotGuard(self);
+        if let Err(err) = std::thread::Builder::new().name("mare-wsl-clipboard-image".into()).spawn(move || {
+            let _guard = guard;
+            let _ = tx.send(op());
+        }) {
+            return Err(format!("failed to start native clipboard read: {err}"));
+        }
+
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(inner) => inner,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("native clipboard read timed out after {}ms", timeout.as_millis()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("native clipboard read exited unexpectedly".into())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+static WSL_NATIVE_IMAGE_READ: BoundedNativeSlot = BoundedNativeSlot::new();
+
+#[cfg(target_os = "linux")]
+fn read_arboard_linux_attempt(wsl: bool, max_dim: u32) -> ClipboardImageAttempt {
+    let image_res = if wsl {
+        match WSL_NATIVE_IMAGE_READ.run_with_timeout(crate::clipboard::WSL_NATIVE_INIT_TIMEOUT, || {
+            let mut cb = arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
+            Ok(cb.get_image())
+        }) {
+            Ok(res) => res,
+            Err(err) => return ClipboardImageAttempt::Unavailable(anyhow::anyhow!(err)),
+        }
+    } else {
+        let mut cb = match arboard::Clipboard::new() {
+            Ok(cb) => cb,
+            Err(err) => return ClipboardImageAttempt::Unavailable(err.into()),
+        };
+        cb.get_image()
+    };
+
+    match image_res {
+        Ok(img) => match encode_clipboard_rgba(img, max_dim) {
+            Ok(encoded) => ClipboardImageAttempt::Image(encoded),
+            Err(err) => ClipboardImageAttempt::InvalidPayload(err),
+        },
+        Err(arboard::Error::ContentNotAvailable) => ClipboardImageAttempt::NoImage,
+        Err(err) => ClipboardImageAttempt::Unavailable(err.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn from_linux_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
+    let env = LinuxClipboardEnv::detect();
+    read_linux_clipboard_image(
+        env,
+        || read_wayland_clipboard_image_with(crate::clipboard::run_command_bytes_bounded, max_dim),
+        || read_arboard_linux_attempt(env.wsl, max_dim),
+        || {
+            read_wsl_clipboard_image_with(
+                crate::clipboard::run_command_bytes_bounded,
+                Path::new(WSL_POWERSHELL_FALLBACK_EXE).is_file(),
+                max_dim,
+            )
+        },
+    )
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -481,6 +912,21 @@ fn macos_pasteboard_image_bytes() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     macos_pasteboard_image_bytes_on(&pb)
 }
 
+fn encode_clipboard_rgba(img: arboard::ImageData<'_>, max_dim: u32) -> anyhow::Result<Encoded> {
+    let width = u32::try_from(img.width).map_err(|_| anyhow::anyhow!("invalid clipboard image dimensions"))?;
+    let height = u32::try_from(img.height).map_err(|_| anyhow::anyhow!("invalid clipboard image dimensions"))?;
+    if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
+        anyhow::bail!("image dimensions {width}x{height} exceed {MAX_IMAGE_DIM} dimension limit");
+    }
+    if (width as u64) * (height as u64) > MAX_DECODED_PIXELS {
+        anyhow::bail!("image dimensions {width}x{height} exceed {MAX_DECODED_PIXELS} pixel limit");
+    }
+    let rgba = image::RgbaImage::from_raw(width, height, img.bytes.into_owned())
+        .ok_or_else(|| anyhow::anyhow!("invalid clipboard image"))?;
+    encode(DynamicImage::ImageRgba8(rgba), max_dim)
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
 fn clipboard_image(
     result: Result<arboard::ImageData<'_>, arboard::Error>,
     max_dim: u32,
@@ -490,9 +936,7 @@ fn clipboard_image(
         Err(arboard::Error::ContentNotAvailable) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    let rgba = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
-        .ok_or_else(|| anyhow::anyhow!("invalid clipboard image"))?;
-    Ok(Some(encode(DynamicImage::ImageRgba8(rgba), max_dim)?))
+    Ok(Some(encode_clipboard_rgba(img, max_dim)?))
 }
 
 fn to_table(lua: &Lua, e: Encoded) -> mlua::Result<Table> {
@@ -589,6 +1033,9 @@ mod tests {
     fn clipboard_no_image_is_empty_but_real_errors_propagate() {
         assert!(clipboard_image(Err(arboard::Error::ContentNotAvailable), 2000).unwrap().is_none());
         assert!(clipboard_image(Err(arboard::Error::ClipboardOccupied), 2000).is_err());
+        let over_pixel = arboard::ImageData { width: 4500, height: 4500, bytes: std::borrow::Cow::Borrowed(&[]) };
+        let err = clipboard_image(Ok(over_pixel), 2000).err().expect("over-pixel image must fail");
+        assert!(err.to_string().contains("pixel limit"), "{err}");
     }
 
     #[test]
@@ -1234,5 +1681,589 @@ mod tests {
             let tiff_ctrl = from_clipboard(2000).unwrap().expect("TIFF clipboard image must decode");
             assert_eq!((tiff_ctrl.width, tiff_ctrl.height, tiff_ctrl.mime), (3, 2, "image/png"));
         });
+    }
+
+    #[test]
+    fn wayland_mime_selection_prefers_supported_formats_and_handles_parameters() {
+        let offered = "\
+            text/plain;charset=utf-8\n\
+            image/svg+xml\n\
+            IMAGE/BMP\n\
+            image/webp;foo=bar\n\
+            image/jpeg\n\
+            image/png;charset=binary\n\
+            image/png\n";
+        assert_eq!(
+            select_wayland_image_mimes(offered),
+            vec![
+                "image/png;charset=binary".to_string(),
+                "image/jpeg".to_string(),
+                "image/webp;foo=bar".to_string(),
+                "IMAGE/BMP".to_string(),
+            ]
+        );
+        assert_eq!(select_wayland_image_mimes("image/gif\nimage/jpg\n"), vec!["image/jpg", "image/gif"]);
+        assert!(select_wayland_image_mimes("text/plain;charset=utf-8\nUTF8_STRING\nimage/svg+xml\n").is_empty());
+
+        assert!(is_wl_paste_empty_error("Nothing is copied"));
+        assert!(is_wl_paste_empty_error("No selection"));
+        assert!(is_wl_paste_empty_error("Clipboard content is not available as requested type"));
+        assert!(is_wl_paste_empty_error("No suitable type of content copied"));
+        assert!(!is_wl_paste_empty_error("Failed to connect to a compositor"));
+    }
+
+    #[test]
+    fn wayland_reader_handles_supported_formats_fallbacks_and_limits() {
+        use crate::clipboard::BoundedCommandError;
+
+        let png_bytes = STANDARD.decode(encode_rgba_png_b64(5, 4, false)).unwrap();
+        let mut jpeg_bytes = Vec::new();
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(7, 3, image::Rgb([10, 20, 30])))
+            .write_to(&mut Cursor::new(&mut jpeg_bytes), ImageFormat::Jpeg)
+            .unwrap();
+        let mut webp_bytes = Vec::new();
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(6, 5, image::Rgba([40, 50, 60, 255])))
+            .write_to(&mut Cursor::new(&mut webp_bytes), ImageFormat::WebP)
+            .unwrap();
+        let mut gif_bytes = Vec::new();
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 3, image::Rgba([70, 80, 90, 255])))
+            .write_to(&mut Cursor::new(&mut gif_bytes), ImageFormat::Gif)
+            .unwrap();
+        let mut bmp_bytes = Vec::new();
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 2, image::Rgb([100, 110, 120])))
+            .write_to(&mut Cursor::new(&mut bmp_bytes), ImageFormat::Bmp)
+            .unwrap();
+
+        // Direct PNG passthrough.
+        let attempt = read_wayland_clipboard_image_with(
+            |cmd, args, _, _| {
+                assert_eq!(cmd, "wl-paste");
+                match args {
+                    ["--list-types"] => Ok(b"text/plain\nimage/png\nimage/jpeg\n".to_vec()),
+                    ["--no-newline", "--type", "image/png"] => Ok(png_bytes.clone()),
+                    other => panic!("unexpected wl-paste args: {other:?}"),
+                }
+            },
+            2000,
+        );
+        let ClipboardImageAttempt::Image(enc) = attempt else { panic!("expected PNG image") };
+        assert_eq!((enc.width, enc.height, enc.mime), (5, 4, "image/png"));
+        assert_eq!(enc.data, STANDARD.encode(&png_bytes));
+
+        // Direct JPEG passthrough when PNG returns empty / unavailable type race.
+        let attempt = read_wayland_clipboard_image_with(
+            |_, args, _, _| match args {
+                ["--list-types"] => Ok(b"image/png\nimage/jpeg\n".to_vec()),
+                ["--no-newline", "--type", "image/png"] => Err(BoundedCommandError::NonZero {
+                    cmd: "wl-paste".into(),
+                    code: Some(1),
+                    stderr: "Clipboard content is not available as requested type".into(),
+                }),
+                ["--no-newline", "--type", "image/jpeg"] => Ok(jpeg_bytes.clone()),
+                other => panic!("unexpected wl-paste args: {other:?}"),
+            },
+            2000,
+        );
+        let ClipboardImageAttempt::Image(enc) = attempt else { panic!("expected JPEG fallback image") };
+        assert_eq!((enc.width, enc.height, enc.mime), (7, 3, "image/jpeg"));
+        assert_eq!(enc.data, STANDARD.encode(&jpeg_bytes));
+
+        // WebP, GIF, and BMP all decode and encode cleanly.
+        for (mime, payload, want_dims) in
+            [("image/webp", &webp_bytes, (6, 5)), ("image/gif", &gif_bytes, (4, 3)), ("image/bmp", &bmp_bytes, (8, 2))]
+        {
+            let list = format!("{mime}\n");
+            let attempt = read_wayland_clipboard_image_with(
+                |_, args, _, _| match args {
+                    ["--list-types"] => Ok(list.as_bytes().to_vec()),
+                    ["--no-newline", "--type", m] if *m == mime => Ok(payload.clone()),
+                    other => panic!("unexpected args: {other:?}"),
+                },
+                2000,
+            );
+            let ClipboardImageAttempt::Image(enc) = attempt else {
+                panic!("expected decoded image for {mime}");
+            };
+            assert_eq!((enc.width, enc.height), want_dims, "dimensions for {mime}");
+            assert!(matches!(enc.mime, "image/png" | "image/jpeg"), "mime={}", enc.mime);
+        }
+
+        // Empty / text-only clipboard -> NoImage.
+        assert!(matches!(
+            read_wayland_clipboard_image_with(|_, _, _, _| Ok(b"text/plain;charset=utf-8\n".to_vec()), 2000),
+            ClipboardImageAttempt::NoImage
+        ));
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::NonZero {
+                    cmd: "wl-paste".into(),
+                    code: Some(1),
+                    stderr: "Nothing is copied".into(),
+                }),
+                2000,
+            ),
+            ClipboardImageAttempt::NoImage
+        ));
+
+        // Oversized stream and over-pixel PNG -> InvalidPayload (must not be masked).
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, args, _, _| match args {
+                    ["--list-types"] => Ok(b"image/png\n".to_vec()),
+                    _ => Err(BoundedCommandError::OutputTooLarge { cmd: "wl-paste".into(), limit: MAX_INPUT_BYTES }),
+                },
+                2000,
+            ),
+            ClipboardImageAttempt::InvalidPayload(e) if e.to_string().contains("byte limit")
+        ));
+        let huge_png = STANDARD.decode(encode_rgba_png_b64(4500, 4500, false)).unwrap();
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, args, _, _| match args {
+                    ["--list-types"] => Ok(b"image/png\nimage/jpeg\n".to_vec()),
+                    ["--no-newline", "--type", "image/png"] => Ok(huge_png.clone()),
+                    other => panic!("must not try secondary MIME after pixel-limit rejection: {other:?}"),
+                },
+                2000,
+            ),
+            ClipboardImageAttempt::InvalidPayload(e) if e.to_string().contains("pixel limit")
+        ));
+
+        // Missing wl-paste, spawn/read error, or timeout -> Unavailable.
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::NotFound("wl-paste not found".into())),
+                2000,
+            ),
+            ClipboardImageAttempt::Unavailable(_)
+        ));
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::Spawn("failed to spawn wl-paste".into())),
+                2000,
+            ),
+            ClipboardImageAttempt::Unavailable(_)
+        ));
+        assert!(matches!(
+            read_wayland_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::TimedOut("wl-paste timed out".into())),
+                2000,
+            ),
+            ClipboardImageAttempt::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn wsl_reader_handles_png_empty_size_cap_fallback_exe_and_errors() {
+        use crate::clipboard::BoundedCommandError;
+
+        assert!(
+            WSL_POWERSHELL_IMAGE_SCRIPT.contains(&MAX_INPUT_BYTES.to_string()),
+            "PowerShell size limit must stay in sync with MAX_INPUT_BYTES"
+        );
+        assert!(
+            WSL_POWERSHELL_IMAGE_SCRIPT.contains(&MAX_IMAGE_DIM.to_string())
+                && WSL_POWERSHELL_IMAGE_SCRIPT.contains(&MAX_DECODED_PIXELS.to_string()),
+            "PowerShell pre-transcode dimension/pixel limits must stay in sync with MAX_IMAGE_DIM/MAX_DECODED_PIXELS"
+        );
+
+        let png_bytes = STANDARD.decode(encode_rgba_png_b64(5, 3, false)).unwrap();
+
+        // Standard powershell.exe success + verifies static flags (zero interpolation).
+        let attempt = read_wsl_clipboard_image_with(
+            |cmd, args, timeout, max_bytes| {
+                assert_eq!(cmd, "powershell.exe");
+                assert_eq!(args[..4], ["-NoProfile", "-NonInteractive", "-Sta", "-Command"]);
+                assert_eq!(args[4], WSL_POWERSHELL_IMAGE_SCRIPT);
+                assert_eq!(timeout, WSL_POWERSHELL_IMAGE_TIMEOUT);
+                assert_eq!(max_bytes, MAX_INPUT_BYTES);
+                Ok(png_bytes.clone())
+            },
+            false,
+            2000,
+        );
+        let ClipboardImageAttempt::Image(enc) = attempt else { panic!("expected PNG image") };
+        assert_eq!((enc.width, enc.height, enc.mime), (5, 3, "image/png"));
+
+        // Empty stdout + exit 0 -> NoImage.
+        assert!(matches!(
+            read_wsl_clipboard_image_with(|_, _, _, _| Ok(Vec::new()), false, 2000),
+            ClipboardImageAttempt::NoImage
+        ));
+
+        // Fallback to absolute WindowsPowerShell path when PATH omits Windows directories.
+        let mut seen = Vec::new();
+        let attempt = read_wsl_clipboard_image_with(
+            |cmd, _, _, _| {
+                seen.push(cmd.to_string());
+                if cmd == "powershell.exe" {
+                    Err(BoundedCommandError::NotFound("not on PATH".into()))
+                } else {
+                    Ok(png_bytes.clone())
+                }
+            },
+            true,
+            2000,
+        );
+        assert!(matches!(attempt, ClipboardImageAttempt::Image(_)));
+        assert_eq!(seen, vec!["powershell.exe", WSL_POWERSHELL_FALLBACK_EXE]);
+
+        // Exit code 2 (byte limit), exit code 3 (dimension/pixel limit), or OutputTooLarge -> InvalidPayload.
+        assert!(matches!(
+            read_wsl_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::NonZero {
+                    cmd: "powershell.exe".into(),
+                    code: Some(2),
+                    stderr: String::new(),
+                }),
+                false,
+                2000,
+            ),
+            ClipboardImageAttempt::InvalidPayload(e) if e.to_string().contains("byte limit")
+        ));
+        assert!(matches!(
+            read_wsl_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::NonZero {
+                    cmd: "powershell.exe".into(),
+                    code: Some(3),
+                    stderr: String::new(),
+                }),
+                false,
+                2000,
+            ),
+            ClipboardImageAttempt::InvalidPayload(e) if e.to_string().contains("pixel limit")
+        ));
+        assert!(matches!(
+            read_wsl_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::OutputTooLarge {
+                    cmd: "powershell.exe".into(),
+                    limit: MAX_INPUT_BYTES,
+                }),
+                false,
+                2000,
+            ),
+            ClipboardImageAttempt::InvalidPayload(e) if e.to_string().contains("byte limit")
+        ));
+
+        // Corrupt bytes -> InvalidPayload.
+        assert!(matches!(
+            read_wsl_clipboard_image_with(|_, _, _, _| Ok(b"not-a-png".to_vec()), false, 2000),
+            ClipboardImageAttempt::InvalidPayload(_)
+        ));
+
+        // Missing or timed-out PowerShell -> Unavailable.
+        assert!(matches!(
+            read_wsl_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::NotFound("missing".into())),
+                false,
+                2000,
+            ),
+            ClipboardImageAttempt::Unavailable(_)
+        ));
+        assert!(matches!(
+            read_wsl_clipboard_image_with(
+                |_, _, _, _| Err(BoundedCommandError::TimedOut("timed out".into())),
+                false,
+                2000,
+            ),
+            ClipboardImageAttempt::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn bounded_native_slot_discards_late_timed_out_result_and_avoids_timeout_stacking() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        static TEST_SLOT: BoundedNativeSlot = BoundedNativeSlot::new();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        // Call 1 times out while its worker is blocked on an unresponsive display.
+        let err1 = TEST_SLOT
+            .run_with_timeout(Duration::from_millis(60), move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                let _ = done_tx.send(());
+                Ok("stale-image-A")
+            })
+            .unwrap_err();
+        assert!(err1.contains("timed out"), "{err1}");
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("worker 1 must have started");
+
+        // Two concurrent callers while Worker 1 is still stuck must both time out within a single
+        // timeout budget rather than stacking serially behind a held mutex.
+        let t0 = Instant::now();
+        let h1 =
+            std::thread::spawn(|| TEST_SLOT.run_with_timeout(Duration::from_millis(80), || Ok("should-not-run-1")));
+        let h2 =
+            std::thread::spawn(|| TEST_SLOT.run_with_timeout(Duration::from_millis(80), || Ok("should-not-run-2")));
+        assert!(h1.join().unwrap().unwrap_err().contains("timed out"));
+        assert!(h2.join().unwrap().unwrap_err().contains("timed out"));
+        assert!(
+            t0.elapsed() < Duration::from_millis(400),
+            "concurrent callers must not stack timeouts (elapsed={:?})",
+            t0.elapsed()
+        );
+
+        // Release Worker 1 so it finishes late with "stale-image-A". Call 2 must NOT receive
+        // "stale-image-A"; it must run a fresh read and return "fresh-image-B".
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("worker 1 must finish");
+        let fresh = TEST_SLOT
+            .run_with_timeout(Duration::from_secs(1), || Ok("fresh-image-B"))
+            .expect("call 2 must succeed after slot frees");
+        assert_eq!(fresh, "fresh-image-B");
+    }
+
+    #[test]
+    fn linux_clipboard_fallback_matrix_covers_wayland_x11_wslg_and_headless_wsl() {
+        let mk_img = |tag: &str| Encoded { data: tag.into(), mime: "image/png", width: 2, height: 2 };
+
+        // 1. Native Wayland + wl-paste image -> skips arboard and wsl.
+        let wayland_env = LinuxClipboardEnv { wayland_display: true, x11_display: true, wsl: false };
+        let res = read_linux_clipboard_image(
+            wayland_env,
+            || ClipboardImageAttempt::Image(mk_img("wayland")),
+            || panic!("arboard must not run when wl-paste succeeds"),
+            || panic!("wsl must not run outside WSL"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "wayland");
+
+        // 2. Native Wayland + wl-paste NoImage -> Ok(None) without falling back to stale X11.
+        let res = read_linux_clipboard_image(
+            wayland_env,
+            || ClipboardImageAttempt::NoImage,
+            || panic!("native Wayland NoImage must not fall through to X11 arboard"),
+            || panic!("wsl must not run outside WSL"),
+        )
+        .unwrap();
+        assert!(res.is_none());
+
+        // 3. Native Wayland + wl-paste Unavailable -> falls back to arboard (wayland-data-control / X11).
+        let res = read_linux_clipboard_image(
+            wayland_env,
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("wl-paste not found")),
+            || ClipboardImageAttempt::Image(mk_img("arboard")),
+            || panic!("wsl must not run outside WSL"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "arboard");
+
+        // 4. Native Wayland + wl-paste InvalidPayload -> propagates Err without calling arboard.
+        let err = read_linux_clipboard_image(
+            wayland_env,
+            || ClipboardImageAttempt::InvalidPayload(anyhow::anyhow!("byte limit")),
+            || panic!("arboard must not mask invalid payload"),
+            || panic!("wsl must not run outside WSL"),
+        )
+        .err()
+        .expect("InvalidPayload must error");
+        assert!(err.to_string().contains("byte limit"));
+
+        // 5. Native X11 -> skips wl-paste and wsl, calls arboard.
+        let x11_env = LinuxClipboardEnv { wayland_display: false, x11_display: true, wsl: false };
+        let res = read_linux_clipboard_image(
+            x11_env,
+            || panic!("wl-paste must not run without WAYLAND_DISPLAY"),
+            || ClipboardImageAttempt::Image(mk_img("x11")),
+            || panic!("wsl must not run outside WSL"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "x11");
+
+        // 6. WSLg + Wayland NoImage -> skips arboard and falls back to WSL PowerShell.
+        let wslg_env = LinuxClipboardEnv { wayland_display: true, x11_display: true, wsl: true };
+        let res = read_linux_clipboard_image(
+            wslg_env,
+            || ClipboardImageAttempt::NoImage,
+            || panic!("WSLg should skip arboard once wl-paste already reported NoImage"),
+            || ClipboardImageAttempt::Image(mk_img("windows")),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "windows");
+
+        // 7. WSLg + Wayland Unavailable + arboard Unavailable -> falls back to WSL PowerShell.
+        let res = read_linux_clipboard_image(
+            wslg_env,
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("wl-paste missing")),
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("x11 stalled")),
+            || ClipboardImageAttempt::Image(mk_img("windows")),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "windows");
+
+        // 8. Headless WSL (no display) -> skips wl-paste & arboard, goes straight to WSL PowerShell.
+        let headless_wsl = LinuxClipboardEnv { wayland_display: false, x11_display: false, wsl: true };
+        let res = read_linux_clipboard_image(
+            headless_wsl,
+            || panic!("wl-paste must not run without WAYLAND_DISPLAY"),
+            || panic!("arboard must not run in headless WSL without DISPLAY or WAYLAND_DISPLAY"),
+            || ClipboardImageAttempt::Image(mk_img("headless-win")),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.data, "headless-win");
+
+        // 9. WSLg + Wayland NoImage + PowerShell Unavailable (interop disabled) -> clean Ok(None).
+        let res = read_linux_clipboard_image(
+            wslg_env,
+            || ClipboardImageAttempt::NoImage,
+            || panic!("arboard skipped after Wayland NoImage"),
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("powershell.exe not found")),
+        )
+        .unwrap();
+        assert!(res.is_none());
+
+        // 10. WSLg + PowerShell InvalidPayload -> propagates Err even after Wayland NoImage.
+        let err = read_linux_clipboard_image(
+            wslg_env,
+            || ClipboardImageAttempt::NoImage,
+            || panic!("arboard skipped after Wayland NoImage"),
+            || ClipboardImageAttempt::InvalidPayload(anyhow::anyhow!("byte limit")),
+        )
+        .err()
+        .expect("WSL InvalidPayload must error");
+        assert!(err.to_string().contains("byte limit"));
+
+        // 11. WSLg + all backends unavailable -> combined error.
+        let err = read_linux_clipboard_image(
+            wslg_env,
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("wl-paste failed")),
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("arboard failed")),
+            || ClipboardImageAttempt::Unavailable(anyhow::anyhow!("powershell failed")),
+        )
+        .err()
+        .expect("all backends unavailable must error");
+        assert!(err.to_string().contains("wl-paste failed") && err.to_string().contains("powershell failed"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_isolated_image_child(test_name: &str, child_marker: &str, set: &[(&str, &str)], remove: &[&str]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(child_marker, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        for &k in remove {
+            cmd.env_remove(k);
+        }
+        for &(k, v) in set {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "isolated child test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated child test {test_name} did not execute"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_executable_script(dir: &Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn repro_207_wayland_wl_paste_jpeg_and_wsl_powershell_end_to_end() {
+        const CHILD_WAYLAND: &str = "MARE_TEST_207_WAYLAND_CHILD";
+        const CHILD_WSL: &str = "MARE_TEST_207_WSL_CHILD";
+        const CHILD_WSLG_FALLBACK: &str = "MARE_TEST_207_WSLG_FALLBACK_CHILD";
+
+        if std::env::var_os(CHILD_WAYLAND).is_some() {
+            let img = from_clipboard(2000).expect("Wayland wl-paste JPEG read must succeed").expect("expected JPEG");
+            assert_eq!((img.width, img.height, img.mime), (6, 4, "image/jpeg"));
+            return;
+        }
+        if std::env::var_os(CHILD_WSL).is_some() {
+            let img = from_clipboard(2000).expect("WSL powershell.exe PNG read must succeed").expect("expected PNG");
+            assert_eq!((img.width, img.height, img.mime), (5, 3, "image/png"));
+            return;
+        }
+        if std::env::var_os(CHILD_WSLG_FALLBACK).is_some() {
+            let img = from_clipboard(2000)
+                .expect("WSLg fallback to powershell.exe when Wayland has no image must succeed")
+                .expect("expected PNG from Windows clipboard");
+            assert_eq!((img.width, img.height, img.mime), (5, 3, "image/png"));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg_path = dir.path().join("clip.jpg");
+        let mut jpeg_bytes = Vec::new();
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(6, 4, image::Rgb([15, 25, 35])))
+            .write_to(&mut Cursor::new(&mut jpeg_bytes), ImageFormat::Jpeg)
+            .unwrap();
+        std::fs::write(&jpeg_path, &jpeg_bytes).unwrap();
+
+        let png_path = dir.path().join("win.png");
+        let png_bytes = STANDARD.decode(encode_rgba_png_b64(5, 3, false)).unwrap();
+        std::fs::write(&png_path, &png_bytes).unwrap();
+
+        write_executable_script(
+            dir.path(),
+            "wl-paste",
+            &format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--list-types\" ]; then\n\
+                   if [ \"${{MARE_TEST_207_EMPTY_WAYLAND:-}}\" = \"1\" ]; then\n\
+                     printf 'text/plain;charset=utf-8\\n'\n\
+                     exit 0\n\
+                   fi\n\
+                   printf 'text/plain;charset=utf-8\\nimage/jpeg\\n'\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$1\" = \"--no-newline\" ] && [ \"$2\" = \"--type\" ] && [ \"$3\" = \"image/jpeg\" ]; then\n\
+                   cat '{}'\n\
+                   exit 0\n\
+                 fi\n\
+                 exit 1\n",
+                jpeg_path.display()
+            ),
+        );
+        write_executable_script(dir.path(), "powershell.exe", &format!("#!/bin/sh\ncat '{}'\n", png_path.display()));
+
+        let path_env = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+        run_isolated_image_child(
+            "image::tests::repro_207_wayland_wl_paste_jpeg_and_wsl_powershell_end_to_end",
+            CHILD_WAYLAND,
+            &[("PATH", &path_env), ("WAYLAND_DISPLAY", "wayland-test-207")],
+            &["DISPLAY", "WSL_DISTRO_NAME", "WSL_INTEROP", "MARE_TEST_207_EMPTY_WAYLAND"],
+        );
+        run_isolated_image_child(
+            "image::tests::repro_207_wayland_wl_paste_jpeg_and_wsl_powershell_end_to_end",
+            CHILD_WSL,
+            &[("PATH", &path_env), ("WSL_DISTRO_NAME", "Ubuntu")],
+            &["DISPLAY", "WAYLAND_DISPLAY", "MARE_TEST_207_EMPTY_WAYLAND"],
+        );
+        run_isolated_image_child(
+            "image::tests::repro_207_wayland_wl_paste_jpeg_and_wsl_powershell_end_to_end",
+            CHILD_WSLG_FALLBACK,
+            &[
+                ("PATH", &path_env),
+                ("WAYLAND_DISPLAY", "wayland-test-207"),
+                ("WSL_DISTRO_NAME", "Ubuntu"),
+                ("MARE_TEST_207_EMPTY_WAYLAND", "1"),
+            ],
+            &["DISPLAY"],
+        );
     }
 }

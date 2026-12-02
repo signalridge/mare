@@ -1536,4 +1536,58 @@ mod clipboard_tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn slow_clipboard_image_read_stays_off_ui_event_loop_and_attaches_async() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (started_tx, started_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel();
+                let release_rx = Mutex::new(release_rx);
+                app.set_clipboard_reader(move |_read_text| {
+                    let _ = started_tx.send(());
+                    // Bounded wait: a synchronous regression fails cleanly after 2s instead of
+                    // deadlocking, and dropping `release_tx` on panic unblocks worker shutdown.
+                    if release_rx.lock().unwrap().recv_timeout(Duration::from_secs(2)).is_err() {
+                        return Err("test clipboard reader cancelled".into());
+                    }
+                    Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                        mime: "image/jpeg",
+                        data: "AAAA".into(),
+                        width: 6,
+                        height: 4,
+                    })))
+                });
+
+                let t0 = std::time::Instant::now();
+                assert!(app.paste_clipboard());
+                assert!(t0.elapsed() < Duration::from_millis(500), "paste_clipboard must return immediately");
+                started_rx.recv_timeout(Duration::from_secs(2)).expect("background clipboard reader must start");
+                assert!(app.pending_main_editor_pastes(), "paste must remain tracked as in-flight");
+
+                // Release the blocked background worker and verify async attachment delivery.
+                release_tx.send(()).expect("release background clipboard reader");
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    tokio::time::timeout(Duration::from_secs(2), app_rx.recv())
+                        .await
+                        .expect("background clipboard read must complete")
+                        .expect("clipboard paste message")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert!(!app.pending_main_editor_pastes());
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/jpeg");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

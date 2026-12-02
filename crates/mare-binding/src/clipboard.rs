@@ -36,7 +36,7 @@ const TMUX_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Maximum time for native clipboard initialization (`arboard::Clipboard::new`) on WSL before
 /// timing out so an unresponsive WSLg X11 display cannot prevent fallback.
 #[cfg(target_os = "linux")]
-const WSL_NATIVE_INIT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const WSL_NATIVE_INIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Which path put the text on a clipboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,15 +165,40 @@ fn terminal_copy(text: &str, tmux: bool, b: &Backends) -> Result<Method, String>
     (b.osc52)(text).map(|()| Method::Osc52)
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_wsl_env(
+    wsl_distro_name: Option<&str>,
+    wsl_interop: Option<&str>,
+    osrelease: Option<&str>,
+    proc_version: Option<&str>,
+) -> bool {
+    let non_empty = |v: Option<&str>| v.is_some_and(|s| !s.is_empty());
+    let has_marker = |s: Option<&str>| {
+        s.is_some_and(|r| {
+            let lower = r.to_ascii_lowercase();
+            lower.contains("microsoft") || lower.contains("wsl")
+        })
+    };
+    non_empty(wsl_distro_name) || non_empty(wsl_interop) || has_marker(osrelease) || has_marker(proc_version)
+}
+
 #[cfg(target_os = "linux")]
-fn is_wsl() -> bool {
-    std::env::var_os("WSL_DISTRO_NAME").is_some()
-        || std::fs::read_to_string("/proc/sys/kernel/osrelease")
-            .is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
+pub(crate) fn is_wsl() -> bool {
+    let distro = std::env::var("WSL_DISTRO_NAME").ok();
+    let interop = std::env::var("WSL_INTEROP").ok();
+    if is_wsl_env(distro.as_deref(), interop.as_deref(), None, None) {
+        return true;
+    }
+    let osrelease = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+    if is_wsl_env(None, None, osrelease.as_deref(), None) {
+        return true;
+    }
+    let proc_version = std::fs::read_to_string("/proc/version").ok();
+    is_wsl_env(None, None, None, proc_version.as_deref())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn is_wsl() -> bool {
+pub(crate) fn is_wsl() -> bool {
     false
 }
 
@@ -360,6 +385,200 @@ fn spawn_helper(cmd: &str, args: &[&str], pipe_stdin: bool, pipe_stdout: bool) -
         command.process_group(0);
     }
     command.spawn().map_err(|e| format!("failed to spawn {cmd}: {e}"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BoundedCommandError {
+    NotFound(String),
+    Spawn(String),
+    TimedOut(String),
+    OutputTooLarge { cmd: String, limit: usize },
+    NonZero { cmd: String, code: Option<i32>, stderr: String },
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl std::fmt::Display for BoundedCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(msg) | Self::Spawn(msg) | Self::TimedOut(msg) => f.write_str(msg),
+            Self::OutputTooLarge { cmd, limit } => write!(f, "{cmd} output exceeds {limit} byte limit"),
+            Self::NonZero { cmd, code, stderr } => {
+                if !stderr.is_empty() {
+                    write!(f, "{cmd} failed: {stderr}")
+                } else if let Some(code) = code {
+                    write!(f, "{cmd} exited with status {code}")
+                } else {
+                    write!(f, "{cmd} terminated by signal")
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl std::error::Error for BoundedCommandError {}
+
+/// Run `cmd args` with bounded wall-clock timeout and bounded stdout/stderr reads, killing the
+/// child (and its Unix process group) promptly on timeout or stdout cap overflow — including if a
+/// surviving descendant keeps stdout/stderr open after the direct child exits.
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub(crate) fn run_command_bytes_bounded(
+    cmd: &str,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, BoundedCommandError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    const MAX_STDERR_BYTES: u64 = 64 * 1024;
+    const CHILD_POLL_INITIAL: Duration = Duration::from_millis(2);
+    const CHILD_POLL_MAX: Duration = Duration::from_millis(20);
+
+    let mut command = std::process::Command::new(cmd);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            BoundedCommandError::NotFound(format!("{cmd} not found: {e}"))
+        } else {
+            BoundedCommandError::Spawn(format!("failed to spawn {cmd}: {e}"))
+        }
+    })?;
+
+    #[cfg(unix)]
+    let child_pid = child.id() as libc::pid_t;
+    let terminate = |child: &mut std::process::Child, status_observed: bool| {
+        if !status_observed {
+            kill_child(child);
+        } else {
+            #[cfg(unix)]
+            if child_pid > 0 {
+                // SAFETY: `child_pid` is the process group created by `process_group(0)` and
+                // remains active while any descendant holds stdout/stderr open.
+                unsafe {
+                    let _ = libc::kill(-child_pid, libc::SIGKILL);
+                }
+            }
+        }
+    };
+
+    let overflow = Arc::new(AtomicBool::new(false));
+    let overflow_reader = overflow.clone();
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut limited = out.take(max_stdout_bytes as u64 + 1);
+            let read_res = limited.read_to_end(&mut buf);
+            if buf.len() > max_stdout_bytes {
+                overflow_reader.store(true, Ordering::Release);
+            }
+            let _ = stdout_tx.send(read_res.map(|_| buf));
+        })
+    });
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.by_ref().take(MAX_STDERR_BYTES).read_to_end(&mut buf);
+            // Drain excess stderr instead of closing the pipe early so verbose helpers don't SIGPIPE.
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            let _ = stderr_tx.send(buf);
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut poll = CHILD_POLL_INITIAL;
+    let mut status: Option<std::process::ExitStatus> = None;
+    let mut stdout_res: Option<Result<Vec<u8>, String>> = stdout_handle.is_none().then(|| Ok(Vec::new()));
+    let mut stderr_buf: Option<Vec<u8>> = stderr_handle.is_none().then(Vec::new);
+
+    loop {
+        if stdout_res.is_none() {
+            match stdout_rx.try_recv() {
+                Ok(res) => stdout_res = Some(res.map_err(|e| e.to_string())),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    stdout_res = Some(Err("stdout reader thread exited unexpectedly".into()));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if stderr_buf.is_none() {
+            match stderr_rx.try_recv() {
+                Ok(buf) => stderr_buf = Some(buf),
+                Err(mpsc::TryRecvError::Disconnected) => stderr_buf = Some(Vec::new()),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if overflow.load(Ordering::Acquire) {
+            terminate(&mut child, status.is_some());
+            drop((stdout_handle, stderr_handle));
+            return Err(BoundedCommandError::OutputTooLarge { cmd: cmd.to_string(), limit: max_stdout_bytes });
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(st)) => status = Some(st),
+                Ok(None) => {}
+                Err(e) => {
+                    kill_child(&mut child);
+                    drop((stdout_handle, stderr_handle));
+                    return Err(BoundedCommandError::Spawn(format!("failed to wait for {cmd}: {e}")));
+                }
+            }
+        }
+        if status.is_some() && stdout_res.is_some() && stderr_buf.is_some() {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            terminate(&mut child, status.is_some());
+            drop((stdout_handle, stderr_handle));
+            return Err(BoundedCommandError::TimedOut(format!("{cmd} timed out after {}ms", timeout.as_millis())));
+        }
+        std::thread::sleep(poll.min(deadline.saturating_duration_since(now)));
+        poll = (poll * 2).min(CHILD_POLL_MAX);
+    }
+
+    if let Some(h) = stdout_handle
+        && h.join().is_err()
+        && stdout_res.as_ref().is_none_or(Result::is_ok)
+    {
+        stdout_res = Some(Err("stdout reader thread panicked".into()));
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    let status = status.expect("loop exited only after observing child status");
+    let stderr = stderr_buf.unwrap_or_default();
+    if overflow.load(Ordering::Acquire) {
+        return Err(BoundedCommandError::OutputTooLarge { cmd: cmd.to_string(), limit: max_stdout_bytes });
+    }
+    let stdout = match stdout_res.expect("loop exited only after receiving stdout result") {
+        Ok(bytes) => bytes,
+        Err(err) => return Err(BoundedCommandError::Spawn(format!("failed to read {cmd} stdout: {err}"))),
+    };
+    if stdout.len() > max_stdout_bytes {
+        return Err(BoundedCommandError::OutputTooLarge { cmd: cmd.to_string(), limit: max_stdout_bytes });
+    }
+    if !status.success() {
+        return Err(BoundedCommandError::NonZero {
+            cmd: cmd.to_string(),
+            code: status.code(),
+            stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        });
+    }
+    Ok(stdout)
 }
 
 fn pipe_to_with_timeout(cmd: &str, args: &[&str], text: &str, timeout: Duration) -> Result<(), String> {
@@ -2376,5 +2595,79 @@ mod tests {
             &[("MARE_TEST_CLIPBOARD", "slow:5000")],
             &[],
         );
+    }
+
+    #[test]
+    fn is_wsl_env_detects_distro_interop_and_kernel_markers() {
+        assert!(is_wsl_env(Some("Ubuntu"), None, None, None));
+        assert!(is_wsl_env(None, Some("/run/WSL/123_interop"), None, None));
+        assert!(is_wsl_env(None, None, Some("5.15.167.4-microsoft-standard-WSL2"), None));
+        assert!(is_wsl_env(None, None, Some("6.6.0-generic"), Some("Linux version 6.6.0-WSL2")));
+        assert!(!is_wsl_env(None, None, Some("6.8.0-generic"), Some("Linux version 6.8.0-generic")));
+        assert!(!is_wsl_env(Some(""), Some(""), None, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bytes_bounded_enforces_size_cap_timeout_and_exit_status() {
+        let ok = run_command_bytes_bounded("sh", &["-c", "printf 'hello'"], Duration::from_secs(2), 16).unwrap();
+        assert_eq!(ok, b"hello");
+
+        let exact = run_command_bytes_bounded("sh", &["-c", "printf '12345'"], Duration::from_secs(2), 5).unwrap();
+        assert_eq!(exact, b"12345");
+
+        let too_large = run_command_bytes_bounded(
+            "sh",
+            &["-c", "dd if=/dev/zero bs=1024 count=64 2>/dev/null"],
+            Duration::from_secs(2),
+            1024,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(too_large, BoundedCommandError::OutputTooLarge { limit: 1024, .. }),
+            "expected OutputTooLarge, got {too_large:?}"
+        );
+
+        let t0 = Instant::now();
+        let timed_out =
+            run_command_bytes_bounded("sh", &["-c", "sleep 30"], Duration::from_millis(80), 1024).unwrap_err();
+        assert!(matches!(timed_out, BoundedCommandError::TimedOut(_)), "expected TimedOut, got {timed_out:?}");
+        assert!(t0.elapsed() < Duration::from_secs(2), "timeout should kill hung helper promptly");
+
+        let non_zero = run_command_bytes_bounded(
+            "sh",
+            &["-c", "echo 'Nothing is copied' >&2; exit 1"],
+            Duration::from_secs(2),
+            1024,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(non_zero, BoundedCommandError::NonZero { code: Some(1), ref stderr, .. } if stderr == "Nothing is copied"),
+            "expected NonZero with stderr, got {non_zero:?}"
+        );
+
+        let missing =
+            run_command_bytes_bounded("mare-nonexistent-clipboard-helper-207", &[], Duration::from_secs(2), 1024)
+                .unwrap_err();
+        assert!(matches!(missing, BoundedCommandError::NotFound(_)), "expected NotFound, got {missing:?}");
+
+        // Direct child exiting immediately while a descendant keeps stdout/stderr open must still
+        // time out promptly under the shared wall-clock deadline and kill the process group.
+        let t1 = Instant::now();
+        let leaked_pipe =
+            run_command_bytes_bounded("sh", &["-c", "sleep 30 & exit 0"], Duration::from_millis(120), 1024)
+                .unwrap_err();
+        assert!(matches!(leaked_pipe, BoundedCommandError::TimedOut(_)), "expected TimedOut, got {leaked_pipe:?}");
+        assert!(t1.elapsed() < Duration::from_secs(2), "descendant holding pipe open must not bypass deadline");
+
+        // Writing >64 KiB to stderr must be drained cleanly without breaking stdout via SIGPIPE.
+        let verbose_stderr = run_command_bytes_bounded(
+            "sh",
+            &["-c", "dd if=/dev/zero bs=1024 count=128 >&2 2>/dev/null && printf 'ok-after-stderr'"],
+            Duration::from_secs(2),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(verbose_stderr, b"ok-after-stderr");
     }
 }

@@ -140,8 +140,8 @@ uuid = { version = "1.29", features = ["v4", "v7"] }
 nucleo-matcher = "0.3"
 jiff = "1.0"
 which = "8.0"
-arboard = { version = "3.7", default-features = false, features = ["image-data"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 agent-client-protocol = { version = "5.0", features = ["stdio"] }
 tokio-util = "0.7"
 url = "2.5"

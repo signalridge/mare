@@ -3060,3 +3060,96 @@ fn pty_ctrl_d_while_side_owns_input_keeps_mare_alive() {
     p.send(b"\x04");
     p.wait_exit(15);
 }
+
+/// Real-binary PTY verification for #207: pasting a clipboard image in a Wayland session attaches
+/// via format-aware `wl-paste` (including JPEG), and in WSLg falls back to `powershell.exe` when
+/// Wayland holds no image.
+#[cfg(target_os = "linux")]
+#[test]
+fn issue207_pty_wayland_and_wsl_clipboard_image_paste() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stub_dir = tempfile::tempdir().unwrap();
+    let jpeg_path = stub_dir.path().join("clip.jpg");
+    let mut jpeg_bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(6, 4, image::Rgb([15, 25, 35])))
+        .write_to(&mut std::io::Cursor::new(&mut jpeg_bytes), image::ImageFormat::Jpeg)
+        .unwrap();
+    std::fs::write(&jpeg_path, &jpeg_bytes).unwrap();
+
+    let png_path = stub_dir.path().join("win.png");
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(5, 3, image::Rgba([10, 20, 30, 255])))
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(&png_path, &png_bytes).unwrap();
+
+    let wl_paste = stub_dir.path().join("wl-paste");
+    std::fs::write(
+        &wl_paste,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--list-types\" ]; then\n\
+               if [ \"${{MARE_PTY_207_EMPTY_WAYLAND:-}}\" = \"1\" ]; then\n\
+                 printf 'text/plain;charset=utf-8\\n'\n\
+                 exit 0\n\
+               fi\n\
+               printf 'text/plain;charset=utf-8\\nimage/jpeg\\n'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"--no-newline\" ] && [ \"$2\" = \"--type\" ] && [ \"$3\" = \"image/jpeg\" ]; then\n\
+               cat '{}'\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n",
+            jpeg_path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wl_paste, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let powershell = stub_dir.path().join("powershell.exe");
+    std::fs::write(&powershell, format!("#!/bin/sh\ncat '{}'\n", png_path.display())).unwrap();
+    std::fs::set_permissions(&powershell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!("{}:{}", stub_dir.path().display(), std::env::var("PATH").unwrap_or_default());
+
+    // 1. Wayland format-aware JPEG paste via empty bracketed paste.
+    let mut p_wayland = MareCmd::new()
+        .arg("--no-session")
+        .no_term_probe()
+        .faux(json!([]))
+        .env("PATH", &path_env)
+        .env("WAYLAND_DISPLAY", "wayland-pty-207")
+        .env_remove("DISPLAY")
+        .env_remove("WSL_DISTRO_NAME")
+        .env_remove("WSL_INTEROP")
+        .env_remove("MARE_PTY_207_EMPTY_WAYLAND")
+        .pty(100, 24);
+    p_wayland.wait_screen("wayland startup", |s| s.contains(INPUT_BOX));
+    p_wayland.send(b"\x1b[200~\x1b[201~");
+    p_wayland.wait_screen("wayland JPEG image attached", |s| s.contains("[Image #1]"));
+    p_wayland.send(b"\x15");
+    p_wayland.wait_screen("wayland input cleared", |s| !s.contains("[Image #1]"));
+    p_wayland.send(b"\x04");
+    assert!(p_wayland.wait_exit(15));
+
+    // 2. WSLg fallback to Windows clipboard via powershell.exe when Wayland holds no image.
+    let mut p_wslg = MareCmd::new()
+        .arg("--no-session")
+        .no_term_probe()
+        .faux(json!([]))
+        .env("PATH", &path_env)
+        .env("WAYLAND_DISPLAY", "wayland-pty-207")
+        .env("WSL_DISTRO_NAME", "Ubuntu")
+        .env("MARE_PTY_207_EMPTY_WAYLAND", "1")
+        .env_remove("DISPLAY")
+        .pty(100, 24);
+    p_wslg.wait_screen("wslg startup", |s| s.contains(INPUT_BOX));
+    p_wslg.send(b"\x16");
+    p_wslg.wait_screen("wslg Windows PNG image attached", |s| s.contains("[Image #1]"));
+    p_wslg.send(b"\x15");
+    p_wslg.wait_screen("wslg input cleared", |s| !s.contains("[Image #1]"));
+    p_wslg.send(b"\x04");
+    assert!(p_wslg.wait_exit(15));
+}
