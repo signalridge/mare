@@ -370,37 +370,62 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
 #[derive(Default)]
 struct WebChangeTracker {
     initialized: bool,
+    last_can_read_panels: bool,
     last_assets_rev: u64,
     last_panels_rev: u64,
     emitted_panels_rev: u64,
     last_anchor_sid: Option<String>,
     last_service_rev: Option<(u64, u64)>,
-    last_readiness: Vec<(String, String, bool, Option<String>)>,
+    last_readiness: Vec<mare_host::web_registry::PanelReadinessFingerprint>,
     last_has_session_panels: bool,
 }
 
 impl WebChangeTracker {
     fn poll(&mut self, conn: &Rc<Conn>) {
-        if !conn.is_owner() || !conn.is_ready() || conn.closed.get() {
+        if !conn.is_ready() || conn.closed.get() {
             return;
         }
         let anchor_rt = conn.rpc.anchor_session().ok();
         let anchor_host = anchor_rt.as_ref().map(|r| r.host.clone()).or_else(|| conn.rpc.anchor_host());
         let anchor_sid = anchor_rt.as_ref().map(|r| r.session_id.clone());
+        let caller_id = anchor_host.as_ref().and_then(|h| conn.ctx_id_for_host(h));
+        let web = conn.rpc.manager.web();
+        let (panel_service, panel_method) = web.panel_list_contract();
+        let can_read_panels = conn.is_owner()
+            || anchor_host.as_ref().is_some_and(|h| {
+                access::authorize(conn, h, access::Op::Contract { service: panel_service, method: panel_method })
+                    .is_allowed()
+            });
+        if !conn.is_owner() && (!can_read_panels || caller_id.is_none()) {
+            if self.initialized && self.last_can_read_panels {
+                self.last_can_read_panels = false;
+                self.last_readiness.clear();
+                self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1);
+                let note = proto::WebserverPanelsChangedParams {
+                    revision: self.emitted_panels_rev,
+                    session_id: anchor_sid,
+                    reason: Some("services_changed".to_string()),
+                    asset_epoch: None,
+                };
+                conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            }
+            return;
+        }
         if let Some(ref h) = anchor_host {
             h.kernel.add_service_wake(Arc::downgrade(&conn.sub_wake));
         }
-        let web = conn.rpc.manager.web();
         let (assets_rev, panels_rev) = web.current_revisions();
         let remote_admin =
             anchor_host.as_ref().is_some_and(|h| access::authorize(conn, h, access::Op::RemoteAdmin).is_allowed());
         let kernel_ref = anchor_host.as_ref().map(|h| &h.kernel);
-        let readiness = web.panel_readiness_fingerprint(kernel_ref, remote_admin);
+        let readiness = web.panel_readiness_fingerprint_for_caller(kernel_ref, remote_admin, caller_id);
         let service_rev = kernel_ref.map(|k| (k.id(), k.service_revision()));
-        let has_session_panels = web.list_panels(kernel_ref, remote_admin).iter().any(|p| p.is_session_scoped());
+        let has_session_panels =
+            web.list_panels_for_caller(kernel_ref, remote_admin, caller_id).iter().any(|p| p.is_session_scoped());
 
         if !self.initialized {
             self.initialized = true;
+            self.last_can_read_panels = can_read_panels;
             self.last_assets_rev = assets_rev;
             self.last_panels_rev = panels_rev;
             self.emitted_panels_rev = panels_rev;
@@ -410,8 +435,9 @@ impl WebChangeTracker {
             self.last_has_session_panels = has_session_panels;
             return;
         }
+        self.last_can_read_panels = can_read_panels;
 
-        if assets_rev > self.last_assets_rev {
+        if conn.is_owner() && assets_rev > self.last_assets_rev {
             self.last_assets_rev = assets_rev;
             if let Some(ch) = web.last_assets_change() {
                 let note = proto::WebserverAssetsChangedParams {

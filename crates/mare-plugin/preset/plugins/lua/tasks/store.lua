@@ -7,7 +7,8 @@ return function(ctx, svc)
 	local tasks_by_id = {} -- id -> internal task record
 	local order = {} -- insertion order of task ids
 	local subagent_index = {} -- subagent_id -> task id
-	local asking = nil -- { subagent_id?, label?, request_id?, parent_session_id?, parent_session_epoch? }
+	local asking = nil -- { subagent_id?, label?, parent_session_id?, parent_session_epoch? }
+	local asking_request_id = nil
 	local queue = {} -- pending approval origins
 	local changed_listeners = {}
 	local progress_listeners = {}
@@ -279,6 +280,7 @@ return function(ctx, svc)
 		order = {}
 		subagent_index = {}
 		asking = nil
+		asking_request_id = nil
 		queue = {}
 		if had_state then
 			emit_changed("reset", nil)
@@ -497,7 +499,7 @@ return function(ctx, svc)
 			return
 		end
 		asking = type(ev.origin) == "table" and ev.origin or {}
-		asking._request_id = ev.request_id
+		asking_request_id = ev.request_id
 		ensure_waiting_target(asking)
 		recompute_approvals()
 		notify_listeners(redraw_listeners, { immediate = true, reason = "approval" })
@@ -514,8 +516,9 @@ return function(ctx, svc)
 
 	ctx:on("pipeline/approval-decided", function(ev)
 		local req_id = type(ev) == "table" and ev.child_approval_id or nil
-		if asking and asking._request_id ~= nil and req_id == asking._request_id then
+		if asking and asking_request_id ~= nil and req_id == asking_request_id then
 			asking = nil
+			asking_request_id = nil
 			recompute_approvals()
 			notify_listeners(redraw_listeners, { immediate = true, reason = "approval_decided" })
 		end
@@ -738,14 +741,6 @@ return function(ctx, svc)
 		return public_task(t)
 	end
 
-	local function bridge_task(t)
-		local out = public_task(t)
-		if out then
-			out.id = t.id
-		end
-		return out
-	end
-
 	-- Internal helpers strictly for sibling modules inside `tasks` (dock.lua, view.lua)
 	function M.internal_all()
 		local out = {}
@@ -767,22 +762,22 @@ return function(ctx, svc)
 		return tid and tasks_by_id[tid] or nil
 	end
 
-	-- Sanitized projections for sibling built-in plugins via `mare_lib.tasks_bridge` (no `_`-fields).
+	-- Sanitized projections for sibling built-in plugins via `tasks` service contract (no `_`-fields).
 	function M.bridge_all()
 		local out = {}
 		for _, id in ipairs(order) do
 			local t = tasks_by_id[id]
 			if t then
-				out[#out + 1] = bridge_task(t)
+				out[#out + 1] = public_task(t)
 			end
 		end
-		return out
+		return mare.json.array(out)
 	end
 
 	function M.bridge_by_subagent(subagent_id)
 		local tid = subagent_index[subagent_id]
 		local t = tid and tasks_by_id[tid] or nil
-		return t and bridge_task(t) or nil
+		return t and public_task(t) or nil
 	end
 
 	function M.has_workflow_parent(subagent_id)
@@ -813,7 +808,7 @@ return function(ctx, svc)
 
 	function M.bridge_counts()
 		local running, waiting, workflow_running = M.counts()
-		return running, waiting, workflow_running and bridge_task(workflow_running) or nil
+		return running, waiting, workflow_running and public_task(workflow_running) or nil
 	end
 
 	function M.active_approval()
@@ -827,7 +822,7 @@ return function(ctx, svc)
 				or trim_non_empty(asking.agent_id)
 				or trim_non_empty(asking.subagent_id)
 				or "subagent",
-			request_id = asking._request_id,
+			request_id = asking_request_id,
 		}
 	end
 
@@ -838,13 +833,15 @@ return function(ctx, svc)
 				out[#out + 1] = o
 			end
 		end
-		return out
+		return mare.json.array(out)
 	end
 
-	function M.sync_approvals(asking_ev, pending_list)
+	function M.sync_approvals(asking_ev, pending_list, request_id)
 		local next_asking = nil
+		local next_req_id = nil
 		if type(asking_ev) == "table" and belongs(asking_ev) then
 			next_asking = lib.copy_deep(asking_ev)
+			next_req_id = request_id
 			ensure_waiting_target(next_asking)
 		end
 		local next_queue = {}
@@ -858,6 +855,7 @@ return function(ctx, svc)
 			end
 		end
 		asking = next_asking
+		asking_request_id = next_req_id
 		queue = next_queue
 		recompute_approvals()
 		notify_listeners(redraw_listeners, { immediate = true, reason = "approval_queue" })
@@ -898,10 +896,16 @@ return function(ctx, svc)
 
 	function M.on_redraw(fn)
 		redraw_listeners[#redraw_listeners + 1] = fn
+		local removed = false
 		return function()
+			if removed then
+				return
+			end
+			removed = true
 			for i = #redraw_listeners, 1, -1 do
 				if redraw_listeners[i] == fn then
 					table.remove(redraw_listeners, i)
+					break
 				end
 			end
 		end

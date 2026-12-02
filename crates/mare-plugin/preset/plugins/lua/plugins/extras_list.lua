@@ -125,16 +125,23 @@ function M.runner(ctx)
 		if running then
 			return { ok = false, log = {}, error = "Another plugin operation is already running" }
 		end
-		running = mare.task.token()
+		local token = mare.task.token()
+		running = token
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				if running == token then
+					running = nil
+					mare.ui.working(nil)
+				end
+			end,
+		})
 		mare.ui.working(label)
 		local ok, r = pcall(fn, {
-			cancel = running,
+			cancel = token,
 			on_line = function(line)
 				mare.ui.working(label, line)
 			end,
 		})
-		running = nil
-		mare.ui.working(nil)
 		if not ok then
 			r = { ok = false, log = {}, error = tostring(r) }
 		end

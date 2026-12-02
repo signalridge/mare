@@ -126,3 +126,42 @@ async fn other_views_ask_for_a_copy_with_copy_request() {
     })
     .await
 }
+
+#[tokio::test]
+async fn copy_write_reports_failure_without_emitting_copy_completed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host_with_responses(&env).await;
+        let ok: bool = eval(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            local notes = {}
+            local orig_notify = mare.ui.notify
+            mare.ui.notify = function(msg, level)
+                notes[#notes + 1] = { msg = msg, level = level }
+                return orig_notify(msg, level)
+            end
+            local orig_write = mare.fs.write
+            mare.fs.write = function()
+                return nil, "disk full", "io"
+            end
+            mare.ui.select = function()
+                return 1, 1, "ctrl+w"
+            end
+            DONE = {}
+            K:last(1)
+            mare.fs.write = orig_write
+            mare.ui.notify = orig_notify
+            assert(#DONE == 0, "failed write must not emit copy/completed")
+            assert(#notes > 0 and notes[#notes].level == "error", "failed write must notify error: " .. tostring(notes[#notes] and notes[#notes].level))
+            assert(notes[#notes].msg:find("disk full", 1, true), "expected disk full error in notify: " .. tostring(notes[#notes].msg))
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}

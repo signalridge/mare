@@ -3,6 +3,11 @@
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, S, disabled, dir, session = D.ctx, D.S, D.disabled, D.dir, D.session
+	local native_store_list = mare.store and mare.store.list
+	local native_store_index_read = mare.store and mare.store.index_read
+	local native_store_list_stamp = mare.store and mare.store.list_stamp
+	local native_store_dir = mare.store and mare.store.dir
+	local native_fs_list = mare.fs and mare.fs.list
 	local function path_to(...)
 		return D.history.path_to(...)
 	end
@@ -104,6 +109,36 @@ return function(D)
 	local PAGE_CACHE_MAX = 8
 	local page_cache = { entries = {}, order = {} }
 
+	local function lru_get(cache, key)
+		local val = cache.entries[key]
+		if val == nil then
+			return nil
+		end
+		for i = 1, #cache.order do
+			if cache.order[i] == key then
+				if i < #cache.order then
+					table.remove(cache.order, i)
+					cache.order[#cache.order + 1] = key
+				end
+				break
+			end
+		end
+		return val
+	end
+
+	local function lru_set(cache, limit, key, val)
+		if cache.entries[key] == nil then
+			cache.order[#cache.order + 1] = key
+			if #cache.order > limit then
+				local oldest = table.remove(cache.order, 1)
+				cache.entries[oldest] = nil
+			end
+		else
+			lru_get(cache, key)
+		end
+		cache.entries[key] = val
+	end
+
 	local function state_matches(entry, epoch, proj_rev)
 		local list = S.list
 		local n = #list
@@ -137,17 +172,8 @@ return function(D)
 	function D.page_view(method, opts, identity, cache_key, build_rows, extra_generation)
 		local epoch = ctx.kernel:session_epoch()
 		local proj_rev = (mare.projection and mare.projection.revision and mare.projection.revision()) or 0
-		local cached = page_cache.entries[cache_key]
+		local cached = lru_get(page_cache, cache_key)
 		if cached and state_matches(cached, epoch, proj_rev) and cached.extra == (extra_generation or false) then
-			for i = 1, #page_cache.order do
-				if page_cache.order[i] == cache_key then
-					if i < #page_cache.order then
-						table.remove(page_cache.order, i)
-						page_cache.order[#page_cache.order + 1] = cache_key
-					end
-					break
-				end
-			end
 			return page_rows(method, opts, cached.rows, identity, cached.generation, epoch)
 		end
 		local rows = build_rows()
@@ -160,14 +186,7 @@ return function(D)
 				list_refs[i] = list[i]
 			end
 		end
-		if not page_cache.entries[cache_key] then
-			page_cache.order[#page_cache.order + 1] = cache_key
-			if #page_cache.order > PAGE_CACHE_MAX then
-				local oldest = table.remove(page_cache.order, 1)
-				page_cache.entries[oldest] = nil
-			end
-		end
-		page_cache.entries[cache_key] = {
+		lru_set(page_cache, PAGE_CACHE_MAX, cache_key, {
 			session_id = S.id or false,
 			s_gen = S.generation or false,
 			epoch = epoch,
@@ -184,7 +203,7 @@ return function(D)
 			extra = extra_generation or false,
 			rows = rows,
 			generation = generation,
-		}
+		})
 		return page_rows(method, opts, rows, identity, generation, epoch)
 	end
 
@@ -609,6 +628,45 @@ return function(D)
 		lib.fail("unknown_session", ("no session matches %q"):format(session_id))
 	end
 
+	local SESSION_RAW_CACHE_MAX = 8
+	local SESSION_VIEW_CACHE_MAX = 16
+	local session_list_raw_cache = { entries = {}, order = {} }
+	local session_list_view_cache = { entries = {}, order = {} }
+
+	local function session_list_raw_get(key)
+		return lru_get(session_list_raw_cache, key)
+	end
+	local function session_list_raw_set(key, val)
+		lru_set(session_list_raw_cache, SESSION_RAW_CACHE_MAX, key, val)
+	end
+	local function session_list_view_get(key)
+		return lru_get(session_list_view_cache, key)
+	end
+	local function session_list_view_set(key, val)
+		lru_set(session_list_view_cache, SESSION_VIEW_CACHE_MAX, key, val)
+	end
+	local function snapshots_equal(a, b)
+		if #a ~= #b then
+			return false
+		end
+		for i = 1, #a do
+			if a[i].session_id ~= b[i].session_id or a[i].session_epoch ~= b[i].session_epoch then
+				return false
+			end
+		end
+		return true
+	end
+	local function session_list_state_matches(entry, epoch, busy_now, loaded_snapshot)
+		return entry.epoch == epoch
+			and entry.session_id == (S.id or false)
+			and entry.name == (S.name or false)
+			and entry.name_revision == (S.name_revision or false)
+			and entry.leaf == (S.leaf or false)
+			and entry.busy == busy_now
+			and entry.disabled == (disabled == true)
+			and snapshots_equal(entry.loaded_snapshot, loaded_snapshot)
+	end
+
 	function session.list(_, caller, opts)
 		local lib = require("mare_lib")
 		if opts ~= nil and type(opts) ~= "table" then
@@ -644,50 +702,126 @@ return function(D)
 				lib.fail("denied", "restricted callers cannot list sessions outside the current project")
 			end
 		end
-		local warnings = {}
-		local function listed(path)
-			local rows, unsupported = mare.store.list(path)
-			for _, p in ipairs(unsupported or {}) do
-				warnings[#warnings + 1] = p
-			end
-			return rows
-		end
-		local function announce()
-			if #warnings > 0 then
-				D.warn_unsupported(warnings)
-			end
-		end
-		local out
+		local target_dirs = {}
 		if resolved_cwd_filter and not all then
-			out = listed(mare.store.dir(resolved_cwd_filter))
+			target_dirs[1] = mare.store.dir(resolved_cwd_filter)
 		elseif all then
-			out = {}
 			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
 				if d.kind == "dir" then
-					for _, s in ipairs(listed(mare.store.root .. "/" .. d.name)) do
+					target_dirs[#target_dirs + 1] = mare.store.root .. "/" .. d.name
+				end
+			end
+			table.sort(target_dirs)
+		else
+			target_dirs[1] = dir
+		end
+		local dirs_key = table.concat(target_dirs, "\0")
+		local is_native = type(native_store_list_stamp) == "function"
+			and mare.store ~= nil
+			and mare.store.list == native_store_list
+			and mare.store.index_read == native_store_index_read
+			and mare.store.list_stamp == native_store_list_stamp
+			and mare.store.dir == native_store_dir
+			and mare.fs ~= nil
+			and mare.fs.list == native_fs_list
+		local raw_stamp
+		if is_native then
+			local ok_s, st = pcall(mare.store.list_stamp, target_dirs)
+			if ok_s and type(st) == "string" then
+				raw_stamp = st
+			end
+		end
+
+		local epoch = ctx.kernel:session_epoch()
+		local loaded_map, loaded_epochs, loaded_snapshot = loaded_sessions_info()
+		local busy_now = (ctx.agent and ctx.agent:activity().busy) == true
+		local default_row_cwd = unrestricted and (cwd_filter or mare.cwd) or ""
+		local view_key = table.concat({
+			dirs_key,
+			all and "1" or "0",
+			archived and "1" or "0",
+			parent_filter or "",
+			loaded_filter == nil and "any" or (loaded_filter and "1" or "0"),
+			unrestricted and "1" or "0",
+			resolved_host_cwd,
+			resolved_cwd_filter or "",
+			default_row_cwd,
+		}, "\0")
+		local identity = {
+			cwd = resolved_cwd_filter or false,
+			archived = archived,
+			parent_session_id = parent_filter or false,
+			loaded = loaded_filter == nil and "any" or (loaded_filter and "loaded" or "unloaded"),
+			all = all,
+			unrestricted = unrestricted,
+		}
+		if raw_stamp ~= nil then
+			local cached_view = session_list_view_get(view_key)
+			if
+				cached_view
+				and cached_view.raw_stamp == raw_stamp
+				and session_list_state_matches(cached_view, epoch, busy_now, loaded_snapshot)
+			then
+				return page_rows("session.list", opts, cached_view.rows, identity, cached_view.generation, epoch)
+			end
+		end
+
+		local out, idx_by_id, idx_by_path
+		local cached_raw = raw_stamp ~= nil and session_list_raw_get(dirs_key) or nil
+		if cached_raw and cached_raw.stamp == raw_stamp then
+			out = cached_raw.out
+			idx_by_id = cached_raw.idx_by_id
+			idx_by_path = cached_raw.idx_by_path
+		else
+			local warnings = {}
+			local function listed(path)
+				local rows, unsupported = mare.store.list(path)
+				for _, p in ipairs(unsupported or {}) do
+					warnings[#warnings + 1] = p
+				end
+				return rows
+			end
+			if all then
+				out = {}
+				for _, p in ipairs(target_dirs) do
+					for _, s in ipairs(listed(p)) do
 						out[#out + 1] = s
 					end
 				end
+				table.sort(out, function(a, b)
+					return a.mtime > b.mtime
+				end)
+			else
+				out = listed(target_dirs[1])
 			end
-			table.sort(out, function(a, b)
-				return a.mtime > b.mtime
-			end)
-		else
-			out = listed(dir)
-		end
-		local idx_by_id, idx_by_path = {}, {}
-		local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
-		if aok and type(arows) == "table" then
-			for _, r in ipairs(arows) do
-				if type(r.session_id) == "string" and r.session_id ~= "" then
-					idx_by_id[r.session_id] = r
+			idx_by_id, idx_by_path = {}, {}
+			local aok, arows = pcall(mare.store.index_read, { scope = "all", archived = "any", kind = "any" })
+			if aok and type(arows) == "table" then
+				for _, r in ipairs(arows) do
+					if type(r.session_id) == "string" and r.session_id ~= "" then
+						idx_by_id[r.session_id] = r
+					end
+					if type(r.path) == "string" and r.path ~= "" then
+						idx_by_path[r.path] = r
+					end
 				end
-				if type(r.path) == "string" and r.path ~= "" then
-					idx_by_path[r.path] = r
+			end
+			if #warnings > 0 then
+				D.warn_unsupported(warnings)
+			end
+			if is_native then
+				local ok_post, post_st = pcall(mare.store.list_stamp, target_dirs)
+				raw_stamp = (ok_post and type(post_st) == "string") and post_st or nil
+				if raw_stamp ~= nil then
+					session_list_raw_set(dirs_key, {
+						stamp = raw_stamp,
+						out = out,
+						idx_by_id = idx_by_id,
+						idx_by_path = idx_by_path,
+					})
 				end
 			end
 		end
-		local loaded_map, loaded_epochs, loaded_snapshot = loaded_sessions_info()
 		local filtered = {}
 		for _, row in ipairs(out) do
 			local hdr = type(row.header) == "table" and row.header or {}
@@ -736,7 +870,7 @@ return function(D)
 					parent_session_id = parent_id,
 					leaf_entry_id = is_local and S.leaf or nil,
 					loaded = is_loaded,
-					status = is_local and ((ctx.agent and ctx.agent:activity().busy) and "busy" or "idle") or nil,
+					status = is_local and (busy_now and "busy" or "idle") or nil,
 					ephemeral = is_local and (disabled == true) or nil,
 					archived = is_arch,
 					created_at_ms = created,
@@ -744,7 +878,6 @@ return function(D)
 				})
 			end
 		end
-		announce()
 		table.sort(filtered, function(a, b)
 			if a.updated_at_ms ~= b.updated_at_ms then
 				return a.updated_at_ms > b.updated_at_ms
@@ -754,14 +887,23 @@ return function(D)
 			end
 			return (a.path or "") < (b.path or "")
 		end)
-		return D.page("session.list", opts, filtered, {
-			cwd = resolved_cwd_filter or false,
-			archived = archived,
-			parent_session_id = parent_filter or false,
-			loaded = loaded_filter == nil and "any" or (loaded_filter and "loaded" or "unloaded"),
-			all = all,
-			unrestricted = unrestricted,
-		}, loaded_snapshot)
+		local generation = compute_rows_generation(filtered, epoch, loaded_snapshot)
+		if raw_stamp ~= nil then
+			session_list_view_set(view_key, {
+				raw_stamp = raw_stamp,
+				epoch = epoch,
+				session_id = S.id or false,
+				name = S.name or false,
+				name_revision = S.name_revision or false,
+				leaf = S.leaf or false,
+				busy = busy_now,
+				disabled = disabled == true,
+				loaded_snapshot = loaded_snapshot,
+				rows = filtered,
+				generation = generation,
+			})
+		end
+		return page_rows("session.list", opts, filtered, identity, generation, epoch)
 	end
 	local live_snap_cache
 	local function build_live_snapshot()
@@ -856,6 +998,9 @@ return function(D)
 		D._baseline_cuts[cut] = true
 		local page_slice = require("mare_lib.baseline_page")
 		return {
+			retained = {
+				leaf_entry_id = (type(S.leaf) == "string" and S.leaf ~= "") and S.leaf or mare.json.null,
+			},
 			parts = {
 				{
 					name = "entries",

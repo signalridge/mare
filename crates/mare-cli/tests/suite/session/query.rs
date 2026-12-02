@@ -2056,3 +2056,116 @@ async fn live_list_items_records_and_snapshot_invalidate_on_projection_and_isola
     })
     .await;
 }
+
+#[tokio::test]
+async fn session_list_pagination_avoids_quadratic_rescan_and_respects_cache_invalidation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=65 {
+            let sid = format!("pag-s-{i:03}");
+            let lines = [
+                json!({
+                    "type": "session",
+                    "version": mare_store::CURRENT_VERSION,
+                    "session_id": sid,
+                    "cwd": env.cwd,
+                    "created_at_ms": 1_000_000 + (i as i64) * 10
+                })
+                .to_string(),
+                json!({ "type": "name", "name": format!("Paginated {i:03}") }).to_string(),
+                json!({
+                    "type": "message",
+                    "entry_id": "m1",
+                    "created_at_ms": 1_000_005 + (i as i64) * 10,
+                    "message": { "role": "user", "content": format!("msg {i}") }
+                })
+                .to_string(),
+            ]
+            .join("\n");
+            std::fs::write(dir.join(format!("2026-01-01T00-00-{i:02}_{sid}.jsonl")), lines + "\n").unwrap();
+        }
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let stats_json: String = eval(
+            &h,
+            r#"
+            mare.store.index_reconcile()
+            local orig_sha = mare.crypto.sha256
+            local sha_calls = 0
+            mare.crypto.sha256 = function(x)
+                sha_calls = sha_calls + 1
+                return orig_sha(x)
+            end
+            local cur
+            local total = 0
+            local pages = 0
+            local p1_sha
+            local p1_next
+            repeat
+                local res = S:list({ limit = 20, cursor = cur })
+                pages = pages + 1
+                total = total + #res.data
+                if pages == 1 then
+                    p1_sha = sha_calls
+                    p1_next = res.next_cursor
+                end
+                cur = res.next_cursor
+            until not cur
+            local p2_to_end_sha = sha_calls - p1_sha
+            return mare.json.encode({
+                total = total,
+                pages = pages,
+                p1_sha = p1_sha,
+                p2_to_end_sha = p2_to_end_sha,
+                p1_next = p1_next,
+            })
+            "#,
+        )
+        .await;
+        let stats: Value = serde_json::from_str(&stats_json).unwrap();
+        assert_eq!(stats["total"], 65, "{stats}");
+        assert_eq!(stats["pages"], 4, "{stats}");
+        assert!(
+            stats["p2_to_end_sha"].as_i64().unwrap() <= 5,
+            "session.list pages 2..P must reuse cached rows/generation without re-hashing N rows per page: {stats}"
+        );
+
+        // Writing a new session file on disk must invalidate the cached view and stale the prior cursor.
+        let extra = [
+            json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "session_id": "pag-s-066",
+                "cwd": env.cwd,
+                "created_at_ms": 2_000_000
+            })
+            .to_string(),
+            json!({
+                "type": "message",
+                "entry_id": "m1",
+                "created_at_ms": 2_000_001,
+                "message": { "role": "user", "content": "msg 66" }
+            })
+            .to_string(),
+        ]
+        .join("\n");
+        std::fs::write(dir.join("2026-01-01T00-01-06_pag-s-066.jsonl"), extra + "\n").unwrap();
+        global(&h, "P1_NEXT", stats["p1_next"].as_str().unwrap().to_owned());
+        let (stale_ok, stale_err, first_id): (bool, String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.list, S, { limit = 20, cursor = P1_NEXT })
+            local fresh = S:list({ limit = 20 })
+            return ok, tostring(err), tostring(fresh.data[1] and fresh.data[1].session_id or "")
+            "#,
+        )
+        .await;
+        assert!(!stale_ok && stale_err.contains("stale_session"), "on-disk change must stale cursor: {stale_err}");
+        assert_eq!(first_id, "pag-s-066", "new session must appear immediately after invalidation");
+
+        h.shutdown().await;
+    })
+    .await;
+}

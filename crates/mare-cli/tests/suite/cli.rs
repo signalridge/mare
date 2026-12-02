@@ -537,15 +537,15 @@ fn invocation_set_unknown_and_scalar_overrides_warn_and_strict_refuses() {
     }
 }
 
-/// Union and retired `--set` overrides warn in default mode and exit 2 under `--strict-config`.
+/// Union and unknown `--set` overrides warn in default mode and exit 2 under `--strict-config`.
 #[test]
-fn invocation_set_union_and_retired_overrides_warn_and_strict_refuses() {
+fn invocation_set_union_and_unknown_overrides_warn_and_strict_refuses() {
     let home = setup_invocation_override_home();
     for (key, value, warning, non_strict_code) in [
         ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
         ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
-        ("permission", "auto", "option `permission` has been retired; use `plugins.permissions.preset` instead", 0),
-        ("working_indicator", "42", "option `working_indicator` has been retired; use `ui.working` instead", 0),
+        ("permission", "auto", "unknown option `permission`", 0),
+        ("working_indicator", "42", "unknown option `working_indicator`", 0),
     ] {
         assert_set_override_warning(home.path(), key, value, warning, non_strict_code);
     }

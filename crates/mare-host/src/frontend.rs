@@ -562,11 +562,11 @@ async fn check_permissions_read(
     info.set("read_only", true).map_err(lua_err)?;
     info.set("unconfined", false).map_err(lua_err)?;
 
-    let verdict = host
-        .kernel
-        .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
-        .await
-        .map_err(|e| PolicyImageError::InvalidArguments(format!("image path attachment denied: {e}")))?;
+    let verdict = mare_kernel::as_host(
+        host.kernel.policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)])),
+    )
+    .await
+    .map_err(|e| PolicyImageError::InvalidArguments(format!("image path attachment denied: {e}")))?;
     let decision: Option<String> = verdict.get("decision").ok();
     if decision.as_deref() != Some("allow") {
         let reason: Option<String> = verdict.get("reason").ok();

@@ -404,14 +404,14 @@ async fn cross_session_owner_tokens_are_distinct_and_isolated_across_hosts() {
                 state = "prepared",
                 owner = FOREIGN_OWNER,
             })
-            local tr = S:transition({ mode = "new" }, { owner = FOREIGN_OWNER })
-            return tostring(not ok_add and err_add.code), tostring(not ok_ts and err_ts.code), tostring(tr.status)
+            local ok_tr, err_tr = pcall(S.transition, S, { mode = "new" }, { owner = FOREIGN_OWNER })
+            return tostring(not ok_add and err_add.code), tostring(not ok_ts and err_ts.code), tostring(not ok_tr and err_tr.code)
             "#,
         )
         .await;
         assert_eq!(add_code, "stale_session");
         assert_eq!(ts_code, "stale_session");
-        assert_eq!(tr_status, "stale");
+        assert_eq!(tr_status, "stale_session");
         h1.shutdown().await;
         h2.shutdown().await;
     })

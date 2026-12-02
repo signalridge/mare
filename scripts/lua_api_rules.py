@@ -568,57 +568,7 @@ def preset_lua_string(text: str) -> str | None:
     return re.sub(r"\\(\d{1,3}|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|z\s*|\r?\n|.)", unescape, value)
 
 
-def read_git_baseline_text(root: Path, rel_path: Path, base_ref: str) -> str:
-    """Resolve `base_ref` in `root` and return `rel_path`'s content at that commit."""
-    rev = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if rev.returncode != 0 or not rev.stdout.strip():
-        detail = rev.stderr.strip() or "not a valid commit"
-        raise ValueError(f"invalid --base git ref {base_ref!r}: {detail}")
-    base_sha = rev.stdout.strip()
-    posix_rel = rel_path.as_posix()
-    show = subprocess.run(
-        ["git", "-C", str(root), "show", f"{base_sha}:{posix_rel}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if show.returncode != 0:
-        detail = show.stderr.strip() or f"missing `{posix_rel}`"
-        raise ValueError(f"cannot read {posix_rel} at --base {base_ref} ({base_sha[:8]}): {detail}")
-    return show.stdout
-
-
-def baseline_growth_errors(
-    current: dict[str, int] | Counter[str],
-    base: dict[str, int] | Counter[str],
-    base_ref: str,
-    label: str,
-) -> list[str]:
-    """Fail when total baseline entries or any individual entry grew relative to `base_ref`."""
-    errors: list[str] = []
-    cur_total = sum(current.values())
-    base_total = sum(base.values())
-    if cur_total > base_total:
-        errors.append(
-            f"{label} baseline grew vs --base {base_ref}: total {cur_total} > base {base_total}"
-        )
-    for key in sorted(current.keys()):
-        cur_n = current[key]
-        base_n = base.get(key, 0)
-        if cur_n > base_n:
-            errors.append(
-                f"{label} baseline entry grew vs --base {base_ref} for {key}: current {cur_n}, base {base_n}"
-            )
-    return errors
-
-
-def preset_private_api_violations(root: Path, base: str | None = None) -> list[str]:
-    del base  # Zero-tolerance: no allowlist or baseline remains.
+def preset_private_api_violations(root: Path) -> list[str]:
     actual = preset_private_api_counts(root)
     return [
         f"forbidden preset private API {key}: found {actual[key]}"

@@ -42,22 +42,33 @@ return function(D)
 		return out
 	end
 
-	if has_tier("deferred") and require("mare_lib").callable(ctx.tools.register_search_source) then
-		ctx.tools:register_search_source({
-			sources = deferred_sources,
-			prepare = function()
-				-- Uncached deferred servers connect on the first search.
-				for _, n in ipairs(order) do
-					local e = servers[n]
-					if resolve_tier(e.tier) == "deferred" and not e.client and not e.cached and not blocked(e) then
-						if connect(n, true) then
-							e.cached = true
+	local search_registered = false
+	local function sync_search_source()
+		if
+			not search_registered
+			and has_tier("deferred")
+			and require("mare_lib").callable(ctx.tools.register_search_source)
+		then
+			search_registered = true
+			ctx.tools:register_search_source({
+				sources = deferred_sources,
+				prepare = function()
+					if D.startup and D.startup.ensure_loaded then
+						D.startup.ensure_loaded()
+					end
+					-- Uncached deferred servers connect on the first search.
+					for _, n in ipairs(order) do
+						local e = servers[n]
+						if resolve_tier(e.tier) == "deferred" and not e.client and not e.cached and not blocked(e) then
+							if connect(n, true) then
+								e.cached = true
+							end
 						end
 					end
-				end
-			end,
-		})
+				end,
+			})
+		end
 	end
 
-	return { has_tier = has_tier }
+	return { has_tier = has_tier, sync_search_source = sync_search_source }
 end

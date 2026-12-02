@@ -152,6 +152,12 @@ return {
 					regions = { type = "object", additionalProperties = true },
 				}),
 			},
+			["prepare"] = {
+				doc = "Host finished startup plugin loading before initial paint or app/ready.",
+				mode = "emit",
+				scope = "host",
+				expose = "lua",
+			},
 			["presentation-invalidate"] = {
 				doc = "Request owned markdown document recomputation after a display change.",
 				mode = "emit",

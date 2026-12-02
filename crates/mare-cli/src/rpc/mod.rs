@@ -1316,6 +1316,7 @@ impl Conn {
         } else {
             self.session_ctxs.borrow_mut().insert(target_sid, owner);
         }
+        self.sub_wake.notify_one();
         Ok(ctx_id)
     }
 
@@ -2281,6 +2282,7 @@ fn protocol_method_uses_session_id(method: &str) -> bool {
         methods::OPTIONS_GET
             | methods::OPTIONS_SET
             | methods::EVENTS_SUBSCRIBE
+            | methods::SERVICES_LIST
             | methods::SERVICES_REGISTER
             | methods::UI_ATTACH
             | methods::UI_DETACH

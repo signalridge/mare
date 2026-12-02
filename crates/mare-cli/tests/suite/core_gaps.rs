@@ -470,3 +470,58 @@ async fn llm_guards_accessor_schema_validate_params_log_and_wire_history() {
     })
     .await
 }
+
+#[tokio::test]
+async fn retry_preserves_audio_and_video_content_blocks() {
+    local(async {
+        let env = TestEnv::new().await;
+        env.write_session(
+            "2026-01-01T00-00-00_retry-media.jsonl",
+            &[json!({
+                "type": "message",
+                "entry_id": "u1",
+                "parent_entry_id": null,
+                "message": {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "check media" },
+                        { "type": "audio", "mime": "audio/wav", "data": "AAAA", "duration_secs": 1.5, "transcription": "spoken" },
+                        { "type": "video", "mime": "video/mp4", "data": "BBBB", "duration_secs": 2.0 },
+                    ],
+                },
+            })],
+        );
+        let h = env.host().faux(json!([{ "text": "answered once" }])).resume().build().await;
+        expose(&h);
+        global(&h, "A", h.service_table("agent").unwrap());
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let ok: bool = eval(
+            &h,
+            r#"
+            _G.CAPTURED_RETRY_INPUT = nil
+            local done_tx, done_rx = mare.task.channel()
+            local orig_prompt = A.prompt
+            A.prompt = function(self, input, _opts)
+                _G.CAPTURED_RETRY_INPUT = input
+                done_tx:send(true)
+                return { status = "started", turn_id = "fake-turn" }
+            end
+            CM:run("/retry")
+            assert(mare.task.timeout(5000, function() return done_rx:recv() end) == true, "timed out waiting for /retry agent:prompt")
+            A.prompt = orig_prompt
+            local inp = _G.CAPTURED_RETRY_INPUT
+            assert(type(inp) == "table" and #inp == 3, "expected 3 preserved blocks, got " .. tostring(inp and #inp))
+            assert(inp[1].type == "text" and inp[1].text == "check media")
+            assert(inp[2].type == "audio" and inp[2].mime == "audio/wav" and inp[2].data == "AAAA"
+                and inp[2].duration_secs == 1.5 and inp[2].transcription == "spoken")
+            assert(inp[3].type == "video" and inp[3].mime == "video/mp4" and inp[3].data == "BBBB"
+                and inp[3].duration_secs == 2.0)
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -214,7 +214,7 @@ pub fn schema() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
         "methods": {
-            SERVICES_LIST: m(s::<EmptyParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
+            SERVICES_LIST: m(s::<services::ListParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
             SERVICES_REGISTER: m_admin(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
             REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),

@@ -2,7 +2,7 @@
 return function(D)
 	local ctx, llm = D.ctx, D.llm
 	local lib = require("mare_lib")
-	local same = require("mare_lib.same_state")
+	local same = require("mare_lib").same_state
 	local AUTH_VERSION = 1
 
 	--- auth.json helpers shared by providers.

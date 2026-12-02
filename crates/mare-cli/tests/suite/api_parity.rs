@@ -1988,37 +1988,45 @@ fn contract_vocabulary_and_shape_invariants() {
                 }
             }
             const ACCEPTED_DELIVERY_STATUS: &[&str] = &["appended", "queued", "deferred", "triggered"];
+            const TRANSITION_ACCEPTED_STATUS: &[&str] = &["applied", "deferred", "queued"];
+            const RESUME_INPUT_STATUS: &[&str] = &["started", "empty"];
+            const ENQUEUE_RECEIPT_STATUS: &[&str] = &["queued", "stale", "rejected", "cancelled", "indeterminate"];
+            const READ_ONLY_STATUS: &[&str] = &["read_only"];
+            const SEND_OUTPUT_STATUS: &[&str] = &["accepted", "rejected"];
             let mut bad_status = false;
-            if spec.remote() {
-                if plugin_check {
-                    assert!(spec.remote() && spec.confined, "plugins.check fetches through the confined boundary");
-                    assert_eq!(
-                        spec.result["properties"]["data"]["items"]["properties"]["status"]["enum"],
-                        json!(["up_to_date", "outdated", "pinned", "local", "unreachable"]),
-                        "plugin revision statuses are distinct from work statuses"
-                    );
-                } else if fq != "agent.prompt" {
-                    let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
-                    for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
-                        walk_schema_properties(root, &mut |prop, prop_schema| {
-                            if prop == "status"
-                                && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
-                                && vals.iter().any(|v| {
-                                    !v.as_str().is_some_and(|s| {
-                                        allowed.contains(&s)
-                                            || (service == "session" && SESSION_STATUS_VOCAB.contains(&s))
-                                            || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
-                                    })
+            if plugin_check {
+                assert!(spec.remote() && spec.confined, "plugins.check fetches through the confined boundary");
+                assert_eq!(
+                    spec.result["properties"]["data"]["items"]["properties"]["status"]["enum"],
+                    json!(["up_to_date", "outdated", "pinned", "local", "unreachable"]),
+                    "plugin revision statuses are distinct from work statuses"
+                );
+            } else if fq == "agent.prompt" {
+                // explicitly specifies `agent.prompt` acceptance statuses `started | queued`.
+                let st_vals = spec.result["properties"]["status"]["enum"].as_array().unwrap();
+                assert_eq!(st_vals, &vec![json!("started"), json!("queued")]);
+            } else {
+                let result_statuses = if fq == "compact.run" { COMPACT_RUN_RESULTS } else { WORK_STATUS_VOCAB };
+                for (root, allowed) in [(&spec.params, WORK_STATUS_VOCAB), (&spec.result, result_statuses)] {
+                    walk_schema_properties(root, &mut |prop, prop_schema| {
+                        if prop == "status"
+                            && let Some(vals) = prop_schema.get("enum").and_then(Value::as_array)
+                            && vals.iter().any(|v| {
+                                !v.as_str().is_some_and(|s| {
+                                    allowed.contains(&s)
+                                        || (service == "session" && SESSION_STATUS_VOCAB.contains(&s))
+                                        || (fq == "message.append" && ACCEPTED_DELIVERY_STATUS.contains(&s))
+                                        || (fq == "agent.resume_input" && RESUME_INPUT_STATUS.contains(&s))
+                                        || (fq == "session.transition" && TRANSITION_ACCEPTED_STATUS.contains(&s))
+                                        || (fq == "agent.enqueue" && ENQUEUE_RECEIPT_STATUS.contains(&s))
+                                        || (fq == "tools.send_output" && SEND_OUTPUT_STATUS.contains(&s))
+                                        || (service == "session" && !spec.remote() && READ_ONLY_STATUS.contains(&s))
                                 })
-                            {
-                                bad_status = true;
-                            }
-                        });
-                    }
-                } else {
-                    // explicitly specifies `agent.prompt` acceptance statuses `started | queued`.
-                    let st_vals = spec.result["properties"]["status"]["enum"].as_array().unwrap();
-                    assert_eq!(st_vals, &vec![json!("started"), json!("queued")]);
+                            })
+                        {
+                            bad_status = true;
+                        }
+                    });
                 }
             }
             if bad_status {

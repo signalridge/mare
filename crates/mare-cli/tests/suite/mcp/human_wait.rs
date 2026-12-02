@@ -243,6 +243,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        h.emit_app_ready().await;
         expose(&h);
         wait_until(WAIT_SECS, "registered tools", || {
             let h = h.clone();

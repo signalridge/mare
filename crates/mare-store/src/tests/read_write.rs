@@ -733,3 +733,29 @@ fn format_v3_rejects_v2_and_normalizes_header_and_index_vocabulary() {
         }
     }
 }
+
+#[test]
+fn open_rejects_invalid_utf8_in_json_line_like_read_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad-utf8.jsonl");
+    let mut bytes = Vec::new();
+    bytes
+        .extend_from_slice(format!(r#"{{"type":"session","version":{CURRENT_VERSION},"session_id":"s1"}}"#).as_bytes());
+    bytes.push(b'\n');
+    bytes.extend_from_slice(br#"{"type":"message","entry_id":"m1","message":{"role":"user","content":"bad"#);
+    bytes.push(0xff);
+    bytes.extend_from_slice(br#""}}"#);
+    bytes.push(b'\n');
+    std::fs::write(&path, &bytes).unwrap();
+
+    let err_open = SessionFile::open(&path).err().expect("open must reject invalid UTF-8");
+    let err_read = crate::read_entries(&path).unwrap_err();
+    assert!(
+        err_open.to_string().contains("does not parse") && err_open.to_string().contains("line 2"),
+        "expected line 2 parse failure from open: {err_open:#}"
+    );
+    assert!(
+        err_read.to_string().contains("UTF-8") || err_read.to_string().contains("line 2"),
+        "expected invalid UTF-8 error from read_entries: {err_read:#}"
+    );
+}

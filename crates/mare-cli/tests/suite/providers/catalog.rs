@@ -422,7 +422,16 @@ async fn apply_does_not_read_catalog_or_auth_and_headless_first_request_hydrates
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-from-disk", "context_window": 99000}, {"id": "deepseek-flash", "context_window": 42000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/compat", server.base)],
+                9_999_999_999,
+                json!([
+                    {"id": "cached-from-disk", "context_window": 99000},
+                    {"id": "deepseek-flash", "context_window": 42000}
+                ]),
+            ),
         )
         .unwrap();
         let auth_path = env.home.path().join("state/auth.json");
@@ -565,7 +574,13 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-sf", "context_window": 77000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["https://api.deepseek.com"],
+                9_999_999_999,
+                json!([{"id": "cached-sf", "context_window": 77000}]),
+            ),
         )
         .unwrap();
 
@@ -636,10 +651,16 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
             -- 2. Race with invalidate (refresh_gen bump): register a fresh provider with a pending
             --    cache, suspend its hydrate read, trigger auth_set (bumps refresh_gen), then resume
             --    and verify the stale disk payload is NOT written back.
-            mare.fs.write(
-              mare.paths.state .. "/models-cache/raceprov.json",
-              '{"fetched_at": 9999999999, "models": [{"id": "stale-from-old-gen"}]}'
-            )
+            local race_scope = mare.crypto.sha256(mare.json.encode_strict({
+              auth = "same-scope",
+              target = { url = "http://127.0.0.1:1/models" },
+            }))
+            local stale_cache = mare.json.encode({
+              scopes = {
+                [race_scope] = { fetched_at = 9999999999, models = { { id = "stale-from-old-gen" } } },
+              },
+            })
+            mare.fs.write(mare.paths.state .. "/models-cache/raceprov.json", stale_cache)
             local rm = LLM:register_provider({
               provider = "raceprov",
               replace = true,
@@ -658,7 +679,7 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
                 if r_reads == 1 then
                   r_ent_tx:send(true)
                   r_rel_rx:recv()
-                  return '{"fetched_at": 9999999999, "models": [{"id": "stale-from-old-gen"}]}'
+                  return stale_cache
                 end
               end
               return orig_read(p, ...)
@@ -676,7 +697,10 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
             end)
             assert(r_entered == true, "raceprov prepare_request did not enter disk read")
             -- Bump refresh_gen via invalidate (same path as llm/login -> invalidate_catalog)
-            mare.fs.write(mare.paths.state .. "/models-cache/raceprov.json", '{"fetched_at": 9999999999, "models": []}')
+            mare.fs.write(
+              mare.paths.state .. "/models-cache/raceprov.json",
+              mare.json.encode({ scopes = { [race_scope] = { fetched_at = 9999999999, models = mare.json.array({}) } } })
+            )
             LLM:invalidate_catalog("raceprov")
             r_rel_tx:send(true)
             recv_or_timeout(race_done_rx, "race_done")
@@ -1093,7 +1117,13 @@ async fn reload_restores_startup_done_for_current_and_background_hydration() {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-after-reload", "context_window": 55000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["https://api.deepseek.com"],
+                9_999_999_999,
+                json!([{"id": "cached-after-reload", "context_window": 55000}]),
+            ),
         )
         .unwrap();
 
@@ -2934,7 +2964,13 @@ async fn reload_config_changing_provider_preserves_startup_done_for_current_and_
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-after-cfg-reload", "context_window": 61000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["http://127.0.0.1:18001/v1", "http://127.0.0.1:18002/v1"],
+                9_999_999_999,
+                json!([{"id": "cached-after-cfg-reload", "context_window": 61000}]),
+            ),
         )
         .unwrap();
         std::fs::create_dir_all(env.config_dir()).unwrap();

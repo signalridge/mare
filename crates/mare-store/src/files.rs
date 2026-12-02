@@ -287,6 +287,65 @@ pub fn list_sessions_with_unsupported(dir: &Path) -> (Vec<SessionInfo>, Vec<Stri
     (out, unsupported)
 }
 
+/// Append a stat-only path fingerprint (without opening the file) for directory listing invalidation.
+pub(crate) fn write_meta_stamp(out: &mut String, path: &Path) {
+    use std::fmt::Write;
+    let Ok(meta) = std::fs::metadata(path) else {
+        let _ = write!(out, "missing");
+        return;
+    };
+    let mtime_ns =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = write!(
+            out,
+            "{}:{mtime_ns}:{}:{}:{}:{}",
+            meta.len(),
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = write!(out, "{}:{mtime_ns}", meta.len());
+    }
+}
+
+/// Stat-only fingerprint covering the open session index and the session directories queried by
+/// `session.list`. Returns `None` when the index for `root` is not open in this process so
+/// unindexed/degraded states fall back to direct scans.
+pub fn list_stamp(root: &Path, dirs: &[PathBuf]) -> Option<String> {
+    use std::fmt::Write;
+    let idx_stamp = crate::index::peek_open_stamp(root)?;
+    let mut out = String::with_capacity(idx_stamp.len() + dirs.len() * 256);
+    out.push_str(&idx_stamp);
+    for dir in dirs {
+        let _ = write!(out, "|dir:{}=", dir.to_string_lossy());
+        write_meta_stamp(&mut out, dir);
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            out.push_str("|unreadable");
+            continue;
+        };
+        let mut entries: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                crate::compression::is_session_path(&p).then(|| (e.file_name().to_string_lossy().into_owned(), p))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, p) in entries {
+            let _ = write!(out, "|{name}=");
+            write_meta_stamp(&mut out, &p);
+        }
+    }
+    Some(out)
+}
+
 /// Directory name for a cwd: `--Users-me-project--`.
 pub fn cwd_slug(cwd: &Path) -> String {
     let s = cwd.to_string_lossy();

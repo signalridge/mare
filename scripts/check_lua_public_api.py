@@ -21,7 +21,6 @@ from lua_api_boundary import boundary_violations
 from lua_api_legacy import legacy_api_files, legacy_api_violations, rust_lua_string
 from lua_api_require_state import cross_plugin_state_warnings
 from lua_api_rules import (
-    baseline_growth_errors,
     boot_prims_violations,
     builtin_apply_no_yield_violations,
     cordis_underscore_files,
@@ -30,7 +29,6 @@ from lua_api_rules import (
     preset_private_api_violations,
     public_event_violations,
     public_events,
-    read_git_baseline_text,
     third_party_require_warnings,
 )
 from lua_api_runner import (
@@ -53,91 +51,104 @@ __all__ = [
     "ast_grep_matches",
     "audit",
     "audit_specs",
-    "baseline_growth_errors",
+    "entryless_modules",
     "main",
-    "read_git_baseline_text",
     "rust_lua_string",
     "self_test",
 ]
 
-def audit(name: str, base_dir: Path | None = None) -> int:
-    entry = PRESET / "plugins" / f"{name}.lua"
-    if not entry.is_file():
+def entryless_modules(preset: Path = PRESET) -> list[str]:
+    plugin_names = {path.stem for path in (preset / "plugins").glob("*.lua")}
+    lua_dir = preset / "plugins/lua"
+    if not lua_dir.is_dir():
+        return []
+    return sorted({path.stem for path in lua_dir.iterdir()} - plugin_names)
+
+
+def audit(name: str, base_dir: Path | None = None, preset: Path = PRESET) -> int:
+    entry = preset / "plugins" / f"{name}.lua"
+    modules = preset / "plugins/lua" / name
+    single_module = preset / "plugins/lua" / f"{name}.lua"
+    has_entry = entry.is_file()
+    if not has_entry and not modules.is_dir() and not single_module.is_file():
         raise ValueError(f"unknown builtin: {name}")
     with isolated_temp_dir("mare-public-api-", base_dir=base_dir) as directory:
         workspace = Path(directory) / "workspace"
-        workspace_at(workspace)
-        # Contextual typing is essential: the runtime loader is deliberately absent from
-        # this workspace, so an unannotated returned definition otherwise leaves apply(ctx)
-        # untyped and silently permits every cross-service method.
-        source = entry.read_text()
-        definition = re.search(r"(?m)^return \{", source)
-        if definition is None:
-            raise ValueError(f"cannot establish the public PluginDef type for {entry}")
-        annotation_line = source[: definition.start()].count("\n") + 1
-        source = (
-            source[: definition.start()]
-            + "---@type mare.PluginDef\n"
-            + source[definition.start() :]
-        )
-        (workspace / entry.name).write_text(source)
-        modules = PRESET / "plugins/lua" / name
+        workspace_at(workspace, preset=preset)
+        annotation_line = 0
+        files: list[Path] = []
+        if has_entry:
+            # Contextual typing is essential: the runtime loader is deliberately absent from
+            # this workspace, so an unannotated returned definition otherwise leaves apply(ctx)
+            # untyped and silently permits every cross-service method.
+            source = entry.read_text()
+            definition = re.search(r"(?m)^return \{", source)
+            if definition is None:
+                raise ValueError(f"cannot establish the public PluginDef type for {entry}")
+            annotation_line = source[: definition.start()].count("\n") + 1
+            source = (
+                source[: definition.start()]
+                + "---@type mare.PluginDef\n"
+                + source[definition.start() :]
+            )
+            (workspace / entry.name).write_text(source)
+            files.append(entry)
         if modules.is_dir():
             shutil.copytree(modules, workspace / "lua" / name)
-        single_module = PRESET / "plugins/lua" / f"{name}.lua"
+            files += sorted(modules.rglob("*.lua"))
         if single_module.is_file():
             (workspace / "lua").mkdir(exist_ok=True)
             shutil.copy2(single_module, workspace / "lua" / f"{name}.lua")
+            files.append(single_module)
         imports = module_violations(workspace, name)
         reports = diagnose(workspace)
         boundary = boundary_violations(workspace)
         count = len(imports) + len(boundary)
-        files = [entry]
-        if modules.is_dir():
-            files += sorted(modules.rglob("*.lua"))
-        if single_module.is_file():
-            files.append(single_module)
         for error in public_event_violations(files, public_events()):
             print(error)
             count += 1
-        for error in builtin_apply_no_yield_violations([entry]):
-            print(error)
-            count += 1
+        if has_entry:
+            for error in builtin_apply_no_yield_violations([entry]):
+                print(error)
+                count += 1
         for error in boundary:
             relative = Path(error["file"]).relative_to(workspace)
             line = error["line"] - int(
-                relative == Path(entry.name) and error["line"] > annotation_line
+                has_entry and relative == Path(entry.name) and error["line"] > annotation_line
             )
-            source = PRESET / "plugins" / relative
+            source = preset / "plugins" / relative
+            display = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
             print(
-                f"{source.relative_to(ROOT)}:{line}:{error['column']}: {error['code']}: {error['message']}"
+                f"{display}:{line}:{error['column']}: {error['code']}: {error['message']}"
             )
         for error in imports:
             relative = error["file"]
             line = error["line"] - int(
-                relative == Path(entry.name) and error["line"] > annotation_line
+                has_entry and relative == Path(entry.name) and error["line"] > annotation_line
             )
-            source = PRESET / "plugins" / relative
+            source = preset / "plugins" / relative
+            display = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
             print(
-                f"{source.relative_to(ROOT)}:{line}:{error['column']}: public-module: {error['message']}"
+                f"{display}:{line}:{error['column']}: public-module: {error['message']}"
             )
         for uri, diagnostics in sorted(reports.items()):
             relative = Path(unquote(urlparse(uri).path)).relative_to(workspace)
             if relative.parts[0] == "types":
                 # Types are also checked; report against their actual owning source.
-                source = PRESET / relative
+                source = preset / relative
             else:
-                source = PRESET / "plugins" / relative
+                source = preset / "plugins" / relative
+            display = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
             for diagnostic in diagnostics:
                 if diagnostic["code"] not in BOUNDARY_DIAGNOSTICS:
                     continue
                 start = diagnostic["range"]["start"]
                 line = start["line"] + 1
-                if relative == Path(entry.name) and line > annotation_line:
+                if has_entry and relative == Path(entry.name) and line > annotation_line:
                     line -= 1
                 message = diagnostic["message"].replace("\n", " ")
                 print(
-                    f"{source.relative_to(ROOT)}:{line}:{start['character'] + 1}: "
+                    f"{display}:{line}:{start['character'] + 1}: "
                     f"{diagnostic['code']}: {message}"
                 )
                 count += 1
@@ -202,7 +213,6 @@ def main() -> int:
     parser.add_argument("--plugin", action="append", help="audit only this builtin (repeatable)")
     parser.add_argument("--third-party-dir", action="append", help="warn-only audit for a third-party plugins directory")
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--base", help="accepted for compatibility (preset private API lint has no baseline)")
     args = parser.parse_args()
     if not shutil.which("lua-language-server"):
         parser.error("lua-language-server is required")
@@ -222,7 +232,10 @@ def main() -> int:
                 ):
                     print(warning)
             return 0
-        names = args.plugin or sorted(path.stem for path in (PRESET / "plugins").glob("*.lua"))
+        names = args.plugin or (
+            sorted(path.stem for path in (PRESET / "plugins").glob("*.lua"))
+            + entryless_modules()
+        )
         count = sum(audit(name, base_dir=run_dir) for name in names)
         if not args.plugin:
             count += audit_specs(base_dir=run_dir)
@@ -230,16 +243,12 @@ def main() -> int:
                 *legacy_api_violations(legacy_api_files()),
                 *boot_prims_violations(ROOT),
                 *cordis_underscore_violations(cordis_underscore_files(ROOT), root=ROOT),
-                *preset_private_api_violations(ROOT, base=args.base),
+                *preset_private_api_violations(ROOT),
             ):
                 print(error)
                 count += 1
             for warning in cross_plugin_state_warnings(PRESET / "plugins"):
                 print(warning)
-        elif args.base is not None:
-            for error in preset_private_api_violations(ROOT, base=args.base):
-                print(error)
-                count += 1
         print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
         return int(count != 0)
 

@@ -804,36 +804,48 @@ pub(super) async fn open_session(host: &Host) -> Option<(String, String)> {
     Some((identity.id, identity.session_epoch))
 }
 
+async fn list_services(conn: &Rc<Conn>, params: &Option<J>) -> Result<J, proto::RpcError> {
+    let invalid = |message: String| failure("invalid_arguments", message);
+    let lp: proto::services::ListParams = super::params(params).map_err(invalid)?;
+    let host = match lp.session_id.as_deref() {
+        Some(sid) => {
+            let (rt, _) = resolve_session_target(conn, sid, None).await?;
+            let decision = access::authorize(conn, &rt.host, access::Op::Protocol(methods::SERVICES_LIST));
+            access::audit_remote_protocol(conn, &rt.host, methods::SERVICES_LIST, decision);
+            decision.into_protocol_error(methods::SERVICES_LIST)?;
+            rt.host.clone()
+        }
+        None => conn.rpc.ensure_anchor_host_for(conn).await?,
+    };
+    let mut list = vec![];
+    for mut service in host.kernel.service_exports() {
+        let name = service["name"].as_str().unwrap_or_default().to_owned();
+        if let Some(methods) = service["methods"].as_object_mut() {
+            methods.retain(|method, spec| {
+                access::authorize(
+                    conn,
+                    &host,
+                    access::Op::ContractMeta {
+                        service: &name,
+                        method,
+                        access: spec["access"].as_str().unwrap_or_default(),
+                        admin: spec["admin"].as_bool().unwrap_or(false),
+                    },
+                )
+                .is_allowed()
+            });
+            if !methods.is_empty() {
+                list.push(service);
+            }
+        }
+    }
+    Ok(json!({ "data": list }))
+}
+
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |message: String| failure("invalid_arguments", message);
     match method {
-        methods::SERVICES_LIST => {
-            let _: proto::EmptyParams = super::params(params).map_err(invalid)?;
-            let host = conn.rpc.ensure_anchor_host_for(conn).await?;
-            let mut list = vec![];
-            for mut service in host.kernel.service_exports() {
-                let name = service["name"].as_str().unwrap_or_default().to_owned();
-                if let Some(methods) = service["methods"].as_object_mut() {
-                    methods.retain(|method, spec| {
-                        access::authorize(
-                            conn,
-                            &host,
-                            access::Op::ContractMeta {
-                                service: &name,
-                                method,
-                                access: spec["access"].as_str().unwrap_or_default(),
-                                admin: spec["admin"].as_bool().unwrap_or(false),
-                            },
-                        )
-                        .is_allowed()
-                    });
-                    if !methods.is_empty() {
-                        list.push(service);
-                    }
-                }
-            }
-            Ok(json!({ "data": list }))
-        }
+        methods::SERVICES_LIST => Box::pin(list_services(conn, params)).await,
         methods::SERVICES_REGISTER => {
             let _reg_permit =
                 conn.reg_gate.acquire().await.map_err(|_| failure("internal", "registration gate closed"))?;

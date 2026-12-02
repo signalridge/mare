@@ -28,14 +28,15 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             end
 
             local sess = C.cordis:get("session")
-            local res = sess:transition({
+            local ok, err = pcall(sess.transition, sess, {
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
             }, { owner = sess:identity() })
             S.add_record = orig_record
 
-            assert(res.status == 'rejected', tostring(res.status))
-            assert(tostring(res.error):find('injected settled sync failure', 1, true), tostring(res.error))
+            assert(not ok and type(err) == 'table' and err.code == 'session.rejected', tostring(err))
+            assert(type(err.data) == 'table' and err.data.indeterminate == true and err.data.phase == 'initial_handoff', mare.json.encode(err))
+            assert(tostring(err.message):find('injected settled sync failure', 1, true), tostring(err))
             local recs = C.cordis:get("session"):list_records('session/transition-initial').data
             assert(#recs == 1 and recs[1].status == 'pending', 'settled failure must leave only pending')
             return C.cordis:get("session"):info().path
@@ -123,13 +124,14 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
             end
 
             local sess = C.cordis:get("session")
-            local res = sess:transition({
+            local ok, err = pcall(sess.transition, sess, {
                 mode = 'new',
                 initial = { kind = 'input', content = 'retryable plan', source = 'handoff' },
             }, { owner = sess:identity() })
             S.add_record = orig_record
 
-            assert(res.status == 'rejected', tostring(res.status))
+            assert(not ok and type(err) == 'table' and err.code == 'session.rejected', tostring(err))
+            assert(type(err.data) == 'table' and err.data.indeterminate == true and err.data.phase == 'initial_handoff', mare.json.encode(err))
             local recs = C.cordis:get("session"):list_records('session/transition-initial').data
             assert(#recs == 1 and recs[1].status == 'pending', 'failed sync failure must leave only pending')
             return C.cordis:get("session"):info().path

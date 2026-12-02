@@ -198,7 +198,7 @@ async fn handle(
         let arguments = p.clone().unwrap_or_else(|| json!({}));
         let (result, pending) = super::services::REQUEST_ACTIVATIONS
             .scope(RefCell::new(Vec::new()), async {
-                let res = super::services::call(conn, service, operation, arguments).await;
+                let res = Box::pin(super::services::call(conn, service, operation, arguments)).await;
                 let pending = super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                 (res, pending)
             })
@@ -222,7 +222,7 @@ async fn handle(
         methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
             let (result, pending) = super::services::REQUEST_ACTIVATIONS
                 .scope(RefCell::new(Vec::new()), async {
-                    let res = super::services::handle(conn, method, p).await;
+                    let res = Box::pin(super::services::handle(conn, method, p)).await;
                     let pending =
                         super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                     (res, pending)
@@ -378,7 +378,9 @@ async fn handle(
             // identity: only owner writes on the anchor session propagate into runtime defaults
             let sync_base = conn.is_owner()
                 && conn.rpc.anchor_session_id.borrow().as_deref().is_none_or(|d| d == rt.session_id.as_str());
-            options_set(conn, &rt, sp.values, sync_base).await?;
+            let res = options_set(conn, &rt, sp.values, sync_base).await;
+            conn.rpc.wake_events();
+            res?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {

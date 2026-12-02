@@ -233,63 +233,142 @@ return function(ctx, cfg, defaults)
 			load = item.load,
 		}
 	end
-	local directories = mare.plugins.dirs("themes")
-	if not mare.no_user_plugins then
-		for _, dir in ipairs(cfg.dirs or { mare.paths.config .. "/themes" }) do
-			if mare.fs.exists(dir) then
+	local loaded_paths = {}
+	local scanned = false
+	local scan_flight = nil
+	local function theme_dirs()
+		local directories = mare.plugins.dirs("themes")
+		if not mare.no_user_plugins then
+			for _, dir in ipairs(cfg.dirs or { mare.paths.config .. "/themes" }) do
 				directories[#directories + 1] = { dir = dir, name = "user" }
 			end
 		end
+		return directories
 	end
-	for _, d in ipairs(directories) do
-		local files = {}
-		for _, e in ipairs(mare.fs.list(d.dir) or {}) do
-			if e.kind == "file" and (e.name:match("%.lua$") or e.name:match("%.tmTheme$")) then
-				files[#files + 1] = e.name
-			end
+	local function load_theme_entry(d, file)
+		local name = file:gsub("%.lua$", ""):gsub("%.tmTheme$", "")
+		if name == "auto" or name == "dark" or name == "light" then
+			return false
 		end
-		table.sort(files)
-		for _, file in ipairs(files) do
-			local name = file:gsub("%.lua$", ""):gsub("%.tmTheme$", "")
-			if name ~= "auto" and name ~= "dark" and name ~= "light" then
-				local ok, result = pcall(function()
-					local t
-					if file:match("%.tmTheme$") then
-						t = {
-							syntax = assert(mare.fs.read(d.dir .. "/" .. file, { max_bytes = 1024 * 1024 })),
-							palette = {},
-						}
-					else
-						t = assert(loadfile(d.dir .. "/" .. file))()
-						if type(t) == "table" and type(t.syntax_file) == "string" and t.syntax == nil then
-							assert(
-								not t.syntax_file:match("^/") and not t.syntax_file:match("%.%."),
-								"invalid syntax_file path"
-							)
-							t.syntax = assert(mare.fs.read(d.dir .. "/" .. t.syntax_file, { max_bytes = 1024 * 1024 }))
-						end
+		local full_path = d.dir .. "/" .. file
+		if loaded_paths[full_path] then
+			return raw_lookup(name) ~= nil
+		end
+		loaded_paths[full_path] = true
+		local ok, result = pcall(function()
+			local t
+			if file:match("%.tmTheme$") then
+				t = {
+					syntax = assert(mare.fs.read(full_path, { max_bytes = 1024 * 1024 })),
+					palette = {},
+				}
+			else
+				t = assert(loadfile(full_path))()
+				if type(t) == "table" and type(t.syntax_file) == "string" and t.syntax == nil then
+					assert(
+						not t.syntax_file:match("^/") and not t.syntax_file:match("%.%."),
+						"invalid syntax_file path"
+					)
+					t.syntax = assert(mare.fs.read(d.dir .. "/" .. t.syntax_file, { max_bytes = 1024 * 1024 }))
+				end
+			end
+			assert(type(t) == "table", "theme file must return a table")
+			-- Legacy direct named-style tables remain data, not a second implementation.
+			if not t.palette and not t.variants and not t.styles and not t.syntax then
+				t = { styles = t }
+			end
+			t.name = name
+			return definition(t, ctx, d.name)
+		end)
+		if ok then
+			local prev = registry[name]
+			if prev and prev.origin ~= "builtin" then
+				ctx.logger:warn(
+					"theme " .. name .. " (" .. d.name .. ") overrides earlier definition from " .. prev.origin
+				)
+			end
+			registry[name] = result
+			return true
+		end
+		ctx.logger:warn("theme " .. name .. " not loaded: " .. tostring(result))
+		return false
+	end
+	local function resolve_named_from_dirs(target)
+		if type(target) ~= "string" or target == "" or target == "auto" or raw_lookup(target) then
+			return raw_lookup(target) ~= nil
+		end
+		if target:find("[/\\]") or target:find("%.%.") then
+			return false
+		end
+		for _, d in ipairs(theme_dirs()) do
+			if mare.fs.exists(d.dir) then
+				for _, ext in ipairs({ ".lua", ".tmTheme" }) do
+					local file = target .. ext
+					if mare.fs.exists(d.dir .. "/" .. file) then
+						load_theme_entry(d, file)
 					end
-					assert(type(t) == "table", "theme file must return a table")
-					-- Legacy direct named-style tables remain data, not a second implementation.
-					if not t.palette and not t.variants and not t.styles and not t.syntax then
-						t = { styles = t }
-					end
-					t.name = name
-					return definition(t, ctx, d.name)
-				end)
-				if ok then
-					local prev = registry[name]
-					if prev and prev.origin ~= "builtin" then
-						ctx.logger:warn(
-							"theme " .. name .. " (" .. d.name .. ") overrides earlier definition from " .. prev.origin
-						)
-					end
-					registry[name] = result
-				else
-					ctx.logger:warn("theme " .. name .. " not loaded: " .. tostring(result))
 				end
 			end
 		end
+		return raw_lookup(target) ~= nil
+	end
+	local function scan_all_dirs()
+		for _, d in ipairs(theme_dirs()) do
+			if mare.fs.exists(d.dir) then
+				local files = {}
+				for _, e in ipairs(mare.fs.list(d.dir) or {}) do
+					if e.kind == "file" and (e.name:match("%.lua$") or e.name:match("%.tmTheme$")) then
+						files[#files + 1] = e.name
+					end
+				end
+				table.sort(files)
+				for _, file in ipairs(files) do
+					load_theme_entry(d, file)
+				end
+			end
+		end
+	end
+	local function ensure_scanned()
+		if scanned then
+			return
+		end
+		if not coroutine.isyieldable() then
+			return
+		end
+		if scan_flight then
+			local tx, rx = mare.task.channel()
+			scan_flight[#scan_flight + 1] = tx
+			rx:recv()
+			return
+		end
+		local waiters = {}
+		scan_flight = waiters
+		local ok, err = pcall(scan_all_dirs)
+		scan_flight = nil
+		if ok then
+			scanned = true
+		end
+		for _, tx in ipairs(waiters) do
+			pcall(tx.send, tx, true)
+		end
+		if not ok then
+			error(err, 0)
+		end
+	end
+	local function ensure_theme(name)
+		if type(name) ~= "string" or name == "" or name == "auto" then
+			return false
+		end
+		if raw_lookup(name) then
+			return true
+		end
+		if coroutine.isyieldable() then
+			if resolve_named_from_dirs(name) then
+				return true
+			end
+			ensure_scanned()
+		end
+		return raw_lookup(name) ~= nil
 	end
 	for name, value in pairs(cfg.flavors or {}) do
 		assert(type(value) == "table", "config flavor must be a table")
@@ -482,6 +561,7 @@ return function(ctx, cfg, defaults)
 		ctx.bus:emit("theme/changed", snapshot())
 	end
 	function service.list()
+		ensure_scanned()
 		local out = {}
 		for name, d in pairs(registry) do
 			local modes
@@ -502,6 +582,7 @@ return function(ctx, cfg, defaults)
 		return { data = mare.json.array(out) }
 	end
 	function service.inspect()
+		ensure_scanned()
 		local names = {}
 		for name in pairs(defaults.palette(defaults.colors.dark)) do
 			names[name] = true
@@ -539,6 +620,7 @@ return function(ctx, cfg, defaults)
 		return copy(snapshot())
 	end
 	function service.select(_, _, name, opts)
+		ensure_theme(name)
 		-- resolved() raises theme.unknown_theme for a name it does not know (as preview does)
 		resolved(name)
 		if opts and opts.save then
@@ -553,6 +635,7 @@ return function(ctx, cfg, defaults)
 		return snapshot()
 	end
 	function service.preview(_, caller, name)
+		ensure_theme(name)
 		resolved(name)
 		local owner = caller_id(caller) or caller
 		preview_owner = owner
@@ -661,25 +744,87 @@ return function(ctx, cfg, defaults)
 	end, "theme styles")
 	-- a mare.Service: `caller` in a method is the calling plugin's ctx
 	require("mare_lib").service(ctx, "theme", service)
-	-- Invalid startup config is reported, not silently represented as a successful choice.
-	local ok = pcall(resolved, preference())
-	if not ok then
-		pending_preference = preference()
-		mare.o.flavor = "auto"
+	-- Validate/apply what is already in memory synchronously (`0` disk I/O in `apply`). Any custom
+	-- theme names not yet in `registry` stay pending until `ui/prepare` (before first TUI paint)
+	-- or `app/ready`, preserving `mare.o.flavor*` until disk resolution finishes.
+	local startup_resolved = false
+	local initial_pref = preference()
+	local initial_pairs = {}
+	local any_pending_startup = false
+	if initial_pref ~= "auto" and not raw_lookup(initial_pref) then
+		pending_preference = initial_pref
+		any_pending_startup = true
 	end
 	for _, mode in ipairs({ "dark", "light" }) do
 		local n = mode == "dark" and mare.o.flavor_dark or mare.o.flavor_light
 		if n and not raw_lookup(n) then
 			pending_pairs[mode] = n
-			if mode == "dark" then
-				mare.o.flavor_dark = mode
-			else
-				mare.o.flavor_light = mode
-			end
+			any_pending_startup = true
 		end
 	end
-	apply()
+	local function apply_resolved_or_fallback()
+		local cur_pref = preference()
+		if cur_pref ~= "auto" and not raw_lookup(cur_pref) then
+			mare.o.flavor = "auto"
+		end
+		for _, mode in ipairs({ "dark", "light" }) do
+			local n = mode == "dark" and mare.o.flavor_dark or mare.o.flavor_light
+			if n and not raw_lookup(n) then
+				if mode == "dark" then
+					mare.o.flavor_dark = mode
+				else
+					mare.o.flavor_light = mode
+				end
+			end
+		end
+		apply()
+	end
+	if any_pending_startup then
+		-- Paint a valid built-in theme synchronously right away while keeping `mare.o.flavor*`
+		-- intact until custom themes resolve in `ui/prepare` (pre-first-frame) or `app/ready`.
+		if initial_pref ~= "auto" and not raw_lookup(initial_pref) then
+			preview = mare.o["flavor_" .. appearance]
+			if not preview or not raw_lookup(preview) then
+				preview = appearance
+			end
+		end
+		apply()
+		preview = nil
+	else
+		startup_resolved = true
+		apply()
+	end
+	local function resolve_startup_themes()
+		if startup_resolved then
+			return
+		end
+		startup_resolved = true
+		local changed = false
+		if pending_preference then
+			if resolve_named_from_dirs(pending_preference) then
+				mare.o.flavor = pending_preference
+				pending_preference = nil
+				changed = true
+			end
+		end
+		for _, mode in ipairs({ "dark", "light" }) do
+			local n = pending_pairs[mode]
+			if n and resolve_named_from_dirs(n) then
+				if mode == "dark" then
+					mare.o.flavor_dark = n
+				else
+					mare.o.flavor_light = n
+				end
+				pending_pairs[mode] = nil
+				changed = true
+			end
+		end
+		if changed or pending_preference ~= nil or next(pending_pairs) ~= nil then
+			apply_resolved_or_fallback()
+		end
+	end
 	local function report_pending()
+		resolve_startup_themes()
 		for mode, name in pairs(pending_pairs) do
 			ctx.logger:warn("unknown " .. mode .. " theme: " .. name)
 		end
@@ -689,8 +834,14 @@ return function(ctx, cfg, defaults)
 			pending_preference = nil
 		end
 	end
-	ctx:on("app/ready", report_pending)
-	ctx:on("reload/completed", report_pending)
+	ctx:on("ui/prepare", resolve_startup_themes)
+	ctx:on("app/ready", function()
+		report_pending()
+		ctx:spawn(function()
+			pcall(ensure_scanned)
+		end)
+	end)
+	ctx:on("kernel/reloaded", report_pending)
 	ctx:on("ui/background", function(ev)
 		appearance = ev and ev.dark == false and "light" or "dark"
 		if ev and ev.r and ev.g and ev.b then
@@ -706,7 +857,7 @@ return function(ctx, cfg, defaults)
 			return
 		end
 		if ev.name == "flavor" or ev.name == "flavor_dark" or ev.name == "flavor_light" then
-			if not (ev.name == "flavor" and ev.value == "auto") and not raw_lookup(ev.value) then
+			if not (ev.name == "flavor" and ev.value == "auto") and not ensure_theme(ev.value) then
 				ctx.logger:warn("unknown theme: " .. tostring(ev.value))
 				local fallback = valid_options[ev.name] or (ev.name == "flavor" and "auto" or ev.name:sub(8))
 				if ev.name == "flavor" then

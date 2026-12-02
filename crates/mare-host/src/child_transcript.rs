@@ -58,7 +58,9 @@ impl TranscriptState {
     }
 
     fn close(&mut self, id: &str, ok: bool) -> anyhow::Result<()> {
-        self.finish_run(id)?;
+        if ok {
+            self.finish_run(id)?;
+        }
         let mut file = self.file.take().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?;
         file.append(
             &json!({"type":"state", "state":"closed", "ok":ok,
@@ -708,5 +710,30 @@ mod tests {
         assert_eq!(reopened[6]["type"], "state");
         assert_eq!(reopened[6]["state"], "closed");
         assert!(reopened[6]["created_at_ms"].is_i64());
+    }
+
+    #[test]
+    fn close_failure_omits_run_end_and_persists_closed_false_state() {
+        let dir = TempDir::new("mare-child-transcript-fail-test");
+        let spec = json!({
+            "run_id": "run-fail",
+            "seq": 1,
+            "name": "worker",
+            "messages": [
+                {"role": "user", "content": "one"}
+            ]
+        });
+        let transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
+        let path = dir.path().join("agents/run-fail").join(format!("001-{}.jsonl", transcript.id));
+        transcript.close(false).unwrap();
+        let reopened = mare_store::read_fork_snapshot(&path, Some(&transcript.id)).unwrap();
+        assert!(
+            !reopened.iter().any(|e| e["kind"] == "agent/run-end"),
+            "failed run close must omit agent/run-end: {reopened:?}"
+        );
+        let last = reopened.last().unwrap();
+        assert_eq!(last["type"], "state");
+        assert_eq!(last["state"], "closed");
+        assert_eq!(last["ok"], false);
     }
 }

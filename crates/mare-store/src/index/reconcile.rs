@@ -25,6 +25,32 @@ pub fn shared(root: &Path) -> Result<Shared> {
     Ok(s)
 }
 
+/// Stat-only fingerprint of an already-open session index without triggering builds or scans.
+/// Returns `None` when no index connection for `root` is open in this process.
+pub fn peek_open_stamp(root: &Path) -> Option<String> {
+    use std::fmt::Write;
+    let shared = {
+        let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        open.iter().find(|(r, _)| r == root).map(|(_, s)| s.clone())
+    }?;
+    let db_path = root.join(super::DB_NAME);
+    let wal_path = root.join(format!("{}-wal", super::DB_NAME));
+    let ix = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let data_ver = ix.conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).ok()?;
+    let changes = ix.conn.total_changes();
+    let status = match ix.status {
+        super::Status::Ok => 0u8,
+        super::Status::Created => 1,
+        super::Status::Rebuilt(_) => 2,
+    };
+    let mut out = String::with_capacity(128);
+    let _ = write!(out, "idx:{data_ver}:{changes}:{status}|db:");
+    crate::files::write_meta_stamp(&mut out, &db_path);
+    out.push_str("|wal:");
+    crate::files::write_meta_stamp(&mut out, &wal_path);
+    Some(out)
+}
+
 /// Close an idle cached index before its root is removed by an embedding owner.
 /// Active users keep ownership: closing with any outstanding `Shared` fails.
 /// Callers must stop work using this root before calling; later use may reopen it.

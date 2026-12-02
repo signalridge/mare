@@ -477,7 +477,7 @@ pub mod cache {
     /// lines. `perf.preview_cache`.
     pub static PREVIEW: Lru = Lru::new("preview", 256, 4_096);
     /// Syntax-highlighted code blocks and rendered diffs (`Node::Code`, `Node::Diff`, `Node::Unified`).
-    pub static CODE_DIFF: Lru = Lru::new("code_diff", 128, 20_000);
+    pub static CODE_DIFF: Lru = Lru::new("code_diff", 512, 40_000);
 
     impl Lru {
         const fn new(name: &'static str, cap: usize, max_lines: usize) -> Self {
@@ -1042,5 +1042,24 @@ mod tests {
         let mut add_text_theme = Theme::default();
         add_text_theme.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(0xab, 0xcd, 0xef)));
         assert_ne!(render_node(&diff, 80, &add_text_theme, 0), d1);
+    }
+
+    #[test]
+    fn code_diff_cache_holds_over_128_diffs_without_evicting_first_entries() {
+        let theme = Theme::default();
+        let make = |i: usize| Node::Diff {
+            old: format!("let a_{i}: usize = {i};\n"),
+            new: format!("let a_{i}: usize = {};\n", i + 1),
+            path: Some(format!("src/m_{i}.rs")),
+        };
+        for i in 0..160 {
+            let _ = render_node(&make(i), 80, &theme, 0);
+        }
+        for i in [0usize, 64, 128, 159] {
+            let d = make(i);
+            let Node::Diff { old, new, path } = &d else { unreachable!() };
+            let key = cache::code_diff_key(1, &(old, new, path.as_deref()), 80, &theme);
+            let _ = cache::CODE_DIFF.get_or_insert(key, || panic!("diff {i} must stay in CODE_DIFF cache (>128)"));
+        }
     }
 }

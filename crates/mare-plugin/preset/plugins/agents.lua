@@ -34,7 +34,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call
-		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands" })
+		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands", "tasks" })
 		local store = require("agents.store")(ctx, svc)
 		local peers = require("agents.peers")(svc)
 		local list = require("agents.list")(ctx, cfg, store, peers, svc)

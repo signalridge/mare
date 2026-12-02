@@ -60,69 +60,7 @@ return function(mare, deps)
 	-- declared below (one validator for plugin and core options); check_option uses it
 	local check_entry
 
-	local RETIRED_OPTIONS = {
-		permission = "plugins.permissions.preset",
-		working_indicator = "ui.working",
-	}
-
-	local RETIRED_PLUGIN_OPTIONS = {
-		commands = {
-			model_picker_key = { kind = "keymap", action = "model.picker", key = "<M-p>" },
-			model_cycle_key = { kind = "keymap", action = "model.cycle", key = "<M-m>" },
-			effort_down_key = { kind = "keymap", action = "effort.down", key = "<M-,>" },
-			effort_up_key = { kind = "keymap", action = "effort.up", key = "<M-.>" },
-		},
-		agents = {
-			keys = {
-				kind = "keymap",
-				action = "agents",
-				key = "<Left>",
-				hint = "rebind `agents` (`editor`, `<Left>`, `editor_empty`), `agents.back` (`transcript`, `<Esc>`), `agents.prev` (`transcript`, `<M-Left>`), or `agents.next` (`transcript`, `<M-Right>`) via `mare.keymap.set(...)` or pass `false` to disable",
-			},
-		},
-		review = {
-			key = { kind = "keymap", action = "review.viewer", key = "<C-r>" },
-		},
-		ui = {
-			working_interval_ms = { kind = "option", target = "ui.working.text_throttle_ms" },
-		},
-		["provider-openai-compat"] = {
-			endpoints = {
-				hint = "define each endpoint with `mare.provider(name, {...})`",
-			},
-		},
-	}
-
-	local function retired_plugin_option_warning(plugin, key)
-		local p = RETIRED_PLUGIN_OPTIONS[plugin]
-		local spec = p and type(key) == "string" and p[key] or nil
-		if not spec then
-			return nil
-		end
-		if spec.kind == "option" then
-			return ("plugin `%s` option `%s` has been retired; use `%s` instead"):format(plugin, key, spec.target)
-		end
-		if spec.hint then
-			if spec.hint:sub(1, 7) == "plugin " or spec.hint:sub(1, 7) == "option " then
-				return spec.hint
-			end
-			return ("plugin `%s` option `%s` has been retired; %s"):format(plugin, key, spec.hint)
-		end
-		return ('plugin `%s` option `%s` has been retired; rebind `%s` with `mare.keymap.set("editor", "<key>", "%s")` or disable the default (%s) with `mare.keymap.set("editor", "%s", false)`'):format(
-			plugin,
-			key,
-			spec.action,
-			spec.action,
-			spec.key,
-			spec.key
-		)
-	end
-
 	local function check_option(name, value)
-		if RETIRED_OPTIONS[name] then
-			warn(("option `%s` has been retired; use `%s` instead"):format(name, RETIRED_OPTIONS[name]))
-			return false
-		end
 		local o = mare.options[name] or (STRUCT[name] and { type = "table" })
 		if not o then
 			-- state.json also stores plugin-owned runtime keys (model_params, recent_models,
@@ -135,10 +73,6 @@ return function(mare, deps)
 			return false
 		end
 		if name == "ui" then
-			if type(value) == "table" and value.working_interval_ms ~= nil then
-				warn("option `ui.working_interval_ms` has been retired; use `ui.working.text_throttle_ms` instead")
-				value.working_interval_ms = nil
-			end
 			validate_ui_config(value)
 			if type(value) == "table" and value.working ~= nil and o.fields and o.fields.working then
 				local committed_working = type(C.ui) == "table" and type(C.ui.working) == "table" and C.ui.working
@@ -477,19 +411,14 @@ return function(mare, deps)
 						t[k] = nil
 					end
 				else
-					local retired_msg = retired_plugin_option_warning(name, k)
-					if retired_msg then
-						warn(retired_msg)
-					else
-						local near = type(k) == "string" and closest(k, schema) or nil
-						warn(
-							("plugin `%s` has no option `%s`%s"):format(
-								name,
-								tostring(k),
-								near and (" — did you mean `" .. near .. "`?") or ""
-							)
+					local near = type(k) == "string" and closest(k, schema) or nil
+					warn(
+						("plugin `%s` has no option `%s`%s"):format(
+							name,
+							tostring(k),
+							near and (" — did you mean `" .. near .. "`?") or ""
 						)
-					end
+					)
 					t[k] = nil
 				end
 			end
@@ -527,13 +456,11 @@ return function(mare, deps)
 						t[k] = nil
 					end
 				else
-					local retired_msg = retired_plugin_option_warning(name, k)
 					warn(
-						retired_msg
-							or ("plugin `%s` has no option `%s` (it declares no config_schema)"):format(
-								name,
-								tostring(k)
-							)
+						("plugin `%s` has no option `%s` (it declares no config_schema)"):format(
+							name,
+							tostring(k)
+						)
 					)
 					t[k] = nil
 				end
@@ -556,7 +483,7 @@ return function(mare, deps)
 		for name, value in pairs(t) do
 			-- an unknown name only warns (it may be read by code that registers it later); a known
 			-- option's invalid value is taken out, so its default stays
-			if not check_option(name, value) and (mare.options[name] or RETIRED_OPTIONS[name]) then
+			if not check_option(name, value) and mare.options[name] then
 				t[name] = nil
 			end
 			if name == "plugins" and type(value) == "table" then

@@ -396,7 +396,10 @@ return function(D)
 			local user = m and own_prompt(m)
 			-- your message: go to just before it, its text to the input; any
 			-- other node: go to it, the input stays as it is
-			local target = user and e.parent_entry_id or e.entry_id
+			local target = e.entry_id
+			if user then
+				target = e.parent_entry_id
+			end
 			if target == S.leaf then
 				if user then
 					ui.set_editor(user_text(m), { keep_draft = true })

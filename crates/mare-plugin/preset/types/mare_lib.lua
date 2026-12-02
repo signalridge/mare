@@ -4,6 +4,10 @@
 -- grants nothing a plugin couldn't write itself. Load it at run time
 -- (inside `apply` or later).
 
+---@class mare_lib.host_match
+---@field host_of fun(url: any): string
+---@field host_matches fun(host: any, domain: string): boolean
+
 ---@class mare_lib
 local M = {}
 

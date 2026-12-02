@@ -751,7 +751,7 @@ fn create_run_marker(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Visit every session leaf directory under `root`: `<slug>`, `<slug>/archive`, and
+/// Visit every session leaf directory under `root`: `<slug>` and
 /// `<slug>/agents/<run_id>`, without following symlinks.
 pub(crate) fn visit_session_dirs(root: &Path, mut visit: impl FnMut(&Path)) {
     for slug in std::fs::read_dir(root).into_iter().flatten().flatten() {
@@ -760,10 +760,6 @@ pub(crate) fn visit_session_dirs(root: &Path, mut visit: impl FnMut(&Path)) {
         }
         let dir = slug.path();
         visit(&dir);
-        let archive = dir.join("archive");
-        if std::fs::symlink_metadata(&archive).is_ok_and(|m| m.file_type().is_dir()) {
-            visit(&archive);
-        }
         let agents = dir.join("agents");
         if std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir()) {
             for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {

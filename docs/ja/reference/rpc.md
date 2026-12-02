@@ -1283,7 +1283,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `services.list`
 
-パラメーターなし。
+`services.list` parameters.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `ServicesListResult`
 
@@ -2949,7 +2953,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `commit` | `string` |  |  |
 | `content_hash` | `string` |  |  |
 | `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | はい |  |
-| `dir` | `string` | はい |  |
+| `dir` | `string` | はい | Safe logical/relative asset directory label (physical host path is not exposed). |
 | `dirty` | `boolean` |  |  |
 | `dist_digest` | `string` |  |  |
 | `fallback` | `string` |  |  |
@@ -2983,13 +2987,14 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `entry` | `string` | はい |  |
 | `entry_url` | `string` | はい |  |
 | `icon` | `string` |  |  |
+| `methods` | `string[]` | はい |  |
 | `order` | `integer` | はい |  |
 | `panel_id` | `string` | はい |  |
 | `plugin` | `string` | はい |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | はい |  |
 | `requires_remote_admin` | `boolean` | はい |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | はい |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | はい |  |
 | `scope` | `"session" \| "host"` | はい |  |
 | `slot` | `string` | はい |  |
 | `title` | `string` | はい |  |
@@ -3029,7 +3034,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | はい |  |
 | `requires_remote_admin` | `boolean` |  |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | はい |  |
 | `title` | `string` | はい |  |

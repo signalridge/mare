@@ -346,26 +346,9 @@ jobs:
             echo "${tools_dir}/bin"
           } >> "$GITHUB_PATH"
       - name: Check Lua public API
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          base=""
-          zero_sha="0000000000000000000000000000000000000000"
-          if [ -n "${PR_BASE_SHA:-}" ]; then
-            base=$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null || printf '%s' "$PR_BASE_SHA")
-          elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "$PUSH_BEFORE_SHA" != "$zero_sha" ]; then
-            base=$(git merge-base "$PUSH_BEFORE_SHA" HEAD 2>/dev/null || printf '%s' "$PUSH_BEFORE_SHA")
-          elif mb=$(git merge-base origin/main HEAD 2>/dev/null || true) \
-            && [ -n "$mb" ] && [ "$mb" != "$(git rev-parse HEAD)" ]; then
-            base="$mb"
-          elif prev=$(git rev-parse --verify HEAD~1 2>/dev/null); then
-            base="$prev"
-          else
-            base=$(git rev-parse HEAD)
-          fi
           python3 scripts/check_lua_public_api.py --self-test
-          python3 scripts/check_lua_public_api.py --base "$base"
+          python3 scripts/check_lua_public_api.py
 
   build-linux-tests:
     name: build tests (ubuntu-latest)

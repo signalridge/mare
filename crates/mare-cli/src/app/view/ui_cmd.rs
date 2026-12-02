@@ -514,7 +514,15 @@ impl App {
                 if self.select.active() {
                     self.leave_select_mode();
                 }
-                let info = Modal::Info { title, node, scroll: 0, scroll_max: None, context, cursor };
+                let info = Modal::Info {
+                    title,
+                    node,
+                    scroll: 0,
+                    scroll_max: None,
+                    context,
+                    cursor,
+                    render_cache: Default::default(),
+                };
                 if (self.modal.is_none() && self.suspended_approval.is_none())
                     || matches!(self.modal, Some(Modal::Info { .. }))
                 {

@@ -205,6 +205,7 @@ local rate_limit = object({
 local panel_service_requirement = object({
 	service = string,
 	methods = { type = "array", items = string },
+	optional_methods = { type = "array", items = string },
 	capabilities = { type = "array", items = string },
 }, { "service" })
 local panel_spec_v1 = object({

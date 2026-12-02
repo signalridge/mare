@@ -1274,6 +1274,10 @@
 ---@field presentation table<string, any>
 ---@field [string] any
 
+--- Host finished startup plugin loading before initial paint or app/ready.
+--- `ui/prepare` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@alias mare.event.ui__prepare table
+
 --- Request owned markdown document recomputation after a display change.
 --- `ui/presentation-invalidate` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__presentation_invalidate table<string, any>
@@ -1595,6 +1599,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "ui/keymap-changed", listener: (fun(data: mare.event.ui__keymap_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/layout-changed", listener: (fun(data: mare.event.ui__layout_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/markdown-changed", listener: (fun(data: mare.event.ui__markdown_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/prepare", listener: (fun(data: mare.event.ui__prepare, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-invalidate", listener: (fun(data: mare.event.ui__presentation_invalidate, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presentation-render-completed", listener: (fun(data: mare.event.ui__presentation_render_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/presenter-changed", listener: (fun(data: mare.event.ui__presenter_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

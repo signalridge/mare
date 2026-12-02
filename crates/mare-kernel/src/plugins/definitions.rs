@@ -131,7 +131,7 @@ fn parse_lua_panel_services(
                         anyhow::bail!("{ctx}[{i}]: keys must be strings");
                     };
                     let key = ks.to_str()?;
-                    if !matches!(&*key, "service" | "methods" | "capabilities") {
+                    if !matches!(&*key, "service" | "methods" | "optional_methods" | "capabilities") {
                         anyhow::bail!("{ctx}[{i}]: unknown field `{key}`");
                     }
                 }
@@ -140,9 +140,11 @@ fn parse_lua_panel_services(
                     other => anyhow::bail!("{ctx}[{i}].service: expected string, got {}", other.type_name()),
                 };
                 let methods = parse_lua_string_list(&format!("{ctx}[{i}].methods"), item.raw_get("methods")?)?;
+                let optional_methods =
+                    parse_lua_string_list(&format!("{ctx}[{i}].optional_methods"), item.raw_get("optional_methods")?)?;
                 let capabilities =
                     parse_lua_string_list(&format!("{ctx}[{i}].capabilities"), item.raw_get("capabilities")?)?;
-                out.push(PanelServiceRequirement { service, methods, capabilities });
+                out.push(PanelServiceRequirement { service, methods, optional_methods, capabilities });
             }
             Ok(out)
         }
@@ -386,20 +388,9 @@ const DEF_FIELDS: &[&str] = &[
     "apply",
 ];
 
-/// Removed legacy fields and their replacements.
-const REMOVED_FIELDS: &[(&str, &str)] = &[
-    (
-        "optional",
-        "a service the plugin can run without stays out of `inject`: read it with `ctx:get(name)` \
-         (`mare_lib.follow` wraps that), or register into it with `ctx:inject({ name }, fn)`",
-    ),
-    ("cordis", "every plugin is native now; delete the field"),
-    ("startup", "every plugin starts before the host is handed out (there is no deferred start); delete the field"),
-];
-
-/// A removed or unknown field is ignored, and said so the way an unknown option is: on the config
+/// An unknown field is ignored, and said so the way an unknown option is: on the config
 /// warning list (`mare._warnings`: stderr in headless / RPC / ACP, an error under `--strict-config`,
-/// listed by /config and doctor). Nothing is translated: the definition loads as written.
+/// listed by /config and doctor).
 fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyhow::Result<()> {
     let mut warnings = vec![];
     for pair in table.pairs::<Value, Value>() {
@@ -409,17 +400,12 @@ fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyho
         if DEF_FIELDS.contains(&key.as_str()) {
             continue;
         }
-        warnings.push(match REMOVED_FIELDS.iter().find(|(field, _)| *field == key) {
-            Some((field, instead)) => {
-                format!("plugin `{name}` ({file}): field `{field}` was removed and is ignored; {instead}")
-            }
-            None => format!(
-                "plugin `{name}` ({file}): unknown field `{key}` is ignored{}",
-                mare_shared::layout::closest_match(&key, DEF_FIELDS)
-                    .map(|near| format!(" — did you mean `{near}`?"))
-                    .unwrap_or_default()
-            ),
-        });
+        warnings.push(format!(
+            "plugin `{name}` ({file}): unknown field `{key}` is ignored{}",
+            mare_shared::layout::closest_match(&key, DEF_FIELDS)
+                .map(|near| format!(" — did you mean `{near}`?"))
+                .unwrap_or_default()
+        ));
     }
     if warnings.is_empty() {
         return Ok(());
@@ -843,7 +829,7 @@ mod tests {
                                 entry = "panels/overview.html",
                                 scope = "session",
                                 requires_services = {
-                                    { service = "usage", methods = { "list", "get" } },
+                                    { service = "usage", methods = { "list", "get" }, optional_methods = { "reset" } },
                                 },
                                 requires_remote_admin = false,
                                 order = 20,
@@ -869,6 +855,7 @@ mod tests {
         assert_eq!(web.panels[0].panel_id, "overview");
         // Methods are normalized (sorted)
         assert_eq!(web.panels[0].requires_services[0].methods, vec!["get", "list"]);
+        assert_eq!(web.panels[0].requires_services[0].optional_methods, vec!["reset"]);
         // Defaults on second panel
         assert_eq!(web.panels[1].slot, "future_slot");
         assert_eq!(web.panels[1].scope, mare_shared::web_panel::PanelScope::Host);

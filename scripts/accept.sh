@@ -379,42 +379,13 @@ step "required tools" check_required_tools
 [ -f "$work/tools" ] && tools_line=$(cat "$work/tools")
 step "cargo fmt --check" cargo fmt --all --check
 step "stylua --check" stylua --check crates/mare-plugin/preset
-resolve_lua_api_base() {
-	[ "$no_git" -eq 0 ] && [ -e .git ] && have git || return 1
-	head_sha=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
-	upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
-	for ref in main "$upstream" origin/main; do
-		[ -n "$ref" ] || continue
-		git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1 || continue
-		mb=$(git merge-base "$ref" "$head_sha" 2>/dev/null || true)
-		if [ -n "$mb" ] && [ "$mb" != "$head_sha" ]; then
-			printf '%s\n' "$mb"
-			return 0
-		fi
-	done
-	if prev_sha=$(git rev-parse --verify HEAD~1 2>/dev/null); then
-		printf '%s\n' "$prev_sha"
-	else
-		printf '%s\n' "$head_sha"
-	fi
-}
 
 if [ "$is_windows" -eq 1 ]; then
 	na "lua public API selftest" "Linux/macOS only"
 	na "lua public API lint" "Linux/macOS only"
 else
-	lua_api_base=""
-	if lua_api_base=$(resolve_lua_api_base); then
-		:
-	else
-		lua_api_base=""
-	fi
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
-	if [ -n "$lua_api_base" ]; then
-		step "lua public API lint" python3 scripts/check_lua_public_api.py --base "$lua_api_base"
-	else
-		step "lua public API lint" python3 scripts/check_lua_public_api.py
-	fi
+	step "lua public API lint" python3 scripts/check_lua_public_api.py
 fi
 
 case "$(uname -s)" in

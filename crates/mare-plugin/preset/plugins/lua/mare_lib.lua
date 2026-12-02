@@ -309,6 +309,7 @@ end
 -- Internal parser state: selected fields are lazy byte buffers. Parser state is opaque;
 -- final provider messages must be materialized before returning them to callers.
 local stream_fields = setmetatable({}, { __mode = "k" })
+local stream_extras = setmetatable({}, { __mode = "k" })
 
 function M.stream_record(record, keys)
 	local fields = {}
@@ -317,6 +318,8 @@ function M.stream_record(record, keys)
 		record[key] = nil
 	end
 	stream_fields[record] = fields
+	local extra = {}
+	stream_extras[record] = extra
 	return setmetatable(record, {
 		__index = function(_, key)
 			local field = fields[key]
@@ -326,13 +329,14 @@ function M.stream_record(record, keys)
 				end
 				return field.value
 			end
+			return extra[key]
 		end,
-		__newindex = function(t, key, value)
+		__newindex = function(_, key, value)
 			local field = fields[key]
 			if field then
 				field.value, field.buffer = value, nil
 			else
-				rawset(t, key, value)
+				extra[key] = value
 			end
 		end,
 	})
@@ -369,6 +373,12 @@ function M.stream_materialize(record)
 		return record
 	end
 	local out = table.copy(record)
+	local extra = stream_extras[record]
+	if extra then
+		for key, value in pairs(extra) do
+			out[key] = value
+		end
+	end
 	for key in pairs(fields) do
 		out[key] = record[key]
 	end
@@ -2085,9 +2095,9 @@ function M.service(ctx, name, impl)
 	-- unguarded, as before.
 	for k, v in pairs(impl) do
 		if type(v) == "function" then
-			local published = rawget(svc, k)
+			local published = svc[k]
 			impl[k] = function(self, caller, ...)
-				local current = rawget(svc, k)
+				local current = svc[k]
 				if current ~= nil and current ~= published then
 					return current(svc, ...)
 				end
@@ -2197,6 +2207,10 @@ function M.followers(ctx, names)
 	})
 end
 
+local function try_cordis()
+	return require("cordis")
+end
+
 --- Whether `v` can be called: a function, or a callable table. A service's method read through
 --- the tracking proxy of a cordis Service is a callable table, not a function, so
 --- an optional-method check on a service uses this instead of `type(v) == "function"`.
@@ -2209,12 +2223,12 @@ function M.callable(v)
 	if type(v) ~= "table" then
 		return false
 	end
-	local ok, cordis = pcall(require, "cordis")
-	if ok then
+	local ok, cordis = pcall(try_cordis)
+	if ok and type(cordis) == "table" and cordis.proto then
 		return cordis.proto.callable(v)
 	end
 	local mt = getmetatable(v)
-	return type(mt) == "table" and rawget(mt, "__call") ~= nil
+	return type(mt) == "table" and mt.__call ~= nil
 end
 
 --- A stable identity for the plugin a caller ctx belongs to, for per-owner bookkeeping (e.g.
@@ -2656,7 +2670,7 @@ function M.lazy_group(target, methods, loader, opts)
 		for _, m in ipairs(methods) do
 			target[m] = saved[m]
 		end
-		if saved_extra then
+		if saved_extra and extra_fields and extra_target then
 			for _, f in ipairs(extra_fields) do
 				extra_target[f] = saved_extra[f]
 			end
@@ -2691,7 +2705,7 @@ function M.lazy_group(target, methods, loader, opts)
 				captured[m] = fn
 				target[m] = saved[m]
 			end
-			if saved_extra then
+			if saved_extra and extra_fields and extra_target then
 				for _, f in ipairs(extra_fields) do
 					if extra_target[f] == saved_extra[f] then
 						restore(saved, saved_extra)

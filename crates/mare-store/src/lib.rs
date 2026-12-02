@@ -44,7 +44,9 @@ pub use entries::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use entries::{read_header_calls, reset_read_header_calls};
-pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
+pub use files::{
+    SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, list_stamp, session_files,
+};
 pub use format::{CURRENT_VERSION, check_header};
 pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, rollback_path, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
@@ -58,13 +60,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         id: mare_shared::artifact::ArtifactId::SessionJournal,
         root: mare_shared::artifact::Root::State,
         pattern: "sessions/*/*.jsonl",
-        sidecars: &[
-            "sessions/*/*.jsonl.gz",
-            "sessions/*/archive/*.jsonl",
-            "sessions/*/archive/*.jsonl.gz",
-            "sessions/*/agents/*/*.jsonl",
-            "sessions/*/agents/*/*.jsonl.gz",
-        ],
+        sidecars: &["sessions/*/*.jsonl.gz", "sessions/*/agents/*/*.jsonl", "sessions/*/agents/*/*.jsonl.gz"],
         owner: "mare-store",
         format: mare_shared::artifact::Format::Jsonl,
         version: Some(CURRENT_VERSION as u32),
@@ -79,7 +75,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         id: mare_shared::artifact::ArtifactId::SessionLock,
         root: mare_shared::artifact::Root::State,
         pattern: "sessions/*/*.jsonl.lock",
-        sidecars: &["sessions/*/archive/*.jsonl.lock", "sessions/*/agents/*/*.jsonl.lock"],
+        sidecars: &["sessions/*/agents/*/*.jsonl.lock"],
         owner: "mare-store::lock",
         format: mare_shared::artifact::Format::Binary,
         version: None,

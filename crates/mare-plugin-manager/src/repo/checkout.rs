@@ -209,9 +209,31 @@ fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp);
         bail!("{} has an invalid or newly created .git entry; refusing to replace it", dir.display());
     }
-    if dir.exists() {
-        // a leftover without .git (an interrupted older clone): replaced
-        let _ = std::fs::remove_dir_all(dir);
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!("{} already exists without a .git marker; refusing to replace it", dir.display());
+            }
+            let non_empty = std::fs::read_dir(dir)
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                })?
+                .next()
+                .is_some();
+            if non_empty {
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!("{} is non-empty without a .git marker; refusing to replace it", dir.display());
+            }
+            std::fs::remove_dir(dir).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp);
+            })?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e.into());
+        }
     }
     std::fs::rename(&tmp, dir).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&tmp);

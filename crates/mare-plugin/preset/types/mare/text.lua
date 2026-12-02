@@ -357,18 +357,3 @@ function ProjectionStream:finish() end
 function ProjectionStream:close() end
 ---@return mare.ProjectionStream
 function mare.projection.stream() end
-
----@class mare.json
-local JsonInternal = {}
---- Deep-clone a Lua value through strict JSON value representation without JSON text encode/decode.
----@generic T
----@param v T
----@return T
-function JsonInternal._clone_lossless(v) end
-
----@class mare.text
-local TextInternal = {}
---- Parse patch paths and resolve relative targets literally against cwd (matching `apply_patch`).
----@param patch string
----@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
-function TextInternal._patch_paths_resolved(patch) end

@@ -704,7 +704,17 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("anthropic.json"),
-            r#"{"fetched_at":9999999999,"models":[{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","context_window":333000,"max_output":12345,"reasoning":true},{"id":"cached-barrier-model","name":"Cached Barrier","context_window":333000,"max_output":12345,"reasoning":true}]}"#,
+            scoped_models_cache_for_auth_json(
+                "anthropic",
+                "sk-ant-test",
+                "https://api.anthropic.com/v1/models",
+                serde_json::json!({ "limit": "1000" }),
+                9_999_999_999,
+                serde_json::json!([
+                    {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "context_window": 333000, "max_output": 12345, "reasoning": true},
+                    {"id": "cached-barrier-model", "name": "Cached Barrier", "context_window": 333000, "max_output": 12345, "reasoning": true}
+                ]),
+            ),
         )
         .unwrap();
 

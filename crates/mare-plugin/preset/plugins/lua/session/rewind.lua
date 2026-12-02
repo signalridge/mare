@@ -188,7 +188,7 @@ return function(D)
 		if #images > 0 then
 			opts.images = images
 			local saved = (type(e) == "table" and type(e.image_markers) == "table" and e.image_markers)
-				or (type(m) == "table" and type(m._image_markers) == "table" and m._image_markers)
+				or (type(m) == "table" and type(m.image_markers) == "table" and m.image_markers)
 				or nil
 			if saved and #saved > 0 then
 				---@type {text:string,offset:integer}[]

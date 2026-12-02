@@ -412,6 +412,7 @@ return {
 			sub.llm:readiness("mcp", {
 				order = require("mare_lib").READY_ORDER.mcp,
 				prepare = function(event)
+					D.startup.ensure_loaded()
 					flush_cache()
 					if D.startup.flush_headless_approval then
 						D.startup.flush_headless_approval()
@@ -465,11 +466,21 @@ return {
 					end
 					local function pending()
 						local names, awaiting_approval = {}, false
+						local only = mare.config.tools_enabled
+						local ceiling = mare.mode == "child" and mare.args and mare.args.tool_ceiling or nil
+						local allows_list = D.startup.list_allows_server
 						for _, n in ipairs(order) do
 							local e = servers[n]
-							if e.srv.required and tools_allowed(n) then
-								local approval = e.approval_pending and mare.ui.connected() and enabled(e)
-								if (e.connecting and eager(e)) or approval then
+							if tools_allowed(n) then
+								local child_direct = mare.mode == "child"
+									and (allows_list(only, n) or allows_list(ceiling, n))
+									and not blocked(e)
+									and (e.tier == "direct" or D.exposure.has_direct_tools(e))
+								local approval = e.srv.required
+									and e.approval_pending
+									and mare.ui.connected()
+									and enabled(e)
+								if ((e.srv.required or child_direct) and e.connecting and eager(e)) or approval then
 									names[#names + 1] = n
 									awaiting_approval = awaiting_approval or approval
 								end
@@ -497,6 +508,7 @@ return {
 				-- recheck on every prompt, including after a failed or cancelled attempt: a denial
 				-- stops the request before provider I/O
 				ready = function()
+					D.startup.ensure_loaded()
 					for _, n in ipairs(order) do
 						local e = servers[n]
 						if e.srv.required and enabled(e) and tools_allowed(n) then
@@ -524,7 +536,7 @@ return {
 		end)
 
 		D.discovery = require("mcp.discovery")(D)
-		require("mcp.resources")(D)
+		D.resources = require("mcp.resources")(D)
 
 		-- ---- system prompt: server summary + bounded, source-marked server instructions -----------------------
 
@@ -567,6 +579,9 @@ return {
 				order = 9500,
 				interpolate = false, -- server names and descriptions: third-party text, verbatim
 				text = function()
+					if coroutine.isyieldable() then
+						D.startup.ensure_loaded()
+					end
 					local lines = {}
 					local remaining = MAX_TOTAL_INSTRUCTIONS_BYTES
 					for _, n in ipairs(order) do
@@ -624,6 +639,7 @@ return {
 				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|login|cancel|logout|tools <server>)",
 				-- the panel and the subcommands load on first use
 				run = function(args)
+					D.startup.ensure_loaded()
 					return require("mcp.command")({
 						ctx = ctx,
 						servers = servers,
@@ -650,6 +666,7 @@ return {
 				out[#out + 1] = s
 			end
 			local ok, err = pcall(function()
+				D.startup.ensure_loaded()
 				if req.action == "list" then
 					for _, err in ipairs(config_errors) do
 						say("config error: " .. err)
@@ -721,9 +738,13 @@ return {
 		end)
 		require("mare_lib").service(ctx, "mcp", {
 			catalog = function(_, _, tier)
+				D.startup.ensure_loaded()
 				return D.catalog.catalog(tier)
 			end,
 			connecting_count = function()
+				if not D.startup.is_loaded() then
+					return 0
+				end
 				local n = 0
 				for _, entry in pairs(servers) do
 					if entry.connecting then
@@ -734,6 +755,7 @@ return {
 			end,
 			--- list_servers() -> { data = { … }, errors = { … } } (see the top of this file)
 			list_servers = function()
+				D.startup.ensure_loaded()
 				-- no server configured: the answer the actions module would give, without loading
 				-- it (the status bar asks on every draw)
 				if #D.config.order == 0 then
@@ -742,30 +764,38 @@ return {
 				return mcp_service.list_servers()
 			end,
 			list_tools = function(_, _, opts)
+				D.startup.ensure_loaded()
 				return mcp_service.list_tools(opts)
 			end,
 			connect = function(_, _, server)
+				D.startup.ensure_loaded()
 				return mcp_service.connect(server)
 			end,
 			reconnect = function(_, _, server)
+				D.startup.ensure_loaded()
 				return mcp_service.reconnect(server)
 			end,
 			list_resources = function(_, _, opts)
+				D.startup.ensure_loaded()
 				return mcp_service.list_resources(opts)
 			end,
 			read_resource = function(_, _, server, uri)
+				D.startup.ensure_loaded()
 				return mcp_service.read_resource(server, uri)
 			end,
 			list_prompts = function(_, _, opts)
+				D.startup.ensure_loaded()
 				return mcp_service.list_prompts(opts)
 			end,
 			get_prompt = function(_, _, server, name, arguments)
+				D.startup.ensure_loaded()
 				return mcp_service.get_prompt(server, name, arguments)
 			end,
 		})
 
 		-- `mare doctor`: one line per configured server
 		ctx:on("kernel/doctor", function(checks)
+			D.startup.ensure_loaded()
 			for _, err in ipairs(config_errors) do
 				table.insert(checks, { name = "mcp config", ok = false, detail = err })
 			end

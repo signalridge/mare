@@ -154,34 +154,41 @@ fn is_path_like_session_selector(s: &str) -> bool {
 }
 
 async fn list_all_session_pages(host: &Host, archived: bool) -> Result<Vec<J>> {
-    let mut entries = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut params = serde_json::Map::new();
-        params.insert("all".into(), J::Bool(true));
-        params.insert("limit".into(), J::from(200));
-        if archived {
-            params.insert("archived".into(), J::Bool(true));
-        }
-        if let Some(ref c) = cursor {
-            params.insert("cursor".into(), J::String(c.clone()));
-        }
-        let val = crate::rpc::call_service(host, "session", "list", vec![J::Object(params)]).await?;
-        let (page_entries, next_cursor) = match val {
-            J::Object(mut obj) => {
-                let data = obj.remove("data").and_then(|d| d.as_array().cloned()).unwrap_or_default();
-                let next = obj.remove("next_cursor").and_then(|v| v.as_str().map(str::to_owned));
-                (data, next)
+    for attempt in 0..2 {
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        loop {
+            let mut params = serde_json::Map::new();
+            params.insert("all".into(), J::Bool(true));
+            params.insert("limit".into(), J::from(200));
+            if archived {
+                params.insert("archived".into(), J::Bool(true));
             }
-            _ => (Vec::new(), None),
-        };
-        entries.extend(page_entries);
-        match next_cursor {
-            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => cursor = Some(next),
-            _ => break,
+            if let Some(ref c) = cursor {
+                params.insert("cursor".into(), J::String(c.clone()));
+            }
+            let val = match crate::rpc::call_service(host, "session", "list", vec![J::Object(params)]).await {
+                Ok(v) => v,
+                Err(err) if attempt == 0 && err.to_string().contains("stale_session") => break,
+                Err(err) => return Err(err),
+            };
+            let (page_entries, next_cursor) = match val {
+                J::Object(mut obj) => {
+                    let data = obj.remove("data").and_then(|d| d.as_array().cloned()).unwrap_or_default();
+                    let next = obj.remove("next_cursor").and_then(|v| v.as_str().map(str::to_owned));
+                    (data, next)
+                }
+                _ => (Vec::new(), None),
+            };
+            entries.extend(page_entries);
+            match next_cursor {
+                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => cursor = Some(next),
+                _ => return Ok(entries),
+            }
         }
     }
-    Ok(entries)
+    Ok(Vec::new())
 }
 
 /// Resolve a session address to its `.jsonl` path: an existing file path (when `allow_path` is
@@ -336,6 +343,84 @@ mod tests {
                 let resolved_gz = resolve_session(&host, plain.to_str().unwrap(), true, false).await.unwrap();
                 assert_eq!(resolved_gz, gz.to_string_lossy());
                 assert!(resolve_session(&host, plain.to_str().unwrap(), false, false).await.is_err());
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn resolve_session_paginates_past_20_active_and_20_archived_and_retries_stale() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let host = mare_host::Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let stale_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let stale_c = stale_once.clone();
+                let paged = mare_shared::lua::reg::test_sync_fn(
+                    host.lua(),
+                    move |lua, (_self, opts): (mlua::Value, Option<mlua::Table>)| {
+                        let archived =
+                            opts.as_ref().and_then(|t| t.get::<Option<bool>>("archived").ok().flatten()).unwrap_or(false);
+                        let cursor = opts.as_ref().and_then(|t| t.get::<Option<String>>("cursor").ok().flatten());
+                        if !archived && cursor.as_deref() == Some("p2") && stale_c.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return Err(mlua::Error::runtime("stale_session: view changed"));
+                        }
+                        let (items, next): (Vec<J>, Option<&str>) = match (archived, cursor.as_deref()) {
+                            (false, None) => (
+                                (1..=20)
+                                    .map(|i| json!({ "session_id": format!("act-{i:02}"), "path": format!("/s/act-{i:02}.jsonl"), "name": format!("Active {i:02}"), "archived": false }))
+                                    .collect(),
+                                Some("p2"),
+                            ),
+                            (false, Some("p2")) => (
+                                (21..=25)
+                                    .map(|i| json!({ "session_id": format!("act-{i:02}"), "path": format!("/s/act-{i:02}.jsonl"), "name": format!("Active {i:02}"), "archived": false }))
+                                    .collect(),
+                                None,
+                            ),
+                            (true, None) => (
+                                (1..=20)
+                                    .map(|i| json!({ "session_id": format!("arc-{i:02}"), "path": format!("/s/arc-{i:02}.jsonl"), "name": format!("Archived {i:02}"), "archived": true }))
+                                    .collect(),
+                                Some("ap2"),
+                            ),
+                            (true, Some("ap2")) => (
+                                (21..=22)
+                                    .map(|i| json!({ "session_id": format!("arc-{i:02}"), "path": format!("/s/arc-{i:02}.jsonl"), "name": format!("Archived {i:02}"), "archived": true }))
+                                    .collect(),
+                                None,
+                            ),
+                            _ => (Vec::new(), None),
+                        };
+                        mare_shared::lua::json_to_lua(
+                            lua,
+                            &json!({ "data": items, "next_cursor": next }),
+                        )
+                    },
+                )
+                .unwrap();
+                host.service_table("session").unwrap().set("list", paged).unwrap();
+
+                assert_eq!(resolve_session(&host, "act-25", false, false).await.unwrap(), "/s/act-25.jsonl");
+                assert_eq!(resolve_session(&host, "Active 25", false, false).await.unwrap(), "/s/act-25.jsonl");
+                let arc_rejected = resolve_session(&host, "arc-22", false, false).await.unwrap_err().to_string();
+                assert!(arc_rejected.contains("archived"), "{arc_rejected}");
+                assert_eq!(resolve_session(&host, "Archived 22", false, true).await.unwrap(), "/s/arc-22.jsonl");
 
                 host.shutdown().await;
             })

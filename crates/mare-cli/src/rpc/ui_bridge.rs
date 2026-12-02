@@ -201,26 +201,24 @@ pub(super) async fn handle_ui_attach(
         viewport: ap.viewport.clone(),
     };
     let (accepted_takeover, snapshot) = rt.host.shell.attach(att, Some(&rt.session_id));
-    if let Some(ref vp) = ap.viewport {
+    let snapshot = if let Some(ref vp) = ap.viewport {
         apply_viewport(&rt.host, vp).await;
-    }
-    if conn.closed.get() {
-        detach_from_runtime(conn, &rt).await;
-        return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
-    }
-    let snapshot = if ap.viewport.is_some() {
-        rt.host
-            .shell
-            .attach(
-                mare_host::UiAttachment {
-                    conn_id: conn.id,
-                    responder: wants_responder,
-                    takeover: accepted_takeover.iter().cloned().collect(),
-                    viewport: ap.viewport,
-                },
-                Some(&rt.session_id),
-            )
-            .1
+        if conn.closed.get() {
+            detach_from_runtime(conn, &rt).await;
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
+        let cur_identity = super::SessionIdentity::current(&rt.host).await;
+        if cur_identity.as_ref().is_none_or(|cur| cur.id != identity.id || cur.session_epoch != identity.session_epoch)
+        {
+            detach_from_runtime(conn, &rt).await;
+            return Err(proto::RpcError::coded("stale_session", "the session changed while attaching UI viewport"));
+        }
+        match rt.host.shell.snapshot_if_attached(conn.id, Some(&rt.session_id)) {
+            Some(snap) => snap,
+            None => {
+                return Err(proto::RpcError::coded("cancelled", "UI client detached while applying viewport"));
+            }
+        }
     } else {
         snapshot
     };
@@ -547,7 +545,7 @@ pub(super) async fn rpc_send_editor(
             rpc.broadcast_editor_state(session_id, host, &next);
             Some((saved_text, saved_markers, saved_atts, next.revision))
         } else {
-            None
+            return coded_result("busy", "editor buffer changed while resolving submission; retry");
         }
     } else {
         None
@@ -582,14 +580,28 @@ pub(super) async fn rpc_send_editor(
         }
     }
     struct DraftOfferGuard<'a> {
-        shell: &'a mare_host::ui_shell::UiShellState,
+        rpc: &'a RpcRuntime,
+        host: &'a Host,
+        session_id: &'a str,
         draft_id: Option<mare_host::ui_shell::DraftId>,
+        cleared_draft: Option<(String, Vec<String>, Vec<proto::UiEditorAttachment>, u64)>,
+    }
+
+    impl<'a> DraftOfferGuard<'a> {
+        fn disarm(mut self) -> Option<(String, Vec<String>, Vec<proto::UiEditorAttachment>, u64)> {
+            if let Some(id) = self.draft_id.take() {
+                self.host.shell.expire_unclaimed_draft(&id);
+            }
+            self.cleared_draft.take()
+        }
     }
 
     impl Drop for DraftOfferGuard<'_> {
         fn drop(&mut self) {
-            if let Some(id) = self.draft_id.take() {
-                self.shell.expire_unclaimed_draft(&id);
+            if let Some(id) = self.draft_id.take()
+                && self.host.shell.expire_unclaimed_draft(&id)
+            {
+                restore_cleared_draft_if_unchanged(self.rpc, self.host, self.session_id, self.cleared_draft.take());
             }
         }
     }
@@ -605,12 +617,12 @@ pub(super) async fn rpc_send_editor(
             saved_atts.clone(),
         );
         let _ = ev.set("draft_id", id.0.as_str());
-        DraftOfferGuard { shell: &host.shell, draft_id: Some(id) }
+        DraftOfferGuard { rpc, host, session_id, draft_id: Some(id), cleared_draft }
     } else {
-        DraftOfferGuard { shell: &host.shell, draft_id: None }
+        DraftOfferGuard { rpc, host, session_id, draft_id: None, cleared_draft: None }
     };
     let _ = host.kernel.emit("input/submit", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
-    drop(offer_guard);
+    let cleared_draft = offer_guard.disarm();
     let handled = ev.get::<Option<bool>>("handled").ok().flatten().unwrap_or(false);
     let result = if handled {
         ev.get::<Value>("result").ok().filter(|v| !matches!(v, Value::Nil)).and_then(|v| lua.from_value::<J>(v).ok())

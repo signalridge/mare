@@ -1142,6 +1142,10 @@ order = 10
     let local_asset =
         asset_rows.iter().find(|row| row["plugin"] == "local-web-pkg").expect("local-web-pkg in webserver.list_assets");
     assert_eq!(local_asset["prefix"], "/packages/local-web-pkg");
+    assert_eq!(
+        local_asset["dir"], "dist",
+        "list_assets must expose relative dir, not physical host path: {local_asset}"
+    );
     assert_eq!(local_asset["index"], "index.html");
     assert_eq!(local_asset["dist_digest"], local_dist_digest);
     assert_eq!(local_asset["provenance_status"], "local_dev");
@@ -1210,6 +1214,20 @@ order = 10
         .unwrap();
         assert_eq!(m["params"]["prefix"], "/ws-rt");
     }
+    ws.send(Message::Text(
+        json!({ "jsonrpc": "2.0", "id": 60, "method": "webserver.list_assets", "params": {} }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let rt_assets_msg: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(rt_assets_msg["id"], 60, "{rt_assets_msg}");
+    let rt_row = rt_assets_msg["result"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["prefix"] == "/ws-rt")
+        .unwrap_or_else(|| panic!("missing /ws-rt in {rt_assets_msg}"));
+    assert_eq!(rt_row["dir"], "ws-rt-assets", "runtime register_assets must not leak physical host path: {rt_row}");
 
     ws.send(Message::Text(
         json!({
@@ -1557,5 +1575,41 @@ return {
             "signalridge/mare-web must be recorded in user lockfile: {user_lock}"
         );
         drop(child_proj);
+    }
+
+    // 5. Arbitrarily named Lua-only custom UI plugin declaring `web = { prefix = "/ui" }` skips
+    //    default `webserver.ui_package` bootstrap without relying on any hardcoded `"web-ui"` name.
+    {
+        let env_named = TestEnv::new().await;
+        let custom_ui = env_named.config_dir().join("plugins/custom-shell");
+        std::fs::create_dir_all(custom_ui.join("dist")).unwrap();
+        std::fs::write(
+            custom_ui.join("init.lua"),
+            r#"
+return {
+  name = "custom-shell",
+  web = { dir = "dist", prefix = "/ui", index = "index.html", fallback = "index.html" },
+  apply = function(_ctx) end,
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(custom_ui.join("dist/index.html"), "<html>custom-shell-ui</html>").unwrap();
+        let (child_named, banner_named, login_named) =
+            spawn_web_listener_until_banner(&env_named, &["--set", &url_format_arg], &[]);
+        assert!(
+            !banner_named.contains("installing "),
+            "custom Lua UI with web.prefix=/ui must skip auto-install:\n{banner_named}"
+        );
+        let (addr, host_port, cookie, _) = exchange_login_cookie(&login_named).await;
+        let named_resp = raw_http_request(
+            addr,
+            &format!("GET /ui/ HTTP/1.1\r\nHost: {host_port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(named_resp.starts_with("HTTP/1.1 200"), "{named_resp}");
+        assert!(named_resp.contains("<html>custom-shell-ui</html>"), "{named_resp}");
+        assert!(!env_named.config_dir().join("mare-lock.json").exists(), "custom Lua UI must not write mare-lock.json");
+        drop(child_named);
     }
 }
