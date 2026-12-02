@@ -18,7 +18,7 @@ use mare_shared::lua::rt_err;
 pub use attachments::before_attachment_directory_sync;
 pub use session::LuaSessionFile;
 #[cfg(debug_assertions)]
-pub use session::{before_close_marker, before_discard_close};
+pub use session::{before_await_pending_closes, before_close_marker, before_discard_close, before_open_async};
 
 fn closed() -> mlua::Error {
     mlua::Error::runtime("session file is closed")

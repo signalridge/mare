@@ -29,7 +29,7 @@ return function(D)
 		local ok, err, _, _, err_code = add({ type = "name", name = name }, S.file ~= nil, false, nil, function()
 			S.name = name
 			S.name_revision = (S.name_revision or 0) + 1
-		end, { check_in_lock = check_in_lock })
+		end, { check_in_lock = check_in_lock, persist_if_open = true })
 		if not ok then
 			if err_code == "session.revision_conflict" then
 				return nil, tostring(err), err_code
@@ -107,7 +107,7 @@ return function(D)
 				e.provenance = "session-host"
 			end
 			committed_entry = e
-			return add(e, persist, sync, valid)
+			return add(e, persist, sync, valid, nil, { persist_if_open = true })
 		end, owner)
 		if not ok then
 			lib.fail("persist_failed", tostring(err or "session record write failed"))
@@ -360,14 +360,10 @@ return function(D)
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err, qpath, qerr, err_code = add(
-					entry,
-					not readonly and S.file ~= nil,
-					nil,
-					nil,
-					nil,
-					ev.skip_initial_model_quarantine and { skip_quarantine = true } or nil
-				)
+				local ok, err, qpath, qerr, err_code = add(entry, not readonly and S.file ~= nil, nil, nil, nil, {
+					skip_quarantine = ev.skip_initial_model_quarantine and true or nil,
+					persist_if_open = not readonly,
+				})
 				if not ok then
 					D.store.fail_spi(err, qpath, qerr, false, qpath ~= nil, err_code)
 				end
@@ -443,13 +439,23 @@ return function(D)
 			if valid and not valid() then
 				return D.store.stale_result()
 			end
-			local added, aerr, qp, qe, acode = add({
-				type = "custom",
-				kind = kind,
-				entry_id = id,
-				data = data,
-				created_at_ms = lib.to_epoch_ms(mare.task.now()),
-			}, S.file ~= nil, ev.durable, valid, nil, ev.skip_quarantine and { skip_quarantine = true } or nil)
+			local added, aerr, qp, qe, acode = add(
+				{
+					type = "custom",
+					kind = kind,
+					entry_id = id,
+					data = data,
+					created_at_ms = lib.to_epoch_ms(mare.task.now()),
+				},
+				S.file ~= nil,
+				ev.durable,
+				valid,
+				nil,
+				{
+					skip_quarantine = ev.skip_quarantine and true or nil,
+					persist_if_open = true,
+				}
+			)
 			if not added and S.file then
 				return nil, aerr, qp, qe, acode
 			end

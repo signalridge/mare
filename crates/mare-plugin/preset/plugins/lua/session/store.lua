@@ -160,6 +160,7 @@ return function(D)
 
 	local writer_state, active_writes, drain_waiters, retire_snap = "open", 0, {}, nil
 	local commit_mutex = lib.mutex()
+	local ensuring_file = false
 	local deleting = false
 	local function leave_write()
 		active_writes = active_writes - 1
@@ -401,23 +402,77 @@ return function(D)
 
 	local stored_form -- below: the entry as written (images moved to attachment files)
 	local function ensure_file(valid)
-		if S.readonly then
-			error("session is open read-only (another process is writing it)", 0)
+		local function ensure_ready()
+			if S.readonly then
+				error("session is open read-only (another process is writing it)", 0)
+			end
+			if deleting then
+				error("session is being deleted", 0)
+			end
+			if
+				writer_state == "retired"
+				or (writer_state == "draining" and active_writes == 0 and not active_worker)
+				or S.close_failed
+			then
+				error("session writer is retired", 0)
+			end
+			return not (S.file or disabled)
 		end
-		if deleting then
-			error("session is being deleted", 0)
-		end
-		if writer_state == "retired" or (writer_state == "draining" and active_writes == 0) or S.close_failed then
-			error("session writer is retired", 0)
-		end
-		if S.file or disabled then
+		if not ensure_ready() then
 			return
 		end
-		local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
-		local f = open_fn(S.planned)
+		active_writes = active_writes + 1
+		local _write_guard <close> = setmetatable({}, { __close = leave_write })
+		local yieldable = coroutine.isyieldable()
+		local _commit_guard <close> = yieldable and commit_mutex:acquire() or nil
+		if not yieldable and ensuring_file then
+			error("session file creation is already in progress", 0)
+		end
 		if valid and not valid() then
-			pcall(f.close, f)
 			error("session writer request was cancelled or its owner changed", 0)
+		end
+		if not ensure_ready() then
+			return
+		end
+		local expected_id, planned, generation = S.id, S.planned, S.generation
+		ensuring_file = true
+		local _ensuring_guard <close> = lib.guard(function()
+			ensuring_file = false
+		end)
+		local load_helpers = require("session.load_helpers")
+		local pending_file = nil
+		local _pending_guard <close> = lib.guard(function()
+			if pending_file ~= nil then
+				local pf = pending_file
+				pending_file = nil
+				pcall(pf.close, pf)
+			end
+		end)
+		local function fail_ensure(msg)
+			if pending_file ~= nil then
+				local pf = pending_file
+				local close_fn = load_helpers.session_io_fn(pf, pf.close_async, pf.close)
+				pcall(close_fn, pf)
+				pending_file = nil
+			end
+			error(msg, 0)
+		end
+		local function identity_still_valid()
+			return S.id == expected_id
+				and S.generation == generation
+				and S.planned == planned
+				and not S.readonly
+				and not deleting
+				and writer_state ~= "retired"
+				and not S.close_failed
+				and not disabled
+				and S.file == nil
+		end
+		local open_fn = yieldable and mare.store.open_async or mare.store.open
+		local f = open_fn(planned)
+		pending_file = f
+		if not identity_still_valid() or (valid and not valid()) then
+			fail_ensure("session writer request was cancelled or its owner changed")
 		end
 		-- the header and the entries so far go in as one synced batch; if that fails the
 		-- handle (and its lock) is released at once and nothing refers to the file
@@ -431,40 +486,37 @@ return function(D)
 				parent_session_id = S.parent_session_id,
 			},
 		}
-		local planned, generation = S.planned, S.generation
-		S.path = planned -- attachments of copied (forked) entries go next to it
 		for _, e in ipairs(S.list) do
-			local stored = stored_form(e, nil, nil, valid)
+			local stored = stored_form(e, planned, nil, valid)
 			-- Attachment writes can yield. A write already issued may still complete,
 			-- but cancellation must stop the parent and requested record from committing.
-			if valid and not valid() then
-				if S.generation == generation and S.path == planned then
-					S.path = nil
-				end
-				pcall(f.close, f)
-				error("session writer request was cancelled or its owner changed", 0)
+			if not identity_still_valid() or (valid and not valid()) then
+				fail_ensure("session writer request was cancelled or its owner changed")
 			end
 			batch[#batch + 1] = stored
 		end
 		batch[#batch + 1] = { type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
-		local append_fn = require("session.load_helpers").session_io_fn(f, f.append_batch_async, f.append_batch)
+		local append_fn = load_helpers.session_io_fn(f, f.append_batch_async, f.append_batch)
 		local ok, err, lossy = pcall(append_fn, f, batch, { sync = true })
 		if not ok then
-			S.path = nil
-			local close_fn = require("session.load_helpers").session_io_fn(f, f.close_async, f.close)
-			pcall(close_fn, f)
-			error(err, 0)
+			fail_ensure(err)
+		end
+		if not identity_still_valid() then
+			fail_ensure("session writer request was cancelled or its owner changed")
 		end
 		local active, activation_error = pcall(f.activate, f)
 		if not active then
-			S.path = nil
-			pcall(f.close, f)
-			error(activation_error, 0)
+			fail_ensure(activation_error)
 		end
+		pending_file = nil
 		S.file = f
+		S.path = planned
 		S.started = true
 		-- buffered entries reach the file only now: this is where their bytes are replaced
 		warn_lossy_utf8(lossy)
+		if valid and not valid() then
+			error("session writer request was cancelled or its owner changed", 0)
+		end
 	end
 
 	-- pasted images live in `<session>.attachments/` next to the session file, referenced by
@@ -720,7 +772,13 @@ return function(D)
 		local _write_guard <close> = setmetatable({}, { __close = leave_write })
 		local owner, generation = S.id, S.generation
 		local function current()
-			return S.id == owner and S.generation == generation and (not validate or validate())
+			return S.id == owner
+				and S.generation == generation
+				and not deleting
+				and writer_state ~= "retired"
+				and not S.close_failed
+				and (not S.readonly or options.allow_readonly)
+				and (not validate or validate())
 		end
 		if not current() then
 			return nil, "session transaction became stale", nil, nil, "stale_session"
@@ -795,6 +853,8 @@ return function(D)
 				ok, err, needs_quarantine, err_code = nil, "session writer is retired", false, "writer_retired"
 			elseif mare.exec.current() then
 				ok, err = nil, "session publication is unavailable inside a tool call"
+			elseif not coroutine.isyieldable() and ensuring_file then
+				ok, err = nil, "session file creation is already in progress"
 			else
 				local lock_ok, lock_err, lock_code = true, nil, nil
 				if type(options.check_in_lock) == "function" then
@@ -803,85 +863,109 @@ return function(D)
 				if not lock_ok then
 					ok, err, needs_quarantine, err_code = nil, lock_err, false, lock_code
 				else
-					local bind_check = type(options.bind_leaf) == "function" and options.bind_leaf(entries, stored)
-						or nil
-					local function current_in_lock()
-						return current() and (not bind_check or bind_check())
-					end
-					if persisting and not file and S.file then
+					local sync_write = options.sync
+					local prepare_ok, prepare_err = true, nil
+					if options.persist_if_open and S.file and not S.readonly and not disabled then
+						if not persisting then
+							persisting = true
+							prepare_ok, prepare_err = pcall(function()
+								for i, entry in ipairs(entries) do
+									local converted = stored_form(entry, nil, nil, current)
+									if not converted then
+										error("session transaction became stale", 0)
+									end
+									stored[i] = converted
+								end
+							end)
+						end
+						if options.sync_if_open then
+							sync_write = true
+						end
+						if not file then
+							file = S.file
+						end
+					elseif persisting and not file and S.file then
 						file = S.file
 					end
-					local async_append = file and file.append_batch_async
-					local use_async_io = persisting
-						and file
-						and require("session.load_helpers").is_userdata(file)
-						and type(async_append) == "function"
-						and coroutine.isyieldable()
-					if use_async_io then
-						if S.file ~= file or not current_in_lock() then
-							ok, err = nil, "session transaction became stale"
-						else
-							if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
-								pcall(ctx.kernel.mark_call_committed, ctx.kernel)
-							end
-							local ok_append, append_err, lossy = pcall(
-								checked_call,
-								async_append,
-								file,
-								stored,
-								{ sync = options.sync, ack = options.ack }
-							)
-							if not ok_append then
-								ok, err, needs_quarantine = nil, append_err, true
-							else
-								ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
-									warn_lossy_utf8(lossy)
-									local published, publish_error = pcall(session_guard, publish_entries)
-									if not published then
-										return nil,
-											"session committed but publication failed; recovery required: " .. tostring(
-												publish_error
-											),
-											false,
-											"post_commit_failed",
-											"committed"
-									end
-									return true
-								end)
-							end
-						end
+					if not prepare_ok then
+						ok, err, needs_quarantine = nil, prepare_err, persisting
 					else
-						ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
+						local bind_check = type(options.bind_leaf) == "function" and options.bind_leaf(entries, stored)
+							or nil
+						local function current_in_lock()
+							return current() and (not bind_check or bind_check())
+						end
+						local async_append = file and file.append_batch_async
+						local use_async_io = persisting
+							and file
+							and require("session.load_helpers").is_userdata(file)
+							and type(async_append) == "function"
+							and coroutine.isyieldable()
+						if use_async_io then
 							if S.file ~= file or not current_in_lock() then
-								return nil, "session transaction became stale"
-							end
-							if persisting and file then
+								ok, err = nil, "session transaction became stale"
+							else
+								if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
+									pcall(ctx.kernel.mark_call_committed, ctx.kernel)
+								end
 								local ok_append, append_err, lossy = pcall(
 									checked_call,
-									file.append_batch,
+									async_append,
 									file,
 									stored,
-									{ sync = options.sync, ack = options.ack }
+									{ sync = sync_write, ack = options.ack }
 								)
 								if not ok_append then
-									return nil, append_err, true
+									ok, err, needs_quarantine = nil, append_err, true
+								else
+									ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
+										warn_lossy_utf8(lossy)
+										local published, publish_error = pcall(session_guard, publish_entries)
+										if not published then
+											return nil,
+												"session committed but publication failed; recovery required: "
+													.. tostring(publish_error),
+												false,
+												"post_commit_failed",
+												"committed"
+										end
+										return true
+									end)
 								end
-								warn_lossy_utf8(lossy)
 							end
-							-- A committed batch cannot be rolled back by a failed or yielding replacement
-							-- service. The canonical native guard poisons before exposing that failure.
-							local published, publish_error = pcall(session_guard, publish_entries)
-							if not published then
-								return nil,
-									"session committed but publication failed; recovery required: " .. tostring(
-										publish_error
-									),
-									false,
-									"post_commit_failed",
-									"committed"
-							end
-							return true
-						end)
+						else
+							ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
+								if S.file ~= file or not current_in_lock() then
+									return nil, "session transaction became stale"
+								end
+								if persisting and file then
+									local ok_append, append_err, lossy = pcall(
+										checked_call,
+										file.append_batch,
+										file,
+										stored,
+										{ sync = sync_write, ack = options.ack }
+									)
+									if not ok_append then
+										return nil, append_err, true
+									end
+									warn_lossy_utf8(lossy)
+								end
+								-- A committed batch cannot be rolled back by a failed or yielding replacement
+								-- service. The canonical native guard poisons before exposing that failure.
+								local published, publish_error = pcall(session_guard, publish_entries)
+								if not published then
+									return nil,
+										"session committed but publication failed; recovery required: " .. tostring(
+											publish_error
+										),
+										false,
+										"post_commit_failed",
+										"committed"
+								end
+								return true
+							end)
+						end
 					end
 				end
 			end
@@ -917,6 +1001,8 @@ return function(D)
 		end
 		return write_batch({ entry }, {
 			persist = persist,
+			persist_if_open = opts and opts.persist_if_open or nil,
+			sync_if_open = opts and opts.sync_if_open or nil,
 			allow_readonly = true,
 			skip_quarantine = opts and opts.skip_quarantine or nil,
 			bind_leaf = bind_leaf,

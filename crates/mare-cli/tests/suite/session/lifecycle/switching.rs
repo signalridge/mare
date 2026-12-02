@@ -2447,3 +2447,243 @@ async fn cancelled_caller_during_discard_async_keeps_reservation_until_completio
     })
     .await;
 }
+
+#[cfg(debug_assertions)]
+fn collect_quarantine_files(state_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let quarantine_dir = state_root.join("quarantine");
+    match std::fs::read_dir(&quarantine_dir) {
+        Ok(rd) => {
+            for entry in rd {
+                out.push(entry.expect("read quarantine entry").path());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("read quarantine dir {}: {e}", quarantine_dir.display()),
+    }
+    out
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn concurrent_first_yieldable_writes_serialize_through_ensure_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&[]).build().await;
+        expose(&h);
+
+        let initial_path: Option<String> = eval(&h, "return S:info().path").await;
+        assert!(initial_path.is_none(), "fresh host session must start unpersisted");
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_open_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h1 = h.clone();
+        let mut first = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &h1,
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/probe", { idx = 1 }, { sync = true, persist = true })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("first write must pause inside open_async").unwrap();
+            }
+            early = &mut first => {
+                panic!("first write exited before pausing in open_async: {:?}", early);
+            }
+        }
+
+        let mut others = Vec::new();
+        for idx in 2..=6 {
+            let hn = h.clone();
+            let code = format!(
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/probe", {{ idx = {idx} }}, {{ sync = true, persist = true }})
+                return ok == true, tostring(err or "")
+                "#
+            );
+            others.push(tokio::task::spawn_local(async move { eval::<(bool, String)>(&hn, &code).await }));
+        }
+        let hm = h.clone();
+        let mem_write = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &hm,
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/memory-during-ensure", { tag = "mem" })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+        let hname = h.clone();
+        let name_write = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &hname,
+                r#"
+                local ok, err = pcall(S.update, S, "name-during-ensure")
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!first.is_finished(), "first write must still be paused in open_async");
+        assert!(others.iter().all(|t| !t.is_finished()), "competing persistent writes must wait on commit_mutex");
+        assert!(!mem_write.is_finished(), "memory write must serialize on commit_mutex during ensure_file");
+        assert!(!name_write.is_finished(), "name update must serialize on commit_mutex during ensure_file");
+
+        resume_tx.send(()).unwrap();
+
+        let (ok1, err1) = first.await.unwrap();
+        assert!(ok1, "first write failed: {err1}");
+        for (i, t) in others.into_iter().enumerate() {
+            let (ok, err) = t.await.unwrap();
+            assert!(ok, "concurrent write #{} failed: {err}", i + 2);
+        }
+        let (ok_mem, err_mem) = mem_write.await.unwrap();
+        assert!(ok_mem, "concurrent memory write failed: {err_mem}");
+        let (ok_name, err_name) = name_write.await.unwrap();
+        assert!(ok_name, "concurrent name update failed: {err_name}");
+
+        let path: String = eval(&h, "return S:info().path or ''").await;
+        assert!(!path.is_empty(), "session file path must be published");
+        let quarantined = collect_quarantine_files(&env.home.path().join("state"));
+        assert!(quarantined.is_empty(), "unexpected quarantine files: {quarantined:?}");
+
+        let body = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<Value> = body.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect();
+        let headers = rows.iter().filter(|r| r["type"] == "session").count();
+        assert_eq!(headers, 1, "expected exactly 1 session header: {body}");
+        let mut probe_idxs: Vec<i64> = rows
+            .iter()
+            .filter(|r| r["type"] == "custom" && r["kind"] == "concurrent/probe")
+            .map(|r| r["data"]["idx"].as_i64().unwrap())
+            .collect();
+        probe_idxs.sort_unstable();
+        assert_eq!(probe_idxs, vec![1, 2, 3, 4, 5, 6], "missing/duplicate probe records on disk: {body}");
+        assert!(
+            rows.iter().any(|r| {
+                r["type"] == "custom" && r["kind"] == "concurrent/memory-during-ensure" && r["data"]["tag"] == "mem"
+            }),
+            "concurrent memory record lost before S.file publish: {body}"
+        );
+        assert!(
+            rows.iter().any(|r| r["type"] == "name" && r["name"] == "name-during-ensure"),
+            "concurrent session name update lost before S.file publish: {body}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn cancelled_open_async_releases_lock_before_next_open_succeeds() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&[]).build().await;
+        expose(&h);
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_open_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel_wait = cancel.clone();
+        let h1 = h.clone();
+        let mut first = tokio::task::spawn_local(async move {
+            let fut = h1
+                .lua()
+                .load(r#"return S:add_record("cancelled/first", { idx = 1 }, { sync = true, persist = true })"#)
+                .exec_async();
+            tokio::select! {
+                _ = cancel_wait.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("first write must pause inside open_async").unwrap();
+            }
+            early = &mut first => {
+                panic!("first write exited before pausing in open_async: {:?}", early);
+            }
+        }
+
+        cancel.cancel();
+        let res1 = tokio::time::timeout(std::time::Duration::from_secs(3), first)
+            .await
+            .expect("cancelled first write must return promptly")
+            .unwrap();
+        assert!(matches!(res1, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        let (wait_tx, wait_rx) = tokio::sync::oneshot::channel();
+        mare_binding::store::before_await_pending_closes(move || {
+            let _ = wait_tx.send(());
+        });
+
+        let h2 = h.clone();
+        let mut second = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &h2,
+                r#"
+                local ok, err = pcall(S.add_record, S, "after/cancel", { ok = true }, { sync = true, persist = true })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), wait_rx) => {
+                r.expect("second write must observe pending cancelled open in await_pending_closes").unwrap();
+            }
+            early = &mut second => {
+                panic!("second write finished without waiting for pending cancelled open: {:?}", early);
+            }
+        }
+        assert!(!second.is_finished(), "second write must stay blocked until cancelled open releases reservation");
+
+        resume_tx.send(()).unwrap();
+        let (ok2, err2) = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+            .await
+            .expect("second write must finish once cancelled open releases reservation")
+            .unwrap();
+        assert!(ok2, "second write after cancelled open failed: {err2}");
+
+        let path: String = eval(&h, "return S:info().path or ''").await;
+        assert!(!path.is_empty(), "session file path must be published");
+        let quarantined = collect_quarantine_files(&env.home.path().join("state"));
+        assert!(quarantined.is_empty(), "unexpected quarantine files: {quarantined:?}");
+
+        let body = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<Value> = body.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect();
+        let headers = rows.iter().filter(|r| r["type"] == "session").count();
+        assert_eq!(headers, 1, "expected exactly 1 session header: {body}");
+        assert!(
+            rows.iter().any(|r| r["type"] == "custom" && r["kind"] == "after/cancel" && r["data"]["ok"] == true),
+            "after/cancel record missing from disk: {body}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

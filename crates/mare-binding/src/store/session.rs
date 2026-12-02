@@ -32,24 +32,67 @@ pub fn before_discard_close(hook: impl FnOnce() + Send + 'static) {
     *BEFORE_DISCARD_CLOSE.lock().unwrap() = Some(Box::new(hook));
 }
 
+#[cfg(debug_assertions)]
+static BEFORE_OPEN_ASYNC: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn before_open_async(hook: impl FnOnce() + Send + 'static) {
+    *BEFORE_OPEN_ASYNC.lock().unwrap() = Some(Box::new(hook));
+}
+
+#[cfg(debug_assertions)]
+static BEFORE_AWAIT_PENDING_CLOSES: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn before_await_pending_closes(hook: impl FnOnce() + Send + 'static) {
+    *BEFORE_AWAIT_PENDING_CLOSES.lock().unwrap() = Some(Box::new(hook));
+}
+
 #[cfg(test)]
 pub(super) static BEFORE_FINISH_CLOSE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
 static PENDING_CLOSES: Mutex<Vec<(PathBuf, watch::Receiver<bool>)>> = Mutex::new(Vec::new());
 
+struct PendingPathOp(watch::Sender<bool>);
+
+impl Drop for PendingPathOp {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
+fn register_pending_path_op(path: PathBuf) -> PendingPathOp {
+    let (tx, rx) = watch::channel(false);
+    let mut guard = PENDING_CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|(_, r)| !*r.borrow());
+    guard.push((path, rx));
+    PendingPathOp(tx)
+}
+
 pub(super) async fn await_pending_closes(path: &Path) {
     let fname = path.file_name();
-    let pending: Vec<watch::Receiver<bool>> = {
-        let mut guard = PENDING_CLOSES.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|(_, rx)| !*rx.borrow());
-        guard
-            .iter()
-            .filter(|(p, _)| p == path || (fname.is_some() && p.file_name() == fname))
-            .map(|(_, rx)| rx.clone())
-            .collect()
-    };
-    for mut rx in pending {
-        let _ = rx.wait_for(|done| *done).await;
+    loop {
+        let pending: Vec<watch::Receiver<bool>> = {
+            let mut guard = PENDING_CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|(_, rx)| !*rx.borrow());
+            guard
+                .iter()
+                .filter(|(p, _)| p == path || (fname.is_some() && p.file_name() == fname))
+                .map(|(_, rx)| rx.clone())
+                .collect()
+        };
+        if pending.is_empty() {
+            break;
+        }
+        #[cfg(debug_assertions)]
+        let hook = BEFORE_AWAIT_PENDING_CLOSES.lock().unwrap().take();
+        #[cfg(debug_assertions)]
+        if let Some(hook) = hook {
+            hook();
+        }
+        for mut rx in pending {
+            let _ = rx.wait_for(|done| *done).await;
+        }
     }
 }
 
@@ -729,20 +772,30 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             let (existing, auxiliary, create_new, defer_activation) = parsed?;
             await_pending_closes(Path::new(&p)).await;
             let path = PathBuf::from(&p);
-            let f = crate::blocking::spawn(&lua, move || {
+            let open_guard = register_pending_path_op(path.clone());
+            let (open_res, _open_guard) = crate::blocking::spawn(&lua, move || {
+                #[cfg(debug_assertions)]
+                let hook = BEFORE_OPEN_ASYNC.lock().unwrap().take();
+                #[cfg(debug_assertions)]
+                if let Some(hook) = hook {
+                    hook();
+                }
                 // a matching checkpoint lets open validate only what was appended after it
                 let cp = read_checkpoint(&path);
-                if create_new {
+                let res = if create_new {
                     SessionFile::create_new(&path)
                 } else if existing {
                     SessionFile::open_existing(&path, cp.as_ref())
                 } else {
                     SessionFile::open_with(&path, cp.as_ref())
-                }
+                };
+                // Drop order matters: `res` (and any opened flock/session lock) drops first
+                // if this blocking future was aborted, then `open_guard` signals waiters.
+                (res, open_guard)
             })?
             .await
-            .map_err(rt_err)?
             .map_err(rt_err)?;
+            let f = open_res.map_err(rt_err)?;
             let file = Arc::new(SessionState::new(f, sessions_root(), crate::blocking::scope(&lua)));
             Ok(LuaSessionFile {
                 file,
