@@ -344,7 +344,7 @@
 ---@field draft_id? mare.DraftId
 ---@field input_context? any
 
----@class mare.SubagentStartParams
+---@class (exact) mare.SubagentStartParams
 ---@field prompt string
 ---@field type? string
 ---@field name? string

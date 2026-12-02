@@ -1,6 +1,6 @@
 -- ui.input: input routing (queue, submit, steer, follow-up, Esc) and the welcome line;
 -- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply.
----@param D { ctx: mare.Ctx, cfg: table, U: table, service: table, new_session_banner?: fun(): mare.Node|nil }
+---@param D { ctx: mare.Ctx, cfg: table, U: table, service: table, handling_send_editor?: table<table, boolean>, new_session_banner?: fun(): mare.Node|nil }
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local service, redraw_status = D.service.service, D.service.redraw_status

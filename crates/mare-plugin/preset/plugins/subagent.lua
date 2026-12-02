@@ -670,7 +670,7 @@ return {
 			end
 		end
 
-		---@param opts { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
+		---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 		---@param tool_context? mare.ToolContext
 		local function start_impl(opts, tool_context)
 			require_runtime()
@@ -1059,7 +1059,7 @@ return {
 		end
 
 		lib.service(ctx, "subagent", {
-			---@param opts { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
+			---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 			start = function(_, _, opts)
 				local handle_or_err = start_impl(opts)
 				---@cast handle_or_err mare.SubagentHandle
@@ -1342,7 +1342,7 @@ return {
 					return { content = "subagent runtime is unavailable", is_error = true }
 				end
 				a = strip_empty_overrides(a) or a
-				---@type { prompt: string, type?: string, fork?: "none"|"all"|integer, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[], _fork_origin?: {source_session_id: string, source_leaf_entry_id: string}, _history_turn_ends?: integer[], _history_model?: string, _history_effort?: string }
+				---@type { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 				local opts = {
 					prompt = a.prompt,
 					type = a.type,
