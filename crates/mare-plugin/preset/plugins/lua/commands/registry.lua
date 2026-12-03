@@ -317,11 +317,8 @@ function M.create(ctx)
 			end
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
-		local await_async = not return_outcome
-			and caller_ctx ~= nil
-			and not rawequal(caller_ctx, ctx)
-			and coroutine.isyieldable()
-		local ok, res, extra = avail.with_await_async(await_async, function()
+		local await_async = not return_outcome and coroutine.isyieldable()
+		local ok, res, extra = mare_lib.with_command_await(await_async, function()
 			return pcall(target.run, args, input)
 		end)
 		if return_outcome then

@@ -8552,3 +8552,95 @@ async fn clone_command_preserves_coded_fork_errors() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn owner_ctx_commands_run_resume_awaits_snapshot() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("S1_OWNER_PROMPT")).await;
+            assert!(p1["error"].is_null(), "{p1}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"commands.run","params":{"session_id":s1,"line":"/new"}}),
+            )
+            .await;
+            let new_reply = read_reply(&mut cr, 3).await;
+            assert!(new_reply["error"].is_null(), "/new failed: {new_reply}");
+            let s2 = new_reply["result"]["result"]["session_id"].as_str().unwrap().to_string();
+            assert_ne!(s2, s1);
+
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s1}}),
+            )
+            .await;
+            let close_reply = read_reply(&mut cr, 4).await;
+            assert!(close_reply["error"].is_null(), "session.close failed: {close_reply}");
+            assert!(rpc.manager.session(&s1).is_err(), "s1 must be closed before /resume");
+
+            rt2.host.lua().globals().set("CM", rt2.host.service_table("commands").unwrap()).unwrap();
+            rt2.host.lua().globals().set("TARGET_SID", s1.clone()).unwrap();
+            let resumed_sid: String = rt2
+                .host
+                .lua()
+                .load(
+                    r#"
+                    local out = CM:run("/resume " .. TARGET_SID)
+                    assert(type(out) == "table" and type(out.result) == "table", "owner CM:run(/resume) must return { result = ... }")
+                    return out.result.session_id
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(resumed_sid, s1, "owner-context CM:run(/resume <id>) must await and return target session_id");
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must be loaded after owner-context CM:run(/resume <id>) returns");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn clone_command_preserves_coded_corrupt_fork_error_with_cannot_fork_prefix() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let sess_tbl = rt1.host.service_table("session").unwrap();
+            sess_tbl
+                .set(
+                    "fork",
+                    rt1.host
+                        .lua()
+                        .load(r#"return function() error(mare.error("corrupt", "Cannot fork: session file is corrupt"), 0) end"#)
+                        .eval::<mlua::Function>()
+                        .unwrap(),
+                )
+                .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"commands.run","params":{"session_id":s1,"line":"/clone"}}),
+            )
+            .await;
+            let corrupt_reply = read_reply(&mut cr, 2).await;
+            assert!(corrupt_reply["error"].is_object(), "{corrupt_reply}");
+            assert_eq!(
+                corrupt_reply["error"]["data"]["code"], "corrupt",
+                "/clone must preserve coded corrupt error even when message starts with 'Cannot fork:': {corrupt_reply}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

@@ -731,4 +731,14 @@ function M.sanitize_label(value) end
 ---@return string
 function M.retain_with_notice(text, max_bytes, max_lines, suffix) end
 
+--- Run `fn()` with the per-coroutine command-await flag set, restoring any prior value on exit.
+---@param flag boolean
+---@param fn fun(): ...
+---@return ...
+function M.with_command_await(flag, fn) end
+
+--- Whether the active coroutine was entered by a yieldable command caller expecting async completion.
+---@return boolean
+function M.should_await_command() end
+
 return M

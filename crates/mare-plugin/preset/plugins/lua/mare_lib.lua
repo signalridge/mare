@@ -3125,4 +3125,28 @@ function M.retain_with_notice(text, max_bytes, max_lines, suffix)
 	return mare.text.cut(notice, max_bytes)
 end
 
+local await_by_co = setmetatable({}, { __mode = "k" })
+
+--- Run `fn()` with the per-coroutine command-await flag set, restoring any prior value via `<close>`.
+function M.with_command_await(flag, fn)
+	local co = coroutine.running()
+	if not co then
+		return fn()
+	end
+	local prev = await_by_co[co]
+	await_by_co[co] = flag == true or nil
+	local _restore <close> = setmetatable({}, {
+		__close = function()
+			await_by_co[co] = prev
+		end,
+	})
+	return fn()
+end
+
+--- Whether the active coroutine was entered by a yieldable command caller expecting async completion.
+function M.should_await_command()
+	local co = coroutine.running()
+	return co ~= nil and await_by_co[co] == true
+end
+
 return M

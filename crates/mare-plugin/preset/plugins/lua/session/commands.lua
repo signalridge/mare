@@ -150,7 +150,7 @@ return function(D)
 		-- callers of run() and for pickers that return after a turn started)
 		availability = { "idle", "session" },
 		run = function(args)
-			local await_async = require("commands.availability").should_await_async()
+			local await_async = require("mare_lib").should_await_command()
 			if refuse_busy("/resume") then
 				if await_async then
 					return false, "cannot run /resume while a turn or session switch is in progress"
@@ -461,10 +461,13 @@ return function(D)
 			local ok, cloned = pcall(svc.fork, svc, { session_id = S.id })
 			if not ok then
 				local msg = error_message(cloned)
-				local is_empty_refusal = msg:find("no recorded completed turn", 1, true) ~= nil
-					or msg:find("Cannot fork", 1, true) ~= nil
-					or msg:find("has no persisted file", 1, true) ~= nil
-				if not is_empty_refusal and type(cloned) == "table" and type(cloned.code) == "string" then
+				local err_code = type(cloned) == "table" and (cloned --[[@as table]]).code or nil
+				local is_empty_refusal = (err_code == nil or err_code == "invalid_arguments" or err_code == "internal")
+					and (
+						msg:find("no recorded completed turn", 1, true) ~= nil
+						or msg:find("has no persisted file", 1, true) ~= nil
+					)
+				if not is_empty_refusal and type(err_code) == "string" then
 					ui.notify(msg, "warning")
 					error(cloned, 0)
 				end
