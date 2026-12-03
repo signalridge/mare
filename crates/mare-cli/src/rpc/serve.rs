@@ -585,7 +585,7 @@ pub(crate) async fn serve_with_io<R>(
                                 trace.finish(&Err(err.clone()), 0);
                                 let _ = c.send(&Message::rpc_error(Some(id.clone()), err));
                             } else if !c.closed.get() {
-                                c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                                c.refresh_post_flush_filter_outcome(&mut outcome, &mut activations);
                                 shutdown_ok = is_shutdown && outcome.is_ok();
                                 trace.finish(&outcome, activations.len());
                                 let reply_ok = outcome.is_ok();

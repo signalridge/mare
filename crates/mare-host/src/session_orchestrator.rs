@@ -2493,6 +2493,9 @@ impl SessionOrchestrator {
         if host.shell.is_external_editor_running() || host.shell.is_working() {
             return true;
         }
+        if host.lua().app_data_ref::<crate::agent_tree::Scope>().is_some_and(|s| s.active_count() > 0) {
+            return true;
+        }
         is_lua_session_busy(host)
     }
 
@@ -4178,6 +4181,66 @@ mod tests {
                 let _ = orch.shutdown_all().await;
                 let _ = std::fs::remove_file(mare_store::lock_path(&path));
                 let _ = std::fs::remove_dir_all(&dir_a);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_if_unused_refuses_when_native_agent_scope_is_reserved_without_reporting_plugins() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-orch-scope-reserve-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+
+                let sid = "ffff7777-0000-0000-0000-000000000007";
+                let path = dir.join("scope.jsonl");
+                std::fs::write(
+                    &path,
+                    format!("{}\n", json!({ "type": "session", "version": 3, "session_id": sid, "cwd": dir })),
+                )
+                .unwrap();
+
+                let orch = SessionOrchestrator::new_multi();
+                let ext = Rc::new(StubLifecycleExt::new(dir.clone()));
+                ext.selectors.borrow_mut().insert(sid.to_owned(), path.clone());
+                orch.set_ext(ext);
+
+                let anchor = Host::new(test_opts(dir.clone())).await.unwrap();
+                let owner = OrchestratorCaller::host();
+
+                let snap = orch.load(&owner, &anchor, &json!({ "session_id": sid })).await.unwrap();
+                assert_eq!(snap["session_id"], json!(sid));
+                let rt = orch.session(sid).unwrap();
+                assert!(!is_lua_session_busy(&rt.host), "reporting plugins should be absent/idle in test host");
+
+                let root_scope = rt
+                    .host
+                    .lua()
+                    .app_data_ref::<crate::agent_tree::Scope>()
+                    .expect("host must attach native agent_tree::Scope")
+                    .clone();
+                let session_scope = root_scope.session_scope();
+                let (_child_scope, reservation) = session_scope.reserve().unwrap();
+
+                let held = orch.close(&owner, &anchor, &json!({ "session_id": sid, "if_unused": true })).await.unwrap();
+                assert_eq!(
+                    held,
+                    json!({ "closed": false, "reason": "in_use" }),
+                    "active native child scope reservation must block if_unused close even without reporting plugins"
+                );
+                assert!(orch.session(sid).is_ok(), "runtime must remain intact while reservation is held");
+
+                drop(reservation);
+                let closed =
+                    orch.close(&owner, &anchor, &json!({ "session_id": sid, "if_unused": true })).await.unwrap();
+                assert_eq!(closed, json!({ "closed": true }));
+                assert!(orch.session(sid).is_err(), "idle runtime must close once reservation drops");
+
+                anchor.shutdown().await;
+                let _ = orch.shutdown_all().await;
+                let _ = std::fs::remove_file(mare_store::lock_path(&path));
+                let _ = std::fs::remove_dir_all(&dir);
             })
             .await;
     }

@@ -138,6 +138,15 @@ pub(super) async fn cleanup_conn(conn: &Rc<Conn>) {
     conn.global_registrations.borrow_mut().clear_ui_detach_ids();
 }
 
+pub(super) fn is_live_ui_responder(conn: &Conn, host: &Host) -> bool {
+    let host_key = std::ptr::from_ref(host) as usize;
+    host.shell.is_responder(conn.id)
+        && conn.is_answerer_on(host)
+        && !conn.ui_revoked_on(host_key)
+        && host.answerer.has_saved_ui(conn.id)
+        && access::authorize(conn, host, access::Op::Answerer).is_allowed()
+}
+
 pub(super) async fn handle_ui_attach(
     conn: &Rc<Conn>,
     p: &Option<J>,
@@ -256,17 +265,13 @@ pub(super) async fn handle_ui_attach(
         snapshot
     };
 
-    let host_key = Arc::as_ptr(&rt.host) as usize;
-    let responder = wants_responder
-        && rt.host.shell.is_responder(conn.id)
-        && conn.is_answerer_on(&rt.host)
-        && !conn.ui_revoked_on(host_key)
-        && rt.host.answerer.has_saved_ui(conn.id)
-        && access::authorize(conn, &rt.host, access::Op::Answerer).is_allowed();
+    let responder = wants_responder && is_live_ui_responder(conn, &rt.host);
 
     if responder {
         super::queue_ui_ready_for_conn(conn, &rt.host, activations);
         activations.push(super::PendingActivation::ResumeAnswerer(responder_reply_hold));
+        activations
+            .push(super::PendingActivation::UiAttach { host: rt.host.clone(), session_id: rt.session_id.clone() });
     } else {
         drop(responder_reply_hold);
     }

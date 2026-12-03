@@ -317,7 +317,8 @@ function M.create(ctx)
 			end
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
-		local ok, res, extra = pcall(target.run, args, input)
+		local run_opts = { await_async = not return_outcome and is_remote_caller(caller_ctx) }
+		local ok, res, extra = pcall(target.run, args, input, run_opts)
 		if return_outcome then
 			if not ok then
 				local msg = "/" .. name .. ": " .. avail.format_error(res)

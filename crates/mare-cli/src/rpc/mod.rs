@@ -1449,6 +1449,10 @@ enum PendingActivation {
     },
     UiReady(Arc<Host>),
     ResumeAnswerer(Option<AnswererActivationHold>),
+    UiAttach {
+        host: Arc<Host>,
+        session_id: String,
+    },
     RegistrationNotes(PendingRegistrationDelivery),
 }
 
@@ -2071,37 +2075,68 @@ impl Conn {
         Ok((mode, session_epoch, seq, activation))
     }
 
-    /// Re-align `filter_only` reply `(session_epoch, seq)` to the post-flush tail right before
-    /// sending the response so `reply.seq` never trails events drained during `flush_events().await`.
+    /// Re-align `filter_only` reply `(session_epoch, seq)` and `ui.attach` `responder` ownership
+    /// to live state right after `flush_events().await` and before sending the response so the
+    /// reply never trails flushed events or claims ownership already revoked during the flush.
     pub(super) fn refresh_post_flush_filter_outcome(
         &self,
         outcome: &mut Result<J, proto::RpcError>,
-        activations: &[PendingActivation],
+        activations: &mut Vec<PendingActivation>,
     ) {
         let Ok(value) = outcome else { return };
         let anchor_sid = self.rpc.anchor_session_id.borrow().clone();
-        for act in activations {
-            if let PendingActivation::Filter { session_ids, .. } = act
-                && let Some(sid) = anchor_sid
-                    .as_deref()
-                    .filter(|d| session_ids.iter().any(|s| s == d))
-                    .or_else(|| session_ids.first().map(String::as_str))
-                && let Some(host) = self
-                    .rpc
-                    .manager
-                    .session(sid)
-                    .ok()
-                    .map(|rt| rt.host.clone())
-                    .or_else(|| self.rpc.attached_host.clone())
-            {
-                let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail();
-                *value = serde_json::to_value(proto::EventsSubscribeResult {
-                    mode: proto::SubscribeMode::Live,
-                    session_epoch: cur_epoch,
-                    seq: cur_tail + 1,
-                })
-                .unwrap_or(J::Null);
+        let mut stale_ui_hosts: Vec<Arc<Host>> = Vec::new();
+        for act in activations.iter() {
+            match act {
+                PendingActivation::Filter { session_ids, .. } => {
+                    if let Some(sid) = anchor_sid
+                        .as_deref()
+                        .filter(|d| session_ids.iter().any(|s| s == d))
+                        .or_else(|| session_ids.first().map(String::as_str))
+                        && let Some(host) = self
+                            .rpc
+                            .manager
+                            .session(sid)
+                            .ok()
+                            .map(|rt| rt.host.clone())
+                            .or_else(|| self.rpc.attached_host.clone())
+                    {
+                        let (cur_epoch, cur_tail) = host.kernel.event_log().session_tail();
+                        *value = serde_json::to_value(proto::EventsSubscribeResult {
+                            mode: proto::SubscribeMode::Live,
+                            session_epoch: cur_epoch,
+                            seq: cur_tail + 1,
+                        })
+                        .unwrap_or(J::Null);
+                    }
+                }
+                PendingActivation::UiAttach { host, session_id } => {
+                    let still_responder = ui_bridge::is_live_ui_responder(self, host)
+                        && host
+                            .kernel
+                            .event_log()
+                            .session_identity()
+                            .0
+                            .as_deref()
+                            .is_none_or(|id| id == session_id.as_str());
+                    if !still_responder {
+                        if let Some(obj) = value.as_object_mut() {
+                            obj.insert("responder".to_owned(), J::Bool(false));
+                        }
+                        stale_ui_hosts.push(host.clone());
+                    }
+                }
+                _ => {}
             }
+        }
+        if !stale_ui_hosts.is_empty() {
+            activations.retain(|act| match act {
+                PendingActivation::UiReady(h) | PendingActivation::UiAttach { host: h, .. } => {
+                    !stale_ui_hosts.iter().any(|stale| Arc::ptr_eq(h, stale))
+                }
+                PendingActivation::ResumeAnswerer(_) => false,
+                _ => true,
+            });
         }
     }
 
@@ -2200,6 +2235,7 @@ impl Conn {
                         }
                         self.rpc.resume_parked_answerers(self.id);
                     }
+                    PendingActivation::UiAttach { .. } => {}
                     PendingActivation::RegistrationNotes(mut delivery) => {
                         let superseded = std::mem::take(&mut delivery.superseded);
                         let targets = std::mem::take(&mut delivery.targets);

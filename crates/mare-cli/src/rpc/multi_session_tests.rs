@@ -7974,8 +7974,9 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
                 .to_string();
             assert_ne!(s3, s2, "/clone must return cloned session_id: {clone_reply}");
 
-            // 5. `/clear` alias creates another fresh empty session, `/clone` on empty session returns an error,
-            // and `/resume <id>` runs asynchronously via spawn.
+            // 5. `/clear` alias creates another fresh empty session, `/clone` on empty session returns
+            // coded domain error `commands.command_failed`, and `/resume <id>` awaits completion and
+            // returns the target session snapshot.
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":7,"method":"commands.run","params":{"session_id":s3,"line":"/clear"}}),
@@ -7999,17 +8000,31 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
                 empty_clone_reply["error"].is_object(),
                 "empty /clone should fail cleanly when no turn is recorded: {empty_clone_reply}"
             );
-            assert_eq!(
+            assert_ne!(
                 empty_clone_reply["error"]["code"], -32603,
-                "unexpected empty /clone error: {empty_clone_reply}"
+                "empty /clone must not leak -32603 internal error: {empty_clone_reply}"
+            );
+            assert_eq!(
+                empty_clone_reply["error"]["data"]["code"], "commands.command_failed",
+                "unexpected empty /clone data.code: {empty_clone_reply}"
+            );
+            assert!(
+                empty_clone_reply["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Cannot fork") || m.contains("has no persisted file")),
+                "empty /clone error message must explain fork refusal: {empty_clone_reply}"
             );
 
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s1}})).await;
-            let load_reply = read_reply(&mut cr, 9).await;
-            assert!(load_reply["error"].is_null(), "session.load failed: {load_reply}");
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"commands.run","params":{"session_id":s4,"line":format!("/resume {s1}")}}),
+            )
+            .await;
+            let resume_reply = read_reply(&mut cr, 9).await;
+            assert!(resume_reply["error"].is_null(), "commands.run /resume failed: {resume_reply}");
             assert_eq!(
-                load_reply["result"]["session_id"], s1,
-                "session.load must return loaded session_id: {load_reply}"
+                resume_reply["result"]["result"]["session_id"], s1,
+                "commands.run(/resume <id>) must await completion and return target session_id: {resume_reply}"
             );
 
             drop((cw, cr));
@@ -8269,6 +8284,96 @@ async fn session_close_if_unused_respects_other_clients_live_jobs_and_closes_idl
             assert!(close_idle["error"].is_null(), "{close_idle}");
             assert_eq!(close_idle["result"], json!({ "closed": true }), "{close_idle}");
             assert!(rpc.manager.session(&s1).is_err(), "idle unused s1 must be closed");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn session_close_if_unused_refuses_during_pending_subagent_start_reservation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            // Create and switch focus to s2 so s1 has zero non-caller attachments and can be closed.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let c2 = read_reply(&mut cr, 2).await;
+            assert!(c2["error"].is_null(), "{c2}");
+
+            // Pause mare.subagent.start inside session:prepare_children (after native scope.reserve(),
+            // BEFORE ChildEvent::Start is published or any child OS thread starts).
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let entered_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(entered_tx)));
+            let release_rx_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(release_rx)));
+            let hold_fn = mare_shared::lua::reg::test_async_fn(rt1.host.lua(), move |_, _self: mlua::Value| {
+                let entered = entered_cell.borrow_mut().take();
+                let release = release_rx_cell.borrow_mut().take();
+                async move {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    Ok((false, "test aborted before spawn".to_string()))
+                }
+            })
+            .unwrap();
+            let sess_tbl = rt1.host.service_table("session").expect("session service");
+            sess_tbl.set("prepare_children", hold_fn).unwrap();
+
+            let start_task = tokio::task::spawn_local({
+                let host = rt1.host.clone();
+                async move {
+                    host.lua()
+                        .load(r#"return pcall(mare.subagent.start, { prompt = "hold", name = "pre-start-child" })"#)
+                        .eval_async::<mlua::MultiValue>()
+                        .await
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(2), entered_rx).await.unwrap().unwrap();
+
+            // Verify reporting plugins still see idle/no started tasks while the native scope reservation is held.
+            let counts: (usize, usize, mlua::Value) = rt1
+                .host
+                .lua()
+                .load(r#"local t = mare.service and mare.service("tasks"); if not t then return 0, 0, nil end; return t:counts()"#)
+                .eval()
+                .unwrap_or((0, 0, mlua::Value::Nil));
+            assert_eq!((counts.0, counts.1), (0, 0), "child must not have published start event yet");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_held = read_reply(&mut cr, 3).await;
+            assert!(close_held["error"].is_null(), "{close_held}");
+            assert_eq!(
+                close_held["result"],
+                json!({ "closed": false, "reason": "in_use" }),
+                "active pre-start native child scope reservation must refuse if_unused close: {close_held}"
+            );
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must remain open during reserved child startup");
+
+            // Release the paused child startup; once the reservation drops, if_unused closes cleanly.
+            let _ = release_tx.send(());
+            let _ = tokio::time::timeout(Duration::from_secs(2), start_task).await.unwrap().unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_idle = read_reply(&mut cr, 4).await;
+            assert!(close_idle["error"].is_null(), "{close_idle}");
+            assert_eq!(close_idle["result"], json!({ "closed": true }), "{close_idle}");
+            assert!(rpc.manager.session(&s1).is_err(), "s1 must close after reservation is released");
 
             drop((cw, cr));
             tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();

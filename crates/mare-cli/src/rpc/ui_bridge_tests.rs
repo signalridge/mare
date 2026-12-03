@@ -5621,3 +5621,131 @@ async fn ui_attach_viewport_await_race_returns_responder_false_and_emits_revocat
         })
         .await;
 }
+
+#[tokio::test]
+async fn ui_attach_flush_events_await_revocation_returns_responder_false() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": { "remote_admin": true }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let spawn_tab = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (task1, mut cr1, mut cw1) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 1).await["error"].is_null());
+
+            let conn1 = rpc
+                .connections
+                .borrow()
+                .values()
+                .next()
+                .and_then(|w| w.upgrade())
+                .expect("tab1 Conn");
+            let entered = Rc::new(tokio::sync::Notify::new());
+            let release = Rc::new(tokio::sync::Notify::new());
+            *conn1.test_flush_barrier.borrow_mut() = Some((entered.clone(), release.clone()));
+
+            // Tab 1 completes handle_ui_attach (snapshot responder=true) and pauses inside flush_events().await.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(2), entered.notified())
+                .await
+                .expect("tab1 ui.attach must enter flush_events barrier");
+            *conn1.test_flush_barrier.borrow_mut() = None;
+
+            // While Tab 1 is inside flush_events().await, Tab 2 takes over answerer via ui.attach(responder=true).
+            let (task2, mut cr2, mut cw2) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach2 = read_reply(&mut cr2, 2).await;
+            assert!(attach2["error"].is_null(), "{attach2}");
+            assert_eq!(attach2["result"]["responder"], true, "{attach2}");
+
+            // Unblock Tab 1's flush_events().await: Tab 1 must see ui.responder_changed(false)
+            // followed by its ui.attach reply with responder=false (never true).
+            release.notify_one();
+            let mut saw_revoked_note = false;
+            let attach1 = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr1).await;
+                    if m["method"] == "ui.responder_changed" {
+                        assert_eq!(m["params"]["session_id"], sid, "{m}");
+                        assert_eq!(m["params"]["responder"], false, "{m}");
+                        saw_revoked_note = true;
+                    }
+                    if m.get("method").is_none() && m["id"] == 2 {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab1 must receive ui.attach reply");
+            assert!(saw_revoked_note, "tab1 must receive ui.responder_changed(responder=false)");
+            assert!(attach1["error"].is_null(), "{attach1}");
+            assert_eq!(
+                attach1["result"]["responder"], false,
+                "post-flush ui.attach reply must recompute responder=false after takeover: {attach1}"
+            );
+            assert_eq!(
+                conn1.answerer_activation_inflight.get(),
+                0,
+                "stale ResumeAnswerer hold must be disarmed when responder becomes false"
+            );
+
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

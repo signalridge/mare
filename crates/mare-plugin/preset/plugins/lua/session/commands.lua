@@ -123,15 +123,51 @@ return function(D)
 			return session_svc():create()
 		end,
 	})
+	local function error_message(err)
+		local err_msg = type(err) == "table" and (err --[[@as table]]).message
+		return err_msg or tostring(err)
+	end
+	local function resume_target(args)
+		local p, known = resolve_resume(args, true)
+		if not p then
+			local msg = known or ("No session matches " .. args)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local svc = session_svc()
+		local ok, res = pcall(svc.load, svc, { path = p })
+		if not ok then
+			local msg = error_message(res)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		return true, res
+	end
 	reg("resume", {
 		acp_args = false,
 		description = "Resume a session (/resume all · /resume search <text>)",
 		-- refused while a turn runs (commands availability; the check inside stays for
 		-- callers of run() and for pickers that return after a turn started)
 		availability = { "idle", "session" },
-		run = function(args)
+		run = function(args, _, run_opts)
 			if refuse_busy("/resume") then
+				if run_opts and run_opts.await_async then
+					return false, "cannot run /resume while a turn or session switch is in progress"
+				end
 				return
+			end
+			if
+				run_opts
+				and run_opts.await_async
+				and args ~= ""
+				and args ~= "all"
+				and not string.match(args, "^search%s+(.+)$")
+			then
+				local ok, res_or_msg = resume_target(args)
+				if not ok then
+					return false, res_or_msg
+				end
+				return res_or_msg
 			end
 			ctx:spawn(function()
 				local q = string.match(args, "^search%s+(.+)$")
@@ -140,17 +176,7 @@ return function(D)
 					return
 				end
 				if args ~= "" and args ~= "all" then
-					local p, known = resolve_resume(args, true)
-					if p then
-						local svc = session_svc()
-						local ok, err = pcall(svc.load, svc, { path = p })
-						if not ok then
-							local err_msg = type(err) == "table" and (err --[[@as table]]).message
-							ui.notify(err_msg or tostring(err), "warning")
-						end
-					else
-						ui.notify(known or ("No session matches " .. args), "warning")
-					end
+					resume_target(args)
 					return
 				end
 				pick_session(args == "all")
@@ -436,7 +462,13 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			local cloned = session_svc():fork({ session_id = S.id })
+			local svc = session_svc()
+			local ok, cloned = pcall(svc.fork, svc, { session_id = S.id })
+			if not ok then
+				local msg = error_message(cloned)
+				ui.notify(msg, "warning")
+				return false, msg
+			end
 			ui.notify("Cloned session")
 			return cloned
 		end,
