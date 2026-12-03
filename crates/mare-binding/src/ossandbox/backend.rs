@@ -222,7 +222,7 @@ fn seatbelt_host_protect_probe() -> bool {
 /// canary while a sibling control file remains readable) in one probe invocation.
 #[cfg(target_os = "linux")]
 fn bwrap_protect_probe() -> (bool, bool) {
-    let Ok(dir) = tempfile::tempdir() else { return (false, false) };
+    let Ok(dir) = tempfile::tempdir().or_else(|_| tempfile::tempdir_in("/tmp")) else { return (false, false) };
     let root = dir.path().to_string_lossy().into_owned();
     let target = dir.path().join(".mare");
     let host_dir = dir.path().join("host");

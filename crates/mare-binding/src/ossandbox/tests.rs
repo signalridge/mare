@@ -354,3 +354,201 @@ fn bwrap_and_landlock_grant_external_git_without_synthesizing_git_mare() {
         drop(prepared);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_tmpdir_actions_binds_external_and_materializes_under_tmp_without_replacing_tmpfs() {
+    let d = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(d.path()).unwrap();
+    let cwd = root.join("ws");
+    let ext_tmp = root.join("ext-tmp");
+    let nested_in_ws = cwd.join("sub-tmp");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&ext_tmp).unwrap();
+    std::fs::create_dir_all(&nested_in_ws).unwrap();
+
+    let sub_under_tmp = tempfile::Builder::new().prefix("mare-772-sub-").tempdir_in("/tmp").unwrap();
+    let sub_canon = dunce::canonicalize(sub_under_tmp.path()).unwrap();
+    let missing_under_tmp = Path::new("/tmp").join(format!("mare-772-missing-{}", std::process::id())).join("nested");
+    assert!(!missing_under_tmp.exists());
+
+    let p = ws(&cwd, &[]);
+    let ws_roots = p.workspace_roots();
+
+    // External absolute TMPDIR -> --bind
+    let act_ext = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(ext_tmp.as_os_str()), None);
+    assert_eq!(act_ext.binds, vec![ext_tmp.clone()]);
+    assert!(act_ext.dirs.is_empty());
+
+    // Existing subdirectory under /tmp -> --bind (mounted after --tmpfs /tmp)
+    let act_sub = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(sub_canon.as_os_str()), None);
+    assert_eq!(act_sub.binds, vec![sub_canon]);
+    assert!(act_sub.dirs.is_empty());
+
+    // Nonexistent subdirectory under /tmp -> --dir inside private --tmpfs /tmp
+    let act_missing = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(missing_under_tmp.as_os_str()), None);
+    assert!(act_missing.binds.is_empty());
+    assert_eq!(act_missing.dirs, vec![missing_under_tmp.clone()]);
+
+    // Literal /tmp must never bind host /tmp over private --tmpfs /tmp
+    let act_slash_tmp = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(std::ffi::OsStr::new("/tmp")), None);
+    assert!(act_slash_tmp.binds.is_empty() && act_slash_tmp.dirs.is_empty());
+
+    // Empty / relative / inside-workspace TMPDIR -> no extra binds or dirs
+    let act_rel = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(std::ffi::OsStr::new("rel/tmp")), None);
+    assert!(act_rel.binds.is_empty() && act_rel.dirs.is_empty());
+    let act_ws = super::bwrap::bwrap_tmpdir_actions_for(&p, &ws_roots, Some(nested_in_ws.as_os_str()), None);
+    assert!(act_ws.binds.is_empty() && act_ws.dirs.is_empty());
+
+    // exclude_tmpdir_env_var = true skips TMPDIR binds and dirs
+    let mut no_tmpdir = ws(&cwd, &[]);
+    no_tmpdir.exclude_tmpdir_env_var = true;
+    let act_excl_ext = super::bwrap::bwrap_tmpdir_actions_for(&no_tmpdir, &ws_roots, Some(ext_tmp.as_os_str()), None);
+    let act_excl_missing =
+        super::bwrap::bwrap_tmpdir_actions_for(&no_tmpdir, &ws_roots, Some(missing_under_tmp.as_os_str()), None);
+    assert!(act_excl_ext.binds.is_empty() && act_excl_ext.dirs.is_empty());
+    assert!(act_excl_missing.binds.is_empty() && act_excl_missing.dirs.is_empty());
+
+    // Pinned restricted reads must not bind an unreadable host TMPDIR
+    let mut pinned = ws(&cwd, &[]);
+    pinned.restrict_read = true;
+    pinned.reads_pinned = true;
+    pinned.readable = vec![cwd.clone()];
+    let act_pinned = super::bwrap::bwrap_tmpdir_actions_for(&pinned, &ws_roots, Some(ext_tmp.as_os_str()), None);
+    assert!(act_pinned.binds.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child() {
+    const CHILD_MODE: &str = "MARE_TEST_BWRAP_TMPDIR_MODE";
+    const CHILD_WS: &str = "MARE_TEST_BWRAP_TMPDIR_WS";
+    const CHILD_MARKER_FILE: &str = "MARE_TEST_BWRAP_TMPDIR_HOST_MARKER";
+
+    let Ok(mode) = std::env::var(CHILD_MODE) else {
+        if !expect::require("bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child", backend().name(), &["bwrap"]) {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(d.path()).unwrap();
+        let mare_home = root.join("mare-home");
+        let ext_tmp = root.join("ext-tmp");
+        std::fs::create_dir_all(&mare_home).unwrap();
+        std::fs::create_dir_all(&ext_tmp).unwrap();
+
+        let sub_under_tmp = tempfile::Builder::new().prefix("mare-772-live-sub-").tempdir_in("/tmp").unwrap();
+        let sub_canon = dunce::canonicalize(sub_under_tmp.path()).unwrap();
+        let host_slash_tmp_marker =
+            tempfile::Builder::new().prefix("mare-772-host-tmp-only-").tempfile_in("/tmp").unwrap();
+        let missing_dir_base = Path::new("/tmp").join(format!("mare-772-missing-live-{}", std::process::id()));
+        let missing_under_tmp = missing_dir_base.join("nested");
+        assert!(!missing_dir_base.exists());
+
+        let run_case = |case_mode: &str, tmpdir_val: &Path, expected_marker: &str| {
+            let case_ws = root.join(format!("ws-{case_mode}"));
+            std::fs::create_dir_all(&case_ws).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ossandbox::tests::bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child",
+                    "--nocapture",
+                ])
+                .env(CHILD_MODE, case_mode)
+                .env(CHILD_WS, &case_ws)
+                .env(CHILD_MARKER_FILE, host_slash_tmp_marker.path())
+                .env("MARE_HOME", &mare_home)
+                .env("TMPDIR", tmpdir_val)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && stdout.contains(expected_marker),
+                "case {case_mode} failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                out.status
+            );
+        };
+
+        // 1. External TMPDIR: bound rw, host /tmp marker remains hidden inside private --tmpfs /tmp
+        run_case("ext", &ext_tmp, "TMPDIR_EXT_OK");
+        assert_eq!(std::fs::read_to_string(ext_tmp.join("child.txt")).unwrap(), "ext-ok\n");
+        assert!(!Path::new("/tmp/mare-772-child-only").exists());
+
+        // 2. Existing TMPDIR under /tmp: bound rw after --tmpfs /tmp, host /tmp sibling stays hidden
+        run_case("sub_under_tmp", &sub_canon, "TMPDIR_SUB_OK");
+        assert_eq!(std::fs::read_to_string(sub_canon.join("child.txt")).unwrap(), "sub-ok\n");
+
+        // 3. Nonexistent TMPDIR under /tmp: materialized via --dir inside private --tmpfs /tmp
+        run_case("missing_under_tmp", &missing_under_tmp, "TMPDIR_MISSING_OK");
+        assert!(!missing_dir_base.exists(), "ephemeral /tmp TMPDIR must not leak onto host");
+
+        // 4. exclude_tmpdir_env_var = true omits external TMPDIR bind
+        run_case("exclude_tmpdir", &ext_tmp, "TMPDIR_EXCLUDE_OK");
+        assert!(!ext_tmp.join("blocked.txt").exists());
+        return;
+    };
+
+    let ws_dir = PathBuf::from(std::env::var_os(CHILD_WS).unwrap());
+    let host_marker = std::env::var(CHILD_MARKER_FILE).unwrap();
+    let tmpdir_env = std::env::var("TMPDIR").unwrap();
+    let mut p = ws(&ws_dir, &[]);
+    if mode == "exclude_tmpdir" {
+        p.exclude_tmpdir_env_var = true;
+    }
+    let args = p.bwrap_args(&ws_dir);
+    let tmpfs_pos = args.windows(2).position(|w| w == ["--tmpfs", "/tmp"]).expect("private --tmpfs /tmp must stay");
+
+    let run_sh = |pol: Policy, script: &str| -> std::process::Output {
+        let prep = Prepared::from_policy(pol, &ws_dir).unwrap();
+        let w = prep.wrap("/bin/sh", &["-c".into(), script.to_string()]);
+        let mut cmd = std::process::Command::new(&w.prog);
+        cmd.args(&w.args);
+        for (k, v) in &w.env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+
+    match mode.as_str() {
+        "ext" => {
+            let bind_pos =
+                args.windows(3).position(|w| w == ["--bind", tmpdir_env.as_str(), tmpdir_env.as_str()]).unwrap();
+            assert!(tmpfs_pos < bind_pos, "{args:?}");
+            let script = format!(
+                "test ! -e '{host_marker}' && printf 'ext-ok\n' > \"$TMPDIR/child.txt\" && printf 'ephem\n' > /tmp/mare-772-child-only"
+            );
+            let out = run_sh(p, &script);
+            assert!(out.status.success(), "{out:?}");
+            println!("TMPDIR_EXT_OK");
+        }
+        "sub_under_tmp" => {
+            let bind_pos =
+                args.windows(3).position(|w| w == ["--bind", tmpdir_env.as_str(), tmpdir_env.as_str()]).unwrap();
+            assert!(tmpfs_pos < bind_pos, "under-/tmp TMPDIR bind must follow --tmpfs /tmp: {args:?}");
+            let script = format!("test ! -e '{host_marker}' && printf 'sub-ok\n' > \"$TMPDIR/child.txt\"");
+            let out = run_sh(p, &script);
+            assert!(out.status.success(), "{out:?}");
+            println!("TMPDIR_SUB_OK");
+        }
+        "missing_under_tmp" => {
+            let dir_pos = args.windows(2).position(|w| w == ["--dir", tmpdir_env.as_str()]).unwrap();
+            assert!(tmpfs_pos < dir_pos, "--dir for missing /tmp TMPDIR must follow --tmpfs /tmp: {args:?}");
+            let script = format!(
+                "test ! -e '{host_marker}' && test -d \"$TMPDIR\" && printf 'missing-ok\n' > \"$TMPDIR/ephemeral.txt\" && grep -q 'missing-ok' \"$TMPDIR/ephemeral.txt\""
+            );
+            let out = run_sh(p, &script);
+            assert!(out.status.success(), "{out:?}");
+            println!("TMPDIR_MISSING_OK");
+        }
+        "exclude_tmpdir" => {
+            assert!(
+                !args.windows(3).any(|w| w == ["--bind", tmpdir_env.as_str(), tmpdir_env.as_str()]),
+                "exclude_tmpdir_env_var=true must omit TMPDIR bind: {args:?}"
+            );
+            let out = run_sh(p, "if printf 'nope\n' > \"$TMPDIR/blocked.txt\" 2>/dev/null; then exit 1; fi");
+            assert!(out.status.success(), "{out:?}");
+            println!("TMPDIR_EXCLUDE_OK");
+        }
+        other => panic!("unexpected mode: {other}"),
+    }
+}

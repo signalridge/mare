@@ -17,11 +17,13 @@ mare uses XDG-style locations on every platform, including Windows and macOS. Se
 | `XDG_CACHE_HOME` | Cache directory is `$XDG_CACHE_HOME/mare`. Default `~/.cache/mare`. |
 | `HOME`, `USERPROFILE` | The home directory behind the defaults above and behind `~` in paths. `USERPROFILE` is the Windows fallback. |
 | `XDG_RUNTIME_DIR` | Unix runtime directory used for askpass sockets and sandbox network-namespace paths. |
-| `TMPDIR` | Temporary directory root included in sandbox writable/allowed paths. |
+| `TMPDIR` | Temporary directory root included in writable/allowed paths and bound or materialized inside sandboxed commands when enabled. |
 | `MARE_INSTALL_DIR` | Overrides the installation directory checked by `mare update` and install-channel detection. |
 | `HOMEBREW_PREFIX`, `SCOOP`, `SCOOP_GLOBAL`, `LOCALAPPDATA` | Package-manager and terminal-settings directories checked when detecting install channels (Homebrew, Scoop) or Windows Terminal configuration. |
 
 Empty values count as unset.
+
+> **Linux `/tmp` vs `TMPDIR` isolation:** Under `workspace-write` on Linux (`bwrap`), `/tmp` inside sandboxed commands is a private ephemeral `--tmpfs /tmp`. Files created in `/tmp` by host tools (`read`, `write`, `edit`) are not visible under `/tmp` to sandboxed commands, and files a command writes directly to `/tmp` do not persist on the host. When `TMPDIR` is set to an absolute path other than `/tmp` (and not excluded by `exclude_tmpdir_env_var`), mare bind-mounts an existing directory (whether outside `/tmp` or under `/tmp`) or creates a missing `TMPDIR` subdirectory inside the sandbox's private `/tmp` while keeping the rest of `/tmp` isolated.
 
 ## Configuration
 
