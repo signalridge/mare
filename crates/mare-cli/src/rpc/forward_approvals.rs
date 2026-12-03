@@ -2,20 +2,6 @@
 
 use super::*;
 
-struct ParkDropGuard {
-    rpc: Weak<RpcRuntime>,
-    entry: Weak<ParkedApproval>,
-}
-
-impl Drop for ParkDropGuard {
-    fn drop(&mut self) {
-        if let (Some(rpc), Some(entry)) = (self.rpc.upgrade(), self.entry.upgrade()) {
-            entry.aborted.set(true);
-            rpc.parked_approvals.borrow_mut().retain(|w| w.upgrade().is_some_and(|cur| !Rc::ptr_eq(&cur, &entry)));
-        }
-    }
-}
-
 struct ActiveApprovalGuard {
     relay: Weak<ApprovalRelay>,
 }
@@ -34,56 +20,11 @@ impl Drop for ActiveApprovalGuard {
         };
         let prev = relay.active_approvals.get();
         relay.active_approvals.set(prev.saturating_sub(1));
-        if relay.active_approvals.get() == 0 && !relay.has_target() {
-            if let Some(rpc) = relay.rpc() {
-                relay.release_now(&rpc);
-            }
-        }
-    }
-}
-
-async fn wait_for_reattached_answerer(
-    rpc: &Rc<RpcRuntime>,
-    host: &Arc<Host>,
-    sid: &str,
-    identity: &(Option<String>, String),
-    exclude_conn: Option<mare_host::ConnId>,
-    cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Option<(Rc<Conn>, u64)> {
-    let grace = rpc.approval_reconnect_grace.get();
-    if grace.is_zero() {
-        return None;
-    }
-    let entry = rpc.park_approval(host, sid, grace);
-    let _park_guard = ParkDropGuard { rpc: Rc::downgrade(rpc), entry: Rc::downgrade(&entry) };
-    if let Some((next_conn, next_rev)) = rpc.find_ready_approval_answerer(host, exclude_conn) {
-        return Some((next_conn, next_rev));
-    }
-    loop {
-        if let Some((next_conn, next_rev)) = entry.claimed.borrow_mut().take() {
-            return Some((next_conn, next_rev));
-        }
-        if entry.aborted.get()
-            || cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-            || host.kernel.event_log().session_identity() != *identity
+        if relay.active_approvals.get() == 0
+            && !relay.has_target()
+            && let Some(rpc) = relay.rpc()
         {
-            return None;
-        }
-        let sleep = tokio::time::sleep_until(entry.deadline);
-        tokio::pin!(sleep);
-        if let Some(c) = cancel {
-            tokio::select! {
-                biased;
-                _ = c.cancelled() => return None,
-                _ = &mut sleep => return None,
-                _ = entry.notify.notified() => {}
-            }
-        } else {
-            tokio::select! {
-                biased;
-                _ = &mut sleep => return None,
-                _ = entry.notify.notified() => {}
-            }
+            relay.release_now(&rpc);
         }
     }
 }
@@ -233,6 +174,11 @@ fn subscribe_approvals_on(
                     let _active_guard = ActiveApprovalGuard::enter(&relay);
                     let identity = host.kernel.event_log().session_identity();
                     let sid = identity.0.clone().filter(|s| !s.is_empty()).unwrap_or(sid);
+                    let host_key = relay.host_key;
+                    let can_park = |c: &Conn, rev: u64| {
+                        !c.approvals_revoked_on(host_key)
+                            && ((c.transport_dropped.get() && c.cap_revision.get() == rev) || c.replaced_on(host_key))
+                    };
                     enum EntryState {
                         Live(Rc<Conn>, u64),
                         Park(Option<mare_host::ConnId>),
@@ -249,10 +195,7 @@ fn subscribe_approvals_on(
                                 EntryState::Live(c, t.cap_revision)
                             }
                             Some(c)
-                                if c.transport_dropped.get()
-                                    && !c.answerer_revoked.get()
-                                    && c.cap_revision.get() == t.cap_revision
-                                    && !rpc.approval_reconnect_grace.get().is_zero() =>
+                                if can_park(&c, t.cap_revision) && !rpc.approval_reconnect_grace.get().is_zero() =>
                             {
                                 EntryState::Park(Some(c.id))
                             }
@@ -421,17 +364,21 @@ fn subscribe_approvals_on(
                             if host.kernel.event_log().session_identity() != identity {
                                 return unavailable("session changed before approval.request");
                             }
-                            let Some(pair) =
-                                wait_for_reattached_answerer(&rpc, &host, &sid, &identity, exclude, cancel.as_ref())
-                                    .await
+                            let Some(pair) = rpc
+                                .wait_for_reattached_answerer(
+                                    AnswererWaitKind::Approval,
+                                    &host,
+                                    &sid,
+                                    &identity,
+                                    exclude,
+                                    cancel.as_ref(),
+                                )
+                                .await
                             else {
                                 return unavailable("RPC host disconnected");
                             };
                             pair
                         }
-                    };
-                    let can_park = |c: &Conn, rev: u64| {
-                        c.transport_dropped.get() && !c.answerer_revoked.get() && c.cap_revision.get() == rev
                     };
                     let v = loop {
                         // Drain already-queued kernel tap events (notably `approval/requested`) onto the
@@ -456,15 +403,16 @@ fn subscribe_approvals_on(
                         }
                         if !flushed {
                             if can_park(&cur_conn, cur_cap_rev)
-                                && let Some((next_conn, next_rev)) = wait_for_reattached_answerer(
-                                    &rpc,
-                                    &host,
-                                    &sid,
-                                    &identity,
-                                    Some(cur_conn.id),
-                                    cancel.as_ref(),
-                                )
-                                .await
+                                && let Some((next_conn, next_rev)) = rpc
+                                    .wait_for_reattached_answerer(
+                                        AnswererWaitKind::Approval,
+                                        &host,
+                                        &sid,
+                                        &identity,
+                                        Some(cur_conn.id),
+                                        cancel.as_ref(),
+                                    )
+                                    .await
                             {
                                 cur_conn = next_conn;
                                 cur_cap_rev = next_rev;
@@ -479,15 +427,16 @@ fn subscribe_approvals_on(
                             || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
                         {
                             if can_park(&cur_conn, cur_cap_rev)
-                                && let Some((next_conn, next_rev)) = wait_for_reattached_answerer(
-                                    &rpc,
-                                    &host,
-                                    &sid,
-                                    &identity,
-                                    Some(cur_conn.id),
-                                    cancel.as_ref(),
-                                )
-                                .await
+                                && let Some((next_conn, next_rev)) = rpc
+                                    .wait_for_reattached_answerer(
+                                        AnswererWaitKind::Approval,
+                                        &host,
+                                        &sid,
+                                        &identity,
+                                        Some(cur_conn.id),
+                                        cancel.as_ref(),
+                                    )
+                                    .await
                             {
                                 cur_conn = next_conn;
                                 cur_cap_rev = next_rev;
@@ -525,6 +474,22 @@ fn subscribe_approvals_on(
                                     || !cur_conn.caps.borrow().approvals
                                     || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
                                 {
+                                    if can_park(&cur_conn, cur_cap_rev)
+                                        && let Some((next_conn, next_rev)) = rpc
+                                            .wait_for_reattached_answerer(
+                                                AnswererWaitKind::Approval,
+                                                &host,
+                                                &sid,
+                                                &identity,
+                                                Some(cur_conn.id),
+                                                cancel.as_ref(),
+                                            )
+                                            .await
+                                    {
+                                        cur_conn = next_conn;
+                                        cur_cap_rev = next_rev;
+                                        continue;
+                                    }
                                     return unavailable("RPC host withdrew capabilities.approvals");
                                 }
                                 break v;
@@ -542,15 +507,16 @@ fn subscribe_approvals_on(
                             }
                             Some(Err(_)) | None => {
                                 if can_park(&cur_conn, cur_cap_rev)
-                                    && let Some((next_conn, next_rev)) = wait_for_reattached_answerer(
-                                        &rpc,
-                                        &host,
-                                        &sid,
-                                        &identity,
-                                        Some(cur_conn.id),
-                                        cancel.as_ref(),
-                                    )
-                                    .await
+                                    && let Some((next_conn, next_rev)) = rpc
+                                        .wait_for_reattached_answerer(
+                                            AnswererWaitKind::Approval,
+                                            &host,
+                                            &sid,
+                                            &identity,
+                                            Some(cur_conn.id),
+                                            cancel.as_ref(),
+                                        )
+                                        .await
                                 {
                                     cur_conn = next_conn;
                                     cur_cap_rev = next_rev;

@@ -7912,3 +7912,162 @@ async fn session_load_does_not_hijack_initialize_anchor_for_new_tabs() {
         })
         .await;
 }
+
+/// Core side of `mare-web#40`: `/new` and `/clear` (and `/clone`) invoked over `commands.run` in
+/// multi-session RPC mode must return the created/target session metadata (`session_id`,
+/// `session_epoch`, `path`) so callers switch to the new session instead of leaving follow-up
+/// prompts writing into the old `.jsonl`.
+#[tokio::test]
+async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            // 1. Write prompt "OLD" into s1.
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("OLD")).await;
+            assert!(p1["error"].is_null(), "{p1}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.get","params":{"session_id":s1}})).await;
+            let s1_info = read_reply(&mut cr, 3).await;
+            let s1_path = s1_info["result"]["path"].as_str().unwrap().to_string();
+
+            // 2. Run `/new` via commands.run: reply MUST include new session_id != s1.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"commands.run","params":{"session_id":s1,"line":"/new"}}),
+            )
+            .await;
+            let new_reply = read_reply(&mut cr, 4).await;
+            assert!(new_reply["error"].is_null(), "/new failed: {new_reply}");
+            let s2 = new_reply["result"]["result"]["session_id"]
+                .as_str()
+                .expect("/new over RPC must return result.session_id")
+                .to_string();
+            assert_ne!(s2, s1, "/new must return fresh session_id: {new_reply}");
+            assert!(
+                new_reply["result"]["result"]["session_epoch"].as_str().is_some_and(|e| !e.is_empty()),
+                "/new must return session_epoch: {new_reply}"
+            );
+            let s2_path = new_reply["result"]["result"]["path"].as_str().unwrap().to_string();
+
+            // 3. Follow-up prompt targets s2 and writes ONLY to s2's JSONL.
+            let p2 = prompt_and_wait(&mut cr, &mut cw, 5, &s2, json!("AFTERNEW")).await;
+            assert!(p2["error"].is_null(), "{p2}");
+            let s1_contents = std::fs::read_to_string(&s1_path).unwrap();
+            let s2_contents = std::fs::read_to_string(&s2_path).unwrap();
+            assert!(s1_contents.contains("OLD") && !s1_contents.contains("AFTERNEW"), "s1 polluted: {s1_contents}");
+            assert!(s2_contents.contains("AFTERNEW") && !s2_contents.contains("OLD"), "s2 missing prompt: {s2_contents}");
+
+            // 4. `/clone` on persisted session s2 and `/resume <id>` also return target session snapshots.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"commands.run","params":{"session_id":s2,"line":"/clone"}}),
+            )
+            .await;
+            let clone_reply = read_reply(&mut cr, 6).await;
+            assert!(clone_reply["error"].is_null(), "/clone failed: {clone_reply}");
+            let s3 = clone_reply["result"]["result"]["session_id"]
+                .as_str()
+                .expect("/clone over RPC must return result.session_id")
+                .to_string();
+            assert_ne!(s3, s2, "/clone must return cloned session_id: {clone_reply}");
+
+            // 5. `/clear` alias creates another fresh empty session, and `/clone` on empty session doesn't error.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"commands.run","params":{"session_id":s3,"line":"/clear"}}),
+            )
+            .await;
+            let clear_reply = read_reply(&mut cr, 7).await;
+            assert!(clear_reply["error"].is_null(), "/clear failed: {clear_reply}");
+            let s4 = clear_reply["result"]["result"]["session_id"]
+                .as_str()
+                .expect("/clear over RPC must return result.session_id")
+                .to_string();
+            assert_ne!(s4, s3, "/clear must return fresh session_id: {clear_reply}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"commands.run","params":{"session_id":s4,"line":"/clone"}}),
+            )
+            .await;
+            let empty_clone_reply = read_reply(&mut cr, 8).await;
+            assert!(empty_clone_reply["error"].is_null(), "empty /clone failed: {empty_clone_reply}");
+            let s5 = empty_clone_reply["result"]["result"]["session_id"]
+                .as_str()
+                .expect("empty /clone must return result.session_id")
+                .to_string();
+            assert_ne!(s5, s4, "empty /clone must return fresh session_id: {empty_clone_reply}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"commands.run","params":{"session_id":s5,"line":format!("/resume {s1}")}}),
+            )
+            .await;
+            let resume_reply = read_reply(&mut cr, 9).await;
+            assert!(resume_reply["error"].is_null(), "/resume failed: {resume_reply}");
+            assert_eq!(resume_reply["result"]["result"]["session_id"], s1, "/resume must return loaded session_id: {resume_reply}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// Core side of `mare-web#41`: active-lock refusals during `session.delete` must never leak raw
+/// host filesystem paths to RPC clients, and `session.close` must release the session file lock
+/// before returning so an immediate `session.delete` succeeds cleanly.
+#[tokio::test]
+async fn session_close_unlocks_immediately_for_delete_and_open_refusal_omits_host_paths() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("persisted on s1")).await;
+            assert!(p1["error"].is_null(), "{p1}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.get","params":{"session_id":s1}})).await;
+            let s1_info = read_reply(&mut cr, 3).await;
+            let s1_path = s1_info["result"]["path"].as_str().unwrap().to_string();
+
+            // Create and switch focus to s2 (anchor = s1 stays loaded in background).
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{}})).await;
+            let c2 = read_reply(&mut cr, 4).await;
+            assert!(c2["error"].is_null(), "{c2}");
+            let s2 = c2["result"]["session_id"].as_str().unwrap().to_string();
+            let p2 = prompt_and_wait(&mut cr, &mut cw, 5, &s2, json!("persisted on s2")).await;
+            assert!(p2["error"].is_null(), "{p2}");
+
+            // Attempt deleting s1 from a sibling context (s2) while s1 is still loaded -> busy refusal,
+            // and error message must NOT expose raw host absolute paths.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.delete","params":{"session_id":s1}}))
+                .await;
+            let del_while_open = read_reply(&mut cr, 6).await;
+            let err_msg = del_while_open["error"]["message"].as_str().unwrap_or("");
+            assert!(del_while_open["error"].is_object(), "open session delete must refuse: {del_while_open}");
+            assert!(!err_msg.contains(&s1_path), "session.delete refusal exposed raw session path: {err_msg}");
+            assert!(
+                !err_msg.contains(&*dir.path().to_string_lossy()),
+                "session.delete refusal exposed host directory path: {err_msg}"
+            );
+
+            // Call session.close on s1, then immediately call session.delete on s1 -> must succeed cleanly.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"session.close","params":{"session_id":s1}}))
+                .await;
+            let close_rep = read_reply(&mut cr, 7).await;
+            assert!(close_rep["error"].is_null(), "session.close failed: {close_rep}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"session.delete","params":{"session_id":s1}}))
+                .await;
+            let del_after_close = read_reply(&mut cr, 8).await;
+            assert!(
+                del_after_close["error"].is_null(),
+                "session.delete immediately after session.close must succeed: {del_after_close}"
+            );
+            assert!(!std::path::Path::new(&s1_path).exists(), "deleted session file must be removed");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

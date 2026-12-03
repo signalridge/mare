@@ -279,6 +279,7 @@ async fn handle(
                     .clamp(1, proto::MAX_CALLBACK_TIMEOUT_MS),
             ));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
+            let reply_hold = conn.begin_answerer_activation();
             let effective_caps = match apply_connection_capabilities(conn, ip.capabilities).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -298,8 +299,10 @@ async fn handle(
             if effective_caps.ui {
                 super::queue_ui_ready_active(conn, activations);
             }
-            if effective_caps.approvals {
-                activations.push(super::PendingActivation::ResumeApprovals);
+            if effective_caps.approvals || effective_caps.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
             }
 
             let session = if let Ok(rt) = conn.rpc.anchor_session_for(conn) {
@@ -353,13 +356,16 @@ async fn handle(
             if conn.closed.get() {
                 return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
             }
+            let reply_hold = conn.begin_answerer_activation();
             let capabilities = apply_connection_capabilities(conn, sp.capabilities.into()).await?;
             drop(_permit);
             if capabilities.ui {
                 super::queue_ui_ready_active(conn, activations);
             }
-            if capabilities.approvals {
-                activations.push(super::PendingActivation::ResumeApprovals);
+            if capabilities.approvals || capabilities.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
             }
             Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }

@@ -279,7 +279,10 @@ pub(crate) async fn serve_with_io<R>(
         principal,
         owns_process_lifecycle,
         transport_dropped: Cell::new(false),
-        answerer_revoked: Cell::new(false),
+        approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        replaced_hosts: RefCell::new(std::collections::HashSet::new()),
+        answerer_activation_inflight: Cell::new(0),
         remote_transport,
         peer_pid,
         #[cfg(test)]
