@@ -446,3 +446,54 @@ async fn custom_theme_applies_by_first_tui_frame_without_sync_dir_scan() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn aliased_theme_filename_resolves_during_lazy_startup_load() {
+    crate::suite::tui::local(async {
+        let env = TestEnv::new().await;
+        let themes_dir = env.config_dir().join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        std::fs::write(
+            themes_dir.join("one-halfdark.lua"),
+            "return { base = 'dark', palette = { accent = '#123456' } }\n",
+        )
+        .unwrap();
+
+        let mut opts = env
+            .host()
+            .faux(json!([]))
+            .no_session()
+            .config(json!({
+                "logo": false,
+                "icons": "ascii",
+                "flavor": "one-half-dark",
+                "plugins": {
+                    "permissions": { "enabled": true },
+                    "onboarding": { "plugins": false }
+                }
+            }))
+            .opts;
+        opts.mode = Mode::Tui;
+        opts.no_user_plugins = false;
+        opts.project_trusted = true;
+        opts.args = json!({ "no_session": true, "approve_mcps": true });
+
+        let mut vt = OwnedVt::new(env, opts, 120, 16).await;
+        vt.first_frame().await;
+        expose(&vt.host);
+
+        let (active, pref, fg): (String, String, String) = eval(
+            &vt.host,
+            r#"
+            local info = C.cordis:get("theme"):get()
+            local accent = mare.ui.style("MareAccent")
+            return tostring(info.active or ""), tostring(info.preference or ""), tostring(accent and accent.fg or "")
+            "#,
+        )
+        .await;
+        assert_eq!(active, "one-halfdark", "aliased theme filename must load eagerly before full scan");
+        assert_eq!(pref, "one-half-dark");
+        assert_eq!(fg.to_lowercase(), "#123456");
+    })
+    .await;
+}
