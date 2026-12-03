@@ -2,6 +2,30 @@
 -- part of the `commands` plugin (plugins/commands.lua).
 local M = {}
 
+local await_async_by_co = setmetatable({}, { __mode = "k" })
+
+--- Run `fn()` with per-coroutine `await_async` hint set, restoring any prior value via `<close>`.
+function M.with_await_async(flag, fn)
+	local co = coroutine.running()
+	if not co then
+		return fn()
+	end
+	local prev = await_async_by_co[co]
+	await_async_by_co[co] = flag == true or nil
+	local _restore <close> = setmetatable({}, {
+		__close = function()
+			await_async_by_co[co] = prev
+		end,
+	})
+	return fn()
+end
+
+--- Whether the active coroutine was entered by a yieldable command caller expecting async completion.
+function M.should_await_async()
+	local co = coroutine.running()
+	return co ~= nil and await_async_by_co[co] == true
+end
+
 --- true while the agent runs a turn (the agent service is looked up lazily: no load-order edge)
 function M.busy(ctx)
 	local ok, a = pcall(ctx.get, ctx, "agent")

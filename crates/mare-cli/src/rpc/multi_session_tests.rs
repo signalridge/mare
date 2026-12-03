@@ -8381,3 +8381,174 @@ async fn session_close_if_unused_refuses_during_pending_subagent_start_reservati
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_registered_slash_command_receives_two_args_and_returns_result() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "commands.register",
+                    "params": {
+                        "scope": "session",
+                        "session_id": s1,
+                        "name": "remote_echo",
+                        "description": "echo from remote callback",
+                        "callbacks": ["run"]
+                    }
+                }),
+            )
+            .await;
+            let reg_reply = read_reply(&mut cr, 2).await;
+            assert!(reg_reply["error"].is_null(), "{reg_reply}");
+            let reg_id = reg_reply["result"]["registration_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "commands.run",
+                    "params": {
+                        "session_id": s1,
+                        "line": "/remote_echo hello world",
+                        "input": { "delivery": "steer" }
+                    }
+                }),
+            )
+            .await;
+
+            let cb_req = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["registration_id"] == reg_id {
+                    break msg;
+                }
+            };
+            assert_eq!(cb_req["params"]["callback"], "run", "{cb_req}");
+            assert_eq!(
+                cb_req["params"]["arguments"],
+                json!({ "args": "hello world", "input": { "delivery": "steer" } }),
+                "remote slash command must receive exact (args, input) without extra run_opts: {cb_req}"
+            );
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": cb_req["id"],
+                    "result": { "echoed": "hello world" }
+                }),
+            )
+            .await;
+
+            let run_reply = read_reply(&mut cr, 3).await;
+            assert!(run_reply["error"].is_null(), "commands.run on remote command failed: {run_reply}");
+            assert_eq!(
+                run_reply["result"]["result"],
+                json!({ "echoed": "hello world" }),
+                "commands.run must return remote callback result: {run_reply}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn in_process_yieldable_ctx_commands_run_resume_awaits_snapshot() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let p1 = prompt_and_wait(&mut cr, &mut cw, 2, &s1, json!("S1_PROMPT")).await;
+            assert!(p1["error"].is_null(), "{p1}");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"commands.run","params":{"session_id":s1,"line":"/new"}}),
+            )
+            .await;
+            let new_reply = read_reply(&mut cr, 3).await;
+            assert!(new_reply["error"].is_null(), "/new failed: {new_reply}");
+            let s2 = new_reply["result"]["result"]["session_id"].as_str().unwrap().to_string();
+            assert_ne!(s2, s1);
+
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            rt2.host.lua().globals().set("TEST_CTX", mare_kernel::test_ctx(&rt2.host.kernel).unwrap()).unwrap();
+            rt2.host.lua().globals().set("TARGET_SID", s1.clone()).unwrap();
+            let resumed_sid: String = rt2
+                .host
+                .lua()
+                .load(
+                    r#"
+                    local tx, rx = mare.task.channel()
+                    TEST_CTX.cordis:plugin({
+                        name = "probe_ctx_commands_resume",
+                        inject = { "commands" },
+                        apply = function(pctx)
+                            mare.task.spawn(function()
+                                local ok, out = pcall(pctx.commands.run, pctx.commands, "/resume " .. TARGET_SID)
+                                tx:send({ ok = ok, out = out })
+                            end)
+                        end,
+                    })
+                    local timed_ok, res = mare.task.timeout(5000, function() return rx:recv() end)
+                    assert(timed_ok and res and res.ok, "ctx.commands:run(/resume) failed: " .. tostring(res and res.out))
+                    return res.out.result.session_id
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(resumed_sid, s1, "yieldable ctx.commands:run(/resume <id>) must return target session_id");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn clone_command_preserves_coded_fork_errors() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let sess_tbl = rt1.host.service_table("session").unwrap();
+            sess_tbl
+                .set(
+                    "fork",
+                    rt1.host
+                        .lua()
+                        .load(r#"return function() error(mare.error("busy", "session is busy forking"), 0) end"#)
+                        .eval::<mlua::Function>()
+                        .unwrap(),
+                )
+                .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"commands.run","params":{"session_id":s1,"line":"/clone"}}),
+            )
+            .await;
+            let busy_reply = read_reply(&mut cr, 2).await;
+            assert!(busy_reply["error"].is_object(), "{busy_reply}");
+            assert_eq!(
+                busy_reply["error"]["data"]["code"], "busy",
+                "/clone must preserve coded fork errors like busy instead of flattening to command_failed: {busy_reply}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

@@ -317,8 +317,13 @@ function M.create(ctx)
 			end
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
-		local run_opts = { await_async = not return_outcome and is_remote_caller(caller_ctx) }
-		local ok, res, extra = pcall(target.run, args, input, run_opts)
+		local await_async = not return_outcome
+			and caller_ctx ~= nil
+			and not rawequal(caller_ctx, ctx)
+			and coroutine.isyieldable()
+		local ok, res, extra = avail.with_await_async(await_async, function()
+			return pcall(target.run, args, input)
+		end)
 		if return_outcome then
 			if not ok then
 				local msg = "/" .. name .. ": " .. avail.format_error(res)

@@ -190,7 +190,11 @@ impl AnswererActivationHold {
             && let Some(c) = self.conn.upgrade()
         {
             let cur = c.answerer_activation_inflight.get();
-            c.answerer_activation_inflight.set(cur.saturating_sub(1));
+            let next = cur.saturating_sub(1);
+            c.answerer_activation_inflight.set(next);
+            if next == 0 && !c.closed.get() {
+                c.rpc.resume_parked_answerers(c.id);
+            }
         }
     }
 }
