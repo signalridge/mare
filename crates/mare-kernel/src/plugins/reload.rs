@@ -9,6 +9,28 @@ use mlua::{MultiValue, Value};
 use crate::plugins::overrides;
 use crate::{Kernel, OverrideRefusal, PluginDef};
 
+pub(super) struct RetainedJobsCleanupGuard {
+    lua: mlua::Lua,
+    generation: u64,
+}
+
+impl RetainedJobsCleanupGuard {
+    pub(super) fn new(lua: &mlua::Lua, generation: u64) -> Self {
+        Self { lua: lua.clone(), generation }
+    }
+}
+
+impl Drop for RetainedJobsCleanupGuard {
+    fn drop(&mut self) {
+        if let Ok(mare) = self.lua.globals().get::<mlua::Table>("mare")
+            && let Ok(proc) = mare.get::<mlua::Table>("proc")
+            && let Ok(drop_fn) = proc.get::<mlua::Function>("drop_unclaimed_retained_jobs")
+        {
+            let _ = drop_fn.call::<()>(self.generation);
+        }
+    }
+}
+
 /// Outcome of a reload, including failures recovered by restoring an old definition.
 pub struct ReloadReport {
     pub applied: Vec<String>,
@@ -172,21 +194,7 @@ impl Kernel {
         }
         self.0.reload_incomplete.lock().unwrap().insert(target.clone());
         let generation = self.0.reload_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        struct RetainedJobsCleanupGuard {
-            lua: mlua::Lua,
-            generation: u64,
-        }
-        impl Drop for RetainedJobsCleanupGuard {
-            fn drop(&mut self) {
-                if let Ok(mare) = self.lua.globals().get::<mlua::Table>("mare")
-                    && let Ok(proc) = mare.get::<mlua::Table>("proc")
-                    && let Ok(drop_fn) = proc.get::<mlua::Function>("drop_unclaimed_retained_jobs")
-                {
-                    let _ = drop_fn.call::<()>(self.generation);
-                }
-            }
-        }
-        let _retained_jobs_guard = RetainedJobsCleanupGuard { lua: self.lua().clone(), generation };
+        let _retained_jobs_guard = RetainedJobsCleanupGuard::new(self.lua(), generation);
         tracing::debug!(
             target: "mare::plugin_lifecycle",
             phase = "reload_start",

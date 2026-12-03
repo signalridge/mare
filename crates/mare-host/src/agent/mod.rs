@@ -1430,11 +1430,11 @@ async fn start_prepared(
             }
         }
         if let Some(value) = spec.get_mut("messages") {
-            projector.project_json_with_keys(value);
+            projector.project_message_json(value);
         }
         if let Some(seed_mut) = seed.as_mut() {
             for message in &mut seed_mut.messages {
-                projector.project_json_with_keys(message);
+                projector.project_message_json(message);
             }
         }
     }
@@ -2949,5 +2949,49 @@ mod tests {
             _ => false,
         };
         assert!(!is_coded_cancelled, "ordinary failure mentioning 'cancelled' must not carry code=cancelled");
+    }
+
+    #[test]
+    fn agent_seed_and_spec_messages_preserve_schema_with_role_and_session_secrets() {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let redact = |s: &str| s.replace("role", "[R_ROLE]").replace("session", "[R_SESS]");
+        let projector = mare_shared::wire_projection::WireProjector::new(
+            active,
+            std::sync::Arc::new(|_| {}),
+            std::sync::Arc::new(redact),
+            std::sync::Arc::new(|b| b.to_vec()),
+            std::sync::Arc::new(|| panic!("unused")),
+        );
+        let mut spec = serde_json::json!({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "my role in session" },
+                    { "type": "tool_use", "id": "t1", "name": "role", "input": { "role": "admin", "session": "s1" } }
+                ]
+            }]
+        });
+        let mut seed_messages = vec![serde_json::json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "role ok" }]
+        })];
+
+        projector.project_message_json(spec.get_mut("messages").unwrap());
+        for message in &mut seed_messages {
+            projector.project_message_json(message);
+        }
+
+        assert_eq!(spec["messages"][0]["role"], "user");
+        assert_eq!(spec["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(spec["messages"][0]["content"][0]["text"], "my [R_ROLE] in [R_SESS]");
+        assert_eq!(spec["messages"][0]["content"][1]["type"], "tool_use");
+        assert_eq!(spec["messages"][0]["content"][1]["name"], "[R_ROLE]");
+        assert!(spec["messages"][0]["content"][1]["input"].get("role").is_none());
+        assert_eq!(spec["messages"][0]["content"][1]["input"]["[R_ROLE]"], "admin");
+        assert_eq!(spec["messages"][0]["content"][1]["input"]["[R_SESS]"], "s1");
+
+        assert_eq!(seed_messages[0]["role"], "assistant");
+        assert_eq!(seed_messages[0]["content"][0]["type"], "text");
+        assert_eq!(seed_messages[0]["content"][0]["text"], "[R_ROLE] ok");
     }
 }

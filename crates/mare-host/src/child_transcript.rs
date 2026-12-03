@@ -119,14 +119,29 @@ impl Transcript {
             Some(p) => p.project_str(run),
             None => run.to_owned(),
         };
-        let dir_run = if projected_run != run { id.as_str() } else { run };
+        let dir_run = if projected_run != run {
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(parent.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(run.as_bytes());
+            let digest = hasher.finalize();
+            let mut hex16 = String::with_capacity(16);
+            for b in &digest[..8] {
+                use std::fmt::Write;
+                let _ = write!(&mut hex16, "{b:02x}");
+            }
+            format!("run-{hex16}")
+        } else {
+            run.to_owned()
+        };
         let seq = match spec.get("seq") {
             None | Some(Json::Null) => 1,
             Some(v) => {
                 v.as_u64().filter(|n| *n <= 999999).ok_or_else(|| rt_err("child seq must be a nonnegative integer"))?
             }
         };
-        let path = Path::new(children_dir).join("agents").join(dir_run).join(format!("{seq:03}-{id}.jsonl"));
+        let path = Path::new(children_dir).join("agents").join(&dir_run).join(format!("{seq:03}-{id}.jsonl"));
         let messages: Option<&[Json]> = seed
             .map(|s| s.messages.as_slice())
             .or_else(|| spec.get("messages").and_then(Json::as_array).map(Vec::as_slice));
@@ -155,9 +170,14 @@ impl Transcript {
                 v
             })
         };
+        let cwd_str = cwd.to_string_lossy();
+        let projected_cwd = match projector {
+            Some(p) => p.project_str(&cwd_str),
+            None => cwd_str.into_owned(),
+        };
         let mut entries = Vec::with_capacity(3 + seed_ids.len());
         entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "session_id":id,
-            "cwd":cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":projected_run, "seq":seq,
+            "cwd":projected_cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":projected_run, "seq":seq,
             "label":project_opt(spec.get("label").or_else(|| spec.get("name"))),
             "meta":{
                 "type":project_opt(spec.get("agent_type").or_else(|| spec.get("type"))),
@@ -176,9 +196,17 @@ impl Transcript {
         if let Some(seed) = seed
             && let Some(model) = seed.source_model.as_deref().filter(|model| !model.is_empty())
         {
-            let mut record = json!({"type":"model", "model":model, "at_entry_id":false});
+            let projected_model = match projector {
+                Some(p) => p.project_str(model),
+                None => model.to_owned(),
+            };
+            let mut record = json!({"type":"model", "model":projected_model, "at_entry_id":false});
             if let Some(effort) = seed.source_effort.as_deref().filter(|effort| !effort.is_empty()) {
-                record["effort"] = effort.into();
+                let projected_effort = match projector {
+                    Some(p) => p.project_str(effort),
+                    None => effort.to_owned(),
+                };
+                record["effort"] = projected_effort.into();
             }
             entries.push(record);
         }
@@ -189,7 +217,7 @@ impl Transcript {
                 seen_ids.insert(msg_id.clone());
                 let mut msg = message.clone();
                 if let Some(p) = projector {
-                    p.project_json_with_keys(&mut msg);
+                    p.project_message_json(&mut msg);
                 }
                 entries.push(message_entry(&msg_id, &last, msg));
                 last = Some(msg_id);
@@ -429,7 +457,10 @@ pub fn install(host: &Host, transcript: Transcript) -> mlua::Result<()> {
                 Value::String(s) => Some(s.to_str()?.to_owned()),
                 _ => anyhow::bail!("child transcript entry id must be a non-empty string"),
             };
-            let message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
+            let mut message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
+            if let Some(p) = mare_shared::wire_projection::active_projector(&lua) {
+                p.project_message_json(&mut message);
+            }
             Ok((message, external_id))
         })();
         async move {
@@ -766,8 +797,12 @@ mod tests {
         let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let redact = |s: &str| {
             s.replace("session", "[REDACT_SESS]")
+                .replace("role", "[REDACT_ROLE]")
                 .replace("RUN_SECRET_42", "[REDACT_RUN]")
                 .replace("KEY_SECRET_99", "[REDACT_KEY]")
+                .replace("CWD_SECRET_77", "[REDACT_CWD]")
+                .replace("MODEL_SECRET_88", "[REDACT_MODEL]")
+                .replace("EFFORT_SECRET_99", "[REDACT_EFFORT]")
         };
         let projector = mare_shared::wire_projection::WireProjector::new(
             active,
@@ -780,6 +815,7 @@ mod tests {
             Arc::new(move |b| redact(&String::from_utf8_lossy(b)).into_bytes()),
             Arc::new(|| panic!("byte stream unused")),
         );
+        let secret_cwd = dir.path().join("CWD_SECRET_77");
         let spec = json!({
             "run_id": "RUN_SECRET_42",
             "seq": 3,
@@ -788,43 +824,89 @@ mod tests {
             "phase": "session",
             "description": "task session",
             "messages": [
-                {"role": "user", "KEY_SECRET_99": "val-KEY_SECRET_99", "content": "hello session"},
+                {
+                    "role": "user",
+                    "KEY_SECRET_99": "val-KEY_SECRET_99",
+                    "content": [
+                        { "type": "text", "text": "hello session role" },
+                        { "type": "tool_use", "id": "t1", "name": "role", "input": { "role": "inner-role" } }
+                    ]
+                },
                 {"role": "assistant", "content": "done"}
             ]
         });
+        let seed = crate::agent::ForkSeed {
+            source_session_id: "parent-session".into(),
+            source_leaf_entry_id: "leaf-1".into(),
+            messages: spec["messages"].as_array().unwrap().clone(),
+            completed_turn_ends: vec![std::num::NonZeroUsize::new(2).unwrap()],
+            source_model: Some("openai/MODEL_SECRET_88".into()),
+            source_effort: Some("EFFORT_SECRET_99".into()),
+        };
         let transcript = Transcript::create(
             dir.path().to_str().unwrap(),
             "parent-session",
-            dir.path(),
+            &secret_cwd,
             &spec,
+            Some(&seed),
+            Some(&projector),
+        )
+        .unwrap();
+        let sibling_spec = json!({
+            "run_id": "RUN_SECRET_42",
+            "seq": 4,
+            "name": "sibling-worker",
+        });
+        let sibling = Transcript::create(
+            dir.path().to_str().unwrap(),
+            "parent-session",
+            &secret_cwd,
+            &sibling_spec,
             None,
             Some(&projector),
         )
         .unwrap();
 
         let rel = transcript.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        let sib_rel = sibling.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
         assert!(!rel.contains("RUN_SECRET_42"), "raw run_id secret leaked into disk path: {rel}");
-        assert!(
-            rel.contains(&format!("agents/{}/003-{}.jsonl", transcript.id, transcript.id)),
-            "expected UUID directory fallback for projected run_id: {rel}"
+        assert!(rel.starts_with("agents/run-"), "expected deterministic run-<hex> directory: {rel}");
+        assert_eq!(
+            transcript.path().parent().unwrap(),
+            sibling.path().parent().unwrap(),
+            "sibling children of the same run_id must share one secret-free directory: {rel} vs {sib_rel}"
         );
 
         let disk = std::fs::read_to_string(transcript.path()).unwrap();
         assert!(!disk.contains("RUN_SECRET_42"), "raw run_id leaked on disk: {disk}");
         assert!(!disk.contains("KEY_SECRET_99"), "raw message key/value leaked on disk: {disk}");
+        assert!(!disk.contains("CWD_SECRET_77"), "raw cwd leaked on disk: {disk}");
+        assert!(!disk.contains("MODEL_SECRET_88"), "raw source_model leaked on disk: {disk}");
+        assert!(!disk.contains("EFFORT_SECRET_99"), "raw source_effort leaked on disk: {disk}");
 
         let entries = mare_store::read_fork_snapshot(transcript.path(), Some(&transcript.id)).unwrap();
         assert_eq!(entries[0]["type"], "session", "header type must stay structural: {:?}", entries[0]);
         assert_eq!(entries[0]["parent_session_id"], "parent-session");
         assert_eq!(entries[0]["run_id"], "[REDACT_RUN]");
+        assert!(entries[0]["cwd"].as_str().is_some_and(|s| s.ends_with("[REDACT_CWD]")), "{:?}", entries[0]);
         assert_eq!(entries[0]["label"], "[REDACT_SESS]-worker");
         assert_eq!(entries[0]["meta"]["type"], "[REDACT_SESS]");
         assert_eq!(entries[0]["meta"]["phase"], "[REDACT_SESS]");
         assert_eq!(entries[0]["meta"]["task"], "task [REDACT_SESS]");
-        assert_eq!(entries[2]["message"]["[REDACT_KEY]"], "val-[REDACT_KEY]");
-        assert!(entries[2]["message"].get("KEY_SECRET_99").is_none());
-        assert_eq!(entries[2]["message"]["content"], "hello [REDACT_SESS]");
-        assert_eq!(entries[3]["parent_entry_id"], entries[2]["entry_id"]);
-        assert_eq!(transcript.inner.state.lock().unwrap().last.as_deref(), entries[3]["entry_id"].as_str());
+
+        let model_rec = entries.iter().find(|e| e["type"] == "model").expect("fork model record");
+        assert_eq!(model_rec["model"], "openai/[REDACT_MODEL]");
+        assert_eq!(model_rec["effort"], "[REDACT_EFFORT]");
+
+        let msg0 = entries.iter().find(|e| e["type"] == "message").expect("first message");
+        assert_eq!(msg0["message"]["role"], "user");
+        assert_eq!(msg0["message"]["[REDACT_KEY]"], "val-[REDACT_KEY]");
+        assert!(msg0["message"].get("KEY_SECRET_99").is_none());
+        assert_eq!(msg0["message"]["content"][0]["type"], "text");
+        assert_eq!(msg0["message"]["content"][0]["text"], "hello [REDACT_SESS] [REDACT_ROLE]");
+        assert_eq!(msg0["message"]["content"][1]["type"], "tool_use");
+        assert_eq!(msg0["message"]["content"][1]["name"], "[REDACT_ROLE]");
+        assert_eq!(msg0["message"]["content"][1]["input"]["[REDACT_ROLE]"], "inner-[REDACT_ROLE]");
+        assert!(msg0["message"]["content"][1]["input"].get("role").is_none());
     }
 }

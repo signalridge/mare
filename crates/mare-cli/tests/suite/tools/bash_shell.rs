@@ -2108,3 +2108,139 @@ async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output
     })
     .await;
 }
+
+/// Regression: output above the display limit (`max_lines`/`max_bytes`) but below the accumulator
+/// spill cap (`shell_buffer_bytes`) when both `mare.projection.stream` and
+/// `mare.projection.project` are unavailable must suppress the spill file, write zero spill files
+/// to disk, and never advertise `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_below_acc_cap_spill_suppressed_when_projection_missing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536, "max_lines": 20 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_NO_PROJ_W9";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W9_NO_PROJ = assert(mare.projection.register({secret:?}))
+                mare.projection.stream = nil
+                local orig_project = mare.projection.project
+                mare.projection.project = function(v, opts)
+                    if type(v) == "string" and opts and opts.preserve_invalid then
+                        error("forced scalar projection failure")
+                    end
+                    return orig_project(v, opts)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_NO_'; printf 'PROJ_W9\\n'; for i in $(seq 1 40); do echo \"line-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "suppressed spill must never advertise full output:\n{t}");
+        assert!(!t.contains(secret), "result text leaked raw secret:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(spills.is_empty(), "spill file must be suppressed when projection APIs are unavailable: {spills:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: native `mare.proc.spill_write` failure (both streaming append and post-run spill
+/// write) must never advertise `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_output() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128, "max_lines": 20 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_WRITE_FAIL_W9";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W9_WRITE_FAIL = assert(mare.projection.register({secret:?}))
+                local orig_spill_write = mare.proc.spill_write
+                local writes = 0
+                mare.proc.spill_write = function(prefix, path, chunk, append)
+                    writes = writes + 1
+                    if writes >= 2 then
+                        error("simulated disk full")
+                    end
+                    return orig_spill_write(prefix, path, chunk, append)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        // Streaming append failure in accumulator `write_spill`.
+        let r_stream = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_WRITE_'; printf 'FAIL_W9\\n'; for i in $(seq 1 200); do echo \"s1-$i\"; done; sleep 0.1; for i in $(seq 1 200); do echo \"s2-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r_stream["is_error"] != true, "{r_stream}");
+        let t_stream = text(&r_stream);
+        assert!(!t_stream.contains("full output"), "failed streaming spill_write advertised full output:\n{t_stream}");
+        assert!(
+            t_stream.contains("partial output") || t_stream.contains("incomplete"),
+            "expected partial/incomplete notice after append failure:\n{t_stream}"
+        );
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret), "partial spill leaked secret: {combined}");
+
+        // Post-run `spill_write` failure in `bash_run.lua` (short output above max_lines with larger cap).
+        eval::<()>(
+            &h,
+            r#"
+            mare.proc.spill_write = function()
+                error("simulated disk full on single write")
+            end
+            "#,
+        )
+        .await;
+        let r_single = call(
+            &h,
+            "bash",
+            json!({
+                "command": "for i in $(seq 1 25); do echo \"short-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r_single["is_error"] != true, "{r_single}");
+        let t_single = text(&r_single);
+        assert!(!t_single.contains("full output"), "failed post-run spill_write advertised full output:\n{t_single}");
+        h.shutdown().await;
+    })
+    .await;
+}

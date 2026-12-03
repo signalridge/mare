@@ -427,11 +427,16 @@ impl AgentRegistry {
         }) {
             return Some(k.as_str());
         }
-        inner
+        let mut matches = inner
             .entries
             .iter()
-            .find(|(_, e)| self.accepts(e) && e.info.name.as_deref() == Some(session_id_or_name))
-            .map(|(k, _)| k.as_str())
+            .filter(|(_, e)| self.accepts(e) && e.info.name.as_deref() == Some(session_id_or_name))
+            .map(|(k, _)| k.as_str());
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
@@ -1020,13 +1025,20 @@ mod tests {
         reg.insert(res2, entry2);
         assert!(reg.reserve_name(Some("SECRET_NAME_2")).is_err());
 
-        // Lookup by original name resolves uniquely without ambiguity.
+        // Lookup by original name or subagent_id resolves uniquely without ambiguity, while
+        // lookup by the colliding public display name `[REDACTED]` must be refused.
         assert_eq!(reg.get("SECRET_NAME_1").unwrap().subagent_id, "child-31");
         assert_eq!(reg.get("SECRET_NAME_2").unwrap().subagent_id, "child-32");
+        assert_eq!(reg.get("child-31").unwrap().subagent_id, "child-31");
+        assert!(reg.get("[REDACTED]").is_none(), "ambiguous display name lookup must return None");
+        assert!(reg.steer("[REDACTED]", "ambiguous".into()).is_err(), "ambiguous display name steer must fail");
+        assert!(reg.cancel("[REDACTED]").is_err(), "ambiguous display name cancel must fail");
         assert!(reg.steer("SECRET_NAME_1", "ping-1".into()).unwrap());
         assert!(reg.steer("SECRET_NAME_2", "ping-2".into()).unwrap());
         assert_eq!(steer1.try_recv().unwrap().text, "ping-1");
         assert_eq!(steer2.try_recv().unwrap().text, "ping-2");
+        assert!(reg.cancel("child-32").unwrap());
+        assert!(reg.cancel("SECRET_NAME_1").unwrap());
 
         // `list()` exposes only the projected public `info.name`, never the raw lookup name.
         let listed = reg.list();

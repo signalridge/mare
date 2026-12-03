@@ -134,25 +134,31 @@ impl WireProjector {
                     for (k, mut v) in old {
                         let projected = this.project_str(&k);
                         walk(this, &mut v);
-                        if !map.contains_key(&projected) {
-                            map.insert(projected, v);
-                        } else {
-                            let mut n = 2usize;
-                            loop {
-                                let candidate = format!("{projected}#{n}");
-                                if !map.contains_key(&candidate) {
-                                    map.insert(candidate, v);
-                                    break;
-                                }
-                                n += 1;
-                            }
-                        }
+                        insert_unique_key(map, projected, v);
                     }
                 }
                 _ => {}
             }
         }
         walk(self, value);
+    }
+
+    /// Project a message or message list in place while preserving protocol envelope/schema keys
+    /// and fixed `role` / block `type` enum values, projecting all user-controlled string fields
+    /// and recursively projecting keys and values inside freeform maps.
+    pub fn project_message_json(&self, value: &mut Value) {
+        if !self.is_active() {
+            return;
+        }
+        match value {
+            Value::Object(map) => walk_message_obj(self, map),
+            Value::Array(items) => {
+                for item in items {
+                    self.project_message_json(item);
+                }
+            }
+            other => self.project_json_with_keys(other),
+        }
     }
 
     pub fn check_json_keys(&self, value: &Value) -> Result<(), String> {
@@ -172,6 +178,116 @@ impl WireProjector {
 
     pub fn byte_stream(&self) -> WireByteStream {
         WireByteStream::new(Some(self.clone()))
+    }
+}
+
+const MESSAGE_SCHEMA_KEYS: &[&str] = &[
+    "role",
+    "content",
+    "type",
+    "id",
+    "tool_call_id",
+    "tool_use_id",
+    "tool_name",
+    "name",
+    "arguments",
+    "input",
+    "output",
+    "text",
+    "thinking",
+    "signature",
+    "summary",
+    "is_error",
+    "error",
+    "notification",
+    "meta",
+    "data",
+    "source",
+    "media_type",
+    "mime_type",
+    "url",
+    "cache_control",
+    "timestamp",
+    "created_at_ms",
+    "status",
+    "kind",
+    "provenance",
+];
+
+fn is_message_schema_key(key: &str) -> bool {
+    MESSAGE_SCHEMA_KEYS.contains(&key)
+}
+
+fn is_protocol_role(role: &str) -> bool {
+    matches!(role, "user" | "assistant" | "tool_result" | "system" | "developer")
+}
+
+fn is_protocol_block_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        "text" | "thinking" | "tool_call" | "tool_use" | "tool_result" | "image" | "document" | "redacted_thinking"
+    )
+}
+
+fn insert_unique_key(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
+    if !map.contains_key(&key) {
+        map.insert(key, value);
+        return;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{key}#{n}");
+        if !map.contains_key(&candidate) {
+            map.insert(candidate, value);
+            break;
+        }
+        n += 1;
+    }
+}
+
+fn walk_message_content(projector: &WireProjector, value: &mut Value) {
+    match value {
+        Value::String(text) => *text = projector.project_str(text),
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::Object(block) => walk_message_obj(projector, block),
+                    other => projector.project_json_with_keys(other),
+                }
+            }
+        }
+        other => projector.project_json_with_keys(other),
+    }
+}
+
+fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String, Value>) {
+    let old = std::mem::take(map);
+    let mut extra = Vec::new();
+    for (k, mut v) in old {
+        if !is_message_schema_key(&k) {
+            extra.push((k, v));
+            continue;
+        }
+        match k.as_str() {
+            "role" => {
+                if !matches!(&v, Value::String(s) if is_protocol_role(s)) {
+                    projector.project_json_with_keys(&mut v);
+                }
+            }
+            "type" => {
+                if !matches!(&v, Value::String(s) if is_protocol_block_type(s)) {
+                    projector.project_json_with_keys(&mut v);
+                }
+            }
+            "content" => walk_message_content(projector, &mut v),
+            _ => projector.project_json_with_keys(&mut v),
+        }
+        map.insert(k, v);
+    }
+    for (k, mut v) in extra {
+        let projected_k = projector.project_str(&k);
+        projector.project_json_with_keys(&mut v);
+        insert_unique_key(map, projected_k, v);
     }
 }
 
@@ -321,5 +437,63 @@ mod tests {
         assert_eq!(obj["k-[REDACTED]"][0]["nested-[REDACTED]"], "val-[REDACTED]");
         assert_eq!(obj["[REDACTED]"], "already");
         assert_eq!(obj["[REDACTED]#2"], "collides");
+    }
+
+    #[test]
+    fn project_message_json_preserves_schema_and_projects_user_fields_and_freeform_maps() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("role", "[R_ROLE]")
+                .replace("text", "[R_TEXT]")
+                .replace("user", "[R_USER]")
+                .replace("SECRET", "[R_SEC]")
+        };
+        let proj = WireProjector::new(
+            flag,
+            Arc::new(|_| {}),
+            Arc::new(redact),
+            Arc::new(|b| b.to_vec()),
+            Arc::new(|| Box::new(TestStream(Vec::new()))),
+        );
+
+        let mut msgs = serde_json::json!([
+            {
+                "role": "user",
+                "SECRET_EXTRA": "val role SECRET",
+                "content": [
+                    { "type": "text", "text": "hello role SECRET" },
+                    { "type": "tool_use", "id": "call-SECRET", "name": "role_tool", "input": { "role": "user", "SECRET": "v" } }
+                ]
+            },
+            {
+                "role": "tool_result",
+                "tool_name": "SECRET_tool",
+                "output": "out role",
+                "error": "err SECRET",
+                "meta": { "role": "inner", "text": "inner text" },
+                "content": "string content role SECRET"
+            }
+        ]);
+        proj.project_message_json(&mut msgs);
+
+        assert_eq!(msgs[0]["role"], "user");
+        assert!(msgs[0].get("SECRET_EXTRA").is_none());
+        assert_eq!(msgs[0]["[R_SEC]_EXTRA"], "val [R_ROLE] [R_SEC]");
+        assert_eq!(msgs[0]["content"][0]["type"], "text");
+        assert_eq!(msgs[0]["content"][0]["text"], "hello [R_ROLE] [R_SEC]");
+        assert_eq!(msgs[0]["content"][1]["type"], "tool_use");
+        assert_eq!(msgs[0]["content"][1]["id"], "call-[R_SEC]");
+        assert_eq!(msgs[0]["content"][1]["name"], "[R_ROLE]_tool");
+        assert_eq!(msgs[0]["content"][1]["input"]["[R_ROLE]"], "[R_USER]");
+        assert_eq!(msgs[0]["content"][1]["input"]["[R_SEC]"], "v");
+        assert!(msgs[0]["content"][1]["input"].get("role").is_none());
+
+        assert_eq!(msgs[1]["role"], "tool_result");
+        assert_eq!(msgs[1]["tool_name"], "[R_SEC]_tool");
+        assert_eq!(msgs[1]["output"], "out [R_ROLE]");
+        assert_eq!(msgs[1]["error"], "err [R_SEC]");
+        assert_eq!(msgs[1]["meta"]["[R_ROLE]"], "inner");
+        assert_eq!(msgs[1]["meta"]["[R_TEXT]"], "inner [R_TEXT]");
+        assert_eq!(msgs[1]["content"], "string content [R_ROLE] [R_SEC]");
     }
 }

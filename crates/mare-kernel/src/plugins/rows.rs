@@ -171,7 +171,8 @@ impl Kernel {
         // it stays "incomplete" if it is cancelled midway
         const TARGET: &str = "<rows>";
         self.0.reload_incomplete.lock().unwrap().insert(TARGET.to_string());
-        self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let generation = self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let _retained_jobs_guard = super::reload::RetainedJobsCleanupGuard::new(self.lua(), generation);
         let _hold = self.reload_hold();
         let result = self.apply_rows_inner().await;
         self.0.reload_incomplete.lock().unwrap().remove(TARGET);
