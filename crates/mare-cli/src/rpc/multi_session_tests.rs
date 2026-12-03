@@ -8071,3 +8071,203 @@ async fn session_close_unlocks_immediately_for_delete_and_open_refusal_omits_hos
         })
         .await;
 }
+
+#[tokio::test]
+async fn session_close_if_unused_respects_other_clients_live_jobs_and_closes_idle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            // Create s2 and narrow conn1's event subscription to s2 so conn1 does not hold a
+            // subscription on s1.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let c2 = read_reply(&mut cr, 2).await;
+            assert!(c2["error"].is_null(), "{c2}");
+            let s2 = c2["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":s2}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await["error"].is_null());
+
+            let spawn_secondary_owner = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr_s, cw_s) = tokio::io::split(client);
+                (task, BufReader::new(cr_s), cw_s)
+            };
+
+            // (i-a) Another non-browser client subscribed to s1 -> if_unused refuses cleanly.
+            let (task2, mut cr2, mut cw2) = spawn_secondary_owner(&rpc);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 2).await["error"].is_null());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_sub = read_reply(&mut cr, 10).await;
+            assert!(close_sub["error"].is_null(), "{close_sub}");
+            assert_eq!(close_sub["result"], json!({ "closed": false, "reason": "in_use" }), "{close_sub}");
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must remain open while subscribed by conn2");
+
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+
+            // (i-b) Another client attached via ui.attach on s1 (without subscription on s1) -> if_unused refuses cleanly.
+            let (task2b, mut cr2b, mut cw2b) = spawn_secondary_owner(&rpc);
+            rpc_send(
+                &mut cw2b,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2b, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2b,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s2}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2b, 2).await["error"].is_null());
+            rpc_send(
+                &mut cw2b,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.attach","params":{"session_id":s1,"responder":false}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2b, 3).await["error"].is_null());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":11,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_att = read_reply(&mut cr, 11).await;
+            assert!(close_att["error"].is_null(), "{close_att}");
+            assert_eq!(close_att["result"], json!({ "closed": false, "reason": "in_use" }), "{close_att}");
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must remain open while attached by conn2b");
+
+            drop((cw2b, cr2b));
+            tokio::time::timeout(Duration::from_secs(5), task2b).await.unwrap().unwrap();
+
+            // (ii-a) Running background Bash job on s1 -> if_unused refuses cleanly.
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let job_id: String = {
+                let lua = rt1.host.lua();
+                let jobs_tbl = rt1.host.service_table("jobs").expect("jobs service");
+                let start_fn = jobs_tbl.get::<mlua::Function>("start").unwrap();
+                let spec = lua.create_table().unwrap();
+                spec.set("kind", "bash").unwrap();
+                spec.set("description", "bg sleep").unwrap();
+                spec.set("cmd", "sleep").unwrap();
+                let args = lua.create_sequence_from(["30"]).unwrap();
+                spec.set("args", args).unwrap();
+                spec.set("background", true).unwrap();
+                let job_tbl: mlua::Table = start_fn.call((jobs_tbl, spec)).unwrap();
+                job_tbl.get("job_id").unwrap()
+            };
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":12,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_job = read_reply(&mut cr, 12).await;
+            assert!(close_job["error"].is_null(), "{close_job}");
+            assert_eq!(close_job["result"], json!({ "closed": false, "reason": "in_use" }), "{close_job}");
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must remain open while background job runs");
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":13,"method":"jobs.cancel","params":{"session_id":s1,"job_id":job_id}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 13).await["error"].is_null());
+
+            // Wait until the stopped job settles to a non-running state.
+            let jobs_tbl = rt1.host.service_table("jobs").expect("jobs service");
+            let get_fn = jobs_tbl.get::<mlua::Function>("get").unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let job: mlua::Table = get_fn.call((jobs_tbl.clone(), job_id.clone())).unwrap();
+                if job.get::<String>("status").unwrap() != "running" {
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "stopped background job did not exit");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::task::yield_now().await;
+
+            // (ii-b) Pending UI dialog on s1 held by caller -> if_unused refuses cleanly.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":14,"method":"ui.attach","params":{"session_id":s1,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 14).await["error"].is_null());
+            let rt1_wait = rt1.clone();
+            let inp_task = tokio::task::spawn_local(async move {
+                rt1_wait
+                    .host
+                    .lua()
+                    .load(r#"return mare.ui.input({ title = "Keep open" })"#)
+                    .eval_async::<(Option<String>, Option<String>)>()
+                    .await
+            });
+            let inp_req = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                if m["method"] == "ui.input" {
+                    break m;
+                }
+            };
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":15,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_wait = read_reply(&mut cr, 15).await;
+            assert!(close_wait["error"].is_null(), "{close_wait}");
+            assert_eq!(close_wait["result"], json!({ "closed": false, "reason": "in_use" }), "{close_wait}");
+            assert!(rpc.manager.session(&s1).is_ok(), "s1 must remain open during pending UI dialog");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":inp_req["id"],"result":{"text":"done"}})).await;
+            let (ans, err) = tokio::time::timeout(Duration::from_secs(2), inp_task).await.unwrap().unwrap().unwrap();
+            assert_eq!(ans.as_deref(), Some("done"));
+            assert!(err.is_none());
+
+            // (iii) Idle session with only the caller attached -> if_unused closes cleanly.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":16,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let close_idle = read_reply(&mut cr, 16).await;
+            assert!(close_idle["error"].is_null(), "{close_idle}");
+            assert_eq!(close_idle["result"], json!({ "closed": true }), "{close_idle}");
+            assert!(rpc.manager.session(&s1).is_err(), "idle unused s1 must be closed");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

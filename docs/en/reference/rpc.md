@@ -1344,9 +1344,15 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -2517,6 +2523,23 @@ Result:
 |---|---|---|---|
 | `claimed` | `boolean` | yes | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
 
+#### `ui.close_overlay`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+Result: `UiCloseOverlayResult`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `closed` | `boolean` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | Field | Type | Required | Description |
@@ -3236,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | yes |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `responder` | `boolean` | yes |  |
 
 ### `ui.set_editor`
 

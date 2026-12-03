@@ -5016,6 +5016,9 @@
         "expected_epoch": {
           "type": "string"
         },
+        "if_unused": {
+          "type": "boolean"
+        },
         "session_id": {
           "type": "string"
         }
@@ -5027,7 +5030,17 @@
     },
     "result": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": [
+            "in_use"
+          ],
+          "type": "string"
+        }
+      },
       "type": "object"
     }
   },

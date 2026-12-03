@@ -1344,9 +1344,15 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -2517,6 +2523,23 @@ Transition an `Offered` draft to `Claimed` within the live `(session_id, session
 |---|---|---|---|
 | `claimed` | `boolean` | 是 | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
 
+#### `ui.close_overlay`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+结果: `UiCloseOverlayResult`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `closed` | `boolean` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -3236,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | 是 |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `responder` | `boolean` | 是 |  |
 
 ### `ui.set_editor`
 

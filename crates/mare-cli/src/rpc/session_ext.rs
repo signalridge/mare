@@ -266,6 +266,69 @@ impl OrchestratorExt for RpcSessionExt {
         }
     }
 
+    fn session_in_use_by_other_conn(&self, caller: &OrchestratorCaller, session_id: &str, host: &Arc<Host>) -> bool {
+        let Some(rpc) = self.rpc.upgrade() else {
+            return false;
+        };
+        let host_key = Arc::as_ptr(host) as usize;
+        if rpc.approval_relays.borrow().get(&host_key).is_some_and(|relay| relay.active_approvals.get() > 0) {
+            return true;
+        }
+        if rpc
+            .parked_waits
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|w| !w.aborted.get() && w.session_id == session_id)
+        {
+            return true;
+        }
+        let caller_conn_id = super::services::CALL_CONN
+            .try_with(|w| w.upgrade().map(|c| c.id))
+            .ok()
+            .flatten()
+            .or_else(|| caller.conn_id());
+        let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
+        for c in conns {
+            if c.closed.get() {
+                continue;
+            }
+            if c.pending.borrow().values().any(|p| {
+                p.session_id.as_deref() == Some(session_id)
+                    && (p.method == proto::methods::APPROVAL_REQUEST
+                        || p.method == proto::methods::MCP_ELICITATION
+                        || super::UI_PROMPT_METHODS.contains(&p.method.as_str()))
+            }) {
+                return true;
+            }
+            if caller_conn_id == Some(c.id) {
+                continue;
+            }
+            if host.shell.is_attached(c.id) || host.answerer.is_holder(c.id) {
+                return true;
+            }
+            if c.subscriptions.borrow().contains_key(session_id)
+                || c.subscriptions.borrow().values().any(|s| s.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)))
+            {
+                return true;
+            }
+            if c.explicit_sessions.borrow().contains(session_id)
+                || c.deferred_subscriptions.borrow().get(session_id).is_some_and(|n| *n > 0)
+            {
+                return true;
+            }
+            if c.global_registrations
+                .borrow()
+                .by_id
+                .values()
+                .any(|rec| matches!(&rec.scope, super::ResolvedRegistrationScope::Session(s) if s == session_id))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn resolve_selector(
         &self,
         anchor: &Arc<Host>,
