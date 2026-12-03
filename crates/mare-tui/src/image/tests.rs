@@ -1995,6 +1995,20 @@ fn viewport_rows_clamps_tall_images_for_kitty_iterm2_and_sixel_and_strips_clippe
         strip_clipped_raw_images(&mut labeled);
         assert!(labeled.iter().all(|l| l.raw.is_none()), "clipped image must drop stale cursor-up raw");
     }
+
+    // Partially clipped windowed images must drop `.raw` AND increment `suppressed()`.
+    set_protocol(Protocol::Kitty);
+    let sup_before = suppressed();
+    let partially_clipped = {
+        let _b = blocking();
+        let _vp = viewport_rows(12);
+        let _w = window(2, 20);
+        let _o = row_offset(0);
+        render(&src, 200, 80, 80, &t)
+    };
+    assert!(partially_clipped.iter().all(|l| l.raw.is_none()), "clipped windowed image must drop raw payload");
+    assert_eq!(suppressed(), sup_before + 1, "clipped windowed image must increment suppressed()");
+
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }

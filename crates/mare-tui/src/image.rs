@@ -1603,6 +1603,7 @@ fn render_inner(
         })
     });
     if clipped_window {
+        SUPPRESSED.with(|v| v.set(v.get() + 1));
         for line in &mut lines {
             line.raw = None;
         }

@@ -291,6 +291,10 @@ impl App {
     // --------------------------------------------------------------
     // Ctrl+T transcript (alternate screen, expanded content)
     // --------------------------------------------------------------
+    fn transcript_image_viewport_rows(body_rows: usize) -> usize {
+        if body_rows >= 12 { (body_rows * 2 / 3).max(1) } else { body_rows.max(1) }
+    }
+
     fn transcript_lines(&mut self) -> TranscriptLines {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
@@ -307,7 +311,8 @@ impl App {
         } else {
             page
         };
-        let _vp = mare_tui::image::viewport_rows(body_rows);
+        let vp_rows = Self::transcript_image_viewport_rows(body_rows);
+        let _vp = mare_tui::image::viewport_rows(vp_rows);
         if let Some(s) = &self.transcript.src {
             let _measure = mare_tui::image::measure_only();
             let header_help = if structured { String::new() } else { self.view_keys_help().unwrap_or(help) };
@@ -320,7 +325,7 @@ impl App {
                         && c.help == header_help
                         && c.structured == structured
                         && c.width == w
-                        && c.viewport_rows == body_rows
+                        && c.viewport_rows == vp_rows
                         && c.theme_gen == theme_gen
                         && c.theme == *theme
                 });
@@ -378,7 +383,7 @@ impl App {
                     help: header_help,
                     structured,
                     width: w,
-                    viewport_rows: body_rows,
+                    viewport_rows: vp_rows,
                     theme_gen,
                     theme: (*theme).clone(),
                     children: next_children,
@@ -410,7 +415,7 @@ impl App {
         let committed = self.committed.min(self.blocks.len());
         let stale = self.transcript.cache.as_ref().is_none_or(|c| {
             c.width != w
-                || c.viewport_rows != body_rows
+                || c.viewport_rows != vp_rows
                 || c.theme_gen != theme_gen
                 || c.theme != *theme
                 || c.blocks > committed
@@ -419,7 +424,7 @@ impl App {
             self.transcript.visible_anim = None;
             self.transcript.cache = Some(TranscriptCache {
                 width: w,
-                viewport_rows: body_rows,
+                viewport_rows: vp_rows,
                 theme_gen,
                 theme: (*theme).clone(),
                 blocks: 0,
@@ -1167,7 +1172,7 @@ impl App {
         if let Some(s) = &self.transcript.src {
             let node = &s.node;
             let header_offset = if structured { 0 } else { 2 };
-            let _vp = mare_tui::image::viewport_rows(body_rows.max(1));
+            let _vp = mare_tui::image::viewport_rows(Self::transcript_image_viewport_rows(body_rows));
             let _window = mare_tui::image::window(
                 top.saturating_sub(header_offset),
                 (top + body_rows).saturating_sub(header_offset),
@@ -1184,7 +1189,7 @@ impl App {
         } else {
             let committed = self.committed.min(self.blocks.len());
             let mut visible_anim = false;
-            let _vp = mare_tui::image::viewport_rows(body_rows.max(1));
+            let _vp = mare_tui::image::viewport_rows(Self::transcript_image_viewport_rows(body_rows));
             for (block, start, _count) in lines.first_intersecting(top) {
                 if start >= top + body_rows {
                     break;
