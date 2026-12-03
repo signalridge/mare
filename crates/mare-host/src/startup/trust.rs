@@ -335,16 +335,18 @@ impl Host {
         if let Some(a) = mare.get::<Option<Table>>("args")? {
             a.set("trust", "trusted")?;
         }
-        if self.reload.load_init
-            && let Err(e) = self.reload_config().await
-        {
-            self.kernel.add_problem(format!("project config: {e:#}"));
-            return Err(e.context("loading trusted project configuration"));
+        if self.reload.load_init {
+            let _defer_pkg_guard = (!self.reload.no_user_plugins)
+                .then(|| mare_plugin::config_load::DeferPackageOptsGuard::enter(self.lua()));
+            if let Err(e) = self.reload_config().await {
+                self.kernel.add_problem(format!("project config: {e:#}"));
+                return Err(e.context("loading trusted project configuration"));
+            }
         }
         // the project's plugins join through the same resolution as startup (the same-name
         // rule, name slots, `plugins.preset`, the reserved name), with the config that now
         // includes the project layer
-        let config = self.kernel.config();
+        let mut config = self.kernel.config();
         let mut failed: Vec<String> = Vec::new();
         let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
         let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(self.lua(), &pkg_integrity);
@@ -359,6 +361,9 @@ impl Host {
             .await;
             for n in &package_notices {
                 self.kernel.add_problem(n.clone());
+            }
+            if mare_plugin::config_load::revalidate_package_opts(self.lua(), &mut config, None)? {
+                crate::config::commit_kernel_config(&self.kernel, &self.workspace, config.clone());
             }
             let unavail = mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
                 plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices)

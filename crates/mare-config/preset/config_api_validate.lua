@@ -7,11 +7,14 @@ return function(mare, deps)
 	local where = deps.where
 	local in_config_scope = deps.in_config_scope
 	local merge = deps.merge
+	local merge_plugin_opts = deps.merge_plugin_opts or merge
 	local deepcopy = deps.deepcopy
 	local validate_ui_config = deps.validate_ui_config
 	local validate_working = deps.validate_working
 	local validate_update_check = deps.validate_update_check
 	local clear_sources = deps.clear_sources
+	local record_leaves = deps.record_leaves
+	local current_layer = deps.current_layer
 	local closest = deps.closest
 	local set_preset_state = deps.set_preset_state
 	local check_options
@@ -442,6 +445,8 @@ return function(mare, deps)
 					name = name,
 					opts = type(t) == "table" and deepcopy(t) or t,
 					at = validation_layer or where(),
+					layer = validation_layer or (current_layer and current_layer()) or state.layer,
+					where = validation_layer == nil and where() or nil,
 				}
 				return false
 			end
@@ -456,12 +461,7 @@ return function(mare, deps)
 						t[k] = nil
 					end
 				else
-					warn(
-						("plugin `%s` has no option `%s` (it declares no config_schema)"):format(
-							name,
-							tostring(k)
-						)
-					)
+					warn(("plugin `%s` has no option `%s` (it declares no config_schema)"):format(name, tostring(k)))
 					t[k] = nil
 				end
 			end
@@ -538,59 +538,122 @@ return function(mare, deps)
 		return problems
 	end
 
-	--- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts.
-	--- Uses each entry's saved location `at` and prunes invalid keys from `plugins`.
-	local function check_deferred_plugins(plugins)
+	local function has_plugin_definition(name)
+		return name == "preset" or state.plugin_schemas[name] ~= nil or state.plugin_defaults[name] ~= nil
+	end
+
+	function state.has_deferred_plugins()
+		return #deferred_plugins > 0
+	end
+
+	--- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts
+	--- or post-install revalidation. Uses each entry's saved location `at` and prunes invalid keys
+	--- from `plugins` while replacing `union`/`list` fields whole according to the declared schema.
+	local function check_deferred_plugins(plugins, hold_unknown, package_layer)
 		plugins_declared = true
 		local entries = deferred_plugins
 		deferred_plugins = {}
-		if #entries == 0 then
+		if #entries == 0 and package_layer == nil then
 			return nil
 		end
 		local prev_layer = validation_layer
 		local prev_recheck = rechecking_deferred
 		rechecking_deferred = true
 		local rebuilt = {}
+		local known = {}
+		local still_deferred = {}
 		local ok, err = pcall(function()
 			for _, d in ipairs(entries) do
-				validation_layer = d.at
-				local opts = d.opts
-				if check_plugin(d.name, opts) and type(opts) == "table" then
-					rebuilt[d.name] = rebuilt[d.name] or {}
-					merge(rebuilt[d.name], opts)
+				if hold_unknown and next(state.plugin_defaults) ~= nil and not has_plugin_definition(d.name) then
+					still_deferred[#still_deferred + 1] = d
+				else
+					validation_layer = d.at
+					local opts = d.opts
+					if check_plugin(d.name, opts) then
+						known[d.name] = true
+						if type(opts) == "table" then
+							rebuilt[d.name] = rebuilt[d.name] or {}
+							merge_plugin_opts(rebuilt[d.name], opts, d.name)
+							local schema = state.plugin_schemas[d.name] or {}
+							for k, v in pairs(opts) do
+								local entry = schema[k]
+								if entry and (entry.type == "union" or entry.type == "list") then
+									clear_sources("plugins." .. d.name .. "." .. k)
+									if record_leaves then
+										record_leaves("plugins." .. d.name .. "." .. k, v, d.layer, d.where)
+									end
+								end
+							end
+						end
+					end
 				end
 			end
 		end)
 		validation_layer = prev_layer
 		rechecking_deferred = prev_recheck
 		if not ok then
+			for _, d in ipairs(still_deferred) do
+				deferred_plugins[#deferred_plugins + 1] = d
+			end
 			error(err, 0)
 		end
-		if type(plugins) ~= "table" or next(rebuilt) == nil then
+		deferred_plugins = still_deferred
+		if type(plugins) ~= "table" then
 			return nil
 		end
-		for name, clean in pairs(rebuilt) do
-			if type(plugins[name]) == "table" then
-				for k in pairs(plugins[name]) do
-					if clean[k] == nil then
-						plugins[name][k] = nil
-						clear_sources("plugins." .. name .. "." .. tostring(k))
-					else
-						plugins[name][k] = clean[k]
+		local updated = false
+		if package_layer ~= nil then
+			local touched = {}
+			for name in pairs(known) do
+				touched[name] = true
+			end
+			for name in pairs(package_layer) do
+				touched[name] = true
+			end
+			for name in pairs(touched) do
+				local combined = {}
+				if type(package_layer[name]) == "table" then
+					merge_plugin_opts(combined, deepcopy(package_layer[name]), name)
+				end
+				if type(rebuilt[name]) == "table" then
+					merge_plugin_opts(combined, rebuilt[name], name)
+				end
+				if type(plugins[name]) == "table" then
+					for k in pairs(plugins[name]) do
+						if combined[k] == nil then
+							clear_sources("plugins." .. name .. "." .. tostring(k))
+						end
 					end
+				end
+				plugins[name] = combined
+				updated = true
+			end
+		else
+			for name in pairs(known) do
+				local clean = rebuilt[name]
+				if type(plugins[name]) == "table" and type(clean) == "table" then
+					for k in pairs(plugins[name]) do
+						if clean[k] == nil then
+							plugins[name][k] = nil
+							clear_sources("plugins." .. name .. "." .. tostring(k))
+						else
+							plugins[name][k] = clean[k]
+						end
+					end
+					updated = true
 				end
 			end
 		end
-		return plugins
+		return updated and plugins or nil
 	end
 
 	--- Check an invocation layer (command line, environment) like any other entry point and return
 	--- it with the invalid values of declared plugin options taken out (their defaults stay).
 	--- When `flush_deferred` is true, re-check deferred plugin options against newly declared package
 	--- plugins and return the pruned `plugins` table (or nil).
-	function state.check_config(t, layer, flush_deferred)
+	function state.check_config(t, layer, flush_deferred, hold_unknown, package_layer)
 		if flush_deferred then
-			return check_deferred_plugins(t)
+			return check_deferred_plugins(t, hold_unknown == true, package_layer)
 		end
 		local previous = validation_layer
 		validation_layer = layer

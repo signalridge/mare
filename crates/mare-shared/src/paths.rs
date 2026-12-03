@@ -971,4 +971,14 @@ mod tests {
         expected_fw_unc.push(0xD802);
         assert_eq!(strip_windows_verbatim_wide(&fw_unc).as_ref(), expected_fw_unc.as_slice());
     }
+
+    #[test]
+    fn expand_only_expands_unquoted_leading_tilde() {
+        let h = home();
+        assert_eq!(expand("~"), h);
+        assert_eq!(expand("~/.ssh/config"), h.join(".ssh/config"));
+        for literal in ["'~'", "\"~\"", "'~/.ssh/config'", "\"~/.ssh/config\"", "./~", "./~/.ssh/config"] {
+            assert_eq!(expand(literal), PathBuf::from(literal), "must not expand {literal}");
+        }
+    }
 }

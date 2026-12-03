@@ -375,6 +375,8 @@ impl Host {
         let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
         let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(&lua, &pkg_integrity);
         let mut config = if opts.load_init {
+            let _defer_pkg_guard =
+                (!opts.no_user_plugins).then(|| mare_plugin::config_load::DeferPackageOptsGuard::enter(&lua));
             evaluate_config(
                 &lua,
                 &mare,
@@ -427,6 +429,7 @@ impl Host {
             }
             pkg_notices = install_packages(&lua, &config, &cancel, progress, Some(&pkg_integrity)).await;
             mare_shared::profile::mark("packages");
+            mare_plugin::config_load::revalidate_package_opts(&lua, &mut config, None)?;
         }
         let kernel = Kernel::new(lua, config.clone())?;
         if opts.mode == Mode::Child {

@@ -114,7 +114,9 @@ pub(super) fn bwrap_base_args() -> &'static [&'static str] {
 
 impl Policy {
     /// bubblewrap arguments: host root read-only, fresh /dev, private PID
-    /// namespace with its own /proc; workspace-write adds an ephemeral /tmp and binds the roots.
+    /// namespace with its own /proc; workspace-write mounts an intentional private ephemeral
+    /// `--tmpfs /tmp` (isolating host `/tmp` from child `/tmp`), binds workspace roots, and binds
+    /// or materializes `$TMPDIR` when enabled.
     pub fn bwrap_args(&self, cwd: &Path) -> Vec<String> {
         self.bwrap_args_with(cwd, None)
     }
@@ -139,13 +141,19 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--bind".into(), s.clone(), s]);
         };
-        if self.level == Level::WorkspaceWrite {
-            if !self.exclude_slash_tmp {
-                a.extend(["--tmpfs".into(), "/tmp".into()]);
-            }
-            for r in self.workspace_roots() {
-                bind(&mut a, &r);
-            }
+        let ro_bind = |a: &mut Vec<String>, p: &Path| {
+            let s = p.to_string_lossy().into_owned();
+            a.extend(["--ro-bind".into(), s.clone(), s]);
+        };
+        let (writable_binds, emitted_parent_ro, parent_ro_binds, host_entries) = if self.level == Level::WorkspaceWrite
+        {
+            let mut ws_ordered = self.workspace_roots();
+            // Mount shallower workspace roots before nested descendants so outer binds do not
+            // overmount inner workspace binds or parent locks sitting between them.
+            ws_ordered.sort_by_key(|w| w.components().count());
+            let ws_res: Vec<PathBuf> =
+                ws_ordered.iter().map(|w| crate::realpath::resolve(w).unwrap_or_else(|_| w.clone())).collect();
+            let tmpdir = bwrap_tmpdir_actions(self, &ws_ordered);
             let dynamic;
             let plan = match plan {
                 Some(plan) => plan,
@@ -158,27 +166,62 @@ impl Policy {
                     &dynamic
                 }
             };
+            let writable_binds = bwrap_writable_binds_from(&ws_ordered, &tmpdir.binds, &plan.grants);
+            let (parent_ro_binds, host_entries) = collect_host_protection_mounts(self, &writable_binds);
+            let mut emitted_parent_ro = vec![false; parent_ro_binds.len()];
+
+            if !self.exclude_slash_tmp {
+                a.extend(["--tmpfs".into(), "/tmp".into()]);
+            }
+            // Bind/materialize TMPDIR before workspace roots so an ancestor TMPDIR (such as a
+            // test runner scratch root) cannot overmount workspace directories underneath it.
+            for r in &tmpdir.binds {
+                bind(&mut a, r);
+            }
+            for d in &tmpdir.dirs {
+                a.extend(["--dir".into(), d.to_string_lossy().into_owned()]);
+            }
+            // Lock any ancestor parent directories (e.g. a shared scratch dir under TMPDIR
+            // holding both MARE_HOME and workspace) BEFORE mounting descendant workspace binds,
+            // so the parent entry stays immutable while the workspace bind mounts writable on top.
+            for (i, p) in parent_ro_binds.iter().enumerate() {
+                if !ws_res.iter().any(|w| p != w && p.starts_with(w)) && ws_res.iter().any(|w| w.starts_with(p)) {
+                    ro_bind(&mut a, p);
+                    emitted_parent_ro[i] = true;
+                }
+            }
+            for (idx, r) in ws_ordered.iter().enumerate() {
+                bind(&mut a, r);
+                for (i, p) in parent_ro_binds.iter().enumerate() {
+                    if !emitted_parent_ro[i]
+                        && !ws_res[idx + 1..].iter().any(|w| p != w && p.starts_with(w))
+                        && ws_res[idx + 1..].iter().any(|w| w.starts_with(p))
+                    {
+                        ro_bind(&mut a, p);
+                        emitted_parent_ro[i] = true;
+                    }
+                }
+            }
             for p in &plan.masks {
                 let s = p.to_string_lossy().into_owned();
                 a.extend(["--perms".into(), "555".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
             }
             for p in &plan.binds {
-                let s = p.to_string_lossy().into_owned();
-                a.extend(["--ro-bind".into(), s.clone(), s]);
+                ro_bind(&mut a, p);
             }
             for g in &plan.grants {
                 bind(&mut a, g);
             }
-        }
+            (writable_binds, emitted_parent_ro, parent_ro_binds, host_entries)
+        } else {
+            let (parent_ro_binds, host_entries) = collect_host_protection_mounts(self, &[]);
+            let emitted_parent_ro = vec![false; parent_ro_binds.len()];
+            (Vec::new(), emitted_parent_ro, parent_ro_binds, host_entries)
+        };
         // after the /tmp tmpfs and the empty root's binds, before the seal: visible either way
         for p in bridge.unwrap_or_default() {
-            let s = p.to_string_lossy().into_owned();
-            a.extend(["--ro-bind".into(), s.clone(), s]);
+            ro_bind(&mut a, p);
         }
-        // Lock down parent directories of `host_protected` inside any writable bind BEFORE
-        // `deny_read` and `host_protected` masks so a confined process cannot rename a parent
-        // directory (e.g. `MARE_HOME/state`) and replace it with a symlink.
-        let writable_binds = bwrap_writable_binds(self, plan.map(|p| p.grants.as_slice()));
         // In an unprivileged user namespace, host root (UID 0) is unmapped and appears as
         // overflowuid (65534). OpenSSH rejects included system config files unless owned by
         // UID 0 or `getuid()`. Mirror readable, safe, root-owned OpenSSH system client configs
@@ -194,78 +237,16 @@ impl Policy {
                 ]);
             }
             if let Some(dir) = lock_staging_dir {
-                let s = dir.to_string_lossy().into_owned();
-                a.extend(["--ro-bind".into(), s.clone(), s]);
+                ro_bind(&mut a, &dir);
             }
         }
-        let mut parent_ro_binds: Vec<PathBuf> = Vec::new();
-        let mut host_entries: Vec<(super::protected::HostPath, PathBuf)> = Vec::new();
-        for entry in super::protected::host_protected() {
-            if entry.shape == super::protected::HostShape::Dir {
-                if let Err(e) = mare_shared::private::create_dir_all(&entry.path) {
-                    tracing::warn!(
-                        path = %entry.path.display(),
-                        error = %e,
-                        "bwrap: cannot create protected host dir; skipping tmpfs mask"
-                    );
-                    continue;
-                }
-                match std::fs::symlink_metadata(&entry.path) {
-                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
-                    Ok(_) => {
-                        tracing::warn!(
-                            path = %entry.path.display(),
-                            "bwrap: protected host path is not a real directory; skipping tmpfs mask"
-                        );
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            path = %entry.path.display(),
-                            error = %e,
-                            "bwrap: cannot stat protected host dir; skipping tmpfs mask"
-                        );
-                        continue;
-                    }
-                }
+        // Lock down remaining parent directories of `host_protected` inside any writable bind
+        // BEFORE `deny_read` and `host_protected` masks so a confined process cannot rename a
+        // parent directory (e.g. `MARE_HOME/state`) and replace it with a symlink.
+        for (i, p) in parent_ro_binds.iter().enumerate() {
+            if !emitted_parent_ro[i] {
+                ro_bind(&mut a, p);
             }
-            let Ok(resolved) = crate::realpath::resolve(&entry.path) else { continue };
-            if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
-                continue;
-            }
-            let aliases = match host_protection_aliases(self, &resolved, &writable_binds) {
-                Ok(aliases) => aliases,
-                Err(e) => {
-                    tracing::warn!(
-                        path = %resolved.display(),
-                        error = %e,
-                        "bwrap: cannot prove mount aliases for protected host path"
-                    );
-                    vec![resolved.clone()]
-                }
-            };
-            for alias in aliases {
-                if alias.starts_with("/proc") || alias.starts_with("/dev") {
-                    continue;
-                }
-                if entry.shape == super::protected::HostShape::Dir {
-                    for w in &writable_binds {
-                        if has_symlink_ancestor_under(&entry.path, w) || has_symlink_ancestor_under(&alias, w) {
-                            continue;
-                        }
-                        if let Some(lock_target) = parent_lock_target(&alias, w)
-                            && !parent_ro_binds.contains(&lock_target)
-                        {
-                            parent_ro_binds.push(lock_target);
-                        }
-                    }
-                }
-                host_entries.push((entry.clone(), alias));
-            }
-        }
-        for p in &parent_ro_binds {
-            let s = p.to_string_lossy().into_owned();
-            a.extend(["--ro-bind".into(), s.clone(), s]);
         }
         // Apply denies after every host bind and bridge mount. Also mask registered host secret
         // paths from `protected::host_protected()` unconditionally so confined commands cannot
@@ -327,16 +308,191 @@ impl Policy {
     }
 }
 
-fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<PathBuf> {
-    let mut binds = Vec::new();
-    if policy.level == Level::WorkspaceWrite {
-        binds.extend(policy.workspace_roots());
-        match grants {
-            Some(g) => binds.extend(g.iter().cloned()),
-            None => binds.extend(policy.granted_in_protected()),
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct TmpdirBwrapActions {
+    pub binds: Vec<PathBuf>,
+    pub dirs: Vec<PathBuf>,
+}
+
+fn is_slash_tmp(path: &Path, slash_tmp_canon: Option<&Path>) -> bool {
+    path == Path::new("/tmp") || slash_tmp_canon.is_some_and(|st| path == st)
+}
+
+fn bwrap_tmpdir_actions(policy: &Policy, writable_roots: &[PathBuf]) -> TmpdirBwrapActions {
+    if policy.level != Level::WorkspaceWrite || policy.exclude_tmpdir_env_var {
+        return TmpdirBwrapActions::default();
+    }
+    let tmpdir_env = std::env::var_os("TMPDIR").filter(|v| !v.is_empty());
+    let fallback = tmpdir_env.is_none().then(std::env::temp_dir);
+    bwrap_tmpdir_actions_for(policy, writable_roots, tmpdir_env.as_deref(), fallback.as_deref())
+}
+
+pub(super) fn bwrap_tmpdir_actions_for(
+    policy: &Policy,
+    writable_roots: &[PathBuf],
+    tmpdir_env: Option<&std::ffi::OsStr>,
+    fallback_temp_dir: Option<&Path>,
+) -> TmpdirBwrapActions {
+    let mut actions = TmpdirBwrapActions::default();
+    if policy.level != Level::WorkspaceWrite || policy.exclude_tmpdir_env_var {
+        return actions;
+    }
+    let slash_tmp = dunce::canonicalize("/tmp").ok();
+    let visible = (policy.restrict_read && policy.reads_pinned).then(|| crate::read_mask::visible(policy)).flatten();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(value) = tmpdir_env.filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            candidates.push(path);
         }
     }
+    if let Some(std_tmp) = fallback_temp_dir
+        && std_tmp.is_absolute()
+    {
+        let std_canon = dunce::canonicalize(std_tmp).ok();
+        if std_canon.as_deref() != slash_tmp.as_deref() && !is_slash_tmp(std_tmp, slash_tmp.as_deref()) {
+            candidates.push(std_tmp.to_path_buf());
+        }
+    }
+
+    for raw in candidates {
+        match dunce::canonicalize(&raw) {
+            Ok(canon) if canon.is_dir() => {
+                if is_slash_tmp(&canon, slash_tmp.as_deref()) {
+                    // Intentional private `--tmpfs /tmp` isolates `/tmp`; never bind host `/tmp` over it.
+                    continue;
+                }
+                if writable_roots.iter().any(|w| canon.starts_with(w)) {
+                    continue;
+                }
+                if let Some(vis) = &visible
+                    && !vis.iter().any(|v| canon.starts_with(v))
+                {
+                    let lex = mare_shared::paths::lexical(&raw);
+                    if !policy.exclude_slash_tmp
+                        && lex.starts_with("/tmp")
+                        && !is_slash_tmp(&lex, slash_tmp.as_deref())
+                        && !actions.dirs.contains(&lex)
+                    {
+                        actions.dirs.push(lex);
+                    }
+                    continue;
+                }
+                if !actions.binds.contains(&canon) {
+                    actions.binds.push(canon);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let lex = mare_shared::paths::lexical(&raw);
+                if !policy.exclude_slash_tmp
+                    && lex.starts_with("/tmp")
+                    && !is_slash_tmp(&lex, slash_tmp.as_deref())
+                    && !writable_roots.iter().any(|w| lex.starts_with(w))
+                    && !actions.dirs.contains(&lex)
+                {
+                    actions.dirs.push(lex);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    actions
+}
+
+fn bwrap_writable_binds_from(workspace: &[PathBuf], tmpdir_binds: &[PathBuf], grants: &[PathBuf]) -> Vec<PathBuf> {
+    let mut binds = Vec::with_capacity(workspace.len() + tmpdir_binds.len() + grants.len());
+    binds.extend(workspace.iter().cloned());
+    binds.extend(tmpdir_binds.iter().cloned());
+    binds.extend(grants.iter().cloned());
     binds
+}
+
+fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    if policy.level != Level::WorkspaceWrite {
+        return Vec::new();
+    }
+    let workspace = policy.workspace_roots();
+    let tmpdir = bwrap_tmpdir_actions(policy, &workspace);
+    match grants {
+        Some(g) => bwrap_writable_binds_from(&workspace, &tmpdir.binds, g),
+        None => {
+            let owned = policy.granted_in_protected();
+            bwrap_writable_binds_from(&workspace, &tmpdir.binds, &owned)
+        }
+    }
+}
+
+fn collect_host_protection_mounts(
+    policy: &Policy,
+    writable_binds: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<(super::protected::HostPath, PathBuf)>) {
+    let mut parent_ro_binds: Vec<PathBuf> = Vec::new();
+    let mut host_entries: Vec<(super::protected::HostPath, PathBuf)> = Vec::new();
+    for entry in super::protected::host_protected() {
+        if entry.shape == super::protected::HostShape::Dir {
+            if let Err(e) = mare_shared::private::create_dir_all(&entry.path) {
+                tracing::warn!(
+                    path = %entry.path.display(),
+                    error = %e,
+                    "bwrap: cannot create protected host dir; skipping tmpfs mask"
+                );
+                continue;
+            }
+            match std::fs::symlink_metadata(&entry.path) {
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                Ok(_) => {
+                    tracing::warn!(
+                        path = %entry.path.display(),
+                        "bwrap: protected host path is not a real directory; skipping tmpfs mask"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        path = %entry.path.display(),
+                        error = %e,
+                        "bwrap: cannot stat protected host dir; skipping tmpfs mask"
+                    );
+                    continue;
+                }
+            }
+        }
+        let Ok(resolved) = crate::realpath::resolve(&entry.path) else { continue };
+        if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
+            continue;
+        }
+        let aliases = match host_protection_aliases(policy, &resolved, writable_binds) {
+            Ok(aliases) => aliases,
+            Err(e) => {
+                tracing::warn!(
+                    path = %resolved.display(),
+                    error = %e,
+                    "bwrap: cannot prove mount aliases for protected host path"
+                );
+                vec![resolved.clone()]
+            }
+        };
+        for alias in aliases {
+            if alias.starts_with("/proc") || alias.starts_with("/dev") {
+                continue;
+            }
+            if entry.shape == super::protected::HostShape::Dir {
+                for w in writable_binds {
+                    if has_symlink_ancestor_under(&entry.path, w) || has_symlink_ancestor_under(&alias, w) {
+                        continue;
+                    }
+                    if let Some(lock_target) = parent_lock_target(&alias, w)
+                        && !parent_ro_binds.contains(&lock_target)
+                    {
+                        parent_ro_binds.push(lock_target);
+                    }
+                }
+            }
+            host_entries.push((entry.clone(), alias));
+        }
+    }
+    (parent_ro_binds, host_entries)
 }
 
 #[cfg(target_os = "linux")]
@@ -555,13 +711,15 @@ fn openssh_userns_mounts(policy: &Policy, writable_binds: &[PathBuf]) -> (Vec<(P
         return (mounts, None);
     }
     let staging_resolved = crate::realpath::resolve(&staging_dir).unwrap_or_else(|_| staging_dir.clone());
-    let shadowed_by_tmpfs =
-        policy.level == Level::WorkspaceWrite && !policy.exclude_slash_tmp && staging_resolved.starts_with("/tmp");
-    let needs_lock = !shadowed_by_tmpfs
-        && writable_binds.iter().any(|w| {
-            let w_res = crate::realpath::resolve(w).unwrap_or_else(|_| w.clone());
-            staging_resolved.starts_with(&w_res)
-        });
+    let in_writable_bind = writable_binds.iter().any(|w| {
+        let w_res = crate::realpath::resolve(w).unwrap_or_else(|_| w.clone());
+        staging_resolved.starts_with(&w_res)
+    });
+    let shadowed_by_tmpfs = policy.level == Level::WorkspaceWrite
+        && !policy.exclude_slash_tmp
+        && staging_resolved.starts_with("/tmp")
+        && !in_writable_bind;
+    let needs_lock = !shadowed_by_tmpfs && in_writable_bind;
     (mounts, needs_lock.then_some(staging_dir))
 }
 
