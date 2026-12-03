@@ -138,12 +138,9 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
     .await
 }
 
-/// A field the legacy removal took away is ignored, not translated, and said so on the config
-/// warning list (the channel unknown options use) with the plugin, the field and what replaces it;
-/// the plugin still starts. Once per field however often the definition is loaded (a reload too).
-/// The declaration is built from `field` and `value` (the source then names no removed field itself,
-/// which the legacy-api lint would refuse).
-async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
+/// Previously-removed manifest fields (`optional`, `cordis`, `startup`) have no special-case
+/// aliases/warnings anymore and are ignored with the standard `unknown field` warning.
+async fn unknown_legacy_field_is_warned(field: &str, value: &str) {
     let env = TestEnv::new().await;
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     std::fs::write(
@@ -162,7 +159,7 @@ async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
     let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
     let found = about(&warnings);
     assert_eq!(found.len(), 1, "one warning for `{field}`: {warnings:?}");
-    assert!(found[0].contains("was removed") && found[0].contains(instead), "{}", found[0]);
+    assert!(found[0].contains("unknown field") && !found[0].contains("was removed"), "{}", found[0]);
     h.reload_all().await.unwrap();
     let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
     assert_eq!(about(&warnings).len(), 1, "still one after a reload: {warnings:?}");
@@ -170,14 +167,10 @@ async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
 }
 
 #[tokio::test]
-async fn a_definition_with_a_removed_field_is_warned() {
+async fn a_definition_with_unrecognized_fields_warns_uniformly_without_removed_special_cases() {
     local(async {
-        for (field, value, instead) in [
-            ("optional", "{ 'plan_mode' }", "ctx:inject"),
-            ("cordis", "true", "delete the field"),
-            ("startup", "'deferred'", "no deferred start"),
-        ] {
-            removed_field_is_warned(field, value, instead).await;
+        for (field, value) in [("optional", "{ 'plan_mode' }"), ("cordis", "true"), ("startup", "'deferred'")] {
+            unknown_legacy_field_is_warned(field, value).await;
         }
     })
     .await

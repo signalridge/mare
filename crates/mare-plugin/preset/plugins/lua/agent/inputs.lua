@@ -396,7 +396,7 @@ return function(D)
 		-- classification, not user data a registered value may rewrite
 		msg = mare.projection.project(msg)
 		if safe_markers and #safe_markers > 0 then
-			msg._image_markers = safe_markers
+			msg.image_markers = safe_markers
 		end
 		if type(source) == "string" and source ~= "" then
 			msg.source = source
@@ -419,7 +419,6 @@ return function(D)
 		else
 			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message, nil, e.image_markers)
 		end
-		msg._input_id = e.input_id
 		msg.input_id = e.input_id
 		if type(e.client_id) == "string" and e.client_id ~= "" then
 			msg.client_id = e.client_id
@@ -708,7 +707,6 @@ return function(D)
 					break
 				end
 				candidate.input_attempt_id = attempt_id
-				candidate._input_id = item.input_id
 				candidate.input_id = item.input_id
 				if item.client_id ~= nil then
 					candidate.client_id = item.client_id

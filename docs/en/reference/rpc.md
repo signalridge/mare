@@ -1283,7 +1283,11 @@ Result: `ReleaseResult`
 
 #### `services.list`
 
-No parameters.
+`services.list` parameters.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `ServicesListResult`
 
@@ -2949,7 +2953,7 @@ Result:
 | `commit` | `string` |  |  |
 | `content_hash` | `string` |  |  |
 | `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | yes |  |
-| `dir` | `string` | yes |  |
+| `dir` | `string` | yes | Safe logical/relative asset directory label (physical host path is not exposed). |
 | `dirty` | `boolean` |  |  |
 | `dist_digest` | `string` |  |  |
 | `fallback` | `string` |  |  |
@@ -2983,13 +2987,14 @@ Result:
 | `entry` | `string` | yes |  |
 | `entry_url` | `string` | yes |  |
 | `icon` | `string` |  |  |
+| `methods` | `string[]` | yes |  |
 | `order` | `integer` | yes |  |
 | `panel_id` | `string` | yes |  |
 | `plugin` | `string` | yes |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | yes |  |
 | `requires_remote_admin` | `boolean` | yes |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | yes |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | yes |  |
 | `scope` | `"session" \| "host"` | yes |  |
 | `slot` | `string` | yes |  |
 | `title` | `string` | yes |  |
@@ -3029,7 +3034,7 @@ Result:
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | yes |  |
 | `requires_remote_admin` | `boolean` |  |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | yes |  |
 | `title` | `string` | yes |  |

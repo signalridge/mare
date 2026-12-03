@@ -49,6 +49,18 @@
 ---@field model_id? string
 ---@field route? string
 ---@field native? mare.NativeMap
+---@field input_id? string
+---@field input_attempt_id? string
+---@field input_context? any
+---@field client_id? string
+---@field turn_id? string
+---@field transition_id? string
+---@field image_markers? mare.EditorImageMarker[]
+---@field source? string
+---@field peer_message? boolean
+---@field context_disclosure? boolean
+---@field compaction? boolean
+---@field turn_aborted? boolean
 
 ---@class (exact) mare.LlmRequestRoutes
 ---@field gateway? string
@@ -430,10 +442,7 @@
 ---@field session_epoch string
 
 ---@class (exact) mare.SessionTransitionSpec
----@field mode? "new"|"workspace"
----@field data? {cwd?:string,carry?:boolean}
----@field cwd? string
----@field carry? boolean
+---@field mode? "new"
 ---@field records? {kind:string,data:any,scope?:"session"|"branch"}[]
 ---@field messages? mare.Message[]
 ---@field initial? {kind:"input",content:string|table[],source?:string,input_context?:any}|{kind:"continue",opts?:table}

@@ -537,7 +537,7 @@ Defined in `types/mare/services/session.gen.lua`.
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. |
 | `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
 | `ctx.session:trace_item(opts)` | Trace the containing entry and compaction surface for one semantic item. |
-| `ctx.session:transition(spec, opts)` | Orchestrate a clean-context (`new`) or `workspace` session transition. |
+| `ctx.session:transition(spec, opts)` | Orchestrate a clean-context (`new`) session transition. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 
@@ -589,10 +589,22 @@ Defined in `types/mare/services/tasks.gen.lua`.
 
 | | |
 |---|---|
+| `ctx.tasks:active_approval()` | Return the currently active child approval descriptor for this session, or nil (Lua-only). |
+| `ctx.tasks:all()` | Return sanitized task snapshots for all tracked tasks in insertion order (Lua-only). |
+| `ctx.tasks:approval_queue()` | List queued child approval origin descriptors belonging to this session (Lua-only). |
+| `ctx.tasks:by_subagent(subagent_id)` | Return a sanitized task snapshot for `subagent_id`, or nil (Lua-only). |
+| `ctx.tasks:close_view()` | Close the active task/subagent view back to its parent (Lua-only). |
+| `ctx.tasks:counts()` | Count active subagents, waiting tasks, and the active running workflow (Lua-only). |
+| `ctx.tasks:current_view()` | Return metadata about the currently open task/subagent transcript view, or nil (Lua-only). |
 | `ctx.tasks:finish(task_id, status, opts)` | Transition a task to a terminal status idempotently. |
 | `ctx.tasks:get(task_id)` | Get a task by task_id in the current session. |
+| `ctx.tasks:has_workflow_parent(subagent_id)` | Return whether `subagent_id` has a live workflow parent task (Lua-only). |
 | `ctx.tasks:list(opts)` | List tasks in the current session. |
+| `ctx.tasks:on_redraw(cb)` | Subscribe to task store redraw notifications and return a disposer (Lua-only). |
+| `ctx.tasks:open_subagent(subagent_id, opts)` | Open the transcript/inspection view for `subagent_id` (Lua-only). |
+| `ctx.tasks:open_task(task_id, opts)` | Open the transcript/inspection view for `task_id` (Lua-only). |
 | `ctx.tasks:register(opts)` | Register a task owned by the caller; finalized or detached when its effect is disposed. |
+| `ctx.tasks:sync_approvals(asking, pending, request_id)` | Synchronize active and queued approval state from a late-attaching UI tracker (Lua-only). |
 | `ctx.tasks:update(opts)` | Update mutable fields or live progress on an active task. |
 
 ## ctx.terminal
@@ -1146,7 +1158,7 @@ Defined in `types/mare/config.lua`, `types/mare/plugins.lua`.
 | `mare.plugins.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |
 | `mare.plugins.watched()` | Files whose change means "/reload to apply" (init.lua, plugins.json, a trusted .mare/init.lua). |
 | `mare.plugins.set_enabled(name, on, source)` |  |
-| `mare.plugins.fetch_catalog()` |  |
+| `mare.plugins.fetch_catalog(opts)` |  |
 | `mare.plugins.mare_news()` |  |
 | `mare.plugins.ensure_runtime()` | Ensure mare's bundled runtime assets (`mare.paths.runtime`, including `skills/`, `types/`, and `plugins/`) are extracted and up to date for this binary, waiting on the cross-process runtime lock if a background refresh is already in progress. |
 | `mare.plugins.read_resource(path, opts)` | Read a UTF-8 read-only resource from an installed package's `resources/<path>` directory (in load order, or scoped to `opts.package`), falling back to built-in `preset/resources/<path>`. Files ending in `.gz` are transparently gunzipped. Returns `nil` when not found. |
@@ -1349,6 +1361,7 @@ Defined in `types/mare/store.lua`.
 | `mare.store.read_attachment(journal, name, max_bytes)` | Read a session attachment constrained to `<session>.attachments/` without following directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name. |
 | `mare.store.read(path, opts)` | Read all entries, lock-free, up to the end as of the call; an unterminated final entry (still being written, or torn) never counts. Strict: any other unparseable line is an error ("session file is corrupt"). `lenient = true` (read-only views of a damaged file) skips bad lines and returns how many. Never migrates or rewrites the file. The file is stat'ed (inode, length, mtime) before and after; if it changed it is read once more — `stable = false` means it still changed, so the result may be incomplete. |
 | `mare.store.list(dir)` |  |
+| `mare.store.list_stamp(dirs)` | Stat-only validation stamp covering the open session index and listed directories. |
 | `mare.store.files(path)` | Every file of a session: the session file, its lock file, attachments, snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent). |
 | `mare.store.delete(path)` | Delete a session and everything in `files(path)` under its lock: refused ("session locked by another process" / "already open in this process") while it is open. The index is the caller's: `index_append({session_id = session_id, path = path, deleted = true})` (never rebuild it). |
 | `mare.store.dir(cwd)` |  |

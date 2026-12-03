@@ -1283,7 +1283,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `services.list`
 
-无参数。
+`services.list` parameters.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `ServicesListResult`
 
@@ -2949,7 +2953,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `commit` | `string` |  |  |
 | `content_hash` | `string` |  |  |
 | `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | 是 |  |
-| `dir` | `string` | 是 |  |
+| `dir` | `string` | 是 | Safe logical/relative asset directory label (physical host path is not exposed). |
 | `dirty` | `boolean` |  |  |
 | `dist_digest` | `string` |  |  |
 | `fallback` | `string` |  |  |
@@ -2983,13 +2987,14 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `entry` | `string` | 是 |  |
 | `entry_url` | `string` | 是 |  |
 | `icon` | `string` |  |  |
+| `methods` | `string[]` | 是 |  |
 | `order` | `integer` | 是 |  |
 | `panel_id` | `string` | 是 |  |
 | `plugin` | `string` | 是 |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | 是 |  |
 | `requires_remote_admin` | `boolean` | 是 |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | 是 |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | 是 |  |
 | `scope` | `"session" \| "host"` | 是 |  |
 | `slot` | `string` | 是 |  |
 | `title` | `string` | 是 |  |
@@ -3029,7 +3034,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | 是 |  |
 | `requires_remote_admin` | `boolean` |  |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | 是 |  |
 | `title` | `string` | 是 |  |

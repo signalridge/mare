@@ -247,17 +247,15 @@ mare.plugin("provider-openai-compat", {
         .await;
 
         let warnings: Vec<String> = serde_json::from_str(&warnings_json).unwrap();
-        let expected_retired =
-            "plugin `provider-openai-compat` option `endpoints` has been retired; define each endpoint with `mare.provider(name, {...})`";
         assert!(
-            warnings.iter().any(|w| w.contains(expected_retired)),
-            "expected retired endpoints warning without duplicate prefix, got: {warnings:?}"
+            warnings.iter().any(|w| w.contains("plugin `provider-openai-compat` has no option `endpoints`")),
+            "expected standard unknown-option warning for endpoints, got: {warnings:?}"
         );
         assert!(
-            !warnings.iter().any(|w| w.matches("has been retired").count() > 1),
-            "retired warning must not repeat prefix: {warnings:?}"
+            !warnings.iter().any(|w| w.contains("has been retired")),
+            "removed retired special-case wording must not appear: {warnings:?}"
         );
-        assert!(!legacy_registered, "retired endpoints option must register nothing");
+        assert!(!legacy_registered, "unknown endpoints option must register nothing");
 
         let missing_mdev: Vec<String> = serde_json::from_str(&missing_mdev_json).unwrap();
         assert!(

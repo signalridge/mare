@@ -31,10 +31,10 @@ return {
 
 		ctx:inject({ "ui" }, function(ui_ctx)
 			local lib = require("mare_lib")
-			local tasks_bridge = require("mare_lib.tasks_bridge")
 			local waiting = {}
 			local pending_origins = {}
 			local asking_origin = nil
+			local asking_request_id = nil
 			local cur_sid = nil
 			local cur_epoch = nil
 			local function refresh_session_identity()
@@ -64,6 +64,7 @@ return {
 				waiting = {}
 				pending_origins = {}
 				asking_origin = nil
+				asking_request_id = nil
 				if had then
 					ui_ctx.ui:invalidate("agent-approvals")
 				end
@@ -111,13 +112,14 @@ return {
 			ui_ctx:on("agent/child-approval", function(ev)
 				if type(ev) == "table" and belongs(ev.origin) then
 					asking_origin = lib.copy_deep(ev.origin)
-					asking_origin._request_id = ev.request_id
+					asking_request_id = ev.request_id
 				end
 			end)
 			ui_ctx:on("pipeline/approval-decided", function(ev)
 				local req_id = type(ev) == "table" and ev.child_approval_id or nil
-				if asking_origin and asking_origin._request_id ~= nil and req_id == asking_origin._request_id then
+				if asking_origin and asking_request_id ~= nil and req_id == asking_request_id then
 					asking_origin = nil
+					asking_request_id = nil
 				end
 			end)
 			ui_ctx:on("agent/approval-queue", function(ev)
@@ -132,11 +134,11 @@ return {
 				end
 				ui_ctx.ui:invalidate("agent-approvals")
 			end)
-			ui_ctx:inject({ "tasks" }, function()
+			ui_ctx:inject({ "tasks" }, function(tasks_ctx)
 				has_tasks = true
-				local bridge = tasks_bridge.get()
-				if bridge and bridge.sync_approvals and (asking_origin ~= nil or pending_origins[1] ~= nil) then
-					bridge.sync_approvals(asking_origin, pending_origins)
+				local tasks = tasks_ctx and tasks_ctx.tasks
+				if tasks and tasks.sync_approvals and (asking_origin ~= nil or pending_origins[1] ~= nil) then
+					tasks:sync_approvals(asking_origin, pending_origins, asking_request_id)
 				end
 				if waiting[1] then
 					ui_ctx.ui:invalidate("agent-approvals")

@@ -244,20 +244,27 @@ return function(D)
 			add_source(servers_of(j), source, path)
 		end
 	end
-	add_source(cfg.servers or {}, "config", "init.lua")
-	if cfg.files ~= false then
-		add_file(mare.paths.config .. "/mcp.json", "user")
-		local envfile = mare.env.get("MARE_MCP_CONFIG")
-		if envfile and envfile ~= "" then
-			add_file(envfile, "env")
+	local sources_loaded = false
+	local function load()
+		if sources_loaded then
+			return
 		end
-		local root_mcp = lib.project_file(".mcp.json")
-		if root_mcp then
-			add_file(root_mcp, "project", true)
-		end
-		local dot_mcp = lib.project_file(".mare/mcp.json")
-		if dot_mcp then
-			add_file(dot_mcp, "project", true)
+		sources_loaded = true
+		add_source(cfg.servers or {}, "config", "init.lua")
+		if cfg.files ~= false then
+			add_file(mare.paths.config .. "/mcp.json", "user")
+			local envfile = mare.env.get("MARE_MCP_CONFIG")
+			if envfile and envfile ~= "" then
+				add_file(envfile, "env")
+			end
+			local root_mcp = lib.project_file(".mcp.json")
+			if root_mcp then
+				add_file(root_mcp, "project", true)
+			end
+			local dot_mcp = lib.project_file(".mare/mcp.json")
+			if dot_mcp then
+				add_file(dot_mcp, "project", true)
+			end
 		end
 	end
 
@@ -402,6 +409,7 @@ return function(D)
 	end
 
 	return {
+		load = load,
 		merged = merged,
 		order = order,
 		resolve = resolve,

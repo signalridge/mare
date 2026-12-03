@@ -22,11 +22,11 @@ return {
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
 		local types = require("subagent.types")(ctx, lib)
-		require("subagent.discovery")(ctx, cfg, types, lib)
+		local discovery = require("subagent.discovery")(ctx, cfg, types, lib)
 		local notices, draining = {}, false
 		-- the optional agent service, read on each call
-		---@type { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService }
-		local svc = lib.followers(ctx, { "agent", "session", "llm" })
+		---@type { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService, tasks?: mare.TasksService }
+		local svc = lib.followers(ctx, { "agent", "session", "llm", "tasks" })
 		-- Background subagents the model starts are recorded in the parent session (`start`, then
 		-- `end` once the result is delivered). A resumed session settles every `start` without an
 		-- `end` whose child is gone: the process that ran it exited, so it was interrupted.
@@ -158,10 +158,11 @@ return {
 				return
 			end
 			ended_recorded[session_id] = true
-			local tb = require("mare_lib.tasks_bridge")
-			local bridge = tb and tb.get() or nil
-			local task = bridge and bridge.by_subagent and bridge.by_subagent(session_id) or nil
-			local suppress_summary = bridge and bridge.has_workflow_parent and bridge.has_workflow_parent(session_id)
+			local tasks_svc = svc.tasks
+			local task = tasks_svc and tasks_svc.by_subagent and tasks_svc:by_subagent(session_id) or nil
+			local suppress_summary = tasks_svc
+					and tasks_svc.has_workflow_parent
+					and tasks_svc:has_workflow_parent(session_id)
 				or false
 			local status = draining and "cancelled" or (type(res) == "table" and res.status or "failed")
 			if status ~= "completed" and status ~= "failed" and status ~= "cancelled" and status ~= "interrupted" then
@@ -449,6 +450,7 @@ return {
 			if cli_error then
 				return nil, cli_error, true
 			end
+			discovery.ensure_discovered()
 			local def = types.get(cli_name)
 			if not def then
 				return nil, "unknown subagent type: " .. tostring(cli_name), true
@@ -588,6 +590,7 @@ return {
 					cli_error = "--agent cannot silently change a resumed session"
 					return
 				end
+				discovery.ensure_discovered()
 				local def = types.get(cli_name)
 				if not def then
 					cli_error = "unknown subagent type: " .. tostring(cli_name)
@@ -701,6 +704,7 @@ return {
 				lib.fail("invalid_arguments", "messages and a non-none fork cannot be combined")
 			end
 			local type_name = opts.type or "general"
+			discovery.ensure_discovered()
 			local def = types.get(type_name)
 			if not def then
 				lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(opts.type))
@@ -1078,6 +1082,7 @@ return {
 				return types.register(caller, definition, opts)
 			end,
 			list_types = function()
+				discovery.ensure_discovered()
 				return types.list()
 			end,
 			drain = function()
@@ -1275,6 +1280,7 @@ return {
 				.. "steering it toward an unverified conclusion, summarize its results for the user, and "
 				.. "do not poll with shell sleep while waiting.",
 			parameters = function()
+				discovery.ensure_discovered()
 				local names, choices = mare.json.array(), {}
 				for _, def in ipairs(types.list().data) do
 					names[#names + 1] = def.name

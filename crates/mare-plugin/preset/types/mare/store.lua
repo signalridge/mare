@@ -169,6 +169,11 @@ function mare.store.read(path, opts) end
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
 ---@return string[] unsupported_paths
 function mare.store.list(dir) end
+--- Stat-only validation stamp covering the open session index and listed directories.
+---@async
+---@param dirs string[]
+---@return string?
+function mare.store.list_stamp(dirs) end
 --- Every file of a session: the session file, its lock file, attachments,
 --- snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent).
 ---@param path string

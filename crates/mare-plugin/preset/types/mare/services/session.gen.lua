@@ -306,10 +306,10 @@ function M:trace(session_id) end
 ---@return {availability: string, created_at_ms?: integer, derived_event_seqs: integer[], entry_id?: string, incomplete: boolean, item_id: string, replaced_by?: integer, replaced_event_seqs: integer[], replacement_chain: integer[], result_entry_id?: string, role?: string, seq: integer, session_id: string, source_event_seqs: integer[], summary: string, surface: string, type: string}
 function M:trace_item(opts) end
 
---- Orchestrate a clean-context (`new`) or `workspace` session transition.
+--- Orchestrate a clean-context (`new`) session transition.
 ---@param spec mare.SessionTransitionSpec
 ---@param opts {defer?: boolean, owner: mare.SessionOwner, cancel?: mare.Token?, [string]: any}
----@return {status: "applied"|"deferred"|"queued"|"indeterminate"|"stale"|"rejected", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string, error?: string}
+---@return {status: "applied"|"deferred"|"queued", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string}
 function M:transition(spec, opts) end
 
 --- Restore an archived session (and its child agent sessions) by id, unique prefix, or path.

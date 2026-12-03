@@ -99,18 +99,80 @@ return function(ctx, cfg, types, lib)
 		end
 	end
 
-	local function reload(notify)
-		collected = {}
+	local gen = 0
+	local discovered = false
+	local pending_notify = false
+	local in_flight = nil
+
+	local function run_discovery(target_gen, notify)
+		local next_collected = {}
+		collected = next_collected
 		scan(mare.paths.config .. "/agents", false, true)
 		for _, directory in ipairs(cfg.extra_agent_dirs or {}) do
 			scan(directory, lib.is_project_relative(directory), false)
 		end
 		scan(".mare/agents", true, false)
-		types.replace_discovered(collected, notify)
 		collected = nil
+		if target_gen == gen then
+			local should_notify = notify or pending_notify
+			pending_notify = false
+			types.replace_discovered(next_collected, should_notify)
+			discovered = true
+		end
 	end
-	reload(false)
-	ctx:on("trust/changed", function()
-		reload(true)
+
+	local function ensure_discovered(notify)
+		if discovered then
+			return
+		end
+		if in_flight then
+			if coroutine.isyieldable() then
+				local tx, rx = mare.task.channel()
+				in_flight.waiters[#in_flight.waiters + 1] = tx
+				rx:recv()
+			end
+			if not discovered and coroutine.isyieldable() then
+				return ensure_discovered(notify)
+			end
+			return
+		end
+		local state = { gen = gen, waiters = {} }
+		in_flight = state
+		local ok, err = pcall(run_discovery, state.gen, notify == true)
+		if in_flight == state then
+			in_flight = nil
+		end
+		for _, tx in ipairs(state.waiters) do
+			pcall(tx.send, tx, true)
+		end
+		if not ok then
+			error(err, 0)
+		end
+		if state.gen ~= gen and coroutine.isyieldable() then
+			return ensure_discovered(notify)
+		end
+	end
+
+	ctx:on("app/ready", function()
+		ctx:spawn(function()
+			pcall(ensure_discovered, false)
+		end)
 	end)
+	ctx:on("trust/changed", function()
+		gen = gen + 1
+		discovered = false
+		pending_notify = true
+		in_flight = nil
+		ctx:spawn(function()
+			pcall(ensure_discovered, true)
+		end)
+	end)
+
+	return {
+		ensure_discovered = function()
+			if coroutine.isyieldable() then
+				ensure_discovered(false)
+			end
+		end,
+	}
 end

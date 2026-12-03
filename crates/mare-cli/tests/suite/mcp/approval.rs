@@ -132,6 +132,7 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        h.emit_app_ready().await;
         let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
@@ -171,6 +172,7 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        h.emit_app_ready().await;
         let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await

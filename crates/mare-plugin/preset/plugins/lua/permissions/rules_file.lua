@@ -127,6 +127,5 @@ return function(path, bump_policy_revision)
 		return res, err
 	end
 
-	S.refresh()
 	return S
 end

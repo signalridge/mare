@@ -24,7 +24,6 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
-		local tasks_bridge = require("mare_lib.tasks_bridge")
 		local svc = lib.followers(ctx, { "session", "agent", "ui", "subagent" })
 		local store = require("tasks.store")(ctx, svc)
 
@@ -179,27 +178,55 @@ return {
 			register = store.register,
 			update = store.update,
 			finish = store.finish,
-		}
-		-- Host-local bridge for sibling built-in UI plugins without polluting the public service contract.
-		local bridge = {
-			counts = store.bridge_counts,
-			active_approval = store.active_approval,
-			approval_queue = store.approval_queue,
-			sync_approvals = store.sync_approvals,
-			by_subagent = store.bridge_by_subagent,
-			has_workflow_parent = store.has_workflow_parent,
-			all = store.bridge_all,
-			on_redraw = store.on_redraw,
-			current_view = function()
-				return view_inst and view_inst.current() or nil
+			counts = function(_, _)
+				return store.bridge_counts()
 			end,
-			close_view = function()
+			active_approval = function(_, _)
+				return store.active_approval()
+			end,
+			approval_queue = function(_, _)
+				return store.approval_queue()
+			end,
+			sync_approvals = function(_, _, asking_ev, pending_list, request_id)
+				store.sync_approvals(asking_ev, pending_list, request_id)
+			end,
+			by_subagent = function(_, _, subagent_id)
+				return store.bridge_by_subagent(subagent_id)
+			end,
+			has_workflow_parent = function(_, _, subagent_id)
+				return store.has_workflow_parent(subagent_id)
+			end,
+			all = function(_, _)
+				return store.bridge_all()
+			end,
+			on_redraw = function(_, caller, cb)
+				local unsub = store.on_redraw(cb)
+				if caller and caller.effect then
+					caller:effect(function()
+						return unsub
+					end, "tasks.on_redraw")
+				end
+				return unsub
+			end,
+			current_view = function(_, _)
+				local v = view_inst and view_inst.current() or nil
+				if not v then
+					return nil
+				end
+				return {
+					view_id = v.view_id,
+					task_id = v.task_id,
+					subagent_id = v.subagent_id,
+					from_agents = v.from_agents == true,
+				}
+			end,
+			close_view = function(_, _)
 				return view_inst and view_inst.to_parent() or false
 			end,
-			open_task = function(id, opts)
+			open_task = function(_, _, id, opts)
 				return get_view().open(id, opts)
 			end,
-			open_subagent = function(subagent_id, opts)
+			open_subagent = function(_, _, subagent_id, opts)
 				local t = store.by_subagent(subagent_id)
 				if not t then
 					return false
@@ -207,12 +234,6 @@ return {
 				return get_view().open(t.id, opts)
 			end,
 		}
-		tasks_bridge.set(bridge)
-		ctx:effect(function()
-			return function()
-				tasks_bridge.clear_if(bridge)
-			end
-		end)
 
 		lib.service(ctx, "tasks", service)
 	end,

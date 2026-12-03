@@ -1063,8 +1063,13 @@ async fn pending_disk_cache_hydrates_before_bare_id_and_catalog_typo_resolution(
         let cache_dir = home.path().join("state/models-cache");
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::create_dir_all(&cache_dir).unwrap();
-        let cache_json = r#"{"fetched_at": 9999999999, "models": [{"id": "shared-cached", "context_window": 128000}]}"#;
-        std::fs::write(cache_dir.join("beta.json"), cache_json).unwrap();
+        let cache_json = scoped_models_cache_for_compat_endpoint(
+            "k-beta",
+            &format!("{}/beta", server.base),
+            9_999_999_999,
+            json!([{"id": "shared-cached", "context_window": 128000}]),
+        );
+        std::fs::write(cache_dir.join("beta.json"), &cache_json).unwrap();
         let init_lua = format!(
             r#"
 mare.provider("alpha", {{
@@ -1092,7 +1097,7 @@ mare.provider("beta", {{
         std::fs::write(env.config_dir().join("init.lua"), &init_lua).unwrap();
         let env_cache_dir = env.home.path().join("state/models-cache");
         std::fs::create_dir_all(&env_cache_dir).unwrap();
-        std::fs::write(env_cache_dir.join("beta.json"), cache_json).unwrap();
+        std::fs::write(env_cache_dir.join("beta.json"), &cache_json).unwrap();
         let h = env
             .host()
             .user_config(false)
@@ -1138,7 +1143,7 @@ mare.provider("beta", {{
         std::fs::write(env_cold.config_dir().join("init.lua"), &init_lua).unwrap();
         let cold_cache_dir = env_cold.home.path().join("state/models-cache");
         std::fs::create_dir_all(&cold_cache_dir).unwrap();
-        std::fs::write(cold_cache_dir.join("beta.json"), cache_json).unwrap();
+        std::fs::write(cold_cache_dir.join("beta.json"), &cache_json).unwrap();
         let h_cold = env_cold
             .host()
             .user_config(false)
@@ -1233,7 +1238,12 @@ async fn resumed_session_keeps_cold_ambiguous_default_unselected() {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("beta.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "shared-cached", "context_window": 128000}]}"#,
+            scoped_models_cache_for_compat_endpoint(
+                "k-beta",
+                &format!("{}/beta", server.base),
+                9_999_999_999,
+                json!([{"id": "shared-cached", "context_window": 128000}]),
+            ),
         )
         .unwrap();
         std::fs::write(
@@ -1313,7 +1323,13 @@ async fn explicit_model_ref_hydrates_pending_catalog_before_using_static_seed() 
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "only-live", "context_window": 64000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/deepseek", server.base)],
+                9_999_999_999,
+                json!([{"id": "only-live", "context_window": 64000}]),
+            ),
         )
         .unwrap();
         let h = env

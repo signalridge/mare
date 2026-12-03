@@ -265,11 +265,6 @@ return function(D)
 			local entry = j.scopes[scope]
 			return type(entry) == "table" and type(entry.models) == "table" and entry or nil
 		end
-		if type(j.models) == "table" then
-			if j.scope == nil or j.scope == scope then
-				return j
-			end
-		end
 		return nil
 	end
 

@@ -109,13 +109,9 @@ pub fn norm(p: &Path) -> String {
     p.components().collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
-/// Where a file sits under the sessions root: `(agent, legacy_archive_dir)`.
-/// `<root>/<slug>/agents/<run_id>/<file>` is a sub-agent's session; `<root>/<slug>/archive/<file>`
-/// is a session archived by moving it (before archive entries existed).
-fn place(path: &Path) -> (bool, bool) {
-    let named = |d: Option<&Path>, n: &str| d.and_then(Path::file_name).is_some_and(|x| x == n);
-    let dir = path.parent();
-    (named(dir.and_then(Path::parent), "agents"), named(dir, "archive"))
+/// Whether a file sits under `<root>/<slug>/agents/<run_id>/<file>` (a sub-agent's session).
+fn is_agent_dir(path: &Path) -> bool {
+    path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|x| x == "agents")
 }
 
 /// The nearest Git worktree containing `cwd`, else `cwd`.
@@ -470,7 +466,7 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
 
 /// A full parse of a session file. `None`: no session header (empty or not a session).
 pub fn parse_full(path: &Path) -> Result<Option<Row>> {
-    let (agent, archive_dir) = place(path);
+    let agent = is_agent_dir(path);
     let norm_path = norm(path);
     let mut row = Row::default();
     let mut acc = Acc::default();
@@ -540,10 +536,7 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
     if row.updated_at_ms == 0 {
         row.updated_at_ms = if row.created_at_ms > 0 { row.created_at_ms } else { mtime_ms };
     }
-    row.archived_at_ms = match acc.archive_entry {
-        Some(a) => a.map(|t| if t > 0 { t } else { mtime_ms }),
-        None => archive_dir.then_some(mtime_ms),
-    };
+    row.archived_at_ms = acc.archive_entry.and_then(|a| a.map(|t| if t > 0 { t } else { mtime_ms }));
     if !row.cwd.is_empty() {
         row.project_root = Some(project_root(&row.cwd));
     }
@@ -628,7 +621,7 @@ pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
     Ok(header.get("session_id").and_then(Value::as_str).map(str::to_owned))
 }
 
-/// Every session file under the root: `<slug>/*.jsonl{,.gz}`, `<slug>/archive/*.jsonl{,.gz}` and
+/// Every session file under the root: `<slug>/*.jsonl{,.gz}` and
 /// `<slug>/agents/<run_id>/*.jsonl{,.gz}` (stat only, never opened; skips `.jsonl.gz` when its
 /// plain `.jsonl` sibling exists).
 pub fn session_files(root: &Path) -> Vec<PathBuf> {
@@ -731,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_forks_and_legacy_archive_dirs() {
+    fn agents_forks_and_archive_entries_without_legacy_archive_dir() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let agent = root.join("--w--/agents/r1/000-explore.jsonl");
@@ -743,15 +736,24 @@ mod tests {
         );
         let fork = root.join("--w--/f.jsonl");
         write(&fork, &[json!({"type":"session","version":3,"session_id":"f","parent_session_id":"p"})]);
-        let old = root.join("--w--/archive/o.jsonl");
-        write(&old, &[json!({"type":"session","version":3,"session_id":"o"})]);
+        let archived = root.join("--w--/arch.jsonl");
+        write(
+            &archived,
+            &[
+                json!({"type":"session","version":3,"session_id":"arch"}),
+                json!({"type":"archive","archived":true,"created_at_ms":42}),
+            ],
+        );
+        let legacy_dir_file = root.join("--w--/archive/o.jsonl");
+        write(&legacy_dir_file, &[json!({"type":"session","version":3,"session_id":"o"})]);
         let a = parse_full(&agent).unwrap().unwrap();
         assert_eq!(
             (a.kind.as_str(), a.parent_session_id.as_deref(), a.run_id.as_deref(), a.title.as_deref()),
             ("agent", Some("p"), Some("r1"), Some("explore"))
         );
         assert_eq!(parse_full(&fork).unwrap().unwrap().kind, "fork");
-        assert!(parse_full(&old).unwrap().unwrap().archived_at_ms.is_some(), "moved to archive/ = archived");
-        assert_eq!(session_files(root).len(), 3);
+        assert_eq!(parse_full(&archived).unwrap().unwrap().archived_at_ms, Some(42));
+        assert_eq!(parse_full(&legacy_dir_file).unwrap().unwrap().archived_at_ms, None);
+        assert_eq!(session_files(root).len(), 3, "legacy archive/ dir must not be scanned");
     }
 }

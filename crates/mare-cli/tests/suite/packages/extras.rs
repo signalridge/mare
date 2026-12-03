@@ -553,3 +553,61 @@ async fn plugins_panel_caches_snapshot_across_space_toggles_and_invalidates_on_m
     })
     .await
 }
+
+#[tokio::test]
+async fn extras_runner_cancellation_clears_lock_and_working_indicator() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let _catalog = catalog(&mut env);
+        let h = env.host().builtins(&["plugins"]).no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r#"
+            local runner = require("plugins.extras_list").runner({
+                inject = function(_, deps, cb) return C.cordis:inject(deps, cb) end,
+                bus = C.cordis:get("bus"),
+            })
+            local orig_fetch = mare.plugins.fetch_catalog
+            local working_calls = {}
+            local orig_working = mare.ui.working
+            mare.ui.working = function(label, line)
+                working_calls[#working_calls + 1] = { label = label, line = line }
+                return orig_working(label, line)
+            end
+
+            local hold_tx, hold_rx = mare.task.channel()
+            local cancel_tx, cancel_rx = mare.task.channel()
+            local _, never_rx = mare.task.channel()
+            mare.plugins.fetch_catalog = function()
+                hold_tx:send(true)
+                never_rx:recv()
+                return { ok = true, log = {} }
+            end
+            mare.task.spawn(function()
+                assert(mare.task.timeout(5000, function() return hold_rx:recv() end) == true)
+                cancel_tx:send(true)
+            end)
+            mare.task.select(function()
+                runner("fetch_catalog", "first", true)
+            end, function()
+                cancel_rx:recv()
+            end)
+            mare.plugins.fetch_catalog = function()
+                return { ok = true, log = { "refreshed" } }
+            end
+            local res = runner("fetch_catalog", "second", true)
+            mare.plugins.fetch_catalog = orig_fetch
+            mare.ui.working = orig_working
+
+            assert(res and res.ok == true, "second runner call must not stay locked: " .. tostring(res and res.error))
+            assert(#working_calls >= 4 and working_calls[2].label == nil, "cancelled runner must clear working(nil)")
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}

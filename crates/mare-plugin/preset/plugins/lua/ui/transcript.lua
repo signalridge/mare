@@ -5,7 +5,6 @@ return function(D)
 	local classify = D.classify.classify
 	local W = require("ui.working")
 	local projector = require("mare_lib.transcript_projector")
-	local tasks_bridge = require("mare_lib.tasks_bridge")
 	local group_node, bash_node, tool_node, unwrap_call_tool =
 		D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node, D.tool_nodes.unwrap_call_tool
 
@@ -86,11 +85,11 @@ return function(D)
 		return nil
 	end
 	local function subagent_counts_detail()
-		local bridge = tasks_bridge.get()
-		if has_tasks and bridge and bridge.counts then
-			local running_n, waiting_n = bridge.counts()
-			local asking = bridge.active_approval and bridge.active_approval() or nil
-			local q = bridge.approval_queue and bridge.approval_queue() or {}
+		local tasks_svc = has_tasks and type(ctx.get) == "function" and ctx:get("tasks") or nil
+		if has_tasks and tasks_svc and tasks_svc.counts then
+			local running_n, waiting_n = tasks_svc:counts()
+			local asking = tasks_svc.active_approval and tasks_svc:active_approval() or nil
+			local q = tasks_svc.approval_queue and tasks_svc:approval_queue() or {}
 			if asking and waiting_n == 0 then
 				waiting_n = 1 + #q
 			end
@@ -509,9 +508,9 @@ return function(D)
 	end
 
 	local function active_child_approval_label()
-		local bridge = tasks_bridge.get()
-		if has_tasks and bridge and bridge.active_approval then
-			local asking = bridge.active_approval()
+		local tasks_svc = has_tasks and type(ctx.get) == "function" and ctx:get("tasks") or nil
+		if has_tasks and tasks_svc and tasks_svc.active_approval then
+			local asking = tasks_svc:active_approval()
 			return asking and asking.label or nil
 		end
 		return asking_approval and asking_approval.name or nil
@@ -556,10 +555,10 @@ return function(D)
 	end
 
 	if type(ctx.inject) == "function" then
-		ctx:inject({ "tasks" }, function()
+		ctx:inject({ "tasks" }, function(tasks_ctx)
 			has_tasks = true
-			local bridge = tasks_bridge.get()
-			local unsub = bridge and bridge.on_redraw and bridge.on_redraw(refresh_working) or nil
+			local tasks_svc = tasks_ctx and tasks_ctx.tasks
+			local unsub = tasks_svc and tasks_svc.on_redraw and tasks_svc:on_redraw(refresh_working) or nil
 			refresh_working()
 			return function()
 				has_tasks = false

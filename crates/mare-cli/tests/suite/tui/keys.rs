@@ -1083,7 +1083,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 t.until_vt("cancelled held turn",|t|!t.vt.busy()).await;
             } else {
                 exec(&t.vt.host,"RELEASE:send(true);CONSUME:recv()").await;
-                let after:String=eval(&t.vt.host,"assert(#CONSUMING==2);return CONSUMING[1]._input_id..','..CONSUMING[2]._input_id").await;
+                let after:String=eval(&t.vt.host,"assert(#CONSUMING==2);return CONSUMING[1].input_id..','..CONSUMING[2].input_id").await;
                 assert_eq!(after,before,"Interrupt and send consumes the original identified messages");
                 exec(&t.vt.host,"ACCEPT:send(true)").await;
                 t.until_vt("queued turn completed",|t|!t.vt.busy()).await;
@@ -1095,7 +1095,8 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 let after:String=eval(&h,"local q=A:list_queue().data;assert(#q==2);return q[1].input_id..','..q[2].input_id").await;
                 assert_eq!(after,before,"every moved item survives restart");
             } else {
-                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:list_messages().data) do if m._input_id then n=n+1 end end;return #A:list_queue().data,n").await;
+                let (id1, id2) = before.split_once(',').unwrap();
+                let (queued,delivered):(i64,i64)=eval(&h,&format!("local want={{[{id1:?}]=true,[{id2:?}]=true}};local n=0;for _,m in ipairs(A:list_messages().data) do if m.input_id and want[m.input_id] then n=n+1 end end;return #A:list_queue().data,n")).await;
                 assert_eq!((queued,delivered),(0,2),"sent menu inputs never replay after restart");
             }
             h.shutdown().await;

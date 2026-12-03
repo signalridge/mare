@@ -57,10 +57,20 @@ return mare.json.encode(history) == before, #history
 async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() {
     local(async {
         let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
         let dir = env.home.path().join("state/models-cache");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("deepseek.json"), r#"{"fetched_at": 1, "models": [{"id": "cached-1"}]}"#).unwrap();
-        let server = MockServer::start().await;
+        std::fs::write(
+            dir.join("deepseek.json"),
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/compat", server.base)],
+                1,
+                json!([{"id": "cached-1"}]),
+            ),
+        )
+        .unwrap();
         server.route(
             "/compat/models",
             vec![Resp::status(
@@ -248,7 +258,8 @@ async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_
             let mut env = TestEnv::new().await;
             let dir = env.home.path().join("state/models-cache");
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("openai.json"), r#"{"fetched_at": 1, "models": [{"id": "cached-codex"}]}"#).unwrap();
+            // Legacy unscoped cache without `scopes` must be ignored; seed real scoped cache via initial 200.
+            std::fs::write(dir.join("openai.json"), r#"{"fetched_at": 1, "models": [{"id": "legacy-unscoped"}]}"#).unwrap();
 
             let server = MockServer::start().await;
             let base = server.base.clone();
@@ -259,7 +270,13 @@ async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_
                     r#"{"access_token":"fresh-secret-tok","refresh_token":"fresh-secret-ref","expires_in":3600}"#,
                 )],
             );
-            server.route("/codex/codex/models", vec![Resp::status(500, r#"{"error":"backend down"}"#)]);
+            server.route(
+                "/codex/codex/models",
+                vec![
+                    Resp::status(200, r#"{"models":[{"slug":"cached-codex","visibility":"list"}]}"#),
+                    Resp::status(500, r#"{"error":"backend down"}"#),
+                ],
+            );
 
             let h = provider_host(
                 &mut env,
@@ -275,17 +292,21 @@ async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_
             )
             .await;
 
-            let (err_msg, has_cached, pruned_by_cache): (String, bool, bool) = eval(
+            let (err_msg, has_cached, pruned_by_cache, legacy_ignored): (String, bool, bool, bool) = eval(
                 &h,
                 r#"
+local legacy_ignored = LLM:resolve("openai/legacy-unscoped") == nil
 mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
   ["openai-codex"] = { type = "oauth", access = "stale-secret-tok", refresh = "old-secret-ref", expires = 0, account_id = "acct-secret-1" }
 }), { mode = 384 })
+LLM:refresh_catalog({ name = "openai", force = true })
 local out = LLM:refresh_catalog({ name = "openai", force = true })
-return tostring(out.openai), LLM:resolve("openai/cached-codex") ~= nil, LLM:resolve("openai/gpt-6.1-terra") == nil
+return tostring(out.openai), LLM:resolve("openai/cached-codex") ~= nil, LLM:resolve("openai/gpt-6.1-terra") == nil, legacy_ignored
 "#,
             )
             .await;
+
+            assert!(legacy_ignored, "unscoped models-cache JSON must not be loaded");
 
             assert!(err_msg.contains("HTTP 500"), "unexpected error: {err_msg}");
             for secret in ["fresh-secret-tok", "fresh-secret-ref", "stale-secret-tok", "old-secret-ref", "acct-secret-1"] {

@@ -354,29 +354,29 @@ async fn tasks_bridge_sanitization_manual_waiting_and_client_id_baseline_consume
             &h,
             r#"
             local ts = C.cordis:get("tasks")
-            local tb = require("mare_lib.tasks_bridge").get()
+            assert(not pcall(require, "mare_lib.tasks_bridge"), "tasks_bridge singleton must be removed")
             local sub_id = "sub-bridge-1"
             C.cordis:emit("subagent/started", { subagent_id = sub_id, label = "bridge-worker" })
             ts:update({ task_id = "subagent:" .. sub_id, waiting = true, waiting_reason = "Manual wait" })
 
-            local projected = tb.by_subagent(sub_id)
+            local projected = ts:by_subagent(sub_id)
             assert(projected ~= nil and projected.waiting == true)
             for k, _ in pairs(projected) do
-                assert(tostring(k):sub(1, 1) ~= "_", "tasks_bridge.by_subagent leaked private field: " .. tostring(k))
+                assert(tostring(k):sub(1, 1) ~= "_", "tasks:by_subagent leaked private field: " .. tostring(k))
             end
-            for _, row in ipairs(tb.all()) do
+            for _, row in ipairs(ts:all()) do
                 for k, _ in pairs(row) do
-                    assert(tostring(k):sub(1, 1) ~= "_", "tasks_bridge.all leaked private field: " .. tostring(k))
+                    assert(tostring(k):sub(1, 1) ~= "_", "tasks:all leaked private field: " .. tostring(k))
                 end
             end
 
-            -- bridge.counts() 3rd return (workflow_running) must also be whitelist-projected without `_`-fields.
+            -- tasks:counts() 3rd return (workflow_running) must also be whitelist-projected without `_`-fields.
             ts:register({ task_id = "wf-counts-1", kind = "workflow", label = "wf-counts" })
             ts:update({ task_id = "wf-counts-1", waiting = true, waiting_reason = "Manual wf wait" })
-            local _, _, wf_proj = tb.counts()
+            local _, _, wf_proj = ts:counts()
             assert(wf_proj ~= nil and wf_proj.task_id == "wf-counts-1" and wf_proj.waiting == true)
             for k, _ in pairs(wf_proj) do
-                assert(tostring(k):sub(1, 1) ~= "_", "tasks_bridge.counts leaked private field: " .. tostring(k))
+                assert(tostring(k):sub(1, 1) ~= "_", "tasks:counts leaked private field: " .. tostring(k))
             end
             ts:finish("wf-counts-1", "completed")
 

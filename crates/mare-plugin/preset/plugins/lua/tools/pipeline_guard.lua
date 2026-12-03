@@ -68,7 +68,7 @@ return function(D, projection)
 		if def._removed then
 			return false
 		end
-		local check = def.is_current or def._is_current
+		local check = def.is_current
 		if not check then
 			return true
 		end

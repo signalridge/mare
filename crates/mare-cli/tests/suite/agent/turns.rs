@@ -1410,7 +1410,7 @@ async fn abort_turn_cancels_only_the_named_active_turn() {
             end)
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
-                    if m._input_id then
+                    if m.input_id then
                         at_commit_tx:send(true)
                         release_rx:recv()
                         break

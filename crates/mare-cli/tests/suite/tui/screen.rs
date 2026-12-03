@@ -1432,7 +1432,6 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
                         label = "foam",
                         text_throttle_ms = 17,
                     },
-                    working_interval_ms = 55,
                     tool_call = { spinner = "moon" },
                 },
                 plugins = {
@@ -1455,13 +1454,19 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
             json!({ "ui": { "working": { "frames": 1 } } }),
             json!({ "ui": { "working": { "glyphs": { "bada": { "frames": ["X"], "ascii": true } } } } }),
             json!({ "ui": { "working": { "verbs": { "reasoning": 123 } } } }),
-            json!({ "ui": { "working_interval_ms": 80 } }),
         ] {
             let _: mlua::Value =
                 check.call((mare_shared::lua::json_to_lua(h.lua(), &case).unwrap(), "user")).unwrap();
         }
-        exec(&h, "pcall(function() mare.o.ui.working_interval_ms = 55 end)").await;
-        let (perm_nil, custom_g, throttle, tool_node_tag, unset_still, clip_ok, ro_pairs_nil, working_pairs_keys, ro_fn_ok, icons_after_caps, dotted_err, retired_warns): (
+        let ui_unknown_err: String = check
+            .call::<mlua::Value>((
+                mare_shared::lua::json_to_lua(h.lua(), &json!({ "ui": { "working_interval_ms": 80 } })).unwrap(),
+                "user",
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(ui_unknown_err.contains("unknown key `working_interval_ms` in `ui`"), "{ui_unknown_err}");
+        let (perm_warn_present, custom_g, throttle, tool_node_tag, unset_still, clip_ok, ro_pairs_nil, working_pairs_keys, ro_fn_ok, icons_after_caps, dotted_err, config_warns): (
             bool,
             String,
             i64,
@@ -1556,7 +1561,8 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
             local custom_res = W.resolve({ ui = { working = { elapsed = "off", interrupt_hint = true, text_throttle_ms = 75 } } })
             assert(custom_res.elapsed == "off" and custom_res.interrupt_hint == true and custom_res.text_throttle_ms == 75)
 
-            return mare.o.permission == nil,
+            local warns = table.concat(mare.config_warnings(), "\n")
+            return warns:find("unknown option `permission`", 1, true) ~= nil,
                    res.glyph,
                    W.text_throttle_ms(),
                    tostring(tag),
@@ -1567,11 +1573,11 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
                    ok_render,
                    icons,
                    not ok_dot and mare.o.ui.working.tail == nil,
-                   table.concat(mare.config_warnings(), "\n")
+                   warns
             "#,
         )
         .await;
-        assert!(perm_nil, "retired permission must be dropped after warning");
+        assert!(perm_warn_present, "unknown option permission must warn: {config_warns}");
         assert_eq!(custom_g, "phase");
         assert_eq!(throttle, 17);
         assert!(unset_still, "ToolCall.still must be true when user has not overridden ui");
@@ -1583,17 +1589,17 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
         assert_eq!(icons_after_caps, "ascii");
         assert!(dotted_err, "dotted write with unknown tail must fail without mutating mare.o.ui.working");
         assert!(
-            retired_warns.contains("mare.keymap.set")
-                && retired_warns.contains("agents.next")
-                && retired_warns.contains("<M-Right>")
-                && retired_warns.contains("ui.working.text_throttle_ms")
-                && retired_warns.contains("plugins.permissions.preset")
-                && retired_warns.contains("ui.working.preset")
-                && retired_warns.contains("did you mean `phase`")
-                && retired_warns.contains("ui.working.frames")
-                && retired_warns.contains("bada.ascii")
-                && retired_warns.contains("ui.working.verbs"),
-            "expected actionable warnings for retired/invalid options: {retired_warns}"
+            config_warns.contains("plugin `commands` has no option `model_picker_key`")
+                && config_warns.contains("plugin `agents` has no option `keys`")
+                && config_warns.contains("plugin `review` has no option `key`")
+                && config_warns.contains("unknown option `permission`")
+                && !config_warns.contains("has been retired")
+                && config_warns.contains("ui.working.preset")
+                && config_warns.contains("did you mean `phase`")
+                && config_warns.contains("ui.working.frames")
+                && config_warns.contains("bada.ascii")
+                && config_warns.contains("ui.working.verbs"),
+            "expected uniform unknown/invalid option warnings: {config_warns}"
         );
 
         h.shutdown().await;

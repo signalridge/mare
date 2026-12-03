@@ -250,8 +250,8 @@ async fn session_identity_owner_token_enforces_epoch_isolation_across_owner_chec
                     states = { probe = { ok = true } },
                 }, {}, merged({ persist = true, cancel = mare.task.token() }))
                 assert(cs_bad == nil and cs_bad_code == "invalid_arguments", p .. ":commit_step must reject with invalid_arguments")
-                local tr_bad = S:transition({ mode = "new" }, merged({}))
-                assert(tr_bad.status == "rejected", p .. ":transition must reject")
+                local tr_ok, tr_bad = pcall(S.transition, S, { mode = "new" }, merged({}))
+                assert(not tr_ok and type(tr_bad) == "table" and tr_bad.code == "invalid_arguments", p .. ":transition must reject with invalid_arguments")
                 local op_claim, _, op_claim_code = S:claim_operation(merged({
                     request_id = "bad-op",
                     kind = "probe/op",
@@ -396,8 +396,8 @@ async fn session_identity_owner_token_enforces_epoch_isolation_across_owner_chec
                 states = { probe = { ok = true } },
             }, {}, { persist = true, cancel = mare.task.token(), owner = owner1 })
             stale_checks.commit_step = (cs_res == nil and cs_code == "stale_session")
-            local tr_stale = S:transition({ mode = "new" }, { owner = owner1 })
-            stale_checks.transition = (tr_stale.status == "stale")
+            local tr_ok, tr_err = pcall(S.transition, S, { mode = "new" }, { owner = owner1 })
+            stale_checks.transition = (not tr_ok and type(tr_err) == "table" and tr_err.code == "stale_session")
             local op_res, _, op_code = S:claim_operation({
                 request_id = "op-stale",
                 kind = "probe/op",

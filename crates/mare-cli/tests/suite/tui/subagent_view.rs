@@ -222,8 +222,8 @@ async fn subagent_view_scroll_ephemeral_and_saved_finished_children() {
         t.submit("run three").await;
         t.until("parent finished spawning", |s| s.contains("parent-order-check")).await;
 
-        // Open finished ephemeral child via tasks_bridge (`no_session = true` -> retained_messages).
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(IDS_BY_NAME["ephem-w"]))"#).await;
+        // Open finished ephemeral child via tasks service (`no_session = true` -> retained_messages).
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(IDS_BY_NAME["ephem-w"]))"#).await;
         t.until("ephemeral finished view shows retained answer", |s| {
             s.contains("ephemeral-final-text") && s.contains("Read-only — subagent completed")
         })
@@ -232,7 +232,7 @@ async fn subagent_view_scroll_ephemeral_and_saved_finished_children() {
         t.until("back on parent", |s| s.contains("parent-order-check")).await;
 
         // Open finished saved child (`no_session = false` -> saved file transcript).
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(IDS_BY_NAME["saved-w"]))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(IDS_BY_NAME["saved-w"]))"#).await;
         t.until("saved finished view shows saved answer", |s| {
             s.contains("saved-final-text") && s.contains("Read-only — subagent completed")
         })
@@ -241,7 +241,7 @@ async fn subagent_view_scroll_ephemeral_and_saved_finished_children() {
         t.until("back on parent", |s| s.contains("parent-order-check")).await;
 
         // Open live long child, wait for bash output, scroll up away from bottom, release gate.
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(IDS_BY_NAME["long-w"]))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(IDS_BY_NAME["long-w"]))"#).await;
         t.until("long child bash lines visible", |s| s.contains("CHILD_SCROLL_LINE_45")).await;
         t.key(KeyCode::PageUp, Modifiers::NONE);
         t.key(KeyCode::PageUp, Modifiers::NONE);
@@ -339,8 +339,8 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
         let (active_name, other_name, active_label): (String, String, String) = eval(
             &t.vt.host,
             r#"
-            local b = require("mare_lib.tasks_bridge").get()
-            local ap = b.active_approval()
+            local ts = C.cordis:get("tasks")
+            local ap = ts:active_approval()
             if ap and ap.subagent_id == AP_IDS["ap-a"] then
                 return "ap-a", "ap-b", tostring(ap.label)
             end
@@ -352,7 +352,7 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
         // Open the NON-asking sibling: active approval dialog must stay hidden and footer warns.
         exec(
             &t.vt.host,
-            &format!(r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(AP_IDS["{other_name}"]))"#),
+            &format!(r#"assert(C.cordis:get("tasks"):open_subagent(AP_IDS["{other_name}"]))"#),
         )
         .await;
         t.until("non-asking sibling hides foreign approval modal and shows footer warning", |s| {
@@ -363,7 +363,7 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
         // Switch to the asking child: its own approval modal overlays cleanly.
         exec(
             &t.vt.host,
-            &format!(r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(AP_IDS["{active_name}"]))"#),
+            &format!(r#"assert(C.cordis:get("tasks"):open_subagent(AP_IDS["{active_name}"]))"#),
         )
         .await;
         t.until("asking child view shows its approval modal", |s| s.contains("Allow once")).await;
@@ -374,7 +374,7 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
                 s.contains("alpha-wrote") && s.contains("Read-only — subagent completed")
             })
             .await;
-            exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(AP_IDS["ap-b"]))"#).await;
+            exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(AP_IDS["ap-b"]))"#).await;
             t.until("ap-b approval overlays ap-b", |s| s.contains("rejected-b.txt") && s.contains("Allow once")).await;
             t.key(KeyCode::Char('n'), Modifiers::NONE);
             t.until("reason input modal overlays ap-b", |s| s.contains("Tell the sub-agent why")).await;
@@ -393,7 +393,7 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
                 s.contains("beta-after-deny") && s.contains("Read-only — subagent completed")
             })
             .await;
-            exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(AP_IDS["ap-a"]))"#).await;
+            exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(AP_IDS["ap-a"]))"#).await;
             t.until("ap-a approval overlays ap-a", |s| s.contains("approved-a.txt") && s.contains("Allow once")).await;
             t.key(KeyCode::Char('y'), Modifiers::NONE);
             t.until("ap-a completes after allow", |s| {
@@ -472,7 +472,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
         t.submit("spawn cancellable").await;
         t.until("parent idle after spawn", |s| s.contains("parent-idle")).await;
 
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(CANCEL_ID))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(CANCEL_ID))"#).await;
         t.until("cancellable view open", |s| s.contains("cancel-w") && s.contains("bash")).await;
 
         // Trigger Alt+x cancel confirmation, then decline with Esc -> keeps running.
@@ -518,7 +518,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
                     end,
                 },
             })
-            assert(require("mare_lib.tasks_bridge").get().open_task("wf-nocancel"))
+            assert(C.cordis:get("tasks"):open_task("wf-nocancel"))
             "#,
         )
         .await;
@@ -531,7 +531,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
         let nc_status: String = eval(&t.vt.host, r#"return C.cordis:get("tasks"):get("wf-nocancel").status"#).await;
         assert_eq!(nc_status, "running");
 
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_task("wf-failcancel"))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("wf-failcancel"))"#).await;
         t.until("failcancel-wf open", |s| s.contains("failcancel-wf")).await;
         t.key(KeyCode::Char('x'), Modifiers::ALT);
         t.until("cancel confirm shown for failcancel-wf", |s| s.contains("Cancel task?")).await;
@@ -567,7 +567,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
                 label = "failcancel-sub",
                 subagent_id = "sid-failcancel",
             })
-            assert(require("mare_lib.tasks_bridge").get().open_task("sub-failcancel"))
+            assert(C.cordis:get("tasks"):open_task("sub-failcancel"))
             "#,
         )
         .await;
@@ -626,7 +626,7 @@ async fn subagent_view_live_streaming_before_completion_and_midstream_attach() {
                 }
             end
             C.cordis:emit("subagent/started", { subagent_id = "stream-sub-1", label = "stream-worker" })
-            assert(require("mare_lib.tasks_bridge").get().open_subagent("stream-sub-1"))
+            assert(C.cordis:get("tasks"):open_subagent("stream-sub-1"))
             "#,
         )
         .await;
@@ -911,7 +911,7 @@ async fn subagent_view_steer_correlation_event_first_duplicate_enter_and_mid_edi
                     end,
                 },
             })
-            assert(require("mare_lib.tasks_bridge").get().open_task("t-steer-race"))
+            assert(C.cordis:get("tasks"):open_task("t-steer-race"))
             "#,
         )
         .await;
@@ -1049,7 +1049,7 @@ async fn subagent_view_steer_correlation_event_first_duplicate_enter_and_mid_edi
                     end,
                 },
             })
-            assert(require("mare_lib.tasks_bridge").get().open_task("t-reset-same"))
+            assert(C.cordis:get("tasks"):open_task("t-reset-same"))
             "#,
         )
         .await;
@@ -1083,7 +1083,7 @@ async fn subagent_view_steer_correlation_event_first_duplicate_enter_and_mid_edi
                     end,
                 },
             })
-            assert(require("mare_lib.tasks_bridge").get().open_task("t-reset-same"))
+            assert(C.cordis:get("tasks"):open_task("t-reset-same"))
             "#,
         )
         .await;
@@ -1125,7 +1125,7 @@ async fn subagent_view_steer_correlation_event_first_duplicate_enter_and_mid_edi
                         end,
                     },
                 })
-                assert(require("mare_lib.tasks_bridge").get().open_task("t-reset-same"))
+                assert(C.cordis:get("tasks"):open_task("t-reset-same"))
             end
             REGISTER_INFLIGHT_RESET_TASK()
             "#,
@@ -1255,7 +1255,7 @@ async fn subagent_view_composer_cursor_movement_and_modal_cursor_suppression() {
                 }
             end
             ts:register({ task_id = "t-cur", kind = "subagent", label = "cursor-w", subagent_id = "sub-cur", cancellable = true })
-            assert(require("mare_lib.tasks_bridge").get().open_task("t-cur"))
+            assert(C.cordis:get("tasks"):open_task("t-cur"))
             "#,
         )
         .await;

@@ -164,7 +164,7 @@ return function(ctx, store, svc)
 		local input_ids, client_ids = {}, {}
 		for _, m in ipairs(messages or {}) do
 			if type(m) == "table" then
-				local iid = m.input_id or m._input_id
+				local iid = m.input_id
 				if type(iid) == "string" and iid ~= "" then
 					input_ids[iid] = true
 				end
@@ -533,11 +533,11 @@ return function(ctx, store, svc)
 				end
 			end
 			if type(item.message) == "table" then
-				local msg_iid = item.message.input_id or item.message._input_id
+				local msg_iid = item.message.input_id
 				local msg_cid = item.message.client_id
 				local dup = false
 				for _, existing in ipairs(v.messages) do
-					local ex_iid = existing.input_id or existing._input_id
+					local ex_iid = existing.input_id
 					local ex_cid = existing.client_id
 					if
 						(type(msg_iid) == "string" and msg_iid ~= "" and ex_iid == msg_iid)

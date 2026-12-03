@@ -180,6 +180,13 @@ impl UiShellState {
         self.inner.borrow().attachments.contains_key(&conn_id)
     }
 
+    /// Return a UI snapshot only if `conn_id` is currently attached, without mutating attachments
+    /// or advancing shared viewport ordering.
+    pub fn snapshot_if_attached(&self, conn_id: ConnId, session_id: Option<&str>) -> Option<UiShellSnapshot> {
+        let guard = self.inner.borrow();
+        guard.attachments.contains_key(&conn_id).then(|| guard.snapshot(session_id))
+    }
+
     pub fn is_responder(&self, conn_id: ConnId) -> bool {
         self.inner.borrow().attachments.get(&conn_id).is_some_and(|a| a.responder)
     }

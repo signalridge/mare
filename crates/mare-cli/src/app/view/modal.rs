@@ -58,6 +58,62 @@ fn render_search_line(
     (out, col)
 }
 
+pub(in crate::app) struct ModalInfoCache {
+    width: usize,
+    theme_gen: u64,
+    static_frame: bool,
+    theme: Theme,
+    lines: std::sync::Arc<Vec<Line>>,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct ModalInfoRenderCache {
+    cached: std::cell::RefCell<Option<ModalInfoCache>>,
+    #[cfg(test)]
+    renders: std::cell::Cell<usize>,
+}
+
+impl ModalInfoRenderCache {
+    fn render_or_cached(&self, node: &Node, width: usize, theme: &Theme, frame: usize) -> std::sync::Arc<Vec<Line>> {
+        if node.has_animation() || node.contains_images() {
+            *self.cached.borrow_mut() = None;
+            #[cfg(test)]
+            self.renders.set(self.renders.get() + 1);
+            return std::sync::Arc::new(render_node(node, width, theme, frame));
+        }
+        let tgen = mare_shared::style::theme_gen();
+        let static_frame = frame == mare_tui::render::STATIC_FRAME;
+        if let Some(hit) =
+            self.cached.borrow().as_ref().filter(|c| {
+                c.width == width && c.theme_gen == tgen && c.static_frame == static_frame && c.theme == *theme
+            })
+        {
+            return std::sync::Arc::clone(&hit.lines);
+        }
+        #[cfg(test)]
+        self.renders.set(self.renders.get() + 1);
+        let rendered = std::sync::Arc::new(render_node(node, width, theme, frame));
+        *self.cached.borrow_mut() = Some(ModalInfoCache {
+            width,
+            theme_gen: tgen,
+            static_frame,
+            theme: theme.clone(),
+            lines: std::sync::Arc::clone(&rendered),
+        });
+        rendered
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn is_cached(&self) -> bool {
+        self.cached.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn render_count(&self) -> usize {
+        self.renders.get()
+    }
+}
+
 pub(in crate::app) enum Modal {
     Select {
         title: String,
@@ -137,6 +193,7 @@ pub(in crate::app) enum Modal {
         scroll_max: Option<usize>,
         context: Option<String>,
         cursor: Option<(usize, usize)>,
+        render_cache: ModalInfoRenderCache,
     },
 }
 
@@ -938,8 +995,8 @@ impl App {
                     boxed = mare_tui::fallback::render(&fb, pop_w, theme);
                 }
             }
-            Some(Modal::Info { title, node, scroll, cursor, .. }) => {
-                let lines = render_node(node, pop_w.saturating_sub(4).max(1), theme, frame);
+            Some(Modal::Info { title, node, scroll, cursor, render_cache, .. }) => {
+                let lines = render_cache.render_or_cached(node, pop_w.saturating_sub(4).max(1), theme, frame);
                 let max = self.height.saturating_sub(8).max(5).min(max_h.saturating_sub(2).max(1));
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
                 info_scroll_max = lines.len().saturating_sub(max);
@@ -1086,6 +1143,117 @@ mod tests {
                 for bad in ['\x1b', '\u{202e}', '\u{202a}', '\u{200b}', '\u{e0041}'] {
                     assert!(!rendered.contains(bad), "modal output leaked {bad:?}:\n{rendered}");
                 }
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn static_info_modal_caches_rendered_diffs_across_scroll_frames_and_skips_animated_or_image_modals() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 100, 30);
+                let mut theme = Theme::default();
+
+                // 1. Static /diff-like Modal::Info with 150 distinct Node::Diff items renders once across
+                // scroll & frame ticks, invalidating only on width/theme/reduce-motion changes.
+                let diffs: Vec<Node> = (0..150)
+                    .map(|i| Node::Diff {
+                        old: format!("let old_{i}: usize = {i};\n"),
+                        new: format!("let new_{i}: usize = {};\n", i + 1),
+                        path: Some(format!("src/file_{i}.rs")),
+                    })
+                    .collect();
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Changes by turn".into(),
+                    node: Node::Lines(diffs),
+                    context: None,
+                    cursor: None,
+                });
+
+                let (initial, _, _) = app.modal_box(100, 24, &theme, 0);
+                let plain = |ls: &[Line]| ls.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n");
+                assert!(plain(&initial).contains("old_0"), "first frame must render top diff");
+
+                for step in 1..=12 {
+                    if let Some(Modal::Info { scroll, .. }) = &mut app.modal {
+                        *scroll = step * 15;
+                    }
+                    let (scrolled, _, _) = app.modal_box(100, 24, &theme, step);
+                    assert!(
+                        plain(&scrolled).contains(&format!("old_{}:", step * 5)),
+                        "scroll step {step} must show diff {}",
+                        step * 5
+                    );
+                }
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(render_cache.is_cached());
+                assert_eq!(render_cache.render_count(), 1, "scrolling static Modal::Info must not re-render node tree");
+
+                let _ = app.modal_box(80, 24, &theme, 13);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 2, "width change must invalidate Info modal cache");
+
+                theme.set_style("MareText", Style::new().fg(Color::Rgb(10, 20, 30)));
+                let _ = app.modal_box(80, 24, &theme, 14);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 3, "theme change must invalidate Info modal cache");
+
+                let _ = app.modal_box(80, 24, &theme, mare_tui::render::STATIC_FRAME);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 4, "STATIC_FRAME toggle must invalidate Info modal cache");
+
+                // 2. Animated Modal::Info stays uncached and advances frame glyphs.
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Working".into(),
+                    node: Node::Spinner(Line::raw("busy")),
+                    context: None,
+                    cursor: None,
+                });
+                let (f0, _, _) = app.modal_box(100, 24, &theme, 0);
+                let (f1, _, _) = app.modal_box(100, 24, &theme, 1);
+                assert_ne!(plain(&f0), plain(&f1), "animated Modal::Info must advance spinner frames");
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(!render_cache.is_cached(), "animated Modal::Info must never be blanket-cached");
+                assert_eq!(render_cache.render_count(), 2);
+
+                // 3. Image-bearing Modal::Info stays uncached.
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Preview".into(),
+                    node: Node::Image {
+                        image_id: 99,
+                        resource: None,
+                        fallback: None,
+                        path: Some("preview.png".into()),
+                        bytes: None,
+                        max_rows: 2,
+                        max_cols: 8,
+                    },
+                    context: None,
+                    cursor: None,
+                });
+                let _ = app.modal_box(100, 24, &theme, 0);
+                let _ = app.modal_box(100, 24, &theme, 1);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(!render_cache.is_cached(), "image-bearing Modal::Info must never be blanket-cached");
+                assert_eq!(render_cache.render_count(), 2);
+
                 let _ = host.shutdown().await;
             })
             .await;

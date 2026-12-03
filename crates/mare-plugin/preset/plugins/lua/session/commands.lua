@@ -200,6 +200,14 @@ return function(D)
 						data = b.data,
 						path = b.path,
 					}
+				elseif b.type == "audio" or b.type == "video" then
+					parts[#parts + 1] = {
+						type = b.type,
+						mime = b.mime,
+						data = b.data,
+						duration_secs = b.duration_secs,
+						transcription = b.type == "audio" and b.transcription or nil,
+					}
 				end
 			end
 			local moved, merr = session.set_leaf(session, ctx, last.parent_entry_id)

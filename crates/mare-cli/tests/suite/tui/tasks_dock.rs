@@ -673,7 +673,7 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
         })
         .await;
 
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(ID_427))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(ID_427))"#).await;
         t.until("bg-427 view open", |s| s.contains("Steer bg-427")).await;
         t.key(KeyCode::Up, Modifiers::NONE);
         t.step().await;

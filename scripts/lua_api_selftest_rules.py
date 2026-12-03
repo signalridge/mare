@@ -164,7 +164,7 @@ def self_test_preset_private_api(base_dir: Path | None = None) -> None:
         config.write_text('ui["\\095fresh"]()\n')
         assert any("probe.lua:ui._fresh" in e for e in preset_private_api_violations(root))
         config.write_text('local x = 1\n')
-        assert preset_private_api_violations(root, base="HEAD") == []
+        assert preset_private_api_violations(root) == []
 
 
 def self_test_boot_prims(base_dir: Path | None = None) -> None:

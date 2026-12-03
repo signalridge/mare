@@ -601,7 +601,7 @@ local function finish_prompt(s, text, opts, turn_id)
 			run_opts.image_markers
 		)
 		if run_opts.transition_id then
-			user._transition_id = run_opts.transition_id
+			user.transition_id = run_opts.transition_id
 		end
 		return s.run(user, run_opts)
 	end)
@@ -1735,34 +1735,47 @@ return function(D)
 		if opts.input_id ~= nil and (type(opts.input_id) ~= "string" or opts.input_id == "") then
 			lib.fail("invalid_arguments", "input_id must be a non-empty string")
 		end
+		if
+			type(owner) ~= "table"
+			or type(owner.session_id) ~= "string"
+			or owner.session_id == ""
+			or type(owner.session_epoch) ~= "string"
+			or owner.session_epoch == ""
+		then
+			lib.fail("invalid_arguments", "session owner must provide non-empty session_id and session_epoch")
+		end
+		local function fail_resume_state(status, msg)
+			if status == "stale" then
+				lib.fail("stale_session", tostring(msg or "session owner mismatch"))
+			elseif status == "busy" then
+				lib.fail("busy", tostring(msg or "agent is busy"))
+			end
+			lib.fail("agent.rejected", tostring(msg or "input resume rejected"))
+		end
 		for _ = 1, 4 do
 			local gen = s.A.run_id
 			local seq = s.A.session_seq
 			local sess, info, pre_err, pre_status = writable_session_state(s, true, true)
 			if not info then
-				return { status = pre_status, error = pre_err }
+				fail_resume_state(pre_status, pre_err)
 			end
-			if
-				type(owner) ~= "table"
-				or owner.session_id ~= info.session_id
-				or owner.session_epoch ~= info.session_epoch
-			then
-				return { status = "stale", error = "session owner mismatch" }
+			if owner.session_id ~= info.session_id or owner.session_epoch ~= info.session_epoch then
+				lib.fail("stale_session", "session owner mismatch")
 			end
 			if s.A.busy then
-				return { status = "busy", error = "agent is busy" }
+				lib.fail("busy", "agent is busy")
 			end
 			local sw_busy = switching(s)
 			local cmp_busy = compacting(s)
 			if sw_busy or cmp_busy then
-				return { status = "busy", error = "compaction or switch in progress" }
+				lib.fail("busy", "compaction or switch in progress")
 			end
 			local failure = poison_reason()
 			if failure then
-				return { status = "rejected", error = tostring(failure) }
+				lib.fail("agent.rejected", tostring(failure))
 			end
 			if s.A.busy then
-				return { status = "busy", error = "agent is busy" }
+				lib.fail("busy", "agent is busy")
 			end
 			local cur_sess, cur_info, cur_err, cur_status
 			local ok_sync, sync_err = pcall(mare.task.call_sync, function()
@@ -1779,17 +1792,17 @@ return function(D)
 				end
 			end)
 			if not ok_sync then
-				return { status = "busy", error = tostring(sync_err or "session state check failed") }
+				lib.fail("busy", tostring(sync_err or "session state check failed"))
 			end
 			if cur_err then
-				return { status = cur_status, error = cur_err }
+				fail_resume_state(cur_status, cur_err)
 			end
 			if
 				not cur_info
 				or owner.session_id ~= cur_info.session_id
 				or owner.session_epoch ~= cur_info.session_epoch
 			then
-				return { status = "stale", error = "session owner mismatch" }
+				lib.fail("stale_session", "session owner mismatch")
 			end
 			if
 				not s.A.busy
@@ -1840,7 +1853,7 @@ return function(D)
 				return { status = "started", turn_id = turn_id, input_id = target_id }
 			end
 		end
-		return { status = "busy", error = "agent state changed while resuming" }
+		lib.fail("busy", "agent state changed while resuming")
 	end
 	function agent.register_activity(_, caller, name, provider)
 		return D.activity.register(caller, name, provider)

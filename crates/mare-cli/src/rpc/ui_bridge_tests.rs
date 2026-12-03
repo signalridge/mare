@@ -2493,8 +2493,13 @@ async fn commands_run_tree_completes_navigation_before_returning() {
             assert!(msgs_rep.get("error").is_none(), "{msgs_rep}");
             assert_eq!(
                 msgs_rep["result"]["data"].as_array().map(Vec::len),
-                Some(1),
-                "branching to the first tree entry must already trim the 4-message branch to 1 message after /tree returns: {msgs_rep}"
+                Some(0),
+                "selecting the first user message must rewind to root (nil leaf) and trim the 4-message branch to 0 before /tree returns: {msgs_rep}"
+            );
+            assert_eq!(
+                rt.host.shell.peek_editor().0,
+                "first turn",
+                "selecting the first user message via /tree must populate its prompt into the editor"
             );
 
             drop((cw, cr));
@@ -3859,6 +3864,11 @@ async fn rpc_send_editor_cancellation_expires_unclaimed_offer_and_preserves_clai
                 !rt.host.shell.claim_draft(&live_sid, &epoch, &mare_host::ui_shell::DraftId(unclaimed_id)),
                 "unclaimed offer must expire when rpc_send_editor future is cancelled"
             );
+            assert_eq!(
+                rt.host.shell.peek_editor().0,
+                "unclaimed cancelled draft",
+                "cancelling rpc_send_editor before offer claim must restore cleared draft if unchanged"
+            );
 
             // Case 2: Cancel/drop `rpc_send_editor` AFTER a handler claimed the offer -> must stay Claimed.
             lua.load("_G.SHOULD_CLAIM = true; _G.LAST_DRAFT_ID = nil").exec().unwrap();
@@ -4071,6 +4081,323 @@ async fn rpc_slash_claim_to_spawn_pre_first_poll_abort_settles_draft() {
 
             drop((cw, cr));
             tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_send_editor_busy_cas_preserves_concurrent_draft_and_cancellation_respects_newer_edit() {
+    const PNG_1X1: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21,
+        196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69,
+        78, 68, 174, 66, 96, 130,
+    ];
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            struct HomeGuard(Option<std::ffi::OsString>);
+            impl Drop for HomeGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        match &self.0 {
+                            Some(v) => std::env::set_var("MARE_HOME", v),
+                            None => std::env::remove_var("MARE_HOME"),
+                        }
+                    }
+                }
+            }
+            let _guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let prev_home = std::env::var_os("MARE_HOME");
+            unsafe { std::env::set_var("MARE_HOME", home.path()) };
+            let _home_guard = HomeGuard(prev_home);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "preset": "auto" } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+            std::fs::write(rt.host.cwd.join("att-busy.png"), PNG_1X1).unwrap();
+
+            // Connect a client with both `ui` and `callbacks` so `hooks.subscribe("tool/before")`
+            // deterministically pauses `read_policy_image` inside `ui.send_editor`.
+            let (client, server) = tokio::io::duplex(131072);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocol_version": "3.0", "capabilities": { "ui": true, "callbacks": true } }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 1, deadline).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "ui.attach",
+                    "params": { "session_id": sid, "responder": true }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 2, deadline).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "hooks.subscribe",
+                    "params": { "scope": "all", "event": "tool/before", "callbacks": ["handle"] }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 3, deadline).await.get("error").is_none());
+
+            // 1. Mutating editor draft while `ui.send_editor` resolves path attachment fails with `busy` CAS.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "ui.update_editor",
+                    "params": { "session_id": sid, "text": "initial draft" }
+                }),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr, 10, deadline).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "attachments": [{ "kind": "image", "path": "att-busy.png" }]
+                    }
+                }),
+            )
+            .await;
+            let cb_req = loop {
+                let msg =
+                    tokio::time::timeout(remaining_budget(deadline, "callback.call"), rpc_read(&mut cr)).await.unwrap();
+                if msg["method"] == "callback.call" {
+                    break msg;
+                }
+                if msg["id"] == 11 {
+                    panic!("ui.send_editor id=11 returned unexpectedly before callback.call: {msg}");
+                }
+            };
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "ui.update_editor",
+                    "params": { "session_id": sid, "text": "concurrent edit wins" }
+                }),
+            )
+            .await;
+            let upd = read_reply_before(&mut cr, 12, deadline).await;
+            assert!(upd.get("error").is_none(), "{upd}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": cb_req["id"],
+                    "result": { "value": { "decision": "allow" } }
+                }),
+            )
+            .await;
+            let send_rep = read_reply_before(&mut cr, 11, deadline).await;
+            assert_eq!(send_rep["error"]["data"]["code"], "busy", "expected busy CAS failure: {send_rep}");
+            assert_eq!(rt.host.shell.peek_editor().0, "concurrent edit wins");
+
+            // 2. Cancelling unclaimed `rpc_send_editor` does NOT overwrite a newer editor edit made mid-submit.
+            let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let release = std::sync::Arc::new(tokio::sync::Notify::new());
+            let entered_lua = entered.clone();
+            let release_lua = release.clone();
+            let lua = rt.host.lua().clone();
+            lua.globals()
+                .set(
+                    "WAIT_NEWER_EDIT_GATE",
+                    mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
+                        let entered_lua = entered_lua.clone();
+                        let release_lua = release_lua.clone();
+                        async move {
+                            entered_lua.notify_one();
+                            release_lua.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals().set("TEST_C2", mare_kernel::test_ctx(&rt.host.kernel).unwrap()).unwrap();
+            lua.load(
+                r#"
+                TEST_C2.cordis:on("input/submit", function()
+                    WAIT_NEWER_EDIT_GATE()
+                end)
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            rt.host.shell.apply_set_editor(Some(&sid), "stale draft before cancel", false, false, vec![], vec![]);
+            {
+                let mut send_fut =
+                    std::pin::pin!(super::ui_bridge::rpc_send_editor(&rpc, &rt.host, &sid, None, None, None, false));
+                tokio::select! {
+                    biased;
+                    _ = entered.notified() => {}
+                    _ = &mut send_fut => panic!("send_editor should suspend on WAIT_NEWER_EDIT_GATE"),
+                }
+                rt.host.shell.apply_set_editor(Some(&sid), "newer edit during submit", false, false, vec![], vec![]);
+            }
+            release.notify_waiters();
+            tokio::task::yield_now().await;
+            assert_eq!(
+                rt.host.shell.peek_editor().0,
+                "newer edit during submit",
+                "cancelling rpc_send_editor must never overwrite a newer editor edit"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_ui_attach_race_with_detach_does_not_reinsert_client() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, _cr0, _cw0, task0, sid) = setup_rpc(false).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let rt = rpc.manager.session(&sid).unwrap();
+
+            let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let release = std::sync::Arc::new(tokio::sync::Notify::new());
+            let gate_armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let entered_cb = entered.clone();
+            let release_cb = release.clone();
+            let armed_cb = gate_armed.clone();
+            let hold_fn = mare_shared::lua::reg::test_async_fn(rt.host.lua(), move |_, _ev: mlua::Value| {
+                let entered_cb = entered_cb.clone();
+                let release_cb = release_cb.clone();
+                let armed_cb = armed_cb.clone();
+                async move {
+                    if armed_cb.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        entered_cb.notify_one();
+                        release_cb.notified().await;
+                    }
+                    Ok(true)
+                }
+            })
+            .unwrap();
+            rt.host.lua().load("local f = ...; mare.on('ui/resize', f)").call::<()>(hold_fn).unwrap();
+
+            let (client1, server1) = tokio::io::duplex(131072);
+            let (sr1, sw1) = tokio::io::split(server1);
+            let task1 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr1,
+                sw1,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr1, mut cw1) = tokio::io::split(client1);
+            let mut cr1 = BufReader::new(cr1);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}}),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr1, 1, deadline).await.get("error").is_none());
+
+            // Attach once without viewport to record conn1_id cleanly via answerer.holder().
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply_before(&mut cr1, 2, deadline).await.get("error").is_none());
+            let conn1_id = rt.host.answerer.holder().expect("conn1 must hold responder");
+            assert!(rt.host.shell.is_attached(conn1_id));
+
+            // Case 1: `ui.attach` with viewport suspends inside `ui/resize`, `ui.detach` runs concurrently.
+            gate_armed.store(true, std::sync::atomic::Ordering::SeqCst);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":10,"method":"ui.attach","params":{"session_id":sid,"responder":true,"viewport":{"width":120,"height":40}}}),
+            )
+            .await;
+            tokio::time::timeout(remaining_budget(deadline, "ui/resize entered"), entered.notified()).await.unwrap();
+
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":11,"method":"ui.detach","params":{"session_id":sid}}),
+            )
+            .await;
+            let detach_rep = read_reply_before(&mut cr1, 11, deadline).await;
+            assert!(detach_rep.get("error").is_none(), "{detach_rep}");
+            assert!(!rt.host.shell.is_attached(conn1_id));
+            assert!(rt.host.answerer.holder().is_none());
+
+            release.notify_waiters();
+            let attach_rep = read_reply_before(&mut cr1, 10, deadline).await;
+            assert_eq!(attach_rep["error"]["data"]["code"], "cancelled", "expected cancelled attach: {attach_rep}");
+            assert!(!rt.host.shell.is_attached(conn1_id), "detached client must not be re-inserted");
+            assert!(rt.host.answerer.holder().is_none(), "detached client must not re-acquire responder");
+
+            // Case 2: `ui.attach` with viewport suspends inside `ui/resize`, then client disconnects on EOF.
+            gate_armed.store(true, std::sync::atomic::Ordering::SeqCst);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":20,"method":"ui.attach","params":{"session_id":sid,"responder":true,"viewport":{"width":100,"height":30}}}),
+            )
+            .await;
+            tokio::time::timeout(remaining_budget(deadline, "ui/resize entered 2"), entered.notified()).await.unwrap();
+            drop((cw1, cr1));
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            release.notify_waiters();
+            tokio::time::timeout(remaining_budget(deadline, "conn1 shutdown"), task1).await.unwrap().unwrap();
+            assert!(!rt.host.shell.is_attached(conn1_id), "closed client must not remain attached");
+            assert!(rt.host.answerer.holder().is_none(), "closed client must not hold responder");
+
+            drop((_cw0, _cr0));
+            tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task0).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;

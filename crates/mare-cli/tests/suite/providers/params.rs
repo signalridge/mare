@@ -1676,3 +1676,68 @@ async fn invalid_or_missing_param_rule_source_layer_fails_closed_and_cannot_bypa
     })
     .await
 }
+
+#[tokio::test]
+async fn params_wire_deep_copy_and_merge_preserve_empty_json_array_markers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({})).await;
+        expose(&h);
+        let encoded: String = eval(
+            &h,
+            r#"
+            local P = {}
+            require("llm.params_wire")(P, { ctx = C.cordis })
+            local overlay_arr = mare.json.array()
+            local wire = {
+                body = {
+                    items = mare.json.array({ "stale" }),
+                },
+                headers = {},
+            }
+            local overlay = {
+                body = {
+                    items = overlay_arr,
+                },
+                headers = {},
+            }
+            P.merge_overlay(wire, overlay)
+            assert(mare.json.is_array(wire.body.items), "merge_overlay must keep mare.json.array marker")
+            assert(wire.body.items ~= overlay_arr, "merge_overlay must deep-copy array instead of aliasing")
+            return mare.json.encode(wire)
+            "#,
+        )
+        .await;
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["body"]["items"], json!([]), "merge must preserve empty mare.json.array marker: {parsed}");
+
+        // Also exercise end-to-end param_rules wire field application with empty mare.json.array().
+        exec(
+            &h,
+            r#"
+            LLM:set_model("openai/gpt-6.1-terra", { save = false })
+            mare.config.param_rules = {
+                {
+                    source = { layer = "user", where = "test:1" },
+                    rule = {
+                        match = "openai/*",
+                        define = {
+                            effort = { wire = { responses = { fields = { empty_arr = mare.json.array() } } } },
+                        },
+                    },
+                },
+            }
+            "#,
+        )
+        .await;
+        let body = send(&h, &server, "openai/gpt-6.1-terra").await;
+        assert_eq!(
+            body["fields"]["empty_arr"],
+            json!([]),
+            "wire field copy must encode empty mare.json.array as []: {body}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

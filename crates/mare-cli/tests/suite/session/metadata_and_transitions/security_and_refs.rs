@@ -11,16 +11,17 @@ async fn transition_rejects_reserved_internal_record_kinds() {
             r#"
             local sess = C.cordis:get("session")
             local owner = sess:identity()
-            local r1 = sess:transition({
+            local ok1, r1 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'permission/preset', data = { preset = 'full-access' } } },
             }, { owner = owner })
-            local r2 = sess:transition({
+            local ok2, r2 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'agent/queue', data = { steer = {}, follow_up = {} } } },
             }, { owner = owner })
-            assert(r1.status == 'rejected' and r2.status == 'rejected')
-            return tostring(r1.error), tostring(r2.error)
+            assert(not ok1 and type(r1) == 'table' and r1.code == 'invalid_arguments', tostring(r1))
+            assert(not ok2 and type(r2) == 'table' and r2.code == 'invalid_arguments', tostring(r2))
+            return tostring(r1.message), tostring(r2.message)
             "#,
         )
         .await;

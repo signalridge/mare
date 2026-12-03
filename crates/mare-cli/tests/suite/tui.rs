@@ -104,7 +104,7 @@ impl DerefMut for VtResources {
 pub(in crate::suite) struct OwnedVt(Option<VtResources>);
 
 impl OwnedVt {
-    async fn new(env: TestEnv, opts: mare_host::HostOptions, w: u16, h: u16) -> Self {
+    pub(in crate::suite) async fn new(env: TestEnv, opts: mare_host::HostOptions, w: u16, h: u16) -> Self {
         let vt = Box::pin(Vt::new(opts, w, h)).await.unwrap();
         Self(Some(VtResources { vt, _env: env }))
     }
@@ -661,7 +661,12 @@ fn snapshots_mask_the_configured_temporary_directory() {
 }
 
 /// Draw frames until `done(vt, screen)` holds (WAIT at most).
-async fn pump_until(vt: &mut Vt, parser: &mut vt100::Parser, what: &str, mut done: impl FnMut(&mut Vt, &str) -> bool) {
+pub(in crate::suite) async fn pump_until(
+    vt: &mut Vt,
+    parser: &mut vt100::Parser,
+    what: &str,
+    mut done: impl FnMut(&mut Vt, &str) -> bool,
+) {
     let deadline = Instant::now() + WAIT;
     loop {
         vt.frame().await;

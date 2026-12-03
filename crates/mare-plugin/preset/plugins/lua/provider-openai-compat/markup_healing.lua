@@ -8,7 +8,7 @@ local trim, trim_start, trim_end = mare_lib.trim, mare_lib.trim_start, mare_lib.
 local load_dsml = mare_lib.lazy(function()
 	return require("mare_lib.dsml_strip")
 end)
-local host_match = require("mare_lib.host_match")
+local host_match = require("mare_lib").host_match
 local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local FULLWIDTH_BAR = "\239\189\156" -- U+FF5C '｜'

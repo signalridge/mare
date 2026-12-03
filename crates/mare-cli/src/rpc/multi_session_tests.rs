@@ -7681,3 +7681,144 @@ async fn session_scoped_callback_rejects_epoch_change_during_state_read() {
         })
         .await;
 }
+
+/// `services.list` accepts optional `session_id`, queries the targeted session's catalog, and
+/// enforces both target `peer.allow` and cross-project peer isolation.
+#[tokio::test]
+async fn services_list_supports_session_id_with_peer_authorization_and_project_isolation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut ocr, mut ocw, owner_task, s_anchor) = setup_manager_rpc().await;
+            let dir_other = tempfile::tempdir().unwrap();
+
+            // Create a second session `s_same` in the anchor project and a third `s_other` in another workspace.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let c_same = read_reply(&mut ocr, 2).await;
+            assert!(c_same.get("error").is_none(), "{c_same}");
+            let s_same = c_same["result"]["session_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut ocw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{"cwd":dir_other.path().to_string_lossy()}}),
+            )
+            .await;
+            let c_other = read_reply(&mut ocr, 3).await;
+            assert!(c_other.get("error").is_none(), "{c_other}");
+            let s_other = c_other["result"]["session_id"].as_str().unwrap().to_string();
+
+            // Register a session-scoped service ONLY on `s_same`.
+            rpc_send(
+                &mut ocw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "services.register",
+                    "params": {
+                        "scope": "session",
+                        "session_id": s_same,
+                        "name": "s_same_only",
+                        "methods": {
+                            "ping": {
+                                "access": "peer",
+                                "scope": "session",
+                                "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+                                "result": { "type": "object", "properties": {}, "additionalProperties": false }
+                            },
+                            "admin_only": {
+                                "access": "primary",
+                                "scope": "session",
+                                "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+                                "result": { "type": "object", "properties": {}, "additionalProperties": false }
+                            }
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut ocr, 4).await.get("error").is_none());
+
+            // Configure `peer.allow` on both sessions: `s_anchor` allows `services.list`, `s_same` adds `s_same_only.ping`.
+            let set_allow = |host: &mare_host::Host, list: &[&str]| {
+                let mut cfg = host.kernel.config();
+                cfg["peer"]["allow"] = json!(list);
+                host.kernel.set_config(cfg);
+            };
+            let rt_anchor = rpc.manager.session(&s_anchor).unwrap();
+            let rt_same = rpc.manager.session(&s_same).unwrap();
+            let rt_other = rpc.manager.session(&s_other).unwrap();
+            set_allow(&rt_anchor.host, &["services.list"]);
+            set_allow(&rt_same.host, &["services.list", "s_same_only.ping", "s_same_only.admin_only"]);
+            set_allow(&rt_other.host, &["services.list"]);
+
+            // Owner queries `s_same` directly via `services.list { session_id }` while anchor stays `s_anchor`.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":5,"method":"services.list","params":{"session_id":s_same}}))
+                .await;
+            let o_list = read_reply(&mut ocr, 5).await;
+            assert!(o_list.get("error").is_none(), "{o_list}");
+            assert!(
+                o_list["result"]["data"].as_array().unwrap().iter().any(|s| s["name"] == "s_same_only"),
+                "owner targeted services.list must expose s_same_only: {o_list}"
+            );
+
+            // Empty session_id rejects with invalid_arguments, unknown fails with unknown_session.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":6,"method":"services.list","params":{"session_id":""}})).await;
+            assert_eq!(read_reply(&mut ocr, 6).await["error"]["data"]["code"], "invalid_arguments");
+            rpc_send(
+                &mut ocw,
+                json!({"jsonrpc":"2.0","id":7,"method":"services.list","params":{"session_id":"missing-sid"}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut ocr, 7).await["error"]["data"]["code"], "unknown_session");
+
+            // Connect peer scoped to anchor project.
+            let (pc, ps) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(ps);
+            let peer_task = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
+            let (mut pcr, mut pcw) = {
+                let (r, w) = tokio::io::split(pc);
+                (BufReader::new(r), w)
+            };
+            rpc_send(
+                &mut pcw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut pcr, 1).await.get("error").is_none());
+
+            // Peer queries `s_same`: sees `s_same_only.ping` only (never `primary` `admin_only`).
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":2,"method":"services.list","params":{"session_id":s_same}}))
+                .await;
+            let p_same = read_reply(&mut pcr, 2).await;
+            assert!(p_same.get("error").is_none(), "{p_same}");
+            let s_same_methods = p_same["result"]["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == "s_same_only")
+                .expect("s_same_only in peer services.list")["methods"]
+                .as_object()
+                .unwrap();
+            assert!(s_same_methods.contains_key("ping"), "{s_same_methods:?}");
+            assert!(!s_same_methods.contains_key("admin_only"), "must hide primary method: {s_same_methods:?}");
+
+            // Peer querying cross-project session `s_other` is denied (`unknown_session`).
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":3,"method":"services.list","params":{"session_id":s_other}}))
+                .await;
+            let p_other = read_reply(&mut pcr, 3).await;
+            assert_eq!(p_other["error"]["data"]["code"], "unknown_session", "{p_other}");
+
+            // Revoking `services.list` on `s_same` denies `services.list { session_id: s_same }` even while anchor keeps it!
+            set_allow(&rt_same.host, &[]);
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":4,"method":"services.list","params":{"session_id":s_same}}))
+                .await;
+            let p_denied = read_reply(&mut pcr, 4).await;
+            assert_eq!(p_denied["error"]["code"], proto::codes::METHOD_NOT_FOUND, "{p_denied}");
+
+            drop((pcw, pcr));
+            tokio::time::timeout(Duration::from_secs(5), peer_task).await.unwrap().unwrap();
+            drop((ocw, ocr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
