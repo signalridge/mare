@@ -7971,7 +7971,8 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
                 .to_string();
             assert_ne!(s3, s2, "/clone must return cloned session_id: {clone_reply}");
 
-            // 5. `/clear` alias creates another fresh empty session, and `/clone` on empty session doesn't error.
+            // 5. `/clear` alias creates another fresh empty session, `/clone` on empty session returns an error,
+            // and `/resume <id>` runs asynchronously via spawn.
             rpc_send(
                 &mut cw,
                 json!({"jsonrpc":"2.0","id":7,"method":"commands.run","params":{"session_id":s3,"line":"/clear"}}),
@@ -7991,21 +7992,23 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
             )
             .await;
             let empty_clone_reply = read_reply(&mut cr, 8).await;
-            assert!(empty_clone_reply["error"].is_null(), "empty /clone failed: {empty_clone_reply}");
-            let s5 = empty_clone_reply["result"]["result"]["session_id"]
-                .as_str()
-                .expect("empty /clone must return result.session_id")
-                .to_string();
-            assert_ne!(s5, s4, "empty /clone must return fresh session_id: {empty_clone_reply}");
+            assert!(
+                empty_clone_reply["error"].is_object(),
+                "empty /clone should fail cleanly when no turn is recorded: {empty_clone_reply}"
+            );
+            assert_eq!(
+                empty_clone_reply["error"]["code"], -32603,
+                "unexpected empty /clone error: {empty_clone_reply}"
+            );
 
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":9,"method":"commands.run","params":{"session_id":s5,"line":format!("/resume {s1}")}}),
+                json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s1}}),
             )
             .await;
-            let resume_reply = read_reply(&mut cr, 9).await;
-            assert!(resume_reply["error"].is_null(), "/resume failed: {resume_reply}");
-            assert_eq!(resume_reply["result"]["result"]["session_id"], s1, "/resume must return loaded session_id: {resume_reply}");
+            let load_reply = read_reply(&mut cr, 9).await;
+            assert!(load_reply["error"].is_null(), "session.load failed: {load_reply}");
+            assert_eq!(load_reply["result"]["session_id"], s1, "session.load must return loaded session_id: {load_reply}");
 
             drop((cw, cr));
             tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
