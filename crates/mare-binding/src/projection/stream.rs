@@ -115,6 +115,7 @@ pub(crate) struct SpillWriter {
     file: tokio::fs::File,
     projector: Option<SpillProjector>,
     failed: bool,
+    io_failed: bool,
 }
 
 impl SpillWriter {
@@ -124,11 +125,15 @@ impl SpillWriter {
         } else {
             wire_hook(lua).map(|h| SpillProjector::Wire(WireByteStream::new(Some(h))))
         };
-        Self { file: tokio::fs::File::from_std(file), projector, failed: false }
+        Self { file: tokio::fs::File::from_std(file), projector, failed: false, io_failed: false }
+    }
+
+    pub fn had_error(&self) -> bool {
+        self.failed || self.io_failed
     }
 
     pub(crate) async fn write(&mut self, chunk: &[u8]) {
-        if self.failed || chunk.is_empty() {
+        if self.failed || self.io_failed || chunk.is_empty() {
             return;
         }
         let projected = match &mut self.projector {
@@ -142,13 +147,14 @@ impl SpillWriter {
             Some(SpillProjector::Wire(wire)) => wire.push(chunk),
             None => chunk.to_vec(),
         };
-        if !projected.is_empty() {
-            let _ = self.file.write_all(&projected).await;
+        if !projected.is_empty() && self.file.write_all(&projected).await.is_err() {
+            self.io_failed = true;
         }
     }
 
     pub(crate) async fn finish(&mut self) {
         if !self.failed
+            && !self.io_failed
             && let Some(projector) = &mut self.projector
         {
             let tail = match projector {
@@ -161,11 +167,13 @@ impl SpillWriter {
                 },
                 SpillProjector::Wire(wire) => wire.finish(),
             };
-            if !self.failed && !tail.is_empty() {
-                let _ = self.file.write_all(&tail).await;
+            if !self.failed && !tail.is_empty() && self.file.write_all(&tail).await.is_err() {
+                self.io_failed = true;
             }
         }
-        let _ = self.file.flush().await;
+        if self.file.flush().await.is_err() {
+            self.io_failed = true;
+        }
     }
 }
 
@@ -331,6 +339,7 @@ mod tests {
         writer.finish().await;
 
         let body = std::fs::read_to_string(&spill_path).unwrap();
+        assert!(!writer.had_error());
         assert!(!body.contains("SPILL_SPLIT_SECRET_99"), "spill leaked raw secret: {body}");
         assert!(body.contains(&ref_val), "spill missing projected reference {ref_val}: {body}");
 
@@ -355,7 +364,15 @@ mod tests {
         };
         fail_writer.write(b"RAW_SHOULD_NOT_BE_WRITTEN_SPILL_SPLIT_SECRET_99").await;
         fail_writer.finish().await;
+        assert!(fail_writer.had_error());
         let fail_body = std::fs::read_to_string(&fail_path).unwrap();
         assert!(fail_body.is_empty(), "failed projection must suppress raw spill write: {fail_body:?}");
+
+        // Read-only file handle causes write_all I/O error -> had_error() must report true.
+        let ro_file = std::fs::File::open(&spill_path).unwrap();
+        let mut ro_writer = SpillWriter::new(&lua, ro_file);
+        ro_writer.write(b"cannot write to read-only file").await;
+        ro_writer.finish().await;
+        assert!(ro_writer.had_error(), "I/O write failure must set had_error()");
     }
 }

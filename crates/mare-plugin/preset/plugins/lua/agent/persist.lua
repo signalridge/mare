@@ -302,21 +302,255 @@ return function(D)
 		return "custom"
 	end
 
+	local MESSAGE_SCHEMA_KEYS = {
+		role = true,
+		content = true,
+		type = true,
+		id = true,
+		tool_call_id = true,
+		tool_use_id = true,
+		tool_name = true,
+		name = true,
+		arguments = true,
+		input = true,
+		output = true,
+		text = true,
+		thinking = true,
+		signature = true,
+		summary = true,
+		is_error = true,
+		error = true,
+		notification = true,
+		meta = true,
+		data = true,
+		source = true,
+		media_type = true,
+		mime_type = true,
+		url = true,
+		cache_control = true,
+		timestamp = true,
+		created_at_ms = true,
+		status = true,
+		kind = true,
+		provenance = true,
+		path = true,
+		detail = true,
+		mime = true,
+		provider_id = true,
+		model_id = true,
+		native = true,
+		remote = true,
+		items = true,
+		compaction = true,
+		turn_id = true,
+		label = true,
+		task = true,
+		phase = true,
+		input_context = true,
+		image_markers = true,
+	}
+
+	local PROTOCOL_ROLES = {
+		user = true,
+		assistant = true,
+		tool_result = true,
+		system = true,
+		developer = true,
+		custom = true,
+		tool = true,
+	}
+
+	local PROTOCOL_BLOCK_TYPES = {
+		text = true,
+		thinking = true,
+		tool_call = true,
+		tool_use = true,
+		tool_result = true,
+		image = true,
+		document = true,
+		redacted_thinking = true,
+		custom = true,
+		reasoning = true,
+		mention = true,
+		compaction = true,
+		input_text = true,
+		input_image = true,
+		output_text = true,
+		file = true,
+		refusal = true,
+	}
+
+	local FREEFORM_MAP_KEYS = {
+		arguments = true,
+		input = true,
+		meta = true,
+		data = true,
+		input_context = true,
+		native = true,
+	}
+
+	local function is_projected_ref_key(k)
+		if type(k) ~= "string" or not k:find("[[mare-value:", 1, true) then
+			return false
+		end
+		local stripped =
+			k:gsub("%[%[mare%-value:%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x%]%]", "")
+		if stripped:find("[[mare-value:", 1, true) then
+			return false
+		end
+		return (mare.projection.project(k)) == k
+	end
+
+	local function project_message(msg, opts)
+		local lossy = false
+		local seen = {}
+
+		local function project_raw(value)
+			local out, was_lossy = mare.projection.project(value, opts)
+			if was_lossy then
+				lossy = true
+			end
+			return out
+		end
+
+		local function project_freeform(value, depth)
+			if type(value) ~= "table" then
+				return project_raw(value)
+			end
+			if depth > 64 then
+				error("PROJECTION_LIMIT: value exceeds depth limit", 0)
+			end
+			if seen[value] then
+				error("PROJECTION_INVALID: cyclic table", 0)
+			end
+			local has_ref_key = false
+			for k in pairs(value) do
+				if is_projected_ref_key(k) then
+					has_ref_key = true
+					break
+				end
+			end
+			if not has_ref_key then
+				return project_raw(value)
+			end
+			seen[value] = true
+			local out = {}
+			for k, v in pairs(value) do
+				if type(k) == "string" and not is_projected_ref_key(k) then
+					project_raw({ [k] = true })
+				end
+				out[k] = project_freeform(v, depth + 1)
+			end
+			seen[value] = nil
+			if mare.json.is_array(value) then
+				mare.json.array(out)
+			end
+			return out
+		end
+
+		local project_envelope
+
+		local function project_block_list(list, depth)
+			local out = mare.json.array()
+			for i, item in ipairs(list) do
+				if type(item) == "table" then
+					out[i] = project_envelope(item, depth + 1)
+				else
+					out[i] = project_raw(item)
+				end
+			end
+			return out
+		end
+
+		project_envelope = function(tbl, depth)
+			if depth > 64 then
+				error("PROJECTION_LIMIT: value exceeds depth limit", 0)
+			end
+			if seen[tbl] then
+				error("PROJECTION_INVALID: cyclic table", 0)
+			end
+			seen[tbl] = true
+			if mare.json.is_array(tbl) then
+				local arr = project_block_list(tbl, depth)
+				seen[tbl] = nil
+				return arr
+			end
+			local out = {}
+			for k, v in pairs(tbl) do
+				if type(k) ~= "string" then
+					out[k] = type(v) == "table" and project_envelope(v, depth + 1) or project_raw(v)
+				elseif not MESSAGE_SCHEMA_KEYS[k] then
+					-- Non-schema keys on the envelope must still pass lua_walk key validation.
+					if not is_projected_ref_key(k) then
+						project_raw({ [k] = true })
+					end
+					out[k] = project_freeform(v, depth + 1)
+				elseif k == "role" then
+					if type(v) == "string" and PROTOCOL_ROLES[v] then
+						out[k] = v
+					else
+						out[k] = project_freeform(v, depth + 1)
+					end
+				elseif k == "type" then
+					if type(v) == "string" and PROTOCOL_BLOCK_TYPES[v] then
+						out[k] = v
+					else
+						out[k] = project_freeform(v, depth + 1)
+					end
+				elseif k == "content" or k == "items" or k == "summary" then
+					if type(v) == "table" and (mare.json.is_array(v) or #v > 0 or next(v) == nil) then
+						out[k] = project_block_list(v, depth)
+					else
+						out[k] = project_freeform(v, depth + 1)
+					end
+				elseif (k == "remote" or k == "source" or k == "cache_control") and type(v) == "table" then
+					out[k] = project_envelope(v, depth + 1)
+				elseif FREEFORM_MAP_KEYS[k] then
+					out[k] = project_freeform(v, depth + 1)
+				else
+					out[k] = project_freeform(v, depth + 1)
+				end
+			end
+			seen[tbl] = nil
+			return out
+		end
+
+		if type(msg) ~= "table" then
+			return project_raw(msg), lossy
+		end
+		return project_envelope(msg, 0), lossy
+	end
+
+	local function project_content(value, opts)
+		if type(value) == "table" then
+			return (project_message(value, opts))
+		elseif type(value) == "string" then
+			return (mare.projection.project(value, opts))
+		end
+		return mare.json.array()
+	end
+
+	local function project_messages(messages, opts)
+		if not messages then
+			return nil
+		end
+		local out = mare.json.array()
+		local any_lossy = false
+		for i, msg in ipairs(messages) do
+			local proj, was_lossy = project_message(msg, opts)
+			if was_lossy then
+				any_lossy = true
+			end
+			out[i] = proj
+		end
+		return out, any_lossy
+	end
+
 	local function project_for_persist(msg)
 		if mare.projection.active() then
-			local msg_turn_id = type(msg) == "table" and msg.turn_id or nil
-			local to_project = msg
-			if msg_turn_id ~= nil then
-				to_project = table.copy(msg)
-				to_project.turn_id = nil
-			end
-			local out, lossy = mare.projection.project(to_project, { lossy = true })
+			local out, lossy = project_message(msg, { lossy = true })
 			if lossy and mare.ui and mare.ui.notify then
 				mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
-			end
-			if msg_turn_id ~= nil and type(out) == "table" then
-				out.turn_id = type(msg_turn_id) == "string" and (mare.projection.project(msg_turn_id, { lossy = true }))
-					or msg_turn_id
 			end
 			return out
 		end
@@ -417,6 +651,9 @@ return function(D)
 		append_with_status = append_with_status,
 		persist_message = persist_message,
 		publish_message = publish_message,
+		project_message = project_message,
+		project_messages = project_messages,
+		project_content = project_content,
 		orphans = orphans,
 	}
 end

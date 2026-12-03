@@ -406,29 +406,14 @@ local function complete_run(s, ok, res)
 	return ok, res
 end
 
-local function project_messages(messages, opts)
+local function project_messages(s, messages, opts)
 	if not messages then
 		return nil
 	end
 	if not mare.projection.active() then
 		return messages
 	end
-	local out = mare.json.array()
-	for i, msg in ipairs(messages) do
-		if type(msg) == "table" and msg.turn_id ~= nil then
-			local tid = msg.turn_id
-			local cleaned = table.copy(msg)
-			cleaned.turn_id = nil
-			local proj = mare.projection.project(cleaned, opts)
-			if type(proj) == "table" then
-				proj.turn_id = type(tid) == "string" and (mare.projection.project(tid, opts)) or tid
-			end
-			out[i] = proj
-		else
-			out[i] = mare.projection.project(msg, opts)
-		end
-	end
-	return out
+	return (s.D.persist.project_messages(messages, opts))
 end
 
 local function publish_end(s, res, turn_id)
@@ -508,7 +493,7 @@ local function publish_end(s, res, turn_id)
 		save_warning = res.save_warning and mare.projection.project(res.save_warning, { lossy = true }) or nil,
 		usage = res.usage or { input = 0, output = 0, total = 0 },
 		text = res.text and mare.projection.project(res.text, { lossy = true }) or nil,
-		messages = project_messages(res.messages, { lossy = true }),
+		messages = project_messages(s, res.messages, { lossy = true }),
 		structured = res.structured and mare.projection.project(res.structured, { lossy = true }) or nil,
 		not_sent = res.not_sent,
 		truncated = res.truncated,
@@ -583,8 +568,8 @@ local function finish_prompt(s, text, opts, turn_id)
 			turn_id = turn_id,
 			trigger = opts.source or (opts.queued and "queued") or "prompt",
 			text = text and mare.projection.project(text),
-			images = opts.images and mare.projection.project(opts.images),
-			content = opts.content and mare.projection.project(opts.content),
+			images = opts.images and s.D.persist.project_content(opts.images),
+			content = opts.content and s.D.persist.project_content(opts.content),
 			image_markers = opts.image_markers and mare.projection.project(opts.image_markers),
 			source = opts.source,
 		})
@@ -1068,13 +1053,13 @@ local function agent_append(s, _, _, msg, opts)
 		local prepared = {}
 		if msg ~= nil then
 			if mare.projection.active() then
-				local out, lossy = mare.projection.project(msg, { lossy = true })
+				local out, lossy = s.D.persist.project_message(msg, { lossy = true })
 				if lossy and mare.ui and mare.ui.notify then
 					mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
 				end
 				msg = out
 			else
-				msg = mare.projection.project(msg)
+				msg = s.D.persist.project_message(msg)
 			end
 			msg.timestamp = msg.timestamp or mare.task.now()
 			prepared[1] = msg
@@ -1087,7 +1072,7 @@ local function agent_append(s, _, _, msg, opts)
 		end
 		return true
 	end
-	msg = mare.projection.project(msg)
+	msg = s.D.persist.project_message(msg)
 	msg.timestamp = msg.timestamp or mare.task.now()
 	return s.append(msg)
 end
@@ -1097,7 +1082,7 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 	if failure then
 		error(failure, 0)
 	end
-	msg = copy_result(mare.projection.project(msg))
+	msg = copy_result(s.D.persist.project_message(msg))
 	if type(msg) == "table" then
 		msg.notification = nil
 	end
@@ -1935,7 +1920,7 @@ return function(D)
 	end
 	---@param opts? {cursor?: string, limit?: integer}
 	function agent.list_messages(_, _, opts)
-		local projected = project_messages(s.A.messages, { preserve_invalid = true }) or {}
+		local projected = project_messages(s, s.A.messages, { preserve_invalid = true }) or {}
 		if type(opts) == "table" and (opts.cursor ~= nil or opts.limit ~= nil) then
 			return require("mare_lib").paginate(projected, { cursor = opts.cursor, limit = opts.limit })
 		end

@@ -386,8 +386,9 @@ pub(super) fn bwrap_tmpdir_actions_for(
                 if is_slash_tmp(&canon, slash_tmp.as_deref()) {
                     if from_tmpdir_env
                         && !policy.exclude_slash_tmp
-                        && raw.starts_with("/tmp")
+                        && (lex.starts_with("/tmp") || raw.starts_with("/tmp"))
                         && raw != Path::new("/tmp")
+                        && !is_slash_tmp(&raw, slash_tmp.as_deref())
                         && actions.setenv_tmpdir.is_none()
                     {
                         actions.setenv_tmpdir = Some(PathBuf::from("/tmp"));
@@ -1452,6 +1453,36 @@ mod bwrap_helper_tests {
         let _ = std::fs::remove_file(&alias);
         std::os::unix::fs::symlink(target_in_tmp.path(), &alias).unwrap();
         let raw_tmpdir = alias.join("..");
+
+        let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+        let ws_roots = policy.workspace_roots();
+
+        let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(raw_tmpdir.as_os_str()), None);
+        assert!(act.binds.is_empty(), "must never bind host /tmp: {:?}", act.binds);
+        assert_eq!(act.setenv_tmpdir.as_deref(), Some(Path::new("/tmp")));
+
+        let args = policy.bwrap_args_with_plan_for_tmpdir(&ws_canon, None, None, Some(raw_tmpdir.as_os_str()));
+        assert!(args.windows(3).any(|w| w == ["--setenv", "TMPDIR", "/tmp"]), "{args:?}");
+    }
+
+    #[test]
+    fn tmpdir_dotdot_via_parent_into_slash_tmp_alias_emits_setenv_slash_tmp() {
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_canon = dunce::canonicalize(ws_dir.path()).unwrap();
+
+        let alias_name = format!("mare-tmpdir-var-dotdot-alias-{}", std::process::id());
+        let alias = PathBuf::from("/tmp").join(&alias_name);
+        let _cleanup = RemoveOnDrop(alias.clone());
+        let _ = std::fs::remove_file(&alias);
+        std::os::unix::fs::symlink("/tmp", &alias).unwrap();
+        let raw_tmpdir = PathBuf::from(format!("/var/../tmp/{alias_name}"));
 
         let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
         let ws_roots = policy.workspace_roots();

@@ -221,18 +221,6 @@ return function(D)
 				return hdr
 			end
 		end
-		if mare.fs and type(mare.fs.read) == "function" and not path:match("%.gz$") then
-			local ok, raw = pcall(mare.fs.read, path)
-			if ok and type(raw) == "string" then
-				local first = raw:match("^([^\n]+)")
-				if first and mare.json and type(mare.json.decode) == "function" then
-					local ok_j, hdr = pcall(mare.json.decode, first)
-					if ok_j and type(hdr) == "table" then
-						return hdr
-					end
-				end
-			end
-		end
 		return nil
 	end
 
@@ -247,17 +235,14 @@ return function(D)
 					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
 						local path = root .. "/" .. r.name .. "/" .. f.name
 						local header = read_child_header(path)
-						local header_run_id = (
-							type(header) == "table"
+						local has_header_run_id = type(header) == "table"
 							and type(header.run_id) == "string"
 							and header.run_id ~= ""
-						)
-								and header.run_id
-							or r.name
-						if not run_id or header_run_id == run_id or r.name == run_id then
+						local effective_run_id = has_header_run_id and header.run_id or r.name
+						if not run_id or effective_run_id == run_id then
 							out[#out + 1] = {
 								path = path,
-								run_id = header_run_id,
+								run_id = effective_run_id,
 								name = f.name,
 							}
 						end
