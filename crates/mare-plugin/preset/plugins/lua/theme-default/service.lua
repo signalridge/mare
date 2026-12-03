@@ -792,11 +792,10 @@ return function(ctx, cfg, defaults)
 	if any_pending_startup then
 		-- Paint a valid built-in theme synchronously right away while keeping `mare.o.flavor*`
 		-- intact until custom themes resolve in `ui/prepare` (pre-first-frame) or `app/ready`.
-		if initial_pref ~= "auto" and not raw_lookup(initial_pref) then
-			preview = mare.o["flavor_" .. appearance]
-			if not preview or not raw_lookup(preview) then
-				preview = appearance
-			end
+		local active_target = initial_pref == "auto" and (mare.o["flavor_" .. appearance] or appearance) or initial_pref
+		if not raw_lookup(active_target) then
+			local pair = mare.o["flavor_" .. appearance]
+			preview = (pair and raw_lookup(pair)) and pair or appearance
 		end
 		apply()
 		preview = nil
