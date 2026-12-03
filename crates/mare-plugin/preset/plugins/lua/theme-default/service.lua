@@ -300,12 +300,22 @@ return function(ctx, cfg, defaults)
 		if target:find("[/\\]") or target:find("%.%.") then
 			return false
 		end
+		local candidates = { target }
+		local aliased = aliases[target]
+		if type(aliased) == "string" and aliased ~= "" and aliased ~= target then
+			if aliased:find("[/\\]") or aliased:find("%.%.") then
+				return false
+			end
+			candidates[#candidates + 1] = aliased
+		end
 		for _, d in ipairs(theme_dirs()) do
 			if mare.fs.exists(d.dir) then
-				for _, ext in ipairs({ ".lua", ".tmTheme" }) do
-					local file = target .. ext
-					if mare.fs.exists(d.dir .. "/" .. file) then
-						load_theme_entry(d, file)
+				for _, candidate in ipairs(candidates) do
+					for _, ext in ipairs({ ".lua", ".tmTheme" }) do
+						local file = candidate .. ext
+						if mare.fs.exists(d.dir .. "/" .. file) then
+							load_theme_entry(d, file)
+						end
 					end
 				end
 			end
