@@ -444,9 +444,20 @@ fn bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child() {
         let missing_under_tmp = missing_dir_base.join("nested");
         assert!(!missing_dir_base.exists());
 
-        let run_case = |case_mode: &str, tmpdir_val: &Path, expected_marker: &str| {
-            let case_ws = root.join(format!("ws-{case_mode}"));
-            std::fs::create_dir_all(&case_ws).unwrap();
+        let run_case = |case_mode: &str,
+                        case_mare_home: &Path,
+                        case_ws: Option<&Path>,
+                        tmpdir_val: &Path,
+                        expected_marker: &str| {
+            let owned_ws;
+            let case_ws = match case_ws {
+                Some(ws) => ws,
+                None => {
+                    owned_ws = root.join(format!("ws-{case_mode}"));
+                    std::fs::create_dir_all(&owned_ws).unwrap();
+                    &owned_ws
+                }
+            };
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -454,9 +465,9 @@ fn bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child() {
                     "--nocapture",
                 ])
                 .env(CHILD_MODE, case_mode)
-                .env(CHILD_WS, &case_ws)
+                .env(CHILD_WS, case_ws)
                 .env(CHILD_MARKER_FILE, host_slash_tmp_marker.path())
-                .env("MARE_HOME", &mare_home)
+                .env("MARE_HOME", case_mare_home)
                 .env("TMPDIR", tmpdir_val)
                 .output()
                 .unwrap();
@@ -470,21 +481,32 @@ fn bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child() {
         };
 
         // 1. External TMPDIR: bound rw, host /tmp marker remains hidden inside private --tmpfs /tmp
-        run_case("ext", &ext_tmp, "TMPDIR_EXT_OK");
+        run_case("ext", &mare_home, None, &ext_tmp, "TMPDIR_EXT_OK");
         assert_eq!(std::fs::read_to_string(ext_tmp.join("child.txt")).unwrap(), "ext-ok\n");
         assert!(!Path::new("/tmp/mare-772-child-only").exists());
 
         // 2. Existing TMPDIR under /tmp: bound rw after --tmpfs /tmp, host /tmp sibling stays hidden
-        run_case("sub_under_tmp", &sub_canon, "TMPDIR_SUB_OK");
+        run_case("sub_under_tmp", &mare_home, None, &sub_canon, "TMPDIR_SUB_OK");
         assert_eq!(std::fs::read_to_string(sub_canon.join("child.txt")).unwrap(), "sub-ok\n");
 
         // 3. Nonexistent TMPDIR under /tmp: materialized via --dir inside private --tmpfs /tmp
-        run_case("missing_under_tmp", &missing_under_tmp, "TMPDIR_MISSING_OK");
+        run_case("missing_under_tmp", &mare_home, None, &missing_under_tmp, "TMPDIR_MISSING_OK");
         assert!(!missing_dir_base.exists(), "ephemeral /tmp TMPDIR must not leak onto host");
 
         // 4. exclude_tmpdir_env_var = true omits external TMPDIR bind
-        run_case("exclude_tmpdir", &ext_tmp, "TMPDIR_EXCLUDE_OK");
+        run_case("exclude_tmpdir", &mare_home, None, &ext_tmp, "TMPDIR_EXCLUDE_OK");
         assert!(!ext_tmp.join("blocked.txt").exists());
+
+        // 5. TMPDIR wrapping a shared parent holding both MARE_HOME and workspace: TMPDIR bind and
+        // ancestor parent ro-bind precede workspace bind so workspace remains writable while parent stays locked.
+        let shared_parent = ext_tmp.join("shared-parent");
+        let nested_mare_home = shared_parent.join("mare-home");
+        let nested_ws = shared_parent.join("ws");
+        std::fs::create_dir_all(&nested_mare_home).unwrap();
+        std::fs::create_dir_all(&nested_ws).unwrap();
+        run_case("ancestor_tmpdir", &nested_mare_home, Some(&nested_ws), &ext_tmp, "TMPDIR_ANCESTOR_OK");
+        assert_eq!(std::fs::read_to_string(nested_ws.join("child.txt")).unwrap(), "ws-ok\n");
+        assert_eq!(std::fs::read_to_string(ext_tmp.join("sibling.txt")).unwrap(), "tmp-ok\n");
         return;
     };
 
@@ -548,6 +570,33 @@ fn bwrap_tmpdir_binds_and_isolates_private_tmp_in_live_child() {
             let out = run_sh(p, "if printf 'nope\n' > \"$TMPDIR/blocked.txt\" 2>/dev/null; then exit 1; fi");
             assert!(out.status.success(), "{out:?}");
             println!("TMPDIR_EXCLUDE_OK");
+        }
+        "ancestor_tmpdir" => {
+            let shared_parent = ws_dir.parent().unwrap().to_string_lossy().into_owned();
+            let ws_str = ws_dir.to_string_lossy().into_owned();
+            let mare_home_str = std::env::var("MARE_HOME").unwrap();
+            let tmpdir_bind_pos =
+                args.windows(3).position(|w| w == ["--bind", tmpdir_env.as_str(), tmpdir_env.as_str()]).unwrap();
+            let parent_ro_pos = args
+                .windows(3)
+                .position(|w| w == ["--ro-bind", shared_parent.as_str(), shared_parent.as_str()])
+                .unwrap();
+            let ws_bind_pos = args.windows(3).position(|w| w == ["--bind", ws_str.as_str(), ws_str.as_str()]).unwrap();
+            assert!(
+                tmpfs_pos < tmpdir_bind_pos && tmpdir_bind_pos < parent_ro_pos && parent_ro_pos < ws_bind_pos,
+                "expected --tmpfs /tmp < --bind TMPDIR < --ro-bind shared_parent < --bind ws: {args:?}"
+            );
+            let script = format!(
+                "set -e; \
+                 printf 'ws-ok\\n' > '{ws_str}/child.txt'; \
+                 printf 'tmp-ok\\n' > \"$TMPDIR/sibling.txt\"; \
+                 test -d '{mare_home_str}/state'; \
+                 if touch '{shared_parent}/locked.txt' 2>/dev/null; then exit 1; fi; \
+                 if mv '{mare_home_str}/state' '{mare_home_str}/state.old' 2>/dev/null; then exit 1; fi"
+            );
+            let out = run_sh(p, &script);
+            assert!(out.status.success(), "{out:?}");
+            println!("TMPDIR_ANCESTOR_OK");
         }
         other => panic!("unexpected mode: {other}"),
     }
