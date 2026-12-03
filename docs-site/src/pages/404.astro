@@ -150,6 +150,12 @@ const fontCss = [
 			.locale-card a:hover {
 				text-decoration: underline;
 			}
+			.locale-card a:focus-visible {
+				outline: 2px solid var(--coral);
+				outline-offset: 2px;
+				border-radius: 0.25rem;
+				text-decoration: underline;
+			}
 			@media (max-width: 38rem) {
 				.locales {
 					grid-template-columns: 1fr;

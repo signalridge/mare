@@ -4,6 +4,8 @@
 
 ## 服务
 
+![Cordis-Lua 插件纤程与服务生命周期：从 Defined、LOADING、Providing 到 ACTIVE，以及 PENDING、重载回滚与 effect 清理](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### 使用服务
 
 在 `inject` 中列出你需要的服务。之后可以通过 `ctx.<name>` 或 `ctx:get(name)` 使用。调用方法时用冒号。

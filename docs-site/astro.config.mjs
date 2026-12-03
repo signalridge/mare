@@ -3,8 +3,11 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import sitemap from '@astrojs/sitemap';
 
-const BASE = '/mare';
-const SITE = 'https://signalridge.github.io';
+const rawBase = (process.env.MARE_DOCS_BASE ?? '/mare').trim();
+const normalizedBase = rawBase.replace(/^\/+|\/+$/g, '');
+const BASE = normalizedBase ? `/${normalizedBase}` : '/';
+const BASE_PREFIX = normalizedBase ? `/${normalizedBase}` : '';
+const SITE = (process.env.MARE_DOCS_SITE ?? 'https://signalridge.github.io').trim().replace(/\/+$/, '');
 
 const LATIN =
 	'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,' +
@@ -17,14 +20,14 @@ const LATIN_EXT =
 /** @param {string} family @param {string} weight @param {string} file @param {string} range */
 const face = (family, weight, file, range) =>
 	`@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};` +
-	`font-display:swap;src:url("${BASE}/fonts/${file}") format("woff2");unicode-range:${range}}`;
+	`font-display:swap;src:url("${BASE_PREFIX}/fonts/${file}") format("woff2");unicode-range:${range}}`;
 
 /** @param {string} file */
 const preload = (file) => ({
 	tag: /** @type {const} */ ('link'),
 	attrs: {
 		rel: 'preload',
-		href: `${BASE}/fonts/${file}`,
+		href: `${BASE_PREFIX}/fonts/${file}`,
 		as: 'font',
 		type: 'font/woff2',
 		// Not optional even though this is same-origin: fonts fetch in CORS mode,
@@ -73,12 +76,12 @@ const head = [
 export default defineConfig({
 	site: SITE,
 	base: BASE,
-	redirects: { '/': `${BASE}/en/` },
+	redirects: { '/': `${BASE_PREFIX}/en/` },
 	integrations: [
 		sitemap({
 			filter: (page) => {
 				const { pathname } = new URL(page);
-				return pathname !== BASE && pathname !== `${BASE}/`;
+				return pathname !== BASE && pathname !== `${BASE_PREFIX}/`;
 			},
 			i18n: {
 				defaultLocale: 'en',
@@ -96,6 +99,7 @@ export default defineConfig({
 			},
 			favicon: '/mark.svg',
 			components: {
+				Head: './src/components/starlight/Head.astro',
 				Header: './src/components/starlight/Header.astro',
 				PageTitle: './src/components/starlight/PageTitle.astro',
 				Footer: './src/components/starlight/Footer.astro',
@@ -237,7 +241,7 @@ export default defineConfig({
 						},
 						{
 							label: 'llms.txt',
-							link: `${SITE}${BASE}/llms.txt`,
+							link: `${SITE}${BASE_PREFIX}/llms.txt`,
 							attrs: { target: '_blank', rel: 'noopener noreferrer' },
 						},
 					],

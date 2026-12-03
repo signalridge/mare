@@ -1,0 +1,47 @@
+---
+import DefaultHead from '@astrojs/starlight/components/Head.astro';
+
+const { head, locale } = Astro.locals.starlightRoute;
+const lang = locale === 'zh' || locale === 'ja' ? locale : 'en';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+const ogPath = `${base}/og/${lang}.png`;
+const ogImage = Astro.site ? new URL(ogPath, Astro.site).href : ogPath;
+
+const hasMetaProperty = (prop: string) =>
+	head.some((entry) => entry.tag === 'meta' && entry.attrs?.property === prop);
+const hasMetaName = (name: string) =>
+	head.some((entry) => entry.tag === 'meta' && entry.attrs?.name === name);
+
+const LOCALE_HREFLANG = [
+	{ code: 'en', hreflang: 'en' },
+	{ code: 'zh', hreflang: 'zh-CN' },
+	{ code: 'ja', hreflang: 'ja' },
+	{ code: 'en', hreflang: 'x-default' },
+] as const;
+
+const existingHreflangs = new Set(
+	head
+		.filter((entry) => entry.tag === 'link' && entry.attrs?.rel === 'alternate' && entry.attrs?.hreflang)
+		.map((entry) => String(entry.attrs!.hreflang)),
+);
+
+const pathname = Astro.url.pathname;
+const suffix = pathname.replace(
+	new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:en|zh|ja)(?=/|$)`),
+	'',
+);
+const missingAlternates = LOCALE_HREFLANG.filter((item) => !existingHreflangs.has(item.hreflang)).map((item) => {
+	const rel = `${base}/${item.code}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
+	const href = Astro.site ? new URL(rel, Astro.site).href : rel;
+	return { hreflang: item.hreflang, href };
+});
+---
+
+<DefaultHead />
+{missingAlternates.map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+{!hasMetaProperty('og:image') && <meta property="og:image" content={ogImage} />}
+{!hasMetaProperty('og:image:width') && <meta property="og:image:width" content="1200" />}
+{!hasMetaProperty('og:image:height') && <meta property="og:image:height" content="630" />}
+{!hasMetaName('twitter:image') && <meta name="twitter:image" content={ogImage} />}
+{!hasMetaName('color-scheme') && <meta name="color-scheme" content="dark light" />}

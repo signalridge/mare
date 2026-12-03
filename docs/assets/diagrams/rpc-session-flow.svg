@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1000 660" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="rpc-session-flow-title rpc-session-flow-desc" id="rpc-session-flow-root" data-diagram="rpc-session-flow">
+        <title id="rpc-session-flow-title">Mare RPC, WebSocket, and ACP session and streaming lifecycle</title>
+        <desc id="rpc-session-flow-desc">Sequence diagram showing Client or IDE initializing a session across the RPC, WebSocket, or ACP transport edge into HostManager and mare-kernel, handling events.subscribe with either ring replay or snapshot plus baseline.read reconciliation, executing turns with asynchronous item/delta streaming and approval callbacks, emitting turn/completed, and closing cleanly.</desc>
+        <defs>
+      <style>
+      #rpc-session-flow-root,
+      svg[data-diagram="rpc-session-flow"] {
+        font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+        --dd-paper: #0e0f17;
+        --dd-ink: #f3f4fb;
+        --dd-muted: #b2b7d1;
+        --dd-soft: #959ab8;
+        --dd-accent: #f59d88;
+        --dd-link: #a5a9ff;
+        --dd-zone-fill: rgba(243,244,251,0.03);
+        --dd-zone-stroke: rgba(243,244,251,0.14);
+        --dd-link-zone-fill: rgba(165,169,255,0.05);
+        --dd-card-fill: #171927;
+        --dd-proc-fill: rgba(23,25,39,0.96);
+        --dd-input-fill: rgba(178,183,209,0.10);
+        --dd-ext-fill: rgba(243,244,251,0.04);
+        --dd-ext-stroke: rgba(243,244,251,0.34);
+        --dd-store-fill: rgba(243,244,251,0.06);
+        --dd-focal-fill: rgba(245,157,136,0.13);
+        --dd-optional-fill: rgba(243,244,251,0.03);
+        --dd-link-fill: rgba(165,169,255,0.12);
+        --dd-link-stroke: rgba(165,169,255,0.48);
+        --dd-tag-ink: rgba(243,244,251,0.38);
+        --dd-tag-soft: rgba(149,154,184,0.45);
+        --dd-tag-ext: rgba(243,244,251,0.30);
+        --dd-tag-muted: rgba(178,183,209,0.45);
+        --dd-tag-accent: rgba(245,157,136,0.55);
+        --dd-rule: rgba(243,244,251,0.14);
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme='dark']) #rpc-session-flow-root,
+        :root:not([data-theme='dark']) svg[data-diagram="rpc-session-flow"] {
+          --dd-paper: #f6f7fb;
+          --dd-ink: #141624;
+          --dd-muted: #42465e;
+          --dd-soft: #5b607a;
+          --dd-accent: #b8421e;
+          --dd-link: #4043be;
+          --dd-zone-fill: rgba(20,22,36,0.025);
+          --dd-zone-stroke: rgba(20,22,36,0.12);
+          --dd-link-zone-fill: rgba(64,67,190,0.035);
+          --dd-card-fill: #ffffff;
+          --dd-proc-fill: rgba(255,255,255,0.92);
+          --dd-input-fill: rgba(66,70,94,0.08);
+          --dd-ext-fill: rgba(20,22,36,0.03);
+          --dd-ext-stroke: rgba(20,22,36,0.32);
+          --dd-store-fill: rgba(20,22,36,0.05);
+          --dd-focal-fill: rgba(184,66,30,0.08);
+          --dd-optional-fill: rgba(20,22,36,0.02);
+          --dd-link-fill: rgba(64,67,190,0.10);
+          --dd-link-stroke: rgba(64,67,190,0.42);
+          --dd-tag-ink: rgba(20,22,36,0.38);
+          --dd-tag-soft: rgba(91,96,122,0.45);
+          --dd-tag-ext: rgba(20,22,36,0.28);
+          --dd-tag-muted: rgba(66,70,94,0.45);
+          --dd-tag-accent: rgba(184,66,30,0.50);
+          --dd-rule: rgba(20,22,36,0.12);
+        }
+      }
+      :root[data-theme='light'] #rpc-session-flow-root,
+      :root[data-theme='light'] svg[data-diagram="rpc-session-flow"] {
+        --dd-paper: #f6f7fb;
+        --dd-ink: #141624;
+        --dd-muted: #42465e;
+        --dd-soft: #5b607a;
+        --dd-accent: #b8421e;
+        --dd-link: #4043be;
+        --dd-zone-fill: rgba(20,22,36,0.025);
+        --dd-zone-stroke: rgba(20,22,36,0.12);
+        --dd-link-zone-fill: rgba(64,67,190,0.035);
+        --dd-card-fill: #ffffff;
+        --dd-proc-fill: rgba(255,255,255,0.92);
+        --dd-input-fill: rgba(66,70,94,0.08);
+        --dd-ext-fill: rgba(20,22,36,0.03);
+        --dd-ext-stroke: rgba(20,22,36,0.32);
+        --dd-store-fill: rgba(20,22,36,0.05);
+        --dd-focal-fill: rgba(184,66,30,0.08);
+        --dd-optional-fill: rgba(20,22,36,0.02);
+        --dd-link-fill: rgba(64,67,190,0.10);
+        --dd-link-stroke: rgba(64,67,190,0.42);
+        --dd-tag-ink: rgba(20,22,36,0.38);
+        --dd-tag-soft: rgba(91,96,122,0.45);
+        --dd-tag-ext: rgba(20,22,36,0.28);
+        --dd-tag-muted: rgba(66,70,94,0.45);
+        --dd-tag-accent: rgba(184,66,30,0.50);
+        --dd-rule: rgba(20,22,36,0.12);
+      }
+      svg[data-diagram="rpc-session-flow"] .dd-paper,
+      svg[data-diagram="rpc-session-flow"] .dd-mask { fill: var(--dd-paper); fill-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-zone { fill: var(--dd-zone-fill); stroke: var(--dd-zone-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-link-zone { fill: var(--dd-link-zone-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-card { fill: var(--dd-card-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-proc { fill: var(--dd-proc-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-focal,
+      svg[data-diagram="rpc-session-flow"] .dd-accent-box { fill: var(--dd-focal-fill); stroke: var(--dd-accent); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-input { fill: var(--dd-input-fill); stroke: var(--dd-soft); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-ext { fill: var(--dd-ext-fill); stroke: var(--dd-ext-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-store { fill: var(--dd-store-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-optional { fill: var(--dd-optional-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-link-box { fill: var(--dd-link-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-tag-ink { fill: transparent; stroke: var(--dd-tag-ink); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-tag-soft { fill: transparent; stroke: var(--dd-tag-soft); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-tag-ext { fill: transparent; stroke: var(--dd-tag-ext); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-tag-muted { fill: transparent; stroke: var(--dd-tag-muted); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-tag-accent { fill: transparent; stroke: var(--dd-tag-accent); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-ink,
+      svg[data-diagram="rpc-session-flow"] .dd-ink-fill { fill: var(--dd-ink); }
+      svg[data-diagram="rpc-session-flow"] .dd-muted { fill: var(--dd-muted); }
+      svg[data-diagram="rpc-session-flow"] .dd-soft { fill: var(--dd-soft); }
+      svg[data-diagram="rpc-session-flow"] .dd-accent { fill: var(--dd-accent); }
+      svg[data-diagram="rpc-session-flow"] .dd-link { fill: var(--dd-link); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-ink { stroke: var(--dd-ink); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-muted { stroke: var(--dd-muted); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-soft { stroke: var(--dd-soft); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-accent { stroke: var(--dd-accent); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-link { stroke: var(--dd-link); }
+      svg[data-diagram="rpc-session-flow"] .dd-stroke-zone { stroke: var(--dd-link-stroke); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-rule,
+      svg[data-diagram="rpc-session-flow"] .dd-divider { stroke: var(--dd-rule); stroke-opacity: 1; }
+      svg[data-diagram="rpc-session-flow"] .dd-arrow-muted { fill: var(--dd-muted); }
+      svg[data-diagram="rpc-session-flow"] .dd-arrow-accent { fill: var(--dd-accent); }
+      svg[data-diagram="rpc-session-flow"] .dd-arrow-link { fill: var(--dd-link); }
+      svg[data-diagram="rpc-session-flow"] .dd-arrow-open-link { stroke: var(--dd-link); }
+    </style>
+          <marker id="rpc-session-flow-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-muted" points="0 0, 8 3, 0 6" fill="#42465e"/></marker>
+          <marker id="rpc-session-flow-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-link" points="0 0, 8 3, 0 6" fill="#4043be"/></marker>
+          <marker id="rpc-session-flow-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-accent" points="0 0, 8 3, 0 6" fill="#b8421e"/></marker>
+          <marker id="rpc-session-flow-arrow-open-link" markerWidth="9" markerHeight="7" refX="7.5" refY="3.5" orient="auto"><polyline class="dd-arrow-open-link" points="1 1, 7.5 3.5, 1 6" fill="none" stroke="#4043be" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></marker>
+        </defs>
+
+        <!-- Background paper -->
+        <rect class="dd-paper" width="100%" height="100%" fill="#f6f7fb"/>
+
+        <!-- Vertical lifelines (drawn behind fragments, activation bars, and arrows) -->
+        <line class="dd-stroke-soft" x1="120" y1="84" x2="120" y2="572" stroke="#5b607a" stroke-width="1" stroke-dasharray="4,4"/>
+        <line class="dd-stroke-soft" x1="372" y1="84" x2="372" y2="572" stroke="#5b607a" stroke-width="1" stroke-dasharray="4,4"/>
+        <line class="dd-stroke-soft" x1="624" y1="84" x2="624" y2="572" stroke="#5b607a" stroke-width="1" stroke-dasharray="4,4"/>
+        <line class="dd-stroke-soft" x1="876" y1="84" x2="876" y2="572" stroke="#5b607a" stroke-width="1" stroke-dasharray="4,4"/>
+
+        <!-- Activation window on mare-kernel during active turn -->
+        <rect class="dd-mask" x="868" y="388" width="16" height="148" rx="2" fill="#f6f7fb"/>
+        <rect class="dd-input" x="868" y="388" width="16" height="148" rx="2" fill="#42465e" stroke="#5b607a" stroke-width="1" fill-opacity="0.10"/>
+
+        <!-- Single ALT fragment covering Client <-> HostManager catch-up paths (<= 2 regions) -->
+        <rect class="dd-link-zone" x="48" y="196" width="636" height="136" rx="6" fill="#4043be" stroke="#4043be" stroke-width="1" fill-opacity="0.035" stroke-opacity="0.34"/>
+        <rect class="dd-mask" x="48" y="196" width="44" height="16" rx="2" fill="#f6f7fb"/>
+        <rect class="dd-link-box" x="48" y="196" width="44" height="16" rx="2" fill="#4043be" stroke="#4043be" stroke-width="0.9" fill-opacity="0.10" stroke-opacity="0.45"/>
+        <text class="dd-link" x="70" y="207" fill="#4043be" font-size="8" font-weight="600" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">ALT</text>
+
+        <rect class="dd-mask" x="156" y="200" width="116" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="214" y="209" fill="#5b607a" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[last_seq in ring]</text>
+
+        <line class="dd-stroke-zone" x1="48" y1="260" x2="684" y2="260" stroke="#4043be" stroke-width="0.9" stroke-dasharray="4,4" stroke-opacity="0.34"/>
+
+        <rect class="dd-mask" x="152" y="268" width="124" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="214" y="277" fill="#5b607a" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">[baseline / lagged]</text>
+
+        <!-- Sequence messages (4px grid, clear labels on opaque paper masks) -->
+        <!-- 1. Handshake + initial session open / create / load -->
+        <line class="dd-stroke-muted" x1="120" y1="124" x2="372" y2="124" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="180" y="108" width="132" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="246" y="117" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">initialize · session</text>
+
+        <!-- 2. Subscribe to session stream -->
+        <line class="dd-stroke-link" x1="120" y1="168" x2="624" y2="168" stroke="#4043be" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow-link)"/>
+        <rect class="dd-mask" x="434" y="152" width="128" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="498" y="161" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">events.subscribe</text>
+
+        <!-- 3. ALT Branch A: replay from in-memory event ring -->
+        <line class="dd-stroke-link" x1="624" y1="240" x2="120" y2="240" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
+        <rect class="dd-mask" x="430" y="224" width="136" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="498" y="233" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mode="resume" · ring</text>
+
+        <!-- 4. ALT Branch B1: snapshot notification -->
+        <line class="dd-stroke-link" x1="624" y1="296" x2="120" y2="296" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
+        <rect class="dd-mask" x="424" y="280" width="148" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="498" y="289" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">snapshot(baseline_id)</text>
+
+        <!-- 5. ALT Branch B2: paged baseline catch-up -->
+        <line class="dd-stroke-link" x1="120" y1="320" x2="624" y2="320" stroke="#4043be" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow-link)"/>
+        <rect class="dd-mask" x="430" y="304" width="136" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="498" y="313" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">baseline.read(part)</text>
+
+        <!-- 6. Submit prompt / steer -->
+        <line class="dd-stroke-muted" x1="120" y1="364" x2="624" y2="364" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="176" y="348" width="140" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="246" y="357" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">agent.prompt / steer</text>
+
+        <!-- 7. HostManager runs turn inside mare-kernel -->
+        <line class="dd-stroke-muted" x1="624" y1="396" x2="868" y2="396" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="684" y="380" width="124" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="746" y="389" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">run turn · tools</text>
+
+        <!-- 8. Asynchronous streaming events back to client -->
+        <line class="dd-stroke-link" x1="868" y1="432" x2="120" y2="432" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
+        <rect class="dd-mask" x="424" y="416" width="148" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="498" y="425" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">event · session/update</text>
+
+        <!-- 9. Tool / network approval callback -->
+        <line class="dd-stroke-muted" x1="868" y1="464" x2="120" y2="464" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="440" y="448" width="116" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="498" y="457" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">approval.request</text>
+
+        <!-- 10. Approval decision response -->
+        <line class="dd-stroke-muted" x1="120" y1="496" x2="868" y2="496" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="172" y="480" width="148" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="246" y="489" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">decision (allow / deny)</text>
+
+        <!-- 11. Focal turn completion notification -->
+        <line class="dd-stroke-accent" x1="868" y1="528" x2="120" y2="528" stroke="#b8421e" stroke-width="1.4" marker-end="url(#rpc-session-flow-arrow-accent)"/>
+        <rect class="dd-mask" x="446" y="512" width="104" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-accent" x="498" y="521" fill="#b8421e" font-size="8.5" font-weight="600" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">turn/completed</text>
+
+        <!-- 12. Clean connection shutdown -->
+        <line class="dd-stroke-muted" x1="120" y1="564" x2="372" y2="564" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <rect class="dd-mask" x="190" y="548" width="112" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="246" y="557" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">shutdown / close</text>
+
+        <!-- Lifeline header nodes (drawn above lifelines; strictly <= 5 lifelines) -->
+        <!-- 1. Client / Editor -->
+        <rect class="dd-mask" x="32" y="36" width="176" height="48" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-ext" x="32" y="36" width="176" height="48" rx="6" fill="#141624" stroke="#141624" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.32"/>
+        <text class="dd-ink" x="120" y="56" fill="#141624" font-size="11.5" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Client / Editor</text>
+        <text class="dd-muted" x="120" y="72" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">stdio · /ws · acp</text>
+
+        <!-- 2. RPC / WS / ACP Edge -->
+        <rect class="dd-mask" x="284" y="36" width="176" height="48" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-input" x="284" y="36" width="176" height="48" rx="6" fill="#42465e" stroke="#5b607a" stroke-width="1" fill-opacity="0.08"/>
+        <text class="dd-ink" x="372" y="56" fill="#141624" font-size="11.5" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">RPC / WS / ACP</text>
+        <text class="dd-muted" x="372" y="72" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">dispatch · stream_pump</text>
+
+        <!-- 3. HostManager (focal coral) -->
+        <rect class="dd-mask" x="536" y="36" width="176" height="48" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-accent-box" x="536" y="36" width="176" height="48" rx="6" fill="#b8421e" stroke="#b8421e" stroke-width="1.3" fill-opacity="0.08"/>
+        <text class="dd-ink" x="624" y="56" fill="#141624" font-size="11.5" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">HostManager</text>
+        <text class="dd-accent" x="624" y="72" fill="#b8421e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">sessions · event ring</text>
+
+        <!-- 4. mare-kernel -->
+        <rect class="dd-mask" x="788" y="36" width="176" height="48" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-proc" x="788" y="36" width="176" height="48" rx="6" fill="#ffffff" stroke="#141624" stroke-width="1.1" fill-opacity="0.92"/>
+        <text class="dd-ink" x="876" y="56" fill="#141624" font-size="11.5" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">mare-kernel</text>
+        <text class="dd-muted" x="876" y="72" fill="#42465e" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">agent · tools · hooks</text>
+
+        <!-- Legend strip (60px bottom band) -->
+        <line class="dd-divider" x1="32" y1="600" x2="964" y2="600" stroke="#141624" stroke-width="0.8" stroke-opacity="0.12"/>
+
+        <line class="dd-stroke-muted" x1="32" y1="628" x2="56" y2="628" stroke="#42465e" stroke-width="1.2" marker-end="url(#rpc-session-flow-arrow)"/>
+        <text class="dd-soft" x="64" y="631" fill="#5b607a" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace">Sync request / reply</text>
+
+        <line class="dd-stroke-link" x1="252" y1="628" x2="276" y2="628" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
+        <text class="dd-soft" x="284" y="631" fill="#5b607a" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace">Async event / replay</text>
+
+        <line class="dd-stroke-accent" x1="484" y1="628" x2="508" y2="628" stroke="#b8421e" stroke-width="1.4" marker-end="url(#rpc-session-flow-arrow-accent)"/>
+        <text class="dd-soft" x="516" y="631" fill="#5b607a" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace">Focal turn completion</text>
+
+        <rect class="dd-link-box" x="716" y="620" width="24" height="14" rx="2" fill="#4043be" stroke="#4043be" stroke-width="0.9" fill-opacity="0.10" stroke-opacity="0.45"/>
+        <text class="dd-soft" x="748" y="631" fill="#5b607a" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace">Catch-up ALT branch</text>
+      </svg>

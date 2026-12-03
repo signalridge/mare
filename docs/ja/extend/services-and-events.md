@@ -4,6 +4,8 @@
 
 ## サービス
 
+![Defined・LOADING・Providing から ACTIVE への Cordis-Lua ファイバーおよびサービスライフサイクル（PENDING・リロードロールバック・effect クリーンアップを含む）](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### サービスを使う
 
 必要なサービスを `inject` に指定します。すると `ctx.<name>` または `ctx:get(name)` で使えるようになります。メソッドはコロンで呼び出します。
