@@ -550,6 +550,19 @@ class TestPrereleaseExplore(unittest.TestCase):
         note = pe.step_subagent(FakeDriver("welcome", subagent=True), capture, 5.0)
         self.assertIn("subagent", note)
 
+    def test_subagent_step_accepts_agent_card_label(self) -> None:
+        driver = FakeDriver("welcome", subagent=True)
+        orig = driver.send_line
+
+        def patched_send(line: str) -> None:
+            orig(line)
+            if line == pe.RESUME_HISTORY_MARKER:
+                driver.visible_text = "✓ Agent summarize readme [general] · 154 tokens · 0s\n\n● Subagent completed cleanly."
+
+        driver.send_line = patched_send  # type: ignore[method-assign]
+        note = pe.step_subagent(driver, capture, 5.0)
+        self.assertIn("subagent", note)
+
     def test_subagent_step_rejects_a_start_failure(self) -> None:
         driver = FakeDriver(
             "welcome",

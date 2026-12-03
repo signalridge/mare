@@ -908,7 +908,7 @@ def step_subagent(d: Driver, cap: Capture, timeout_s: float) -> str:
                 d.wait_until_idle(
                     min(15.0, max(1.0, end - time.monotonic())),
                     "subagent completion",
-                    extra_pred=lambda s: "Subagent(" in s,
+                    extra_pred=lambda s: ("Agent " in s or "Subagent(" in s),
                     settle_s=0.8,
                 )
                 cap("completed")
