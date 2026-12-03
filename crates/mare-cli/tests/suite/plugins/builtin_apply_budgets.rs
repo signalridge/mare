@@ -497,3 +497,51 @@ async fn aliased_theme_filename_resolves_during_lazy_startup_load() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn auto_flavor_with_lazy_paired_themes_loads_without_startup_error() {
+    crate::suite::tui::local(async {
+        let env = TestEnv::new().await;
+        write_populated_builtin_fixtures(&env);
+
+        let mut opts = env
+            .host()
+            .faux(json!([]))
+            .no_session()
+            .config(json!({
+                "logo": false,
+                "icons": "ascii",
+                "flavor": "auto",
+                "flavor_dark": "pop-custom",
+                "flavor_light": "unused-pop",
+                "plugins": {
+                    "permissions": { "enabled": true },
+                    "onboarding": { "plugins": false }
+                }
+            }))
+            .opts;
+        opts.mode = Mode::Tui;
+        opts.no_user_plugins = false;
+        opts.project_trusted = true;
+        opts.args = json!({ "no_session": true, "approve_mcps": true });
+
+        let mut vt = OwnedVt::new(env, opts, 120, 16).await;
+        vt.first_frame().await;
+        expose(&vt.host);
+
+        let (active, dark, light, fg): (String, String, String, String) = eval(
+            &vt.host,
+            r#"
+            local info = C.cordis:get("theme"):get()
+            local accent = mare.ui.style("MareAccent")
+            return tostring(info.active or ""), tostring(info.dark or ""), tostring(info.light or ""), tostring(accent and accent.fg or "")
+            "#,
+        )
+        .await;
+        assert_eq!(active, "pop-custom", "auto flavor with lazy paired themes must resolve cleanly");
+        assert_eq!(dark, "pop-custom");
+        assert_eq!(light, "unused-pop");
+        assert_eq!(fg.to_lowercase(), "#abcdef");
+    })
+    .await;
+}
