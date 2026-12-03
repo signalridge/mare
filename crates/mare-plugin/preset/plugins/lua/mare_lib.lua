@@ -523,6 +523,70 @@ function M.error_message(err)
 	return tostring(err)
 end
 
+local function strip_error_prefix(s)
+	return s:match("^runtime error:%s*(.*)$")
+		or s:match('^%[string "[^\r\n]-"%]:%d+:%s*(.*)$')
+		or s:match("^%[C%]:%s*(.*)$")
+		or s:match("^%a:[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^=[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^@[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^core/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^preset/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^builtin/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^kernel/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^forward_callable:%d+:%s*(.*)$")
+		or s:match("^callback:%d+:%s*(.*)$")
+		or s:match("^rpc%-invoke:%d+:%s*(.*)$")
+		or s:match("^release:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(runtime error:.*)$")
+		or s:match('^[^:\r\n]+:%d+:%s*(%[string ".*)$')
+		or s:match("^[^:\r\n]+:%d+:%s*(%a:[^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*([^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(core/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(preset/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(builtin/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(kernel/[^:\r\n]+:%d+:.*)$")
+end
+
+local function clean_error_text(s)
+	s = string.match(s, "^(.-)%s*stack traceback:") or s
+	while true do
+		local next_s = strip_error_prefix(s)
+		if not next_s then
+			break
+		end
+		s = next_s
+	end
+	return (string.gsub(s, "%s+$", ""))
+end
+
+--- Strip mlua `runtime error:` prefixes, trailing `stack traceback:`, and Lua `file:line:`
+--- prefixes from an error value for model/UI display while preserving genuine host/port
+--- messages and coded `mare.Error` (`code: message`) prefixes.
+function M.clean_error(err)
+	if err == nil then
+		return ""
+	end
+	if type(err) == "table" and type(err.message) == "string" then
+		local mt = getmetatable(err)
+		local has_tostring = type(mt) == "table" and type(mt.__tostring) == "function"
+		if has_tostring and type(err.code) == "string" and err.code ~= "" then
+			local cleaned_msg = clean_error_text(err.message)
+			if cleaned_msg ~= "" then
+				return err.code .. ": " .. cleaned_msg
+			end
+			return err.code
+		end
+		return clean_error_text(has_tostring and tostring(err) or err.message)
+	end
+	local s = M.error_message(err)
+	if s == nil then
+		s = tostring(err)
+	end
+	return clean_error_text(s)
+end
+
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 function M.all_records(session, kind, opts)
 	if opts ~= nil and type(opts) ~= "table" then

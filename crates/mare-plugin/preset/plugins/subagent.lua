@@ -658,13 +658,14 @@ return {
 		end
 
 		local function fail_steer(err)
-			local msg = tostring(err)
+			mare.log("debug", ("subagent steer error: %s"):format(tostring(err)))
+			local msg = lib.clean_error(err)
 			if msg:find("steer queue is full", 1, true) then
 				lib.fail("subagent.steer_rejected", msg)
 			elseif msg:find("unknown subagent:", 1, true) then
 				lib.fail("subagent.unknown_subagent", msg)
 			end
-			error(err, 0)
+			error(msg ~= "" and msg or err, 0)
 		end
 
 		local function require_runtime()
@@ -992,9 +993,9 @@ return {
 			)
 			local body = ""
 			if err then
-				body = mare.text.sanitize(tostring(err))
+				body = mare.text.sanitize(lib.clean_error(err))
 			elseif res and res.error then
-				body = mare.text.sanitize(lib.error_message(res.error) or "")
+				body = mare.text.sanitize(lib.clean_error(res.error))
 			elseif res and type(res.text) == "string" and res.text ~= "" then
 				body = mare.text.sanitize(res.text)
 			end
@@ -1147,16 +1148,19 @@ return {
 							error = info.error and lib.copy_deep(info.error) or nil,
 						}
 					end
-					local msg = tostring(reader_or_err)
+					local msg = lib.clean_error(reader_or_err)
 					if msg:find("unknown subagent:", 1, true) then
 						lib.fail("subagent.unknown_subagent", msg)
 					end
-					error(reader_or_err, 0)
+					mare.log("debug", ("subagent get_transcript failed: %s"):format(tostring(reader_or_err)))
+					error(msg ~= "" and msg or reader_or_err, 0)
 				end
 				local ok_snap, snap_or_err = pcall(reader_or_err.snapshot, reader_or_err)
 				pcall(reader_or_err.close, reader_or_err)
 				if not ok_snap then
-					error(snap_or_err, 0)
+					mare.log("debug", ("subagent snapshot failed: %s"):format(tostring(snap_or_err)))
+					local msg = lib.clean_error(snap_or_err)
+					error(msg ~= "" and msg or snap_or_err, 0)
 				end
 				return snap_or_err
 			end,
@@ -1170,7 +1174,7 @@ return {
 				end
 				local ok, res = pcall(mare.subagent.wait, subagent_id, opts)
 				if not ok then
-					local msg = tostring(res)
+					local msg = lib.clean_error(res)
 					if msg:find("unknown subagent:", 1, true) and find_lost(subagent_id) then
 						return lost_wait(find_lost(subagent_id))
 					elseif msg:find("unknown subagent:", 1, true) then
@@ -1178,7 +1182,8 @@ return {
 					elseif msg:find("invalid timeout_ms:", 1, true) then
 						lib.fail("invalid_arguments", msg)
 					end
-					error(res, 0)
+					mare.log("debug", ("subagent wait failed: %s"):format(tostring(res)))
+					error(msg ~= "" and msg or res, 0)
 				end
 				return res
 			end,
@@ -1201,11 +1206,12 @@ return {
 				if not ok and find_lost(subagent_id) then
 					return {}
 				elseif not ok then
-					local msg = tostring(err)
+					local msg = lib.clean_error(err)
 					if msg:find("unknown subagent:", 1, true) then
 						lib.fail("subagent.unknown_subagent", msg)
 					end
-					error(err, 0)
+					mare.log("debug", ("subagent cancel failed: %s"):format(tostring(err)))
+					error(msg ~= "" and msg or err, 0)
 				end
 				return {}
 			end,
@@ -1364,7 +1370,8 @@ return {
 				}
 				local ok, handle_or_err = pcall(start_impl, opts, t)
 				if not ok then
-					return { content = "failed to start subagent: " .. tostring(handle_or_err), is_error = true }
+					mare.log("debug", ("subagent tool start failed: %s"):format(tostring(handle_or_err)))
+					return { content = "failed to start subagent: " .. lib.clean_error(handle_or_err), is_error = true }
 				end
 				local handle = handle_or_err
 				local session_id = handle:subagent_id()
@@ -1378,7 +1385,15 @@ return {
 					attach_background_watcher(session_id, a.name, label, agent_type, started_at_ms, true, owner, true)
 				end
 				if a.wait == true then
-					local res = mare.subagent.wait(session_id, { cancel = t.cancel })
+					local wok, res = pcall(mare.subagent.wait, session_id, { cancel = t.cancel })
+					if not wok then
+						mare.log(
+							"debug",
+							("subagent(wait) failed for %s: %s"):format(tostring(session_id), tostring(res))
+						)
+						attach_tool_watcher()
+						return { content = lib.clean_error(res), is_error = true }
+					end
 					if type(res) == "table" and not res.subagent_id then
 						res.subagent_id = session_id
 					end
@@ -1394,8 +1409,9 @@ return {
 					end
 					finish_subagent_record(session_id, a.name, label, agent_type, started_at_ms, res, nil, owner)
 					if res.status ~= "completed" then
+						local err_text = lib.clean_error(res.error)
 						return {
-							content = lib.error_message(res.error)
+							content = err_text ~= "" and err_text
 								or ("subagent " .. session_id .. " " .. tostring(res.status)),
 							is_error = true,
 							details = res,
@@ -1469,7 +1485,8 @@ return {
 					}
 				end
 				if not ok then
-					return { content = tostring(res), is_error = true }
+					mare.log("debug", ("subagent_wait tool failed for %s: %s"):format(tostring(a.id), tostring(res)))
+					return { content = lib.clean_error(res), is_error = true }
 				end
 				if res.cancelled then
 					return {
@@ -1487,8 +1504,9 @@ return {
 					}
 				end
 				if res.status ~= "completed" then
+					local err_text = lib.clean_error(res.error)
 					return {
-						content = lib.error_message(res.error)
+						content = err_text ~= "" and err_text
 							or ("Subagent %s %s."):format(res.subagent_id, res.status),
 						is_error = true,
 						details = res,
@@ -1524,7 +1542,11 @@ return {
 					ok, delivered = true, false
 				end
 				if not ok then
-					return { content = tostring(delivered), is_error = true }
+					mare.log(
+						"debug",
+						("subagent_steer tool failed for %s: %s"):format(tostring(a.id), tostring(delivered))
+					)
+					return { content = lib.clean_error(delivered), is_error = true }
 				end
 				return { content = delivered and ("Steered " .. a.id) or (a.id .. " is not running") }
 			end,
@@ -1556,7 +1578,11 @@ return {
 					ok, cancelled = true, false
 				end
 				if not ok then
-					return { content = tostring(cancelled), is_error = true }
+					mare.log(
+						"debug",
+						("subagent_cancel tool failed for %s: %s"):format(tostring(a.id), tostring(cancelled))
+					)
+					return { content = lib.clean_error(cancelled), is_error = true }
 				end
 				return { content = cancelled and ("Cancelled " .. a.id) or (a.id .. " is already finished") }
 			end,

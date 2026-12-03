@@ -240,7 +240,8 @@ return function(D)
 				end
 				phase:finish()
 				if not ok then
-					return { content = tostring(result), is_error = true }
+					mare.log("debug", ("nested tool %s failed: %s"):format(tostring(name), tostring(result)))
+					return { content = require("mare_lib").clean_error(result), is_error = true }
 				end
 				return result
 			end

@@ -18,6 +18,62 @@ local ui_core = core and core.ui
 local cfg_core = core and core.config
 local ui = mare.ui
 
+local function strip_lua_error_prefix(s)
+	return s:match("^runtime error:%s*(.*)$")
+		or s:match('^%[string "[^\r\n]-"%]:%d+:%s*(.*)$')
+		or s:match("^%[C%]:%s*(.*)$")
+		or s:match("^%a:[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^=[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^@[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^core/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^preset/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^builtin/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^kernel/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^forward_callable:%d+:%s*(.*)$")
+		or s:match("^callback:%d+:%s*(.*)$")
+		or s:match("^rpc%-invoke:%d+:%s*(.*)$")
+		or s:match("^release:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(runtime error:.*)$")
+		or s:match('^[^:\r\n]+:%d+:%s*(%[string ".*)$')
+		or s:match("^[^:\r\n]+:%d+:%s*(%a:[^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*([^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(core/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(preset/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(builtin/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(kernel/[^:\r\n]+:%d+:.*)$")
+end
+
+local function sanitize_error_text(err)
+	if err == nil then
+		return ""
+	end
+	local s = type(err) == "table" and type(err.message) == "string" and err.message or tostring(err)
+	s = string.match(s, "^(.-)%s*stack traceback:") or s
+	while true do
+		local next_s = strip_lua_error_prefix(s)
+		if not next_s then
+			break
+		end
+		s = next_s
+	end
+	return (string.gsub(s, "%s+$", ""))
+end
+
+local function has_lua_error_wrapper(s)
+	return type(s) == "string"
+		and (
+			s:find("^runtime error:") ~= nil
+			or s:find('^%[string "') ~= nil
+			or s:find("^preset/") ~= nil
+			or s:find("^builtin/") ~= nil
+			or s:find("^core/") ~= nil
+			or s:find("^kernel/") ~= nil
+			or s:find("^[^:\r\n]+%.lua:%d+:") ~= nil
+			or s:find("^%a:[^:\r\n]*%.lua:%d+:") ~= nil
+		)
+end
+
 -- Config Lua can yield; only registrations made by its own coroutine belong to its reload.
 local function config_state()
 	return cfg_core and cfg_core.state or nil
@@ -432,7 +488,13 @@ end
 
 --- default result text when a tool has no renderer
 function ui.ToolCall:result_text(text, is_error, expanded)
-	text = string.gsub(text or "", "%s+$", "")
+	if type(text) ~= "string" then
+		text = tostring(text or "")
+	end
+	if is_error and has_lua_error_wrapper(text) then
+		text = sanitize_error_text(text)
+	end
+	text = string.gsub(text, "%s+$", "")
 	if text == "" then
 		text = "(no output)"
 	end
@@ -490,13 +552,23 @@ function ui.ToolCall:render(call, result, expanded, info)
 	if r then
 		local f = expanded and (r.expanded or r.compact) or r.compact
 		if f then
-			node = f(call, result)
+			local ok, n = pcall(f, call, result)
+			if ok then
+				node = n
+			else
+				if mare and mare.log then
+					mare.log("debug", ("tool renderer %s failed: %s"):format(tostring(call.name), tostring(n)))
+				end
+				node = ui.Line({ ui.Span("(render error: " .. sanitize_error_text(n) .. ")"):hl("MareError") })
+			end
 		end
 	end
 	if node == nil and info.tool and info.tool.render then
 		local ok, n = pcall(info.tool.render, call.arguments or {}, result, expanded)
 		if ok then
 			node = n
+		elseif mare and mare.log then
+			mare.log("debug", ("tool render method %s failed: %s"):format(tostring(call.name), tostring(n)))
 		end
 	end
 	-- a long diff folds like command output (`diff_fold` rows, then "… N more lines"; nil keeps

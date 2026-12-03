@@ -5,7 +5,8 @@ return function(D)
 	local protected_call = pcall
 	local projection = require("tools.projection")
 	local result_codes = require("tools.result_codes")
-	local same_state = require("mare_lib").same_state
+	local mare_lib = require("mare_lib")
+	local same_state, clean_error = mare_lib.same_state, mare_lib.clean_error
 	projection.observe(ctx)
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -123,7 +124,8 @@ return function(D)
 			if type(refused) == "table" and refused[guard.PROPAGATE] then
 				error(refused.err, 0)
 			end
-			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
+			mare.log("debug", ("tool guard failed for %s: %s"):format(tostring(call and call.name), tostring(refused)))
+			return { content = "Invalid arguments: " .. clean_error(refused), is_error = true, refused = true }, call
 		end
 		if refused then
 			return refused, frozen or call
@@ -329,7 +331,14 @@ return function(D)
 				local _output_guard <close> = close_output and setmetatable({}, { __close = close_output }) or nil
 				local success, result = protected_call(execute, restored, tctx)
 				if not success then
-					result = coded_failure(result) or { content = tostring(result), is_error = true }
+					local coded = coded_failure(result)
+					if not coded then
+						mare.log(
+							"debug",
+							("tool execute failed for %s: %s"):format(tostring(call.name), tostring(result))
+						)
+					end
+					result = coded or { content = clean_error(result), is_error = true }
 				elseif type(result) == "string" then
 					result = { content = result }
 				end
@@ -338,10 +347,16 @@ return function(D)
 				-- completion is still recorded.
 				local projected_ok, projected =
 					pcall(mare.projection.project, result or { content = "" }, { preserve_invalid = true })
+				if not projected_ok then
+					mare.log(
+						"debug",
+						("tool result projection failed for %s: %s"):format(tostring(call.name), tostring(projected))
+					)
+				end
 				result = projected_ok and projected
 					or {
 						content = "Tool result could not be projected; completed effects were not rolled back: "
-							.. tostring(projected),
+							.. clean_error(projected),
 						is_error = true,
 						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
@@ -351,8 +366,17 @@ return function(D)
 				local captured
 				if opts.audience == "program" then
 					local pok, value = pcall(D.results.program, result)
+					if not pok then
+						mare.log(
+							"debug",
+							("tool program result formatting failed for %s: %s"):format(
+								tostring(call.name),
+								tostring(value)
+							)
+						)
+					end
 					captured = pok and value
-						or { content = "Invalid tool program value: " .. tostring(value), is_error = true }
+						or { content = "Invalid tool program value: " .. clean_error(value), is_error = true }
 				end
 				if opts.on_settled then
 					opts.on_settled(clone(frozen), table.copy(info))
@@ -376,9 +400,13 @@ return function(D)
 					route_snapshot = route_snapshot,
 				})
 				if not finished then
+					mare.log(
+						"debug",
+						("tool postprocessing failed for %s: %s"):format(tostring(call.name), tostring(display))
+					)
 					display = {
 						content = "Tool postprocessing failed; completed effects were not rolled back: "
-							.. tostring(display),
+							.. clean_error(display),
 						is_error = true,
 						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
@@ -440,7 +468,11 @@ return function(D)
 			)
 		end
 		if not ok then
-			res = coded_failure(res) or { content = tostring(res), is_error = true }
+			local coded = coded_failure(res)
+			if not coded then
+				mare.log("debug", ("tool run failed for %s: %s"):format(tostring(call.name), tostring(res)))
+			end
+			res = coded or { content = clean_error(res), is_error = true }
 		elseif type(res) == "string" then
 			res = { content = res }
 		end

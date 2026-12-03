@@ -180,7 +180,15 @@ local function project_message_list(messages, opts)
 			nodes[#nodes + 1] =
 				U.ToolCall:header(tostring(call.name or "tool") .. (arg ~= "" and (" " .. arg) or ""), state)
 			if res then
-				local txt = require("mare_lib").tool_result_text(res)
+				local mare_lib = require("mare_lib")
+				local txt = mare_lib.tool_result_text(res)
+				if
+					res.is_error
+					and txt ~= ""
+					and not (call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
+				then
+					txt = mare_lib.clean_error(txt)
+				end
 				if txt ~= "" then
 					local body = ui.Paragraph(txt)
 					nodes[#nodes + 1] = U.ToolCall:body(expanded and body or ui.Clip(body, 6, true))
@@ -269,7 +277,7 @@ local function project_message_list(messages, opts)
 				nodes[#nodes + 1] = render_assistant_node(txt)
 			end
 			if m.stop_reason == "error" then
-				nodes[#nodes + 1] = U.Notice:render(tostring(m.error or "error"), "error")
+				nodes[#nodes + 1] = U.Notice:render(require("mare_lib").clean_error(m.error or "error"), "error")
 			elseif m.stop_reason == "aborted" then
 				interrupted_shown = true
 				nodes[#nodes + 1] = ui.Line({

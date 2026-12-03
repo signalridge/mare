@@ -1212,6 +1212,52 @@ return function(D)
 				forced_mdev, forced_mdev_fresh = md_val, fresh
 			end
 		end
+		local function is_loopback_url(url)
+			if type(url) ~= "string" then
+				return false
+			end
+			local host = url:match("^https?://%[([^%]]+)%]") or url:match("^https?://([^/:?#]+)")
+			if type(host) ~= "string" then
+				return false
+			end
+			host = host:lower()
+			return host == "localhost" or host == "127.0.0.1" or host == "::1" or host:match("%.localhost$") ~= nil
+		end
+		local function is_offline_local_probe(prov, err_msg)
+			if type(prov) ~= "table" or not prov.no_key then
+				return false
+			end
+			local url
+			if type(prov.warm_url) == "function" then
+				local wok, u = pcall(prov.warm_url)
+				if wok and type(u) == "string" then
+					url = u
+				end
+			end
+			if not url and type(prov.catalog_target) == "function" then
+				local tok, t = pcall(prov.catalog_target)
+				if tok and type(t) == "table" and type(t.url) == "string" then
+					url = t.url
+				end
+			end
+			if not url and type(prov.catalog) == "function" then
+				local cok, desc = pcall(prov.catalog, false)
+				if cok and type(desc) == "table" and type(desc.url) == "string" then
+					url = desc.url
+				end
+			end
+			if not is_loopback_url(url) then
+				return false
+			end
+			local lc = type(err_msg) == "string" and err_msg:lower() or ""
+			return lc:find("connection refused", 1, true) ~= nil
+				or lc:find("tcp connect error", 1, true) ~= nil
+				or lc:find("failed to connect", 1, true) ~= nil
+				or lc:find("error sending request for url", 1, true) ~= nil
+				or lc:find("os error 111", 1, true) ~= nil
+				or lc:find("os error 61", 1, true) ~= nil
+				or lc:find("os error 10061", 1, true) ~= nil
+		end
 		for name, p in pairs(providers) do
 			local match = has_catalog(p) and (not opts.name or opts.name == name)
 			local scope = match and catalog_scope(p) or nil
@@ -1235,9 +1281,11 @@ return function(D)
 					}
 				end
 				local ok, res = pcall(llm.refresh_models, llm, caller, name, r_opts)
-				out[name] = ok and res or tostring(res)
+				local clean = not ok and (lib.clean_error(res):gsub("%s*[\r\n]+%s*", " ")) or nil
+				out[name] = ok and res or clean
 				if not ok then
-					mare.log("info", ("model catalogue %s: %s"):format(name, tostring(res)))
+					local level = is_offline_local_probe(p, clean) and "debug" or "info"
+					mare.log(level, ("model catalogue %s: %s"):format(name, clean))
 				end
 			end
 		end

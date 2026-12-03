@@ -633,16 +633,7 @@ return function(D)
 		end
 	end)
 
-	--- an error for the screen: no mlua "runtime error: " prefix and no stack traceback (a
-	--- dozen lines of plugin internals for an unreachable proxy)
-	local function clean_error(e)
-		e = tostring(e)
-		e = string.match(e, "^(.-)%s*stack traceback:") or e
-		while string.find(e, "^runtime error: ") do
-			e = string.sub(e, 16)
-		end
-		return (string.gsub(e, "%s+$", ""))
-	end
+	local clean_error = require("mare_lib").clean_error
 
 	local function invoke_custom_renderer(label, compact_fn, expanded_fn, payload, block_kind)
 		local ok, node = pcall(compact_fn, payload, { expanded = false })

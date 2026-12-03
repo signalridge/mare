@@ -636,6 +636,11 @@ function M.structured_error(err, code, data) end
 ---@return string|nil
 function M.error_message(err) end
 
+--- Strip `runtime error:`, `stack traceback:`, and Lua `file:line:` prefixes for model/UI display.
+---@param err any
+---@return string
+function M.clean_error(err) end
+
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 ---@param session mare.SessionService|table|nil
 ---@param kind string

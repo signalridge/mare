@@ -1653,3 +1653,55 @@ async fn recovered_subagent_records_are_scoped_to_owning_parent_session_and_warn
     })
     .await;
 }
+
+#[tokio::test]
+async fn subagent_wait_and_tool_errors_strip_lua_prefixes_and_tracebacks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["ui", "tools", "subagent", "agents", "session"]).no_session().build().await;
+        expose(&h);
+
+        let (wait_txt, dbg_logged): (String, bool) = eval(
+            &h,
+            r#"
+            local dbg = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                if level == "debug" then
+                    dbg[#dbg + 1] = tostring(msg)
+                end
+                return orig_log(level, msg, ...)
+            end
+            local orig_wait = mare.subagent.wait
+            mare.subagent.wait = function()
+                error('runtime error: builtin/subagent.lua:99: subagent channel died\nstack traceback:\n\t[C]: in ?')
+            end
+            local res = T:execute({ id = "sw1", name = "subagent_wait", arguments = { id = "sa-fake" } }, {})
+            mare.subagent.wait = orig_wait
+            mare.log = orig_log
+            local saw_dbg = false
+            for _, line in ipairs(dbg) do
+                if line:find("subagent channel died", 1, true) and line:find("stack traceback:", 1, true) then
+                    saw_dbg = true
+                    break
+                end
+            end
+            assert(res.is_error == true, "subagent_wait failure must set is_error = true")
+            return tostring(res.content), saw_dbg
+            "#,
+        )
+        .await;
+
+        assert!(wait_txt.contains("subagent channel died"), "expected error reason, got: {wait_txt}");
+        assert!(
+            !wait_txt.contains("runtime error:")
+                && !wait_txt.contains("stack traceback:")
+                && !wait_txt.contains(".lua:"),
+            "subagent_wait leaked Lua error prefix/traceback: {wait_txt}"
+        );
+        assert!(dbg_logged, "expected raw traceback in debug log");
+
+        h.shutdown().await;
+    })
+    .await;
+}

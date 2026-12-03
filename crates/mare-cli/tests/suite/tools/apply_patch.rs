@@ -608,3 +608,55 @@ async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves()
     })
     .await
 }
+
+#[tokio::test]
+async fn malformed_apply_patch_preserves_parser_reason_before_execution() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("keep.txt"), "untouched\n").unwrap();
+        let h = host(&env).await;
+
+        let malformed_cases = [
+            "not a patch",
+            "*** Begin Patch\n*** End Patch",
+            "*** Begin Patch\n*** Bogus Directive: keep.txt\n*** End Patch",
+            "*** Begin Patch\n*** Update File: keep.txt\n@@\n-untouched\n+changed",
+        ];
+
+        for bad in malformed_cases {
+            let escaped = serde_json::to_string(bad).unwrap();
+            let expected_why: String = eval(
+                &h,
+                &format!(
+                    r#"
+                    local paths, why = mare.text.patch_paths({escaped})
+                    assert(paths == nil and type(why) == "string" and why ~= "")
+                    return why
+                    "#
+                ),
+            )
+            .await;
+
+            let r = call(&h, "apply_patch", json!({ "input": bad })).await;
+            assert_eq!(r["is_error"], true, "expected error for malformed patch {bad:?}: {r}");
+            assert_eq!(r["refused"], true, "malformed patch must fail before execution in access/validation: {r}");
+            let t = text(&r);
+            assert!(t.contains("Invalid arguments:"), "expected pre-exec refusal label for {bad:?}, got: {t}");
+            assert!(
+                t.contains(&expected_why),
+                "expected actual parser reason `{expected_why}` to be preserved, got: {t}"
+            );
+            assert!(
+                !t.contains("access declaration failed or yielded")
+                    && !t.contains("stack traceback:")
+                    && !t.contains("runtime error:")
+                    && !t.contains(".lua:"),
+                "error leaked internal Lua diagnostics for {bad:?}: {t}"
+            );
+        }
+
+        assert_eq!(std::fs::read_to_string(env.cwd.join("keep.txt")).unwrap(), "untouched\n");
+        h.shutdown().await;
+    })
+    .await
+}

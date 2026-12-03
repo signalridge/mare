@@ -166,7 +166,7 @@ return function(D)
 			local st = mare.fs.stat(path)
 			if not st then
 				record(path, { kind = "absent" }) -- a later write may create it
-				error("File not found: " .. a.path)
+				error("File not found: " .. a.path, 0)
 			end
 			if st.kind == "dir" then
 				local entries, err_res = list_dir_checked(path, a.path)
@@ -248,7 +248,10 @@ return function(D)
 					end
 				end
 			else
-				local data = assert(mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes }))
+				local data, rerr = mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes })
+				if not data then
+					error(rerr or ("Failed to read file: " .. a.path), 0)
+				end
 				if not mare.text.is_utf8(data) then
 					return not_text
 				end
