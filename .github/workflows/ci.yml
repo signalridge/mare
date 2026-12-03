@@ -255,6 +255,8 @@ jobs:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.changes.outputs.rust == 'true'
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - if: needs.changes.outputs.rust == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
@@ -276,6 +278,7 @@ jobs:
         run: |
           python3 scripts/lua_api_wrapper_lint.py --self-test
           python3 scripts/lua_api_wrapper_lint.py
+      - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
       - run: python3 scripts/check_release_policy.py --self-test
@@ -380,6 +383,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
@@ -511,6 +516,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
