@@ -74,7 +74,7 @@ return {
 					local tok = ev.token or ""
 					local open_q = string.match(tok, "^@([\"'])")
 					local raw = open_q and string.sub(tok, 3) or string.sub(tok, 2)
-					local q = open_q and string.gsub(raw, "\\([\\\"'])", "%1") or raw
+					local q = open_q and string.gsub(raw, "\\([\\" .. open_q .. "])", "%1") or raw
 					local list = all_files() or {}
 					local matched
 					if q == "" then
@@ -114,14 +114,14 @@ return {
 						if not needs_quotes then
 							return "@" .. p, false
 						end
+						local escaped = string.gsub(p, "\\", "\\\\")
 						if not string.find(p, '"', 1, true) then
-							return '@"' .. p .. '"', true
+							return '@"' .. escaped .. '"', true
 						end
 						if not string.find(p, "'", 1, true) then
-							return "@'" .. p .. "'", true
+							return "@'" .. escaped .. "'", true
 						end
-						local escaped = string.gsub(p, "\\", "\\\\"):gsub('"', '\\"')
-						return '@"' .. escaped .. '"', true
+						return '@"' .. string.gsub(escaped, '"', '\\"') .. '"', true
 					end
 					local items = {}
 					for _, p in ipairs(matched) do

@@ -112,12 +112,13 @@ pub(crate) fn write_protocol_stdout_line(line: &str) -> std::io::Result<()> {
 }
 
 fn quote_at_mention_path(path: &str) -> String {
+    let escaped = path.replace('\\', "\\\\");
     if !path.contains('"') {
-        format!("@\"{path}\"")
+        format!("@\"{escaped}\"")
     } else if !path.contains('\'') {
-        format!("@'{path}'")
+        format!("@'{escaped}'")
     } else {
-        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = escaped.replace('"', "\\\"");
         format!("@\"{escaped}\"")
     }
 }
@@ -935,7 +936,7 @@ fn maybe_relaunch_with_staged_update() {
 
 #[cfg(test)]
 mod tests {
-    use super::join_prompt_args;
+    use super::{join_prompt_args, quote_at_mention_path};
 
     #[test]
     fn unit_process_uses_nextest_private_home() {
@@ -964,5 +965,23 @@ mod tests {
         let both = dir.path().join("a 'sq' \"dq\".txt");
         std::fs::write(&both, "ok").unwrap();
         assert_eq!(join_prompt_args(&["@a 'sq' \"dq\".txt".into()], dir.path()), "@\"a 'sq' \\\"dq\\\".txt\"");
+
+        // Backslashes (including literal trailing backslashes) must be escaped in all quoted forms.
+        assert_eq!(quote_at_mention_path(r"dir name/foo\"), r#"@"dir name/foo\\""#);
+        assert_eq!(quote_at_mention_path(r#"dir "dq"/foo\"#), r#"@'dir "dq"/foo\\'"#);
+        assert_eq!(quote_at_mention_path(r#"mix 'sq' "dq"/foo\"#), r#"@"mix 'sq' \"dq\"/foo\\""#);
+
+        #[cfg(unix)]
+        {
+            let bs_dir = dir.path().join("dir name");
+            std::fs::create_dir_all(&bs_dir).unwrap();
+            std::fs::write(bs_dir.join(r"foo\"), "ok").unwrap();
+            assert_eq!(join_prompt_args(&[r"@dir name/foo\".into()], dir.path()), r#"@"dir name/foo\\""#);
+
+            let dq_bs_dir = dir.path().join(r#"dir "dq""#);
+            std::fs::create_dir_all(&dq_bs_dir).unwrap();
+            std::fs::write(dq_bs_dir.join(r"foo\"), "ok").unwrap();
+            assert_eq!(join_prompt_args(&[r#"@dir "dq"/foo\"#.into()], dir.path()), r#"@'dir "dq"/foo\\'"#);
+        }
     }
 }

@@ -3660,3 +3660,141 @@ async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_cle
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash() {
+    local(async {
+        let script = json!([{ "text": "backslash ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let dir_space = env.cwd.join("dir name");
+            std::fs::create_dir_all(&dir_space).unwrap();
+            std::fs::write(dir_space.join(r"foo\"), "FROM_SPACE_TRAILING_BS\n").unwrap();
+
+            let dir_dq = env.cwd.join(r#"quoted "dq""#);
+            std::fs::create_dir_all(&dir_dq).unwrap();
+            std::fs::write(dir_dq.join(r"bar\"), "FROM_DQ_TRAILING_BS\n").unwrap();
+
+            let dir_mix = env.cwd.join(r#"mix 'sq' "dq""#);
+            std::fs::create_dir_all(&dir_mix).unwrap();
+            std::fs::write(dir_mix.join(r"baz\"), "FROM_MIX_TRAILING_BS\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // `mare.fs.index` normalizes `\` to `/` for Windows paths; preserve the Unix trailing
+        // backslashes from disk in the index list so `file-ref` completion sees them directly.
+        exec(
+            &t.vt.host,
+            r#"
+            local orig_index = mare.fs.index
+            mare.fs.index = function(dir, opts)
+                local real = orig_index(dir, opts)
+                return {
+                    refresh = function(_, o) return real:refresh(o) end,
+                    files = function()
+                        return {
+                            "dir name/",
+                            "dir name/foo\\",
+                            'quoted "dq"/',
+                            'quoted "dq"/bar\\',
+                            'mix \'sq\' "dq"/',
+                            'mix \'sq\' "dq"/baz\\',
+                        }
+                    end,
+                }
+            end
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @dir");
+        t.until("space dir completion", |s| s.contains("dir name/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/""#,
+            "accepting space dir leaves cursor before closing quote"
+        );
+        t.vt.type_str("foo");
+        t.until("space + trailing backslash completion", |s| s.contains(r"dir name/foo\")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" "#,
+            "double-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @quoted");
+        t.until("dq dir completion", |s| s.contains(r#"quoted "dq"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/'"#,
+            "accepting dq dir switches to single quotes and leaves cursor before closing quote"
+        );
+        t.vt.type_str("bar");
+        t.until("dq + trailing backslash completion", |s| s.contains(r#"quoted "dq"/bar\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' "#,
+            "single-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mix dir completion", |s| s.contains(r#"mix 'sq' \"dq\"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/""#,
+            "mixed-quote dir completion must leave cursor before closing quote"
+        );
+        t.vt.type_str("baz");
+        t.until("mix + trailing backslash completion", |s| s.contains(r#"mix 'sq' \"dq\"/baz\\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/baz\\" "#,
+            "mixed-quote completion must escape trailing backslash"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("backslash ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("FROM_SPACE_TRAILING_BS"), "space+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_DQ_TRAILING_BS"), "dq+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_MIX_TRAILING_BS"), "mix+bs file missing:\n{req_text}");
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains(r"dir name/foo\"), "unescaped space+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"quoted "dq"/bar\"#), "unescaped dq+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"mix 'sq' "dq"/baz\"#), "unescaped mix+bs chip missing:\n{hist}");
+    })
+    .await
+}

@@ -759,8 +759,9 @@ impl Renderer {
                     continue;
                 }
                 // First differing cell. Only skip EOL erase (`\x1b[K`) for a middle-only
-                // ASCII edit at unchanged total width (`ow == nw`), so width desyncs or
-                // non-ASCII glyph width mismatches never leave stale right-edge cells behind.
+                // ASCII edit at unchanged total width (`ow == nw`), or when the row reaches
+                // the terminal width (`nw >= w`, where erasing right after painting column `w`
+                // would clear that final cell under pending autowrap).
                 let fc = old.iter().zip(row.iter()).take_while(|(a, b)| a == b).count();
                 let (ow, nw) = (cells_width(old), cells_width(row));
                 let ascii_only = old.iter().chain(row.iter()).all(|c| c.text.as_str().is_ascii());
@@ -776,7 +777,10 @@ impl Renderer {
                     s.push_str(&cells_ansi(&row[fc..end], self.color));
                 }
                 if !filled && (end == row.len() || nw != ow || !ascii_only) {
-                    s.push_str("\x1b[0m\x1b[K");
+                    s.push_str("\x1b[0m");
+                    if nw < w {
+                        s.push_str("\x1b[K");
+                    }
                 }
             } else {
                 // a new row below the old live area: newline from the last row (may scroll)
@@ -796,7 +800,10 @@ impl Renderer {
                 }
                 s.push_str(&cells_ansi(row, self.color));
                 if !filled {
-                    s.push_str("\x1b[0m\x1b[K");
+                    s.push_str("\x1b[0m");
+                    if cells_width(row) < w {
+                        s.push_str("\x1b[K");
+                    }
                 }
             }
         }
@@ -1382,5 +1389,178 @@ mod tests {
             non_ascii_eq.contains("\x1b[0m\x1b[K"),
             "equal-width non-ASCII redraw must clear to EOL rather than relying on suffix skip: {non_ascii_eq:?}"
         );
+    }
+
+    #[test]
+    fn full_width_row_skips_eol_erase_and_preserves_last_column_under_pending_autowrap() {
+        struct PendingAutowrapScreen {
+            w: usize,
+            h: usize,
+            grid: Vec<Vec<char>>,
+            row: usize,
+            col: usize,
+            pending_wrap: bool,
+        }
+
+        impl PendingAutowrapScreen {
+            fn new(w: usize, h: usize) -> Self {
+                Self { w, h, grid: vec![vec![' '; w]; h], row: 0, col: 0, pending_wrap: false }
+            }
+
+            fn feed(&mut self, bytes: &[u8]) {
+                let text = std::str::from_utf8(bytes).expect("valid UTF-8 terminal frame");
+                let mut chars = text.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\x1b' if chars.peek() == Some(&'[') => {
+                            chars.next();
+                            let mut params = String::new();
+                            let mut final_byte = '\0';
+                            for c in chars.by_ref() {
+                                if ('@'..='~').contains(&c) {
+                                    final_byte = c;
+                                    break;
+                                }
+                                params.push(c);
+                            }
+                            let private = params.starts_with('?');
+                            let first_num = || {
+                                params
+                                    .trim_start_matches('?')
+                                    .split(';')
+                                    .next()
+                                    .and_then(|p| p.parse::<usize>().ok())
+                                    .unwrap_or(0)
+                            };
+                            match final_byte {
+                                'A' if !private => {
+                                    self.row = self.row.saturating_sub(first_num().max(1));
+                                    self.pending_wrap = false;
+                                }
+                                'B' if !private => {
+                                    self.row = (self.row + first_num().max(1)).min(self.h - 1);
+                                    self.pending_wrap = false;
+                                }
+                                'G' if !private => {
+                                    self.col = first_num().max(1).saturating_sub(1).min(self.w - 1);
+                                    self.pending_wrap = false;
+                                }
+                                'K' if !private => {
+                                    // Under pending autowrap, cursor stays at col `w - 1`, so CSI K
+                                    // erases the rightmost cell if emitted right after column `w`.
+                                    match first_num() {
+                                        0 => self.grid[self.row][self.col..].fill(' '),
+                                        1 => self.grid[self.row][..=self.col].fill(' '),
+                                        2 => self.grid[self.row].fill(' '),
+                                        _ => {}
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'J' if !private => {
+                                    if first_num() == 0 {
+                                        self.grid[self.row][self.col..].fill(' ');
+                                        for r in &mut self.grid[self.row + 1..] {
+                                            r.fill(' ');
+                                        }
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'm' | 'h' | 'l' => {}
+                                other => panic!("unexpected CSI sequence: \\x1b[{params}{other}"),
+                            }
+                        }
+                        '\r' => {
+                            self.col = 0;
+                            self.pending_wrap = false;
+                        }
+                        '\n' => {
+                            if self.row + 1 < self.h {
+                                self.row += 1;
+                            } else {
+                                self.grid.remove(0);
+                                self.grid.push(vec![' '; self.w]);
+                            }
+                            self.pending_wrap = false;
+                        }
+                        c => {
+                            if self.pending_wrap {
+                                if self.row + 1 < self.h {
+                                    self.row += 1;
+                                } else {
+                                    self.grid.remove(0);
+                                    self.grid.push(vec![' '; self.w]);
+                                }
+                                self.col = 0;
+                                self.pending_wrap = false;
+                            }
+                            self.grid[self.row][self.col] = c;
+                            if self.col + 1 < self.w {
+                                self.col += 1;
+                            } else {
+                                self.pending_wrap = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            fn row_str(&self, row: usize) -> String {
+                self.grid[row].iter().collect()
+            }
+        }
+
+        let full_a = format!("{}Z", "A".repeat(79));
+        let full_b = format!("{}Z", "B".repeat(79));
+        let full_c = format!("{}Z", "C".repeat(79));
+        let full_x = format!("{}X", "B".repeat(79));
+        let short_79 = "B".repeat(79);
+
+        let mut tr = r(80, 10);
+        let mut vt = PendingAutowrapScreen::new(80, 10);
+
+        // 1. Newly appended 80-column unfilled row must emit `\x1b[0m` without `\x1b[K`,
+        //    preserving the final `Z` at column 80.
+        let initial = tr.frame(&[], &[Line::raw(&full_a), Line::raw("short")], None);
+        let initial_s = s(initial.clone());
+        assert!(initial_s.contains("Z\x1b[0m\x1b[0m\x1b[0m"), "new full-width row must reset SGR: {initial_s:?}");
+        assert!(
+            !initial_s.contains("Z\x1b[0m\x1b[0m\x1b[0m\x1b[K")
+                && !initial_s.contains("Z\x1b[0m\x1b[0m\x1b[K")
+                && !initial_s.contains("Z\x1b[0m\x1b[K"),
+            "new full-width row must not emit CSI K after column 80: {initial_s:?}"
+        );
+        assert!(
+            initial_s.contains("short\x1b[0m\x1b[0m\x1b[0m\x1b[K"),
+            "short new row still clears to EOL: {initial_s:?}"
+        );
+        vt.feed(&initial);
+        assert_eq!(vt.row_str(0), full_a);
+
+        // 2. Differential redraw growing from short ("short") to exact 80 cols ("B...Z") AND
+        //    newly appending a second 80-col row ("C...Z") must both omit `\x1b[K` and keep `Z`.
+        let grow_and_append = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_b), Line::raw(&full_c)], None);
+        let grow_s = s(grow_and_append.clone());
+        assert!(!grow_s.contains("\x1b[K"), "80-col diff + 80-col new row must not emit CSI K: {grow_s:?}");
+        vt.feed(&grow_and_append);
+        assert_eq!(vt.row_str(0), full_a);
+        assert_eq!(vt.row_str(1), full_b);
+        assert_eq!(vt.row_str(2), full_c);
+
+        // 3. Differential redraw replacing column 80 at unchanged 80-col width ("B...X" -> "B...Z").
+        let replace_same_width = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_x), Line::raw(&full_c)], None);
+        vt.feed(&replace_same_width);
+        assert_eq!(vt.row_str(1), full_x);
+        let back_to_z = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_b), Line::raw(&full_c)], None);
+        let back_to_z_s = s(back_to_z.clone());
+        assert!(back_to_z_s.contains("Z\x1b[0m") && !back_to_z_s.contains("\x1b[K"), "{back_to_z_s:?}");
+        vt.feed(&back_to_z);
+        assert_eq!(vt.row_str(1), full_b);
+
+        // 4. Shrinking from 80 cols to 79 cols (`nw < w`) MUST emit `\x1b[0m\x1b[K` and clear col 80.
+        let shrink = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&short_79), Line::raw(&full_c)], None);
+        let shrink_s = s(shrink.clone());
+        assert!(shrink_s.contains("\x1b[0m\x1b[K"), "shrinking below width must clear stale col 80: {shrink_s:?}");
+        vt.feed(&shrink);
+        assert_eq!(vt.row_str(1), format!("{short_79} "));
     }
 }
