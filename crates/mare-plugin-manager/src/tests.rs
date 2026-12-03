@@ -612,6 +612,66 @@ fn clean_protects_isolated_detached_head_and_tag_only_commits() {
 }
 
 #[test]
+fn clean_removes_clean_checkout_with_off_branch_remote_tag() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::Builder::new().prefix("mare-clean-remote-").tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+
+    let bare = remote.path().join("upstream.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    let seed = remote.path().join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    std::fs::write(seed.join("README.md"), "hi\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "init"]);
+    git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&seed, &["push", "-u", "origin", "main"]);
+    git(&seed, &["checkout", "--detach", "HEAD"]);
+    std::fs::write(seed.join("TAGGED.md"), "tagged off main\n").unwrap();
+    git(&seed, &["add", "TAGGED.md"]);
+    git(&seed, &["commit", "-m", "off-branch commit"]);
+    git(&seed, &["tag", "-a", "v0.1.0-offbranch", "-m", "off-branch tag"]);
+    git(&seed, &["push", "origin", "refs/tags/v0.1.0-offbranch"]);
+
+    let url = bare.to_string_lossy().to_string();
+    let cfg = serde_json::json!({
+        "__plugin_project_dir": proj.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [{ "name": "me/upstream", "url": url, "branch": "main", "project_lock": true }],
+    });
+    let empty_cfg = serde_json::json!({
+        "__plugin_project_dir": proj.path().join(".mare").to_string_lossy().to_string(),
+        "packages": [],
+    });
+
+    let mut logs = Vec::new();
+    crate::ops::sync::sync(&cfg, &mut |line| logs.push(line)).unwrap();
+    let checkout_dir = crate::checkout_dir(&url);
+    assert!(checkout_dir.exists(), "sync must clone package checkout: {logs:?}");
+
+    // Remove declaration and clean without --force: fetched remote off-branch tag must NOT be treated as local-only.
+    logs.clear();
+    crate::ops::clean::remove_unused(&empty_cfg, false, &mut |line| logs.push(line)).unwrap();
+    assert!(!checkout_dir.exists(), "clean checkout with only remote off-branch tag must be removed: {logs:?}");
+}
+
+#[test]
 fn clean_preserves_concurrently_reacquired_checkout_reference() {
     let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();

@@ -542,6 +542,13 @@ return function(D)
 				snapshot.parent_session_id = snapshot_tail.header.parent_session_id
 				snapshot.created_at_ms = snapshot_tail.header.created_at_ms
 			end
+			if
+				snapshot_tail.header
+				and type(snapshot_tail.header.cwd) == "string"
+				and snapshot_tail.header.cwd ~= ""
+			then
+				snapshot.recorded_cwd = snapshot_tail.header.cwd
+			end
 			return snapshot, history
 		end
 		local active = S
@@ -583,7 +590,9 @@ return function(D)
 		-- Verify nothing mutated the outgoing session during target preparation before
 		-- cancelling background subagents, then drain and capture the post-drain revision.
 		D.store.verify_revision(lease, revision)
-		D.store.drain_subagents()
+		if not from_reload then
+			D.store.drain_subagents()
+		end
 		if S.file and S.file:matches_path(S.path) then
 			S.file:flush()
 		end
@@ -633,6 +642,7 @@ return function(D)
 			precomputed_settings = precomputed_settings,
 			usage_stale = usage_stale,
 			restore_ceiling = restore_ceiling,
+			from_reload = from_reload,
 		})
 	end
 	function session.switching(_, _)

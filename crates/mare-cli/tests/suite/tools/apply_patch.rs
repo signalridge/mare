@@ -660,3 +660,27 @@ async fn malformed_apply_patch_preserves_parser_reason_before_execution() {
     })
     .await
 }
+
+/// Regression for #787: `apply_patch` success output must emit the `"Success. Updated the
+/// following files:"` header once rather than duplicating it.
+#[tokio::test]
+async fn apply_patch_success_header_is_not_duplicated() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("single.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "single.txt" })).await;
+        let patch = "*** Begin Patch\n*** Update File: single.txt\n@@\n-before\n+after\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert_eq!(
+            t.matches("Success. Updated the following files:").count(),
+            1,
+            "apply_patch header must appear exactly once, got:\n{t}"
+        );
+        assert!(t.contains("M ") && t.contains("single.txt"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}

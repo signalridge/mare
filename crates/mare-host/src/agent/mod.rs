@@ -1350,7 +1350,7 @@ async fn start_prepared(
             }
         }
     }
-    let prompt = spec
+    let mut prompt = spec
         .get("prompt")
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -1416,6 +1416,20 @@ async fn start_prepared(
     )?;
     let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec, caller.active_policy)?;
     let (history_model, history_effort) = validate_and_resolve_history_model(lua, &spec, seed.as_ref())?;
+    let inherited_projection = mare_binding::projection::snapshot_for_child(lua)?;
+    if let Some(projector) = mare_shared::wire_projection::active_projector(lua) {
+        prompt = projector.project_str(&prompt);
+        for key in ["label", "task", "agent_label", "system", "messages"] {
+            if let Some(value) = spec.get_mut(key) {
+                projector.project_json(value);
+            }
+        }
+        if let Some(seed_mut) = seed.as_mut() {
+            for message in &mut seed_mut.messages {
+                projector.project_json(message);
+            }
+        }
+    }
 
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::SESSION_LOG_CAPACITY);
     let (res_tx, res_rx) = watch::channel(None);
@@ -1564,6 +1578,7 @@ async fn start_prepared(
         reservation,
         parent_net_approver,
         parent_snapshot: Some(parent_snapshot),
+        inherited_projection,
         transcript,
         origin,
         shares_rules,

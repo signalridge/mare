@@ -548,19 +548,24 @@ async fn login_subcommands() {
         }
         drop(sin);
         let o = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
     };
-    let (code, out) = run(&["login", "anthropic", "--with-api-key"], Some("sk-ant-cli-0123456789\n"));
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "anthropic", "--with-api-key"], Some("sk-ant-cli-0123456789\n"));
+    assert_eq!(code, 0, "{out}\n{err}");
     let auth = std::fs::read_to_string(env.config_dir().join("auth.json")).unwrap();
     assert!(auth.contains("sk-ant-cli-0123456789"));
-    let (code, out) = run(&["login", "status"], None);
-    assert_eq!(code, 0);
+    let (code, out, err) = run(&["login", "status"], None);
+    assert_eq!(code, 0, "{err}");
     assert!(out.contains("anthropic: API key (sk-…6789, auth.json)"), "{out}");
-    let (code, out) = run(&["login", "anthropic"], None);
-    assert_eq!(code, 2, "an API key never comes from a visible prompt: {out}");
-    let (code, out) = run(&["logout"], None);
-    assert_eq!(code, 0, "{out}");
+    let (code, _out, err) = run(&["login", "anthropic"], None);
+    assert_eq!(code, 2, "an API key never comes from a visible prompt: {err}");
+    assert!(err.contains("ANTHROPIC") || err.contains("printenv"), "{err}");
+    let (code, out, err) = run(&["logout"], None);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("logged out of anthropic"), "{out}");
     assert!(!std::fs::read_to_string(env.config_dir().join("auth.json")).unwrap().contains("sk-ant"));
     assert_registered(env.home.path());
@@ -601,29 +606,42 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let o = c.run_output();
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
     };
-    let (code, out) = run(&["login", "acme"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "acme"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=auto"), "expected method=auto from oauth_key declaration, got: {out}");
-    let (code, out) = run(&["login", "acme", "--oauth"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "acme", "--oauth"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=oauth"), "expected method=oauth from --oauth, got: {out}");
-    let (code, out) = run(&["login"]);
-    assert_eq!(code, 2, "bare non-TTY `mare login` without default model must exit 2: {out}");
+    let (code, out, err) = run(&["login"]);
+    assert_eq!(code, 2, "bare non-TTY `mare login` without default model must exit 2: stdout={out}\nstderr={err}");
     assert!(
-        out.contains("acme") && out.contains("openai") && out.contains("anthropic"),
-        "expected login-capable providers list, got: {out}"
+        err.contains("acme") && err.contains("openai") && err.contains("anthropic"),
+        "expected login-capable providers list on stderr, got: stdout={out}\nstderr={err}"
     );
-    assert!(!out.contains("acme-method="), "bare `mare login` must not invoke a provider before resolution: {out}");
-    let (code, out) = run(&["login", "anthropic", "--device-auth"]);
-    assert_eq!(code, 2, "unsupported method --device-auth on anthropic must exit 2 before login: {out}");
-    assert!(out.contains("supported") && out.contains("api_key"), "expected supported methods in error: {out}");
-    let (code, out) = run(&["login", "anthropic", "--oauth"]);
-    assert_eq!(code, 2, "unsupported method --oauth on anthropic must exit 2 before login: {out}");
-    assert!(out.contains("supported") && out.contains("api_key"), "expected supported methods in error: {out}");
-    let (code, out) = run(&["login", "acme", "--device-auth"]);
-    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("acme-method=") && !err.contains("acme-method="),
+        "bare `mare login` must not invoke a provider before resolution: {out}\n{err}"
+    );
+    let (code, _out, err) = run(&["login", "anthropic", "--device-auth"]);
+    assert_eq!(code, 2, "unsupported method --device-auth on anthropic must exit 2 before login: {err}");
+    assert!(
+        err.contains("supported") && err.contains("api_key"),
+        "expected supported methods in error on stderr: {err}"
+    );
+    let (code, _out, err) = run(&["login", "anthropic", "--oauth"]);
+    assert_eq!(code, 2, "unsupported method --oauth on anthropic must exit 2 before login: {err}");
+    assert!(
+        err.contains("supported") && err.contains("api_key"),
+        "expected supported methods in error on stderr: {err}"
+    );
+    let (code, out, err) = run(&["login", "acme", "--device-auth"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=device"), "{out}");
 
     // With configured default model, bare `mare login` resolves that model's provider.
@@ -651,8 +669,8 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
 }"#,
     )
     .unwrap();
-    let (code, out) = run(&["login"]);
-    assert_eq!(code, 0, "bare `mare login` with configured default model must resolve provider: {out}");
+    let (code, out, err) = run(&["login"]);
+    assert_eq!(code, 0, "bare `mare login` with configured default model must resolve provider: {out}\n{err}");
     assert!(
         out.contains("acme-method=oauth") || out.contains("acme-method=device"),
         "expected resolved concrete method for descriptor provider, got: {out}"
@@ -694,8 +712,8 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
 }"#,
     )
     .unwrap();
-    let (code, out) = run(&["login", "acme"]);
-    assert_ne!(code, 0, "erroring login/cli handler must return non-zero exit code; stdout={out}");
+    let (code, out, err) = run(&["login", "acme"]);
+    assert_ne!(code, 0, "erroring login/cli handler must return non-zero exit code; stdout={out}\nstderr={err}");
 }
 
 /// mare.provider{ proxy }: the request goes through that proxy; NO_PROXY still applies
@@ -1765,4 +1783,95 @@ async fn repro_275_empty_stored_api_key_treated_as_unset() {
         assert_eq!(req.header("authorization"), Some("Bearer sk-env-fallback-275"));
     })
     .await
+}
+
+/// Regression for #768: `mare model refresh` must soften/skip unreachable built-in optional keyless
+/// local providers (like `ollama`/`lmstudio`) when not explicitly configured, exit 0 when
+/// configured providers succeed (or none fail), and report explicit failures cleanly on stderr
+/// without raw Lua tracebacks.
+#[tokio::test]
+async fn model_refresh_softens_optional_offline_local_providers_and_writes_explicit_errors_to_stderr() {
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    // 1. Offline optional local providers + reachable configured provider -> exit 0, no traceback.
+    let env_ok = TestEnv::new().await;
+    let mock = MockServer::start().await;
+    mock.route("/models", vec![Resp::status(200, json!({ "data": [{ "id": "gpt-refreshed-768" }] }).to_string())]);
+    std::fs::create_dir_all(env_ok.config_dir()).unwrap();
+    std::fs::write(
+        env_ok.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ providers = {{ openai = {{ base_url = {:?}, api_key = \"sk-mock-768\" }} }} }}\n",
+            mock.base
+        ),
+    )
+    .unwrap();
+    let out_ok = tokio::task::spawn_blocking(move || {
+        mare_cmd()
+            .args(["model", "refresh"])
+            .current_dir(&env_ok.cwd)
+            .env("MARE_HOME", env_ok.home.path())
+            .stdin(std::process::Stdio::null())
+            .run_output()
+    })
+    .await
+    .unwrap();
+    let stdout_ok = String::from_utf8_lossy(&out_ok.stdout).into_owned();
+    let stderr_ok = String::from_utf8_lossy(&out_ok.stderr).into_owned();
+    if std::net::TcpStream::connect(("127.0.0.1", 11434)).is_err()
+        && std::net::TcpStream::connect(("127.0.0.1", 1234)).is_err()
+    {
+        assert_eq!(
+            out_ok.status.code(),
+            Some(0),
+            "offline optional local providers must not fail model refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+        );
+    }
+    assert!(
+        stdout_ok.contains("openai: refreshed"),
+        "configured openai provider should still refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+    );
+    assert!(
+        !stdout_ok.contains("stack traceback") && !stderr_ok.contains("stack traceback"),
+        "traceback leaked in model refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+    );
+
+    // 2. Explicitly configured local provider that is offline -> exits 1, clean error on stderr only.
+    let env_fail = TestEnv::new().await;
+    std::fs::create_dir_all(env_fail.config_dir()).unwrap();
+    std::fs::write(
+        env_fail.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ providers = {{ custom_local = {{ wire = \"openai-chat\", base_url = \"http://127.0.0.1:{closed_port}/v1\", no_key = true }} }} }}\n"
+        ),
+    )
+    .unwrap();
+    let out_fail = mare_cmd()
+        .args(["model", "refresh"])
+        .current_dir(&env_fail.cwd)
+        .env("MARE_HOME", env_fail.home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let stdout_fail = String::from_utf8_lossy(&out_fail.stdout).into_owned();
+    let stderr_fail = String::from_utf8_lossy(&out_fail.stderr).into_owned();
+    assert_eq!(
+        out_fail.status.code(),
+        Some(1),
+        "explicitly configured unreachable provider must fail with exit 1:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        stderr_fail.contains("custom_local"),
+        "expected explicit provider failure on stderr:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        !stdout_fail.contains("custom_local:"),
+        "explicit failure must not print on stdout:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        !stderr_fail.contains("stack traceback") && !stderr_fail.contains("runtime error:"),
+        "raw Lua error details leaked to stderr:\nstderr={stderr_fail}"
+    );
 }

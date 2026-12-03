@@ -183,7 +183,11 @@ pub fn main() -> Result<()> {
     mare_shared::profile::mark("logging");
     install_crash_hook();
     let _crash = CrashGuard;
-    let code = local.block_on(&rt, run(parsed.cli, parsed.flags))?;
+    let code = match local.block_on(&rt, run(parsed.cli, parsed.flags)) {
+        Ok(code) => code,
+        Err(e) if signals::is_broken_pipe_err(&e) => signals::STDOUT_CLOSED_CODE,
+        Err(e) => return Err(e),
+    };
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     signals::finish_process(code);
 }
@@ -259,8 +263,13 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     let (cfg, trust, trusted, no_plugins) = match build_cli_config_and_trust(&cli, &cwd, mode) {
         Ok(v) => v,
         Err(e) => {
+            let msg = format!("{e:#}");
             if mode == Mode::Json {
-                return Ok(crate::headless::usage_error(true, &format!("{e:#}")));
+                return Ok(crate::headless::usage_error(true, &msg));
+            }
+            if cli.effort.as_deref().is_some_and(|eff| !is_valid_effort_name(eff)) {
+                eprintln!("mare: {msg}");
+                return Ok(2);
             }
             return Err(e);
         }
@@ -306,6 +315,24 @@ fn resolve_mode(cli: &Cli) -> Mode {
     }
 }
 
+pub(crate) fn is_valid_effort_name(s: &str) -> bool {
+    matches!(
+        s,
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none" | "light" | "extra_high" | "ultra"
+    )
+}
+
+pub(crate) fn write_startuptime(path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    mare_shared::profile::mark("host ready");
+    mare_shared::profile::disable_lua_sampling();
+    if let Err(e) = std::fs::write(path, mare_shared::profile::render()) {
+        eprintln!("mare: failed to write startup timing {}: {e}", path.display());
+    }
+}
+
 pub(crate) fn build_cli_config_and_trust(
     cli: &Cli,
     cwd: &Path,
@@ -334,6 +361,9 @@ pub(crate) fn build_cli_config_and_trust(
         cfg.value["model"] = serde_json::Value::String(m.clone());
     }
     if let Some(e) = &cli.effort {
+        if !is_valid_effort_name(e) {
+            anyhow::bail!("invalid effort {e:?}; expected one of: off, minimal, low, medium, high, xhigh, max");
+        }
         cfg.value["effort"] = serde_json::Value::String(e.clone());
     }
     if let Some(t) = &cli.tools {
@@ -528,22 +558,33 @@ async fn run_mode(
 ) -> Result<i32> {
     match mode {
         Mode::Tui if cli.profile_startup => {
-            let file = std::env::temp_dir().join(format!("mare-profile-startup-{}.txt", std::process::id()));
+            let explicit = cli.startuptime.clone();
+            let file = explicit.clone().unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("mare-profile-startup-{}.txt", std::process::id()))
+            });
             // SAFETY: single-threaded here, before the TUI starts
             unsafe { std::env::set_var("MARE_PROFILE_STARTUP_EXIT", "1") };
             let code = crate::app::run(opts, None, Some(file.clone()), cli.strict_config).await?;
             if code == 0 {
                 match std::fs::read_to_string(&file) {
-                    Ok(t) => print!("{t}"),
+                    Ok(t) => signals::write_stdout_str(&t)?,
                     Err(e) => eprintln!("mare: no startup profile written: {e}"),
                 }
             }
-            let _ = std::fs::remove_file(&file);
+            if explicit.is_none() {
+                let _ = std::fs::remove_file(&file);
+            }
             Ok(code)
         }
         // TERM=dumb: no cursor movement at all — plain line-by-line text
         Mode::Tui if crate::plain::is_dumb(&|k| std::env::var(k).ok()) => {
-            crate::plain::run(opts, if prompt.is_empty() { None } else { Some(prompt) }, cli.strict_config).await
+            crate::plain::run(
+                opts,
+                if prompt.is_empty() { None } else { Some(prompt) },
+                cli.strict_config,
+                cli.startuptime.clone(),
+            )
+            .await
         }
         Mode::Tui => {
             crate::app::run(
@@ -585,6 +626,7 @@ async fn run_mode(
                     return Ok(shutdown_headless_startup_timeout(&host, json).await);
                 }
             }
+            write_startuptime(cli.startuptime.as_deref());
             let remaining = match remaining_deadline(deadline) {
                 Ok(rem) => rem,
                 Err(()) => {
@@ -608,6 +650,7 @@ async fn run_mode(
                 let _ = manager.shutdown_all().await;
                 return Ok(code);
             }
+            write_startuptime(cli.startuptime.as_deref());
             let rpc = crate::rpc::RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), true);
             if cli.peer {
                 start_peer_manager(&rpc, &rt.host);
@@ -645,7 +688,7 @@ async fn run_mode(
         }
         Mode::Acp => {
             detach_protocol_stdout();
-            crate::acp::run(opts, cli.strict_config).await
+            crate::acp::run(opts, cli.strict_config, cli.startuptime.clone()).await
         }
         Mode::Child => unreachable!(),
     }
@@ -790,6 +833,18 @@ fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
 pub(crate) fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
     let mut warnings = mare_config::env_warnings();
     warnings.extend(mare_shared::lua::core::config::warnings_from_lua(host.lua()));
+    if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
+        && let Ok(g) = mare.get::<mlua::Table>("g")
+        && let Ok(Some(tool_warns)) = g.get::<Option<Vec<String>>>("tools.config_warnings")
+    {
+        warnings.extend(tool_warns);
+    }
+    if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)
+        && !is_valid_effort_name(effort)
+    {
+        warnings
+            .push(format!("unknown effort `{effort}`; expected one of: off, minimal, low, medium, high, xhigh, max"));
+    }
     if warnings.is_empty() {
         return Ok(());
     }

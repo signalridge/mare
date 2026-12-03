@@ -219,6 +219,32 @@ impl PreCheckout {
     }
 }
 
+/// Record every fetched remote tag under `refs/remote-tags/origin/*` so `clean` can distinguish
+/// upstream tags pointing to off-branch commits from local-only tags offline.
+fn mirror_local_tags_to_remote(o: &PkgOptions, dir: &Path) {
+    let Ok(list) =
+        o.git(Some(dir), &["for-each-ref", "--format=%(objectname)\t%(refname:lstrip=2)", "--", "refs/tags"])
+    else {
+        return;
+    };
+    for line in list.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if !oid.is_empty() && !name.is_empty() && !name.starts_with('-') {
+            let target = format!("refs/remote-tags/origin/{name}");
+            let _ = o.git(Some(dir), &["update-ref", &target, oid]);
+        }
+    }
+}
+
+fn fetch_remote_tags_mirror(o: &PkgOptions, dir: &Path) {
+    let _ = o.git(
+        Some(dir),
+        &["fetch", "--quiet", "--no-tags", "--prune", "--", "origin", "+refs/tags/*:refs/remote-tags/origin/*"],
+    );
+}
+
 /// Clone into a temporary directory next to the checkout, then rename it into place (lazy.nvim
 /// clones with a `.cloning` marker; Yazi `git.rs` the same idea): an interrupted clone never
 /// looks installed. `core.autocrlf=false`, `--filter=blob:none`, submodules unless
@@ -276,6 +302,7 @@ fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
     std::fs::rename(&tmp, dir).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&tmp);
     })?;
+    mirror_local_tags_to_remote(o, dir);
     Ok(())
 }
 
@@ -320,6 +347,7 @@ pub(crate) fn ensure_clone_at(o: &PkgOptions, s: &PackageSpec, dir: &Path, log: 
         }
         o.git(Some(dir), &["fetch", "--quiet", "--tags", "--force", "--", "origin"])
             .map_err(|e| remote_error(e, &s.url))?;
+        fetch_remote_tags_mirror(o, dir);
         let _ = o.git(Some(dir), &["remote", "set-head", "origin", "--auto"]);
         crate::repo::hash::invalidate_checkout(dir);
         return Ok((dir.to_path_buf(), true));
@@ -438,6 +466,7 @@ pub(crate) fn cached_head(o: &PkgOptions, dir: &Path) -> Option<String> {
 /// cancellation still stops the operation.
 pub(crate) fn fetch(o: &PkgOptions, dir: &Path) -> Result<()> {
     let _ = o.git(Some(dir), &["fetch", "--quiet", "--tags", "--", "origin"]);
+    fetch_remote_tags_mirror(o, dir);
     stop_if_cancelled()
 }
 

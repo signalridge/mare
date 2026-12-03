@@ -790,3 +790,119 @@ async fn elevated_bash_with_stdin_or_tty_refuses_persistent_job_creation() {
     })
     .await
 }
+
+/// Regression for #789 (jobs): `mare.reload()` (`/reload`) must preserve live running background
+/// jobs instead of killing them with SIGKILL on plugin unload and reporting `"stopped when mare
+/// exited"` on the next turn.
+#[tokio::test]
+async fn reload_preserves_running_background_jobs_and_delivers_completion() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .faux(json!([
+                { "text": "seeded" },
+                {
+                    "tool_calls": [{
+                        "name": "bash",
+                        "arguments": {
+                            "description": "slow job across reload",
+                            "command": "if [ ! -f .ran_once ]; then touch .ran_once; sleep 2.5; echo JOB_SURVIVED_RELOAD; fi",
+                            "run_in_background": true
+                        }
+                    }]
+                },
+                { "text": "job-started" },
+                { "text": "noted-completion" },
+                { "text": "ok-after-reload" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let report_raw: String = eval(
+            &h,
+            r#"
+            S:create()
+            local r0 = A:wait(A:prompt("seed session").turn_id)
+            assert(not r0.error and S:info().path ~= nil)
+
+            local r_start = A:wait(A:prompt("start slow job").turn_id)
+            assert(not r_start.error, "start job prompt failed: " .. tostring(r_start.error))
+            local J0 = C.cordis:get("jobs")
+            local list0 = J0:list()
+            local jid = list0 and list0.data and list0.data[1] and list0.data[1].job_id
+            assert(jid, "expected running job in jobs list")
+            assert(J0:get(jid).status == "running", "job must start running")
+
+            mare.reload()
+            C.cordis:get("kernel"):reload_barrier()
+
+            local J = C.cordis:get("jobs")
+            local S1 = C.cordis:get("session")
+            local A1 = C.cordis:get("agent")
+            local immediate = J:get(jid)
+            local immediate_status = immediate and immediate.status or "nil"
+
+            -- Wait for job completion and wake-up notification delivery after reload.
+            for _ = 1, 150 do
+                local msgs = A1:list_messages().data
+                local found_notice = false
+                for _, m in ipairs(msgs) do
+                    local s = mare.json.encode(m.content or {})
+                    if m.notification and s:find("JOB_SURVIVED_RELOAD", 1, true) then
+                        found_notice = true
+                    end
+                end
+                if found_notice and not A1:get().busy and (J:get(jid) or {}).status == "completed" then
+                    break
+                end
+                mare.task.sleep(30)
+            end
+
+            local reqs = {}
+            local unsub = C.cordis:on("request/build", function(req)
+                reqs[#reqs + 1] = mare.json.encode(req.messages or {})
+            end)
+            local r1 = A1:wait(A1:prompt("Reply OK").turn_id)
+            unsub()
+            assert(not r1.error, "prompt failed: " .. tostring(r1.error))
+
+            local end_status = ""
+            for _, r in ipairs(require("mare_lib").all_records(S1, "job") or {}) do
+                if r.job_id == jid and r.event == "end" then
+                    end_status = tostring(r.status)
+                end
+            end
+
+            return mare.json.encode({
+                immediate_status = immediate_status,
+                final_status = (J:get(jid) or {}).status or "nil",
+                end_status = end_status,
+                next_request = table.concat(reqs, "\n"),
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let report: serde_json::Value = serde_json::from_str(&report_raw).unwrap();
+        assert_eq!(
+            report["immediate_status"], "running",
+            "background job must keep running across mare.reload(): {report}"
+        );
+        assert_eq!(report["final_status"], "completed", "{report}");
+        assert_eq!(report["end_status"], "completed", "{report}");
+        let req = report["next_request"].as_str().unwrap_or("");
+        assert!(
+            req.contains("JOB_SURVIVED_RELOAD"),
+            "job completion notification missing from post-reload request:\n{req}"
+        );
+        assert!(
+            !req.contains("stopped when mare exited") && !req.contains("start them again"),
+            "job reload must not produce exit/restart warning:\n{req}"
+        );
+    })
+    .await
+}

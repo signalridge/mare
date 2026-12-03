@@ -596,7 +596,13 @@ where
         Err(e) => {
             use clap::error::ErrorKind;
             let json = pre_scan_args(args.iter().cloned()).json;
-            if json && !matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+                if crate::signals::write_stdout_str(&e.render().to_string()).is_err() {
+                    mare_binding::platform::exit(crate::signals::STDOUT_CLOSED_CODE);
+                }
+                mare_binding::platform::exit(0);
+            }
+            if json {
                 let first = e.to_string();
                 let msg = first.lines().next().unwrap_or("invalid arguments").trim_start_matches("error: ");
                 mare_binding::platform::exit(crate::headless::usage_error(true, msg));

@@ -305,10 +305,13 @@ return function(D)
 	function actions.login(name, on_url, ask)
 		local e = servers[name or ""]
 		if not e then
-			error("no MCP server named " .. tostring(name))
+			error("no MCP server named " .. tostring(name), 0)
 		end
 		if not (e.srv.url and e.srv.oauth) then
-			error(("MCP server %s has no `oauth` configured — /mcp login only applies to OAuth servers"):format(name))
+			error(
+				("MCP server %s has no `oauth` configured — /mcp login only applies to OAuth servers"):format(name),
+				0
+			)
 		end
 		while disabling[name] or active_logins[name] or settling_saves[name] do
 			if disabling[name] then
@@ -437,7 +440,7 @@ return function(D)
 	function actions.logout(name)
 		local e = servers[name or ""]
 		if not e then
-			error("no MCP server named " .. tostring(name))
+			error("no MCP server named " .. tostring(name), 0)
 		end
 		while active_logins[e.name] or settling_saves[e.name] do
 			if active_logins[e.name] then
@@ -526,7 +529,8 @@ return function(D)
 		local ok, r = pcall(client[method], client, table.unpack(args, 1, n + 1))
 		if not ok then
 			handle_request_error(e, r, true, client)
-			require("mare_lib").fail("mcp.request_failed", tostring(r))
+			local mare_lib = lib()
+			mare_lib.fail("mcp.request_failed", mare_lib.clean_error(r))
 		end
 		return r
 	end

@@ -347,10 +347,10 @@ return {
 				-- errored and the file changed — re-read) / skipped (after the stop). Mutations of
 				-- the same file are queued.
 				local function rejected(err)
+					local lib = require("mare_lib")
+					local clean = type(lib.clean_error) == "function" and lib.clean_error(err) or tostring(err)
 					return {
-						content = "Patch rejected before any change: "
-							.. require("mare_lib").clean_error(err)
-							.. "\nNo files were modified.",
+						content = "Patch rejected before any change: " .. clean .. "\nNo files were modified.",
 						is_error = true,
 					}
 				end
@@ -651,7 +651,7 @@ return {
 					local details = { version = 2, changes = stored, outcomes = outcomes, exact = exact }
 					if not stop then
 						return {
-							content = "Success. Updated the following files:\n" .. res.summary,
+							content = res.summary,
 							details = details,
 							changes = live_changes,
 						}

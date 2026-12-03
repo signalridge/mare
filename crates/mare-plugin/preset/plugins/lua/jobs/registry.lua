@@ -6,6 +6,30 @@ return function(D)
 	local notify = D.notify.notify
 	local session_identity = require("mare_lib").session_identity
 
+	local JOBS_CARRY = "jobs.reload_carry"
+	local carried_jobs = type(mare.g) == "table" and mare.g[JOBS_CARRY] or nil
+	if type(mare.g) == "table" then
+		mare.g[JOBS_CARRY] = nil
+	end
+	local unloading_for_reload = false
+	local unloading_gen = 0
+	local unload_cancel = mare.task and mare.task.token and mare.task.token() or nil
+	local kernel = ctx.kernel
+	ctx:on("kernel/before-reload", function(ev)
+		if type(ev) == "table" and type(ev.plugins) == "table" then
+			for _, name in ipairs(ev.plugins) do
+				if name == "jobs" then
+					unloading_for_reload = true
+					unloading_gen = kernel and kernel.reload_generation and kernel:reload_generation() or 0
+					if unload_cancel then
+						unload_cancel:cancel()
+					end
+					return
+				end
+			end
+		end
+	end)
+
 	local jobs = {} -- id -> job
 	local order = {} -- ids in start order
 
@@ -147,7 +171,13 @@ return function(D)
 				break
 			end
 			ctx:spawn(function()
-				local ok, st = pcall(job.handle.wait, job.handle, {})
+				if kernel and kernel.reload_barrier then
+					kernel:reload_barrier()
+				end
+				local ok, st = pcall(job.handle.wait, job.handle, unload_cancel and { cancel = unload_cancel } or {})
+				if unloading_for_reload then
+					return
+				end
 				finish(job, ok and st or { code = nil })
 			end)
 		end
@@ -481,11 +511,75 @@ return function(D)
 
 	require("mare_lib").service(ctx, "jobs", service)
 
-	-- the process group goes with the plugin (/reload, exit)
+	-- the process group goes with the plugin on exit, but stays alive across /reload
+	local PLAIN_JOB_FIELDS = {
+		"job_id",
+		"kind",
+		"description",
+		"label",
+		"owner",
+		"session_id",
+		"session_epoch",
+		"started_at_ms",
+		"ended_at_ms",
+		"status",
+		"exit_code",
+		"exit_signal",
+		"background",
+		"kill_requested",
+		"kill_reason",
+		"stop_unconfirmed",
+		"over_limit",
+		"notified",
+		"suppress",
+		"used",
+		"launch_session_id",
+		"launch_session_epoch",
+		"launch_sandbox_gen",
+	}
 	ctx:effect(function()
 		return function()
 			if guarded then
 				pcall(ui.exit_guard, false)
+			end
+			if unload_cancel then
+				unload_cancel:cancel()
+			end
+			if unloading_for_reload then
+				local handles, snap, carry_order = {}, {}, {}
+				for _, id in ipairs(order) do
+					local j = jobs[id]
+					if j then
+						if type(j.handle) == "userdata" then
+							handles[id] = j.handle
+							local entry = {}
+							for _, k in ipairs(PLAIN_JOB_FIELDS) do
+								entry[k] = j[k]
+							end
+							snap[id] = entry
+							carry_order[#carry_order + 1] = id
+						elseif j.status == "running" then
+							pcall(j.handle.kill, j.handle, "KILL")
+						end
+					end
+				end
+				if next(handles) ~= nil and mare.proc and mare.proc.retain_jobs then
+					local ok = pcall(mare.proc.retain_jobs, unloading_gen, handles)
+					if ok and type(mare.g) == "table" then
+						mare.g[JOBS_CARRY] = {
+							generation = unloading_gen,
+							jobs = snap,
+							order = carry_order,
+						}
+					else
+						for _, j in pairs(jobs) do
+							if j.status == "running" then
+								pcall(j.handle.kill, j.handle, "KILL")
+							end
+						end
+					end
+				end
+				return
 			end
 			for _, j in pairs(jobs) do
 				if j.status == "running" then
@@ -494,6 +588,35 @@ return function(D)
 			end
 		end
 	end, "cleanup")
+
+	do
+		local cur_gen = kernel and kernel.reload_generation and kernel:reload_generation() or 0
+		local ok_take, retained = false, nil
+		if mare.proc and mare.proc.take_retained_jobs then
+			ok_take, retained = pcall(mare.proc.take_retained_jobs, cur_gen)
+		end
+		if
+			type(carried_jobs) == "table"
+			and carried_jobs.generation == cur_gen
+			and ok_take
+			and type(retained) == "table"
+		then
+			local carried_map = carried_jobs.jobs or {}
+			for _, id in ipairs(carried_jobs.order or {}) do
+				local j = carried_map[id]
+				local h = retained[id]
+				if j and h ~= nil then
+					j.handle = h
+					jobs[id] = j
+					order[#order + 1] = id
+					if j.status == "running" then
+						watch_tx:send(j)
+					end
+				end
+			end
+			sync_exit_guard()
+		end
+	end
 
 	-- a user's exit while jobs run: list them, leave only once confirmed. The jobs end with the
 	-- process group at exit and stay open in the session, so a resume reports them (below).
@@ -595,6 +718,7 @@ return function(D)
 
 	-- resumed sessions: jobs that were running when the previous process ended are gone
 	ctx:on("session/loaded", function()
+		sync_exit_guard()
 		if not (D.svc.session and D.svc.session.list_records) then
 			return
 		end
@@ -654,12 +778,12 @@ return function(D)
 				order[#order + 1] = id
 			end
 		end
-		-- tell the model with its next request, so it doesn't wait on or read them (
-		-- "续接时告诉模型上次退出时这些任务被结束了")
+		-- tell the model with its next request, so it doesn't wait on or read them,
+		-- without inviting a blind restart of non-idempotent work
 		if #lost > 0 and D.svc.agent then
 			table.sort(lost)
 			D.svc.agent:notify(
-				("[background jobs from the previous run were stopped when mare exited; their processes and any output not yet read are gone — start them again if still needed:\n%s]"):format(
+				("[background jobs from the previous run were stopped when mare exited; their processes and any output not yet read are gone — verify whether any non-idempotent work already ran before repeating:\n%s]"):format(
 					table.concat(lost, "\n")
 				),
 				{ wake = false }

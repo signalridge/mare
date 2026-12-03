@@ -418,3 +418,42 @@ fn json_projector_and_byte_stream_cover_edge_branches() {
     part.extend_from_slice(&bs_boundary.finish());
     assert_eq!(part, b"\xff\xe4\xb8\xad12345678901234567890");
 }
+
+#[test]
+fn child_inherits_parent_projections_read_only_and_chains_to_grandchild() {
+    let parent = Lua::new();
+    let p_mare = parent.create_table().unwrap();
+    install(&parent, &p_mare).unwrap();
+    parent.globals().set("mare", p_mare).unwrap();
+    let reference: String = parent
+        .load("KEEP_PARENT = mare.projection.register('FAKE_inherited_secret'); return KEEP_PARENT.reference")
+        .eval()
+        .unwrap();
+
+    let snap = snapshot_for_child(&parent).unwrap();
+    assert!(!snap.is_empty());
+
+    let child = Lua::new();
+    let c_mare = child.create_table().unwrap();
+    install(&child, &c_mare).unwrap();
+    child.globals().set("mare", c_mare).unwrap();
+    inherit_into(&child, &snap).unwrap();
+
+    let projected: String = child.load("return mare.projection.project('val=FAKE_inherited_secret')").eval().unwrap();
+    assert_eq!(projected, format!("val={reference}"));
+    let active: bool = child.load("return mare.projection.active()").eval().unwrap();
+    assert!(active);
+    assert!(restore_json(&child, serde_json::json!({ "value": reference }), 1).is_err());
+
+    // Nested grandchild still inherits the parent's projection from the child VM.
+    let grandchild_snap = snapshot_for_child(&child).unwrap();
+    let grandchild = Lua::new();
+    let g_mare = grandchild.create_table().unwrap();
+    install(&grandchild, &g_mare).unwrap();
+    grandchild.globals().set("mare", g_mare).unwrap();
+    inherit_into(&grandchild, &grandchild_snap).unwrap();
+    let g_projected: String =
+        grandchild.load("return mare.projection.project('val=FAKE_inherited_secret')").eval().unwrap();
+    assert_eq!(g_projected, format!("val={reference}"));
+    assert!(restore_json(&grandchild, serde_json::json!({ "value": reference }), 1).is_err());
+}

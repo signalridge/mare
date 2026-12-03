@@ -470,7 +470,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 		end, true)
 		attempt(function()
-			changed(made_fork and "fork" or "resume")
+			changed(made_fork and "fork" or "resume", opts.from_reload == true)
 		end)
 		attempt(function()
 			local ag = ctx.agent
@@ -485,6 +485,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 				usage_stale = compacted == true or opts.usage_stale == true,
 				restore_permission_ceiling = opts.restore_ceiling and opts.restore_ceiling.permission or nil,
 				restore_sandbox_ceiling = opts.restore_ceiling and opts.restore_ceiling.sandbox or nil,
+				from_reload = opts.from_reload or nil,
 			})
 		end)
 		attempt(function()

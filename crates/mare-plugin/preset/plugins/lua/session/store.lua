@@ -382,6 +382,7 @@ return function(D)
 		S.crashed = nil -- the run that wrote this session last ended without a clean close
 		S.parent_session_id = nil
 		S.cwd = nil
+		S.recorded_cwd = nil
 		S.created_at_ms = lib.to_epoch_ms(mare.task.now())
 		S.id = sw.new_session_id()
 		S.generation = mare.crypto.uuid()
@@ -394,9 +395,9 @@ return function(D)
 	end
 
 	--- session/changed {session_id, path, reason}: reason = "resume"|"new"|"fork"
-	local function changed(reason)
+	local function changed(reason, preserve_epoch)
 		S.started = true
-		sw.commit_identity(S.id, true)
+		sw.commit_identity(S.id, not preserve_epoch)
 		ctx.bus:emit("session/changed", { session_id = S.id, path = S.path or S.planned, reason = reason })
 	end
 

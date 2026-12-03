@@ -1327,3 +1327,129 @@ async fn parallel_batch_propagates_persist_exception_without_hanging() {
     })
     .await;
 }
+
+/// Non-wake notifications arriving at turn end (either right before `handle_turn_end` on
+/// `step/completed` or during `agent/turn-stopping`) must NOT start an extra model step or
+/// replace the final answer; they must wait in the inbox and be delivered with the next prompt.
+#[tokio::test]
+async fn non_wake_notify_at_turn_end_keeps_final_answer_and_delivers_on_next_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "FINAL_ANSWER_STEP_COMPLETED" },
+                { "text": "NEXT_PROMPT_REPLY_1" },
+                { "text": "FINAL_ANSWER_STOP_HOOK" },
+                { "text": "NEXT_PROMPT_REPLY_2" },
+                { "text": "BEFORE_WAKE_REPLY" },
+                { "text": "AFTER_WAKE_REPLY" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let report_raw: String = eval(
+            &h,
+            r#"
+            local requests = {}
+            C.cordis:on("request/build", function(req)
+                local texts = {}
+                for _, m in ipairs(req.messages or {}) do
+                    if type(m.content) == "string" then
+                        texts[#texts + 1] = m.content
+                    elseif type(m.content) == "table" then
+                        for _, part in ipairs(m.content) do
+                            if part.type == "text" and type(part.text) == "string" then
+                                texts[#texts + 1] = part.text
+                            end
+                        end
+                    end
+                end
+                requests[#requests + 1] = table.concat(texts, "\n")
+            end)
+
+            -- Case 1: non-wake notify fires in step/completed (just before handle_turn_end).
+            local fired_step = false
+            local unsub1 = C.cordis:on("step/completed", function()
+                if not fired_step then
+                    fired_step = true
+                    A:notify("MCP_DOWN_AT_STEP_END", { wake = false })
+                end
+            end)
+            local t1 = A:prompt("question 1")
+            local r1 = A:wait(t1.turn_id)
+            unsub1()
+            assert(not r1.error, "turn 1 failed: " .. tostring(r1.error))
+
+            local t1_next = A:prompt("follow-up 1")
+            local r1_next = A:wait(t1_next.turn_id)
+            assert(not r1_next.error, "turn 1 next failed: " .. tostring(r1_next.error))
+
+            -- Case 2: non-wake notify fires during agent/turn-stopping (Stop hook check).
+            local fired_stop = false
+            local unsub2 = C.cordis:on("agent/turn-stopping", function()
+                if not fired_stop then
+                    fired_stop = true
+                    A:notify("MCP_DOWN_AT_TURN_STOPPING", { wake = false })
+                end
+            end)
+            local t2 = A:prompt("question 2")
+            local r2 = A:wait(t2.turn_id)
+            unsub2()
+            assert(not r2.error, "turn 2 failed: " .. tostring(r2.error))
+
+            local t2_next = A:prompt("follow-up 2")
+            local r2_next = A:wait(t2_next.turn_id)
+            assert(not r2_next.error, "turn 2 next failed: " .. tostring(r2_next.error))
+
+            -- Case 3: wake = true notify fires at step/completed and MUST trigger another step.
+            local fired_wake = false
+            local unsub3 = C.cordis:on("step/completed", function()
+                if not fired_wake then
+                    fired_wake = true
+                    A:notify("BG_JOB_DONE_WAKE", { wake = true })
+                end
+            end)
+            local t3 = A:prompt("question 3")
+            local r3 = A:wait(t3.turn_id)
+            unsub3()
+            assert(not r3.error, "turn 3 failed: " .. tostring(r3.error))
+
+            return mare.json.encode({
+                r1_text = r1.text,
+                r1_next_text = r1_next.text,
+                r2_text = r2.text,
+                r2_next_text = r2_next.text,
+                r3_text = r3.text,
+                requests = requests,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let report: serde_json::Value = serde_json::from_str(&report_raw).unwrap();
+        assert_eq!(
+            report["r1_text"], "FINAL_ANSWER_STEP_COMPLETED",
+            "non-wake notify on step/completed must not overwrite final answer: {report}"
+        );
+        assert_eq!(report["r1_next_text"], "NEXT_PROMPT_REPLY_1");
+        assert_eq!(
+            report["r2_text"], "FINAL_ANSWER_STOP_HOOK",
+            "non-wake notify on agent/turn-stopping must not overwrite final answer: {report}"
+        );
+        assert_eq!(report["r2_next_text"], "NEXT_PROMPT_REPLY_2");
+        assert_eq!(
+            report["r3_text"], "AFTER_WAKE_REPLY",
+            "wake=true notify at turn end must still continue the turn: {report}"
+        );
+
+        let reqs = report["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 6, "expected exactly 6 LLM requests across the 5 turns: {report}");
+        assert!(reqs[1].as_str().unwrap().contains("MCP_DOWN_AT_STEP_END"));
+        assert!(reqs[3].as_str().unwrap().contains("MCP_DOWN_AT_TURN_STOPPING"));
+        assert!(reqs[5].as_str().unwrap().contains("BG_JOB_DONE_WAKE"));
+    })
+    .await;
+}
