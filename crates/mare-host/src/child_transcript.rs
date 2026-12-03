@@ -90,14 +90,6 @@ pub struct PreparedTranscript {
     seen_ids: HashSet<String>,
 }
 
-impl PreparedTranscript {
-    pub(crate) fn project_entries(&mut self, projector: &mare_shared::wire_projection::WireProjector) {
-        for entry in &mut self.entries {
-            projector.project_json(entry);
-        }
-    }
-}
-
 impl Transcript {
     pub(crate) fn prepare(
         children_dir: &str,
@@ -105,6 +97,7 @@ impl Transcript {
         cwd: &Path,
         spec: &Json,
         seed: Option<&crate::agent::ForkSeed>,
+        projector: Option<&mare_shared::wire_projection::WireProjector>,
     ) -> mlua::Result<PreparedTranscript> {
         let id = uuid::Uuid::new_v4().to_string();
         let origin = seed
@@ -122,13 +115,18 @@ impl Transcript {
         if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err(rt_err("child run_id must be a single safe name"));
         }
+        let projected_run = match projector {
+            Some(p) => p.project_str(run),
+            None => run.to_owned(),
+        };
+        let dir_run = if projected_run != run { id.as_str() } else { run };
         let seq = match spec.get("seq") {
             None | Some(Json::Null) => 1,
             Some(v) => {
                 v.as_u64().filter(|n| *n <= 999999).ok_or_else(|| rt_err("child seq must be a nonnegative integer"))?
             }
         };
-        let path = Path::new(children_dir).join("agents").join(run).join(format!("{seq:03}-{id}.jsonl"));
+        let path = Path::new(children_dir).join("agents").join(dir_run).join(format!("{seq:03}-{id}.jsonl"));
         let messages: Option<&[Json]> = seed
             .map(|s| s.messages.as_slice())
             .or_else(|| spec.get("messages").and_then(Json::as_array).map(Vec::as_slice));
@@ -149,14 +147,22 @@ impl Transcript {
         let now = mare_binding::task::now_ms();
         let seed_ids: Vec<_> = messages.into_iter().flatten().map(|_| uuid::Uuid::new_v4().to_string()).collect();
         let completed_ids: Vec<_> = turn_ends.iter().map(|index| seed_ids[index - 1].clone()).collect();
+        let project_opt = |value: Option<&Json>| -> Option<Json> {
+            value.cloned().map(|mut v| {
+                if let Some(p) = projector {
+                    p.project_json_with_keys(&mut v);
+                }
+                v
+            })
+        };
         let mut entries = Vec::with_capacity(3 + seed_ids.len());
         entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "session_id":id,
-            "cwd":cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":run, "seq":seq,
-            "label":spec.get("label").or_else(|| spec.get("name")),
+            "cwd":cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":projected_run, "seq":seq,
+            "label":project_opt(spec.get("label").or_else(|| spec.get("name"))),
             "meta":{
-                "type":spec.get("agent_type").or_else(|| spec.get("type")),
-                "phase":spec.get("phase"),
-                "task":spec.get("task").or_else(|| spec.get("description")),
+                "type":project_opt(spec.get("agent_type").or_else(|| spec.get("type"))),
+                "phase":project_opt(spec.get("phase")),
+                "task":project_opt(spec.get("task").or_else(|| spec.get("description"))),
             }}));
         entries.push(json!({"type":"state", "state":"running", "created_at_ms":now as i64}));
         if let Some((source_session_id, source_leaf_entry_id)) = origin {
@@ -181,7 +187,11 @@ impl Transcript {
         if let Some(messages) = messages {
             for (message, msg_id) in messages.iter().zip(seed_ids) {
                 seen_ids.insert(msg_id.clone());
-                entries.push(message_entry(&msg_id, &last, message.clone()));
+                let mut msg = message.clone();
+                if let Some(p) = projector {
+                    p.project_json_with_keys(&mut msg);
+                }
+                entries.push(message_entry(&msg_id, &last, msg));
                 last = Some(msg_id);
             }
         }
@@ -229,8 +239,9 @@ impl Transcript {
         cwd: &Path,
         spec: &Json,
         seed: Option<&crate::agent::ForkSeed>,
+        projector: Option<&mare_shared::wire_projection::WireProjector>,
     ) -> mlua::Result<Self> {
-        let prepared = Self::prepare(children_dir, parent, cwd, spec, seed)?;
+        let prepared = Self::prepare(children_dir, parent, cwd, spec, seed, projector)?;
         Self::finish_create(prepared).map_err(rt_err)
     }
 
@@ -553,7 +564,7 @@ mod tests {
         // Window 1: dropped while paused before `finish_create` -> never creates file.
         let (mut gate1, waiter1) = GateController::new();
         let (done_tx1, done_rx1) = tokio::sync::oneshot::channel();
-        let prep1 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep1 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path1 = prep1.path.clone();
         let hook1 = CreateRaceHook {
             before_create: Some(waiter1),
@@ -581,7 +592,7 @@ mod tests {
         // Window 2: dropped after `finish_create` created the file, before publishing `created` -> worker cleans up.
         let (mut gate2, waiter2) = GateController::new();
         let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
-        let prep2 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep2 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path2 = prep2.path.clone();
         let hook2 = CreateRaceHook {
             before_create: None,
@@ -610,7 +621,7 @@ mod tests {
         // Window 3: dropped after `state.created = Some(transcript)` before outer future resumes -> guard Drop cleans up.
         let (mut gate3, waiter3) = GateController::new();
         let (done_tx3, done_rx3) = tokio::sync::oneshot::channel();
-        let prep3 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep3 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path3 = prep3.path.clone();
         let hook3 = CreateRaceHook {
             before_create: None,
@@ -636,7 +647,8 @@ mod tests {
     #[tokio::test]
     async fn discard_unpublished_closes_and_deletes_transcript_and_lock() {
         let dir = TempDir::new("mare-child-transcript-discard-test");
-        let prep = Transcript::prepare(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), None).unwrap();
+        let prep =
+            Transcript::prepare(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), None, None).unwrap();
         let path = prep.path.clone();
         let transcript = Transcript::create_from_prepared_async(prep).await.unwrap();
         assert!(path.exists());
@@ -657,7 +669,8 @@ mod tests {
             source_effort: Some("high".into()),
         };
         let transcript =
-            Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed)).unwrap();
+            Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed), None)
+                .unwrap();
         let entries = transcript.inner.state.lock().unwrap().file.as_mut().unwrap().read_snapshot(None).unwrap();
         let (model_index, model) = entries
             .iter()
@@ -682,7 +695,8 @@ mod tests {
                 {"role": "assistant", "content": "two"}
             ]
         });
-        let transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
+        let transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None, None).unwrap();
         assert_eq!(
             transcript.inner.state.lock().unwrap().file.as_ref().unwrap().durable_syncs(),
             1,
@@ -731,7 +745,8 @@ mod tests {
                 {"role": "user", "content": "one"}
             ]
         });
-        let transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
+        let transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None, None).unwrap();
         let path = dir.path().join("agents/run-fail").join(format!("001-{}.jsonl", transcript.id));
         transcript.close(false).unwrap();
         let reopened = mare_store::read_fork_snapshot(&path, Some(&transcript.id)).unwrap();
@@ -743,5 +758,73 @@ mod tests {
         assert_eq!(last["type"], "state");
         assert_eq!(last["state"], "closed");
         assert_eq!(last["ok"], false);
+    }
+
+    #[test]
+    fn prepare_projects_user_fields_and_message_keys_without_mutating_schema_or_dir() {
+        let dir = TempDir::new("mare-child-transcript-proj-test");
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("session", "[REDACT_SESS]")
+                .replace("RUN_SECRET_42", "[REDACT_RUN]")
+                .replace("KEY_SECRET_99", "[REDACT_KEY]")
+        };
+        let projector = mare_shared::wire_projection::WireProjector::new(
+            active,
+            Arc::new(move |v| {
+                if let Some(s) = v.as_str().map(str::to_owned) {
+                    *v = Json::String(redact(&s));
+                }
+            }),
+            Arc::new(redact),
+            Arc::new(move |b| redact(&String::from_utf8_lossy(b)).into_bytes()),
+            Arc::new(|| panic!("byte stream unused")),
+        );
+        let spec = json!({
+            "run_id": "RUN_SECRET_42",
+            "seq": 3,
+            "name": "session-worker",
+            "agent_type": "session",
+            "phase": "session",
+            "description": "task session",
+            "messages": [
+                {"role": "user", "KEY_SECRET_99": "val-KEY_SECRET_99", "content": "hello session"},
+                {"role": "assistant", "content": "done"}
+            ]
+        });
+        let transcript = Transcript::create(
+            dir.path().to_str().unwrap(),
+            "parent-session",
+            dir.path(),
+            &spec,
+            None,
+            Some(&projector),
+        )
+        .unwrap();
+
+        let rel = transcript.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel.contains("RUN_SECRET_42"), "raw run_id secret leaked into disk path: {rel}");
+        assert!(
+            rel.contains(&format!("agents/{}/003-{}.jsonl", transcript.id, transcript.id)),
+            "expected UUID directory fallback for projected run_id: {rel}"
+        );
+
+        let disk = std::fs::read_to_string(transcript.path()).unwrap();
+        assert!(!disk.contains("RUN_SECRET_42"), "raw run_id leaked on disk: {disk}");
+        assert!(!disk.contains("KEY_SECRET_99"), "raw message key/value leaked on disk: {disk}");
+
+        let entries = mare_store::read_fork_snapshot(transcript.path(), Some(&transcript.id)).unwrap();
+        assert_eq!(entries[0]["type"], "session", "header type must stay structural: {:?}", entries[0]);
+        assert_eq!(entries[0]["parent_session_id"], "parent-session");
+        assert_eq!(entries[0]["run_id"], "[REDACT_RUN]");
+        assert_eq!(entries[0]["label"], "[REDACT_SESS]-worker");
+        assert_eq!(entries[0]["meta"]["type"], "[REDACT_SESS]");
+        assert_eq!(entries[0]["meta"]["phase"], "[REDACT_SESS]");
+        assert_eq!(entries[0]["meta"]["task"], "task [REDACT_SESS]");
+        assert_eq!(entries[2]["message"]["[REDACT_KEY]"], "val-[REDACT_KEY]");
+        assert!(entries[2]["message"].get("KEY_SECRET_99").is_none());
+        assert_eq!(entries[2]["message"]["content"], "hello [REDACT_SESS]");
+        assert_eq!(entries[3]["parent_entry_id"], entries[2]["entry_id"]);
+        assert_eq!(transcript.inner.state.lock().unwrap().last.as_deref(), entries[3]["entry_id"].as_str());
     }
 }

@@ -116,6 +116,45 @@ impl WireProjector {
         }
     }
 
+    /// Project both JSON object keys and recursive string values in place without key collisions.
+    pub fn project_json_with_keys(&self, value: &mut Value) {
+        if !self.is_active() {
+            return;
+        }
+        fn walk(this: &WireProjector, value: &mut Value) {
+            match value {
+                Value::String(text) => *text = this.project_str(text),
+                Value::Array(items) => {
+                    for item in items {
+                        walk(this, item);
+                    }
+                }
+                Value::Object(map) => {
+                    let old = std::mem::take(map);
+                    for (k, mut v) in old {
+                        let projected = this.project_str(&k);
+                        walk(this, &mut v);
+                        if !map.contains_key(&projected) {
+                            map.insert(projected, v);
+                        } else {
+                            let mut n = 2usize;
+                            loop {
+                                let candidate = format!("{projected}#{n}");
+                                if !map.contains_key(&candidate) {
+                                    map.insert(candidate, v);
+                                    break;
+                                }
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(self, value);
+    }
+
     pub fn check_json_keys(&self, value: &Value) -> Result<(), String> {
         if self.is_active() {
             (self.key_check_fn)(value)?;
@@ -269,5 +308,18 @@ mod tests {
         }));
         assert!(checked.check_json_keys(&serde_json::json!({ "ok": "SEC" })).is_ok());
         assert!(checked.check_json_keys(&serde_json::json!({ "k-SEC": 1 })).is_err());
+
+        let mut nested = serde_json::json!({
+            "k-SEC": [{ "nested-SEC": "val-SEC" }],
+            "[REDACTED]": "already",
+            "SEC": "collides",
+        });
+        checked.project_json_with_keys(&mut nested);
+        let obj = nested.as_object().unwrap();
+        assert!(!obj.contains_key("k-SEC"));
+        assert!(!obj.contains_key("SEC"));
+        assert_eq!(obj["k-[REDACTED]"][0]["nested-[REDACTED]"], "val-[REDACTED]");
+        assert_eq!(obj["[REDACTED]"], "already");
+        assert_eq!(obj["[REDACTED]#2"], "collides");
     }
 }

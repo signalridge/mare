@@ -290,7 +290,11 @@ impl UserData for AgentHandle {
                 .unwrap_or_else(|_| Err(ChildError::Failed("agent task dropped".into())));
             match result {
                 Ok(v) => json_to_lua(&lua, &v),
-                Err(e) => Err(rt_err(e.to_string())),
+                Err(ChildError::Cancelled) => Err(mlua::Error::external(mare_shared::errors::Coded {
+                    code: "cancelled",
+                    message: "cancelled".into(),
+                })),
+                Err(ChildError::Failed(msg)) => Err(rt_err(msg)),
             }
         });
         reg::sync_method(m, "mare.SubagentHandle", "cancel", |_, this, ()| {
@@ -1420,16 +1424,17 @@ async fn start_prepared(
     let active_projector = mare_shared::wire_projection::active_projector(lua);
     if let Some(projector) = active_projector.as_ref() {
         prompt = projector.project_str(&prompt);
-        for key in
-            ["label", "name", "task", "description", "phase", "agent_label", "agent_type", "type", "system", "messages"]
-        {
+        for key in ["label", "name", "task", "description", "phase", "agent_label", "agent_type", "type", "system"] {
             if let Some(value) = spec.get_mut(key) {
                 projector.project_json(value);
             }
         }
+        if let Some(value) = spec.get_mut("messages") {
+            projector.project_json_with_keys(value);
+        }
         if let Some(seed_mut) = seed.as_mut() {
             for message in &mut seed_mut.messages {
-                projector.project_json(message);
+                projector.project_json_with_keys(message);
             }
         }
     }
@@ -1447,19 +1452,14 @@ async fn start_prepared(
         caller.run_cancel.as_ref(),
     )?;
     let prepared_transcript = match &parent_session {
-        Some(parent) if parent.children_dir.is_some() => {
-            let mut prepared = crate::child_transcript::Transcript::prepare(
-                parent.children_dir.as_deref().unwrap(),
-                &parent.id,
-                &cwd,
-                &spec,
-                seed.as_ref(),
-            )?;
-            if let Some(projector) = active_projector.as_ref() {
-                prepared.project_entries(projector);
-            }
-            Some(prepared)
-        }
+        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::prepare(
+            parent.children_dir.as_deref().unwrap(),
+            &parent.id,
+            &cwd,
+            &spec,
+            seed.as_ref(),
+            active_projector.as_ref(),
+        )?),
         _ => None,
     };
     let _ = seed.take();
@@ -1505,7 +1505,10 @@ async fn start_prepared(
     let public_name = requested_name
         .as_deref()
         .map(|name| active_projector.as_ref().map_or_else(|| name.to_string(), |p| p.project_str(name)));
-    let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
+    let run_id = spec
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .map(|r| active_projector.as_ref().map_or_else(|| r.to_string(), |p| p.project_str(r)));
     let seq = spec.get("seq").and_then(|v| v.as_u64());
     let mut origin = origin_of(child_id, &session_id, &spec);
     let task = origin.get("task").and_then(|v| v.as_str()).map(str::to_string);
@@ -1545,7 +1548,7 @@ async fn start_prepared(
     let entry_info = AgentInfo {
         subagent_id: session_id.clone(),
         agent_type: agent_type.clone(),
-        name: public_name,
+        name: public_name.clone(),
         label: label.clone(),
         run_id: run_id.clone(),
         seq,
@@ -1608,7 +1611,7 @@ async fn start_prepared(
             session_id: session_id.clone(),
             agent_id,
             agent_type,
-            name: requested_name,
+            name: public_name,
             label,
             run_id,
             seq,
@@ -2870,5 +2873,81 @@ mod tests {
                 let _ = host.shutdown().await;
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn agent_handle_wait_preserves_structured_cancelled_code() {
+        let lua = Lua::new();
+        let make_handle = |id: &str, outcome: Result<serde_json::Value, ChildError>| {
+            let (_ev_tx, ev_rx) = mpsc::channel(1);
+            let (_res_tx, res_rx) = watch::channel(Some(outcome));
+            let (steer_tx, _steer_rx) = mpsc::channel(1);
+            AgentHandle {
+                id: id.to_string(),
+                info: AgentInfo {
+                    subagent_id: id.to_string(),
+                    agent_type: None,
+                    name: None,
+                    label: None,
+                    run_id: None,
+                    seq: None,
+                    task: None,
+                    parent_session_id: None,
+                    status: AgentStatus::Cancelled,
+                    started_at_ms: 0,
+                    ended_at_ms: None,
+                    error: None,
+                    error_kind: None,
+                },
+                events: AsyncMutex::new(ev_rx),
+                result: res_rx,
+                cancel: CancellationToken::new(),
+                cancel_scope: None,
+                inherits_parent_preset: false,
+                steer: steer_tx,
+            }
+        };
+
+        let cancelled_ud = lua.create_userdata(make_handle("c-1", Err(ChildError::Cancelled))).unwrap();
+        let wait_cancelled = lua
+            .load("local h = ... return h:wait()")
+            .call_async::<mlua::Value>(cancelled_ud)
+            .await
+            .expect_err("cancelled wait must error");
+        let coded = match &wait_cancelled {
+            mlua::Error::CallbackError { cause, .. } => {
+                cause.downcast_ref::<mare_shared::errors::Coded>().or_else(|| match cause.as_ref() {
+                    mlua::Error::ExternalError(arc) => arc.downcast_ref::<mare_shared::errors::Coded>(),
+                    _ => None,
+                })
+            }
+            mlua::Error::ExternalError(arc) => arc.downcast_ref::<mare_shared::errors::Coded>(),
+            _ => None,
+        }
+        .expect("cancelled wait error must carry Coded metadata");
+        assert_eq!(coded.code, "cancelled");
+        assert_eq!(coded.message, "cancelled");
+        assert!(wait_cancelled.to_string().contains("cancelled"));
+
+        let failed_ud =
+            lua.create_userdata(make_handle("c-2", Err(ChildError::Failed("provider cancelled".into())))).unwrap();
+        let wait_failed = lua
+            .load("local h = ... return h:wait()")
+            .call_async::<mlua::Value>(failed_ud)
+            .await
+            .expect_err("failed wait must error");
+        let is_coded_cancelled = match &wait_failed {
+            mlua::Error::CallbackError { cause, .. } => match cause.as_ref() {
+                mlua::Error::ExternalError(arc) => {
+                    arc.downcast_ref::<mare_shared::errors::Coded>().is_some_and(|c| c.code == "cancelled")
+                }
+                _ => false,
+            },
+            mlua::Error::ExternalError(arc) => {
+                arc.downcast_ref::<mare_shared::errors::Coded>().is_some_and(|c| c.code == "cancelled")
+            }
+            _ => false,
+        };
+        assert!(!is_coded_cancelled, "ordinary failure mentioning 'cancelled' must not carry code=cancelled");
     }
 }

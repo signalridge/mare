@@ -194,6 +194,7 @@ pub(crate) struct AgentEntry {
 struct RegistryInner {
     order: Vec<String>,
     entries: HashMap<String, AgentEntry>,
+    lookup_names: HashMap<String, String>,
     reserved_names: HashSet<(Option<(String, String)>, String)>,
 }
 
@@ -311,6 +312,7 @@ impl AgentRegistry {
             collected.sort_by_key(|(_, ts, idx)| (*ts, *idx));
             for (id, _, _) in collected.into_iter().take(excess) {
                 inner.entries.remove(&id);
+                inner.lookup_names.remove(&id);
                 dropped.insert(id);
                 remaining_finished -= 1;
             }
@@ -334,6 +336,7 @@ impl AgentRegistry {
             uncollected.sort_by_key(|(_, ts, idx)| (*ts, *idx));
             for (id, _, _) in uncollected.into_iter().take(excess) {
                 inner.entries.remove(&id);
+                inner.lookup_names.remove(&id);
                 dropped.insert(id);
             }
         }
@@ -351,7 +354,11 @@ impl AgentRegistry {
             .reserved_names
             .iter()
             .any(|(scope, reserved)| reserved == name && (!self.scoped || scope == &self.scope))
-            || inner.entries.values().any(|e| self.accepts(e) && e.info.name.as_deref() == Some(name))
+            || inner.entries.iter().any(|(id, e)| {
+                self.accepts(e)
+                    && (inner.lookup_names.get(id).map(String::as_str) == Some(name)
+                        || e.info.name.as_deref() == Some(name))
+            })
         {
             return Err(format!("duplicate subagent name: {name}"));
         }
@@ -363,8 +370,11 @@ impl AgentRegistry {
     pub(crate) fn insert(&self, mut reservation: NameReservation, entry: AgentEntry) {
         let session_id = entry.info.subagent_id.clone();
         let mut inner = self.inner.lock().unwrap();
-        if let Some(name) = reservation.name.take() {
-            inner.reserved_names.remove(&name);
+        if let Some(key) = reservation.name.take() {
+            inner.reserved_names.remove(&key);
+            inner.lookup_names.insert(session_id.clone(), key.1);
+        } else {
+            inner.lookup_names.remove(&session_id);
         }
         if !inner.entries.contains_key(&session_id) {
             inner.order.push(session_id.clone());
@@ -411,6 +421,11 @@ impl AgentRegistry {
     fn resolve_id_locked<'a>(&self, inner: &'a RegistryInner, session_id_or_name: &str) -> Option<&'a str> {
         if inner.entries.get(session_id_or_name).is_some_and(|entry| self.accepts(entry)) {
             return inner.entries.get_key_value(session_id_or_name).map(|(k, _)| k.as_str());
+        }
+        if let Some((k, _)) = inner.entries.iter().find(|(id, e)| {
+            self.accepts(e) && inner.lookup_names.get(*id).map(String::as_str) == Some(session_id_or_name)
+        }) {
+            return Some(k.as_str());
         }
         inner
             .entries
@@ -985,5 +1000,40 @@ mod tests {
         assert_eq!(clean.stop_reason.as_deref(), Some("stop"));
         let clean_json = serde_json::to_value(&clean).unwrap();
         assert!(clean_json.get("truncated").is_none(), "non-truncated wait result must omit truncated: {clean_json}");
+    }
+
+    #[test]
+    fn projected_public_name_preserves_original_uniqueness_and_unambiguous_lookup() {
+        let reg = AgentRegistry::default();
+        let res1 = reg.reserve_name(Some("  SECRET_NAME_1  ")).unwrap();
+        let (entry1, _tx1, mut steer1) = dummy_entry(31, Some("[REDACTED]"));
+        reg.insert(res1, entry1);
+
+        // Duplicate original name (with or without whitespace) is rejected.
+        assert!(reg.reserve_name(Some("SECRET_NAME_1")).is_err());
+        // Duplicate projected public name is also rejected.
+        assert!(reg.reserve_name(Some("[REDACTED]")).is_err());
+
+        // A second distinct original name that also projects to `[REDACTED]` is admitted.
+        let res2 = reg.reserve_name(Some("SECRET_NAME_2")).unwrap();
+        let (entry2, _tx2, mut steer2) = dummy_entry(32, Some("[REDACTED]"));
+        reg.insert(res2, entry2);
+        assert!(reg.reserve_name(Some("SECRET_NAME_2")).is_err());
+
+        // Lookup by original name resolves uniquely without ambiguity.
+        assert_eq!(reg.get("SECRET_NAME_1").unwrap().subagent_id, "child-31");
+        assert_eq!(reg.get("SECRET_NAME_2").unwrap().subagent_id, "child-32");
+        assert!(reg.steer("SECRET_NAME_1", "ping-1".into()).unwrap());
+        assert!(reg.steer("SECRET_NAME_2", "ping-2".into()).unwrap());
+        assert_eq!(steer1.try_recv().unwrap().text, "ping-1");
+        assert_eq!(steer2.try_recv().unwrap().text, "ping-2");
+
+        // `list()` exposes only the projected public `info.name`, never the raw lookup name.
+        let listed = reg.list();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|info| info.name.as_deref() == Some("[REDACTED]")));
+        let serialized = serde_json::to_string(&listed).unwrap();
+        assert!(!serialized.contains("SECRET_NAME_1"));
+        assert!(!serialized.contains("SECRET_NAME_2"));
     }
 }

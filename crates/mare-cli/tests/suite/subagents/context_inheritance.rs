@@ -1082,3 +1082,218 @@ async fn child_transcript_header_projects_name_description_and_phase_fallbacks_o
     })
     .await;
 }
+
+/// Regression: registering literal `"session"` as a secret must not rewrite header `type: "session"`
+/// or break `seed_ids`/`last` chains, a secret in `run_id` must not appear in the directory path on
+/// disk, and a secret used as a JSON object key inside user-supplied `messages` must be projected.
+#[tokio::test]
+async fn child_transcript_preserves_schema_with_literal_session_secret_and_projects_run_id_and_msg_keys() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let sec_run = "RUN_ID_SECRET_W8";
+        let sec_key = "MSG_KEY_SECRET_W8";
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                Step::Reply(vec![Part::Text("child-ok-w8".into())]),
+                Step::Reply(vec![Part::Text("child-sess-w8".into())]),
+            ],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                assert(S:prepare_children(), "parent session must save before starting children")
+                _G.KEEP_W8_RUN = assert(mare.projection.register({sec_run:?}))
+                _G.KEEP_W8_KEY = assert(mare.projection.register({sec_key:?}))
+
+                -- (b) Secret in `run_id` must not appear in directory path while child completes cleanly.
+                local child = mare.subagent.start({{
+                    prompt = "hello child",
+                    cwd = mare.cwd,
+                    run_id = {sec_run:?},
+                    seq = 4,
+                    name = "run-child",
+                    messages = {{
+                        {{ role = "user", content = "hi run" }},
+                        {{ role = "assistant", content = "ack" }},
+                    }},
+                }})
+                local res = child:wait()
+                assert(res.text == "child-ok-w8", mare.json.encode(res))
+
+                -- (a) Registering literal `"session"` must not rewrite `"type": "session"` or prevent startup.
+                _G.KEEP_W8_SESS = assert(mare.projection.register("session"))
+                local sess_child = mare.subagent.start({{
+                    prompt = "hello session child",
+                    cwd = mare.cwd,
+                    run_id = {sec_run:?},
+                    seq = 5,
+                    name = "session-child",
+                    messages = {{
+                        {{ role = "user", content = "hi session" }},
+                        {{ role = "assistant", content = "ack" }},
+                    }},
+                }})
+                pcall(sess_child.wait, sess_child)
+
+                -- (c) Secret used as JSON object key inside user-supplied `messages` is projected on disk.
+                local key_child = mare.subagent.start({{
+                    prompt = "hello key child",
+                    cwd = mare.cwd,
+                    run_id = {sec_run:?},
+                    seq = 6,
+                    messages = {{
+                        {{ role = "user", [{sec_key:?}] = "val-" .. {sec_key:?}, content = "hi key" }},
+                    }},
+                }})
+                pcall(key_child.wait, key_child)
+
+                local files = S:children()
+                assert(#files == 3, "expected 3 child transcript files, got " .. tostring(#files))
+                local path_main, path_sess, path_key
+                for _, f in ipairs(files) do
+                    if f.path:find("004%-") then path_main = f.path end
+                    if f.path:find("005%-") then path_sess = f.path end
+                    if f.path:find("006%-") then path_key = f.path end
+                end
+                return mare.json.encode({{
+                    subagent_id = child:subagent_id(),
+                    sess_subagent_id = sess_child:subagent_id(),
+                    key_subagent_id = key_child:subagent_id(),
+                    path = path_main,
+                    path_sess = path_sess,
+                    path_key = path_key,
+                    ref_sess = _G.KEEP_W8_SESS.reference,
+                    ref_run = _G.KEEP_W8_RUN.reference,
+                    ref_key = _G.KEEP_W8_KEY.reference,
+                }})
+                "#
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let path = out["path"].as_str().unwrap();
+        let path_sess = out["path_sess"].as_str().unwrap();
+        let path_key = out["path_key"].as_str().unwrap();
+        let subagent_id = out["subagent_id"].as_str().unwrap();
+        assert!(!path.contains(sec_run), "raw secret run_id leaked into disk path: {path}");
+        assert!(
+            path.contains(&format!("agents/{subagent_id}/004-{subagent_id}.jsonl")),
+            "expected UUID directory segment for projected run_id: {path}"
+        );
+
+        let disk_body = std::fs::read_to_string(path).unwrap();
+        assert!(!disk_body.contains(sec_run), "raw run_id leaked on disk:\n{disk_body}");
+        let lines: Vec<Value> = disk_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["type"], "session");
+        assert_eq!(lines[0]["run_id"], out["ref_run"]);
+
+        let sess_body = std::fs::read_to_string(path_sess).unwrap();
+        let sess_lines: Vec<Value> = sess_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(sess_lines[0]["type"], "session", "header type must stay structural: {}", sess_lines[0]);
+        assert_eq!(sess_lines[0]["run_id"], out["ref_run"]);
+        assert!(
+            sess_lines[0]["label"].as_str().is_some_and(|s| s.contains(out["ref_sess"].as_str().unwrap())),
+            "header label must still project 'session': {}",
+            sess_lines[0]
+        );
+        let msg0 = sess_lines.iter().find(|e| e["type"] == "message").expect("first seeded message");
+        let msg1 = sess_lines.iter().filter(|e| e["type"] == "message").nth(1).expect("second seeded message");
+        assert_eq!(msg1["parent_entry_id"], msg0["entry_id"], "seeded parent_entry_id chain must stay intact");
+
+        let key_disk_body = std::fs::read_to_string(path_key).unwrap();
+        assert!(!key_disk_body.contains(sec_key), "raw message object key/value leaked on disk:\n{key_disk_body}");
+        let key_lines: Vec<Value> = key_disk_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let key_msg0 = key_lines.iter().find(|e| e["type"] == "message").expect("key-child seeded message");
+        assert!(key_msg0["message"].get(sec_key).is_none(), "raw message key must not remain: {key_msg0}");
+        let ref_key = out["ref_key"].as_str().unwrap();
+        assert!(
+            key_msg0["message"][ref_key].as_str().is_some_and(|s| s.contains(ref_key)),
+            "projected message key and value missing: {key_msg0}"
+        );
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: projecting a subagent's public name must preserve uniqueness on the original name,
+/// resolve uniquely by the original name (`get`/`steer`/`cancel`), and expose only projected names
+/// in `mare.subagent.list()`.
+#[tokio::test]
+async fn subagent_name_uniqueness_and_lookup_survive_secret_projection() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let sec_name = "AGENT_UNIQUE_SECRET_W8";
+        let model = ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("done-w8".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W8_NAME = assert(mare.projection.register({sec_name:?}))
+                local c1 = mare.subagent.start({{
+                    prompt = "first child",
+                    cwd = mare.cwd,
+                    name = {sec_name:?},
+                }})
+                local ok_dup, err_dup = pcall(mare.subagent.start, {{
+                    prompt = "duplicate child",
+                    cwd = mare.cwd,
+                    name = {sec_name:?},
+                }})
+                local by_orig = mare.subagent.get({sec_name:?})
+                local list = mare.subagent.list()
+                local res = c1:wait()
+                return mare.json.encode({{
+                    id = c1:subagent_id(),
+                    ok_dup = ok_dup,
+                    err_dup = tostring(err_dup),
+                    by_orig_id = by_orig and by_orig.subagent_id or nil,
+                    by_orig_name = by_orig and by_orig.name or nil,
+                    list = list,
+                    ref_name = _G.KEEP_W8_NAME.reference,
+                    res_text = res.text,
+                }})
+                "#
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["res_text"], "done-w8");
+        assert_eq!(out["ok_dup"], false, "duplicate original secret-bearing name must be rejected: {out}");
+        assert!(
+            out["err_dup"].as_str().is_some_and(|s| s.contains("duplicate subagent name")),
+            "expected duplicate subagent name error: {out}"
+        );
+        assert_eq!(out["by_orig_id"], out["id"], "lookup by original name must resolve uniquely: {out}");
+        assert_eq!(out["by_orig_name"], out["ref_name"], "get() must expose projected name only: {out}");
+        let list_json = serde_json::to_string(&out["list"]).unwrap();
+        assert!(!list_json.contains(sec_name), "list() leaked raw secret name: {list_json}");
+        assert!(list_json.contains(out["ref_name"].as_str().unwrap()), "list() missing projected name: {list_json}");
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}

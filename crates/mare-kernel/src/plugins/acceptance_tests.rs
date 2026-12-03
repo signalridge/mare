@@ -1206,3 +1206,54 @@ async fn external_native_latch_coroutine_abort_vs_internal_cancel_on_close() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn real_host_reload_abort_drops_unclaimed_retained_jobs() {
+    run_local_bounded("real_host_reload_abort_drops_unclaimed_retained_jobs", async {
+        let k = kernel_with_real_host();
+        register_memory_plugin(
+            &k,
+            "jobs_abort_probe",
+            r#"return {
+                name = "jobs_abort_probe",
+                apply = function()
+                    mare._ja_gen = (mare._ja_gen or 0) + 1
+                    if mare._ja_gen == 2 then
+                        mare._ja_entered:cancel()
+                        mare._ja_gate:wait()
+                    end
+                end,
+            }"#,
+        );
+        k.lua()
+            .load(
+                r#"
+                mare._ja_entered = mare.task.token()
+                mare._ja_gate = mare.task.token()
+                mare._dropped_gens = {}
+                mare.proc = {
+                    drop_unclaimed_retained_jobs = function(gen)
+                        mare._dropped_gens[#mare._dropped_gens + 1] = gen
+                    end,
+                }
+                "#,
+            )
+            .exec()
+            .unwrap();
+        k.start().await.unwrap();
+
+        let k_rel = k.clone();
+        let mut reload_task = tokio::task::spawn_local(async move { k_rel.reload(None).await });
+        eval_async::<()>(&k, "mare._ja_entered:wait()").await;
+
+        reload_task.abort();
+        let _ = (&mut reload_task).await;
+
+        let dropped_gens: Vec<u64> = k.lua().load("return mare._dropped_gens").eval().unwrap();
+        assert_eq!(dropped_gens, vec![1], "aborted reload drop guard must invoke drop_unclaimed_retained_jobs");
+
+        let unconfirmed = k.shutdown_until(tokio::time::Instant::now() + Duration::from_secs(2)).await;
+        assert!(unconfirmed.is_empty(), "{unconfirmed:?}");
+    })
+    .await;
+}
