@@ -8,6 +8,7 @@
     "dev": "npm run sync && astro dev",
     "start": "npm run sync && astro dev",
     "build": "npm run sync && astro build",
+    "check:budget": "node scripts/check-home-budget.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },

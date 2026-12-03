@@ -1,0 +1,284 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 572" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="mare-architecture-title mare-architecture-desc" id="mare-architecture-root" data-diagram="mare-architecture">
+        <title id="mare-architecture-title">Mare high-level runtime architecture</title>
+        <desc id="mare-architecture-desc">Architecture diagram showing TUI, CLI, Headless, ACP, RPC, and Web user surfaces flowing into mare-host Session and the Cordis-Lua Kernel, which connects to Tools and OS Sandbox, LLM Providers and MCP, and Session Store.</desc>
+        <defs>
+      <style>
+      #mare-architecture-root,
+      svg[data-diagram="mare-architecture"] {
+        font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+        --dd-paper: #0e0f17;
+        --dd-ink: #f3f4fb;
+        --dd-muted: #b2b7d1;
+        --dd-soft: #959ab8;
+        --dd-accent: #f59d88;
+        --dd-link: #a5a9ff;
+        --dd-zone-fill: rgba(243,244,251,0.03);
+        --dd-zone-stroke: rgba(243,244,251,0.14);
+        --dd-link-zone-fill: rgba(165,169,255,0.05);
+        --dd-card-fill: #171927;
+        --dd-proc-fill: rgba(23,25,39,0.96);
+        --dd-input-fill: rgba(178,183,209,0.10);
+        --dd-ext-fill: rgba(243,244,251,0.04);
+        --dd-ext-stroke: rgba(243,244,251,0.34);
+        --dd-store-fill: rgba(243,244,251,0.06);
+        --dd-focal-fill: rgba(245,157,136,0.13);
+        --dd-optional-fill: rgba(243,244,251,0.03);
+        --dd-link-fill: rgba(165,169,255,0.12);
+        --dd-link-stroke: rgba(165,169,255,0.48);
+        --dd-tag-ink: rgba(243,244,251,0.38);
+        --dd-tag-soft: rgba(149,154,184,0.45);
+        --dd-tag-ext: rgba(243,244,251,0.30);
+        --dd-tag-muted: rgba(178,183,209,0.45);
+        --dd-tag-accent: rgba(245,157,136,0.55);
+        --dd-rule: rgba(243,244,251,0.14);
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme='dark']) #mare-architecture-root,
+        :root:not([data-theme='dark']) svg[data-diagram="mare-architecture"] {
+          --dd-paper: #f6f7fb;
+          --dd-ink: #141624;
+          --dd-muted: #42465e;
+          --dd-soft: #5b607a;
+          --dd-accent: #b8421e;
+          --dd-link: #4043be;
+          --dd-zone-fill: rgba(20,22,36,0.025);
+          --dd-zone-stroke: rgba(20,22,36,0.12);
+          --dd-link-zone-fill: rgba(64,67,190,0.035);
+          --dd-card-fill: #ffffff;
+          --dd-proc-fill: rgba(255,255,255,0.92);
+          --dd-input-fill: rgba(66,70,94,0.08);
+          --dd-ext-fill: rgba(20,22,36,0.03);
+          --dd-ext-stroke: rgba(20,22,36,0.32);
+          --dd-store-fill: rgba(20,22,36,0.05);
+          --dd-focal-fill: rgba(184,66,30,0.08);
+          --dd-optional-fill: rgba(20,22,36,0.02);
+          --dd-link-fill: rgba(64,67,190,0.10);
+          --dd-link-stroke: rgba(64,67,190,0.42);
+          --dd-tag-ink: rgba(20,22,36,0.38);
+          --dd-tag-soft: rgba(91,96,122,0.45);
+          --dd-tag-ext: rgba(20,22,36,0.28);
+          --dd-tag-muted: rgba(66,70,94,0.45);
+          --dd-tag-accent: rgba(184,66,30,0.50);
+          --dd-rule: rgba(20,22,36,0.12);
+        }
+      }
+      :root[data-theme='light'] #mare-architecture-root,
+      :root[data-theme='light'] svg[data-diagram="mare-architecture"] {
+        --dd-paper: #f6f7fb;
+        --dd-ink: #141624;
+        --dd-muted: #42465e;
+        --dd-soft: #5b607a;
+        --dd-accent: #b8421e;
+        --dd-link: #4043be;
+        --dd-zone-fill: rgba(20,22,36,0.025);
+        --dd-zone-stroke: rgba(20,22,36,0.12);
+        --dd-link-zone-fill: rgba(64,67,190,0.035);
+        --dd-card-fill: #ffffff;
+        --dd-proc-fill: rgba(255,255,255,0.92);
+        --dd-input-fill: rgba(66,70,94,0.08);
+        --dd-ext-fill: rgba(20,22,36,0.03);
+        --dd-ext-stroke: rgba(20,22,36,0.32);
+        --dd-store-fill: rgba(20,22,36,0.05);
+        --dd-focal-fill: rgba(184,66,30,0.08);
+        --dd-optional-fill: rgba(20,22,36,0.02);
+        --dd-link-fill: rgba(64,67,190,0.10);
+        --dd-link-stroke: rgba(64,67,190,0.42);
+        --dd-tag-ink: rgba(20,22,36,0.38);
+        --dd-tag-soft: rgba(91,96,122,0.45);
+        --dd-tag-ext: rgba(20,22,36,0.28);
+        --dd-tag-muted: rgba(66,70,94,0.45);
+        --dd-tag-accent: rgba(184,66,30,0.50);
+        --dd-rule: rgba(20,22,36,0.12);
+      }
+      svg[data-diagram="mare-architecture"] .dd-paper,
+      svg[data-diagram="mare-architecture"] .dd-mask { fill: var(--dd-paper); fill-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-zone { fill: var(--dd-zone-fill); stroke: var(--dd-zone-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-link-zone { fill: var(--dd-link-zone-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-card { fill: var(--dd-card-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-proc { fill: var(--dd-proc-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-focal,
+      svg[data-diagram="mare-architecture"] .dd-accent-box { fill: var(--dd-focal-fill); stroke: var(--dd-accent); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-input { fill: var(--dd-input-fill); stroke: var(--dd-soft); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-ext { fill: var(--dd-ext-fill); stroke: var(--dd-ext-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-store { fill: var(--dd-store-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-optional { fill: var(--dd-optional-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-link-box { fill: var(--dd-link-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-tag-ink { fill: transparent; stroke: var(--dd-tag-ink); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-tag-soft { fill: transparent; stroke: var(--dd-tag-soft); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-tag-ext { fill: transparent; stroke: var(--dd-tag-ext); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-tag-muted { fill: transparent; stroke: var(--dd-tag-muted); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-tag-accent { fill: transparent; stroke: var(--dd-tag-accent); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-ink,
+      svg[data-diagram="mare-architecture"] .dd-ink-fill { fill: var(--dd-ink); }
+      svg[data-diagram="mare-architecture"] .dd-muted { fill: var(--dd-muted); }
+      svg[data-diagram="mare-architecture"] .dd-soft { fill: var(--dd-soft); }
+      svg[data-diagram="mare-architecture"] .dd-accent { fill: var(--dd-accent); }
+      svg[data-diagram="mare-architecture"] .dd-link { fill: var(--dd-link); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-ink { stroke: var(--dd-ink); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-muted { stroke: var(--dd-muted); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-soft { stroke: var(--dd-soft); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-accent { stroke: var(--dd-accent); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-link { stroke: var(--dd-link); }
+      svg[data-diagram="mare-architecture"] .dd-stroke-zone { stroke: var(--dd-link-stroke); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-rule,
+      svg[data-diagram="mare-architecture"] .dd-divider { stroke: var(--dd-rule); stroke-opacity: 1; }
+      svg[data-diagram="mare-architecture"] .dd-arrow-muted { fill: var(--dd-muted); }
+      svg[data-diagram="mare-architecture"] .dd-arrow-accent { fill: var(--dd-accent); }
+      svg[data-diagram="mare-architecture"] .dd-arrow-link { fill: var(--dd-link); }
+      svg[data-diagram="mare-architecture"] .dd-arrow-open-link { stroke: var(--dd-link); }
+    </style>
+          <marker id="mare-architecture-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-muted" points="0 0, 8 3, 0 6" fill="#42465e"/></marker>
+          <marker id="mare-architecture-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-accent" points="0 0, 8 3, 0 6" fill="#b8421e"/></marker>
+          <marker id="mare-architecture-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-link" points="0 0, 8 3, 0 6" fill="#4043be"/></marker>
+        </defs>
+
+        <!-- Background paper -->
+        <rect class="dd-paper" width="100%" height="100%" fill="#f6f7fb"/>
+
+        <!-- Zones (drawn before arrows and nodes) -->
+        <rect class="dd-zone" x="32" y="48" width="184" height="420" rx="8" fill="#141624" stroke="#141624" stroke-width="0.8" fill-opacity="0.025" stroke-opacity="0.12"/>
+        <rect class="dd-mask" x="48" y="52" width="76" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="86" y="61" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">SURFACES</text>
+
+        <rect class="dd-zone" x="316" y="48" width="288" height="420" rx="8" fill="#141624" stroke="#141624" stroke-width="0.8" fill-opacity="0.025" stroke-opacity="0.12"/>
+        <rect class="dd-mask" x="332" y="52" width="140" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="402" y="61" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">MARE KERNEL &amp; HOST</text>
+
+        <rect class="dd-zone" x="700" y="48" width="232" height="420" rx="8" fill="#141624" stroke="#141624" stroke-width="0.8" fill-opacity="0.025" stroke-opacity="0.12"/>
+        <rect class="dd-mask" x="716" y="52" width="124" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="778" y="61" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">BACKENDS &amp; STATE</text>
+
+        <!-- Connectors (drawn before labels and nodes) -->
+        <!-- 1. TUI & CLI -> mare-host Session -->
+        <line class="dd-stroke-muted" x1="200" y1="128" x2="332" y2="128" stroke="#42465e" stroke-width="1.2" marker-end="url(#mare-architecture-arrow)"/>
+        <!-- 2. Headless & CI -> mare-host Session -->
+        <path class="dd-stroke-muted" d="M 200,260 H 268 Q 276,260 276,252 V 160 Q 276,152 284,152 H 332" fill="none" stroke="#42465e" stroke-width="1.2" marker-end="url(#mare-architecture-arrow)"/>
+        <!-- 3. ACP, RPC & Web -> mare-host Session -->
+        <path class="dd-stroke-link" d="M 200,392 H 288 Q 296,392 296,384 V 188 Q 296,180 304,180 H 332" fill="none" stroke="#4043be" stroke-width="1.2" marker-end="url(#mare-architecture-arrow-link)"/>
+        <!-- 4. mare-host Session -> Cordis-Lua Kernel (focal flow) -->
+        <line class="dd-stroke-accent" x1="408" y1="208" x2="408" y2="316" stroke="#b8421e" stroke-width="1.4" marker-end="url(#mare-architecture-arrow-accent)"/>
+        <!-- 5. Cordis-Lua Kernel -> mare-host Session (events / UI updates return) -->
+        <line class="dd-stroke-muted" x1="512" y1="316" x2="512" y2="208" stroke="#42465e" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#mare-architecture-arrow)"/>
+        <!-- 6. Cordis-Lua Kernel -> Tools & OS Sandbox -->
+        <path class="dd-stroke-muted" d="M 588,340 H 612 Q 620,340 620,332 V 136 Q 620,128 628,128 H 716" fill="none" stroke="#42465e" stroke-width="1.2" marker-end="url(#mare-architecture-arrow)"/>
+        <!-- 7. Cordis-Lua Kernel -> LLM Providers & MCP -->
+        <path class="dd-stroke-link" d="M 588,364 H 632 Q 640,364 640,356 V 268 Q 640,260 648,260 H 716" fill="none" stroke="#4043be" stroke-width="1.2" marker-end="url(#mare-architecture-arrow-link)"/>
+        <!-- 8. Cordis-Lua Kernel -> Session Store & Snap -->
+        <line class="dd-stroke-muted" x1="588" y1="392" x2="716" y2="392" stroke="#42465e" stroke-width="1.2" marker-end="url(#mare-architecture-arrow)"/>
+
+        <!-- Arrow labels on opaque masks (6-10px clear of stroke) -->
+        <rect class="dd-mask" x="232" y="108" width="68" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="266" y="117" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TUI STREAM</text>
+
+        <rect class="dd-mask" x="208" y="240" width="60" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="238" y="249" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ONE-SHOT</text>
+
+        <rect class="dd-mask" x="216" y="372" width="64" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="248" y="381" fill="#4043be" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RPC / ACP</text>
+
+        <rect class="dd-mask" x="324" y="256" width="76" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-accent" x="362" y="265" fill="#b8421e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">BOOT &amp; HOOKS</text>
+
+        <rect class="dd-mask" x="520" y="256" width="76" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="558" y="265" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EVENTS &amp; UI</text>
+
+        <rect class="dd-mask" x="632" y="108" width="68" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="666" y="117" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">OS SANDBOX</text>
+
+        <rect class="dd-mask" x="648" y="240" width="60" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="678" y="249" fill="#4043be" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LLM + MCP</text>
+
+        <rect class="dd-mask" x="612" y="372" width="80" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="652" y="381" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">JSONL + SNAP</text>
+
+        <!-- Nodes (opaque paper mask + styled box + rectangular tag + title + sublabel) -->
+        <!-- Node 1: TUI & CLI (input) -->
+        <rect class="dd-mask" x="48" y="84" width="152" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-input" x="48" y="84" width="152" height="88" rx="6" fill="#42465e" stroke="#5b607a" stroke-width="1" fill-opacity="0.08"/>
+        <rect class="dd-tag-soft" x="56" y="92" width="32" height="12" rx="2" fill="none" stroke="#5b607a" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-soft" x="72" y="101" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text class="dd-ink" x="124" y="128" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">TUI &amp; CLI</text>
+        <text class="dd-muted" x="124" y="146" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mare · mare-tui</text>
+
+        <!-- Node 2: Headless & CI (input) -->
+        <rect class="dd-mask" x="48" y="216" width="152" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-input" x="48" y="216" width="152" height="88" rx="6" fill="#42465e" stroke="#5b607a" stroke-width="1" fill-opacity="0.08"/>
+        <rect class="dd-tag-soft" x="56" y="224" width="32" height="12" rx="2" fill="none" stroke="#5b607a" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-soft" x="72" y="233" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text class="dd-ink" x="124" y="260" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Headless &amp; CI</text>
+        <text class="dd-muted" x="124" y="278" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">-p · --json</text>
+
+        <!-- Node 3: ACP, RPC & Web (external) -->
+        <rect class="dd-mask" x="48" y="348" width="152" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-ext" x="48" y="348" width="152" height="88" rx="6" fill="#141624" stroke="#141624" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.32"/>
+        <rect class="dd-tag-ext" x="56" y="356" width="32" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.28"/>
+        <text class="dd-soft" x="72" y="365" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+        <text class="dd-ink" x="124" y="392" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">ACP, RPC &amp; Web</text>
+        <text class="dd-muted" x="124" y="410" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">acp · --rpc · --web</text>
+
+        <!-- Node 4: mare-host Session (backend) -->
+        <rect class="dd-mask" x="332" y="96" width="256" height="112" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-card" x="332" y="96" width="256" height="112" rx="6" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <rect class="dd-tag-ink" x="340" y="104" width="36" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.38"/>
+        <text class="dd-ink" x="358" y="113" fill="#141624" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
+        <text class="dd-ink" x="460" y="148" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">mare-host Session</text>
+        <text class="dd-muted" x="460" y="166" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">HostManager · SessionRuntime</text>
+
+        <!-- Node 5: Cordis-Lua Kernel (focal coral) -->
+        <rect class="dd-mask" x="332" y="316" width="256" height="112" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-focal" x="332" y="316" width="256" height="112" rx="6" fill="#b8421e" stroke="#b8421e" stroke-width="1.2" fill-opacity="0.08"/>
+        <rect class="dd-tag-accent" x="340" y="324" width="36" height="12" rx="2" fill="none" stroke="#b8421e" stroke-width="0.8" stroke-opacity="0.50"/>
+        <text class="dd-accent" x="358" y="333" fill="#b8421e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text class="dd-ink" x="460" y="368" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Cordis-Lua Kernel</text>
+        <text class="dd-muted" x="460" y="386" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mare-kernel · Plugin Sandbox</text>
+
+        <!-- Node 6: Tools & OS Sandbox (backend) -->
+        <rect class="dd-mask" x="716" y="84" width="200" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-card" x="716" y="84" width="200" height="88" rx="6" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <rect class="dd-tag-ink" x="724" y="92" width="36" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.38"/>
+        <text class="dd-ink" x="742" y="101" fill="#141624" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXEC</text>
+        <text class="dd-ink" x="816" y="128" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Tools &amp; OS Sandbox</text>
+        <text class="dd-muted" x="816" y="146" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">bwrap · Landlock · Seatbelt</text>
+
+        <!-- Node 7: LLM Providers & MCP (external) -->
+        <rect class="dd-mask" x="716" y="216" width="200" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-ext" x="716" y="216" width="200" height="88" rx="6" fill="#141624" stroke="#141624" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.32"/>
+        <rect class="dd-tag-ext" x="724" y="224" width="32" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.28"/>
+        <text class="dd-soft" x="740" y="233" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+        <text class="dd-ink" x="816" y="260" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">LLM Providers &amp; MCP</text>
+        <text class="dd-muted" x="816" y="278" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">OpenAI · Anthropic · MCP</text>
+
+        <!-- Node 8: Session Store & Snap (store) -->
+        <rect class="dd-mask" x="716" y="348" width="200" height="88" rx="6" fill="#f6f7fb"/>
+        <rect class="dd-store" x="716" y="348" width="200" height="88" rx="6" fill="#141624" stroke="#42465e" stroke-width="1" fill-opacity="0.05"/>
+        <rect class="dd-tag-muted" x="724" y="356" width="40" height="12" rx="2" fill="none" stroke="#42465e" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-muted" x="744" y="365" fill="#42465e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text class="dd-ink" x="816" y="392" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Session Store &amp; Snap</text>
+        <text class="dd-muted" x="816" y="410" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mare-store JSONL · rewind</text>
+
+        <!-- Legend strip -->
+        <line class="dd-rule" x1="32" y1="492" x2="932" y2="492" stroke="#141624" stroke-width="0.8" stroke-opacity="0.12"/>
+        <text class="dd-muted" x="32" y="510" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+
+        <rect class="dd-focal" x="32" y="528" width="14" height="10" rx="2" fill="#b8421e" stroke="#b8421e" stroke-width="1" fill-opacity="0.08"/>
+        <text class="dd-muted" x="52" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Focal kernel</text>
+
+        <rect class="dd-card" x="148" y="528" width="14" height="10" rx="2" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <text class="dd-muted" x="168" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Rust host / exec</text>
+
+        <rect class="dd-store" x="280" y="528" width="14" height="10" rx="2" fill="#141624" stroke="#42465e" stroke-width="1" fill-opacity="0.05"/>
+        <text class="dd-muted" x="300" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Durable store</text>
+
+        <rect class="dd-input" x="400" y="528" width="14" height="10" rx="2" fill="#42465e" stroke="#5b607a" stroke-width="1" fill-opacity="0.08"/>
+        <text class="dd-muted" x="420" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">CLI surface</text>
+
+        <rect class="dd-ext" x="516" y="528" width="14" height="10" rx="2" fill="#141624" stroke="#141624" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.32"/>
+        <text class="dd-muted" x="536" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">External I/O</text>
+
+        <line class="dd-stroke-accent" x1="636" y1="533" x2="664" y2="533" stroke="#b8421e" stroke-width="1.4" marker-end="url(#mare-architecture-arrow-accent)"/>
+        <text class="dd-muted" x="672" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Kernel dispatch</text>
+
+        <line class="dd-stroke-link" x1="772" y1="533" x2="800" y2="533" stroke="#4043be" stroke-width="1.2" marker-end="url(#mare-architecture-arrow-link)"/>
+        <text class="dd-muted" x="808" y="536" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Protocol / API</text>
+      </svg>

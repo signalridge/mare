@@ -87,6 +87,8 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 ## Handshake
 
+![Mare RPC, WebSocket, and ACP session lifecycle showing initialize, ring resume vs baseline catch-up, turn streaming, approvals, and shutdown](../../assets/diagrams/rpc-session-flow.svg)
+
 `initialize` must be the first request and runs at most once per connection. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection. Use `connection.set_capabilities` to change capabilities later on the same connection.
 
 ```json

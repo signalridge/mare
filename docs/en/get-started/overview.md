@@ -40,6 +40,8 @@ Core boundaries:
 
 In-process Lua (`init.lua` and plugins) runs in the extension layer shared by every front end.
 
+![Mare high-level runtime architecture connecting user surfaces, mare-host session, Cordis-Lua kernel, and backends](../../assets/diagrams/mare-architecture.svg)
+
 ## Scope and roadmap
 
 Deferred to later releases: `ralph`, `lsp`, `model-router`, and `worktree` plugins, `/import`, and HTML/JSONL session export (implementable as third-party plugins in the meantime).

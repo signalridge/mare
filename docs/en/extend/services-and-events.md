@@ -4,6 +4,8 @@ How plugins talk to each other: providing and replacing services, the event disp
 
 ## Services
 
+![Cordis-Lua fiber and service lifecycle from Defined, LOADING, and Providing to ACTIVE, with PENDING, reload rollback, and effect cleanup](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### Use a service
 
 Name the services you need in `inject`. They are then available as `ctx.<name>`, or through `ctx:get(name)`. Call methods with a colon.
