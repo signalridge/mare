@@ -1109,3 +1109,143 @@ async fn below_editor_dock_respects_global_clip_and_competing_widgets() {
     })
     .await;
 }
+
+/// Issue #776: unfocused footer hints appear without overflow, focus footer never evicts a row at
+/// `max_height = 2`, summary/narrow `scroll_cap == 0` views never advertise unreachable `↓`, grey
+/// argument hint allows `<Down>` dock entry, and returning from a dock-opened child view restores
+/// selection and focus.
+#[tokio::test]
+async fn dock_unfocused_hints_tight_budget_no_eviction_grey_hint_and_focus_restore_repro_776() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // 1. Single openable non-cancellable workflow (`below_n == 0`): unfocused footer shows `↓ focus · Enter view`
+        // without advertising `x stop` or `x to stop`.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-solo", kind = "workflow", label = "solo-wf", phase = "scan" })
+            "#,
+        )
+        .await;
+        t.until("unfocused single-row workflow shows helpful footer", |s| {
+            s.contains("solo-wf") && s.contains("↓ focus · Enter view")
+        })
+        .await;
+        assert!(!t.screen().contains("x stop") && !t.screen().contains("x to stop"), "{}", t.screen());
+
+        // 2. Tight `max_height = 2` with 2 active subagents: focusing via <Down> must NOT evict row 2.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:finish("wf-solo", "completed")
+            mare.subagent = mare.subagent or {}
+            mare.subagent.open_transcript = function()
+                return {
+                    snapshot = function() return { live = true, status = "running", messages = {}, active_items = {}, queue = {} } end,
+                    next_event = function() mare.task.sleep(60000); return nil end,
+                    close = function() end,
+                }
+            end
+            ts:register({ task_id = "t-one", kind = "subagent", label = "dock-one", subagent_id = "sub-1", cancellable = true })
+            ts:register({ task_id = "t-two", kind = "subagent", label = "dock-two", subagent_id = "sub-2", cancellable = true })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("two rows render under max_height=2", |s| s.contains("dock-one") && s.contains("dock-two")).await;
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focusing dock under max_height=2 keeps both rows visible", |s| {
+            s.contains("▸") && s.contains("dock-one") && s.contains("dock-two")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down reaches dock-two under max_height=2", |s| {
+            s.lines().any(|l| l.contains("▸") && l.contains("dock-two")) && s.contains("dock-one")
+        })
+        .await;
+
+        // 3. Opening `dock-two` via dock Enter and closing with Esc restores dock focus on `dock-two`.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("dock-two child view opens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns focus to dock with dock-two selected", |s| {
+            !s.contains("Steer dock-two") && s.lines().any(|l| l.contains("▸") && l.contains("dock-two"))
+        })
+        .await;
+
+        // Also test Ctrl+T (`view.close`) restores dock focus, while direct `open_task` does NOT focus dock on Esc.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.until("footer visible at max_height=6", |s| s.contains("Enter to view")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("dock-two reopens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("Ctrl+T restores dock focus on dock-two", |s| {
+            !s.contains("Steer dock-two") && s.lines().any(|l| l.contains("▸") && l.contains("dock-two"))
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc blurs dock", |s| !s.contains("Enter to view")).await;
+
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("t-two"))"#).await;
+        t.until("direct open_task view opens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("direct open_task closes back to unfocused dock", |s| {
+            !s.contains("Steer dock-two") && s.contains("↓ focus · Enter view · x stop")
+        })
+        .await;
+        assert!(!t.screen().contains("▸") && !t.screen().contains("Enter to view"), "{}", t.screen());
+
+        // 4. Grey argument hint (`/config `) with closed popup must allow <Down> into dock.
+        t.vt.type_str("/config ");
+        t.until("grey argument hint shown", |s| s.contains("[filter]")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down enters dock despite grey argument hint", |s| {
+            s.contains("▸") && s.contains("Enter to view")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+
+        // 5. Unreachable `↓` suppression when `scroll_cap == 0` under waiting overflow / summary / narrow.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:update({ task_id = "t-one", waiting = true, waiting_reason = "Waiting for approval" })
+            ts:update({ task_id = "t-two", waiting = true, waiting_reason = "Waiting for approval" })
+            ts:register({ task_id = "t-three", kind = "subagent", label = "dock-three", subagent_id = "sub-3", cancellable = true })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("max_height=2 waiting overflow omits unreachable ↓", |s| {
+            s.contains("! dock-one") && s.contains("more")
+        })
+        .await;
+        let overflow_screen = t.screen();
+        assert!(
+            !overflow_screen.contains("↓ 1 more") && !overflow_screen.contains("↓ to scroll"),
+            "scroll_cap==0 footer must not advertise unreachable ↓:\n{overflow_screen}"
+        );
+
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.vt.resize(40, 11);
+        t.until("summary_only 40x11 omits ↓", |s| s.contains("● 3 agents")).await;
+        assert!(!t.screen().contains("↓"), "summary_only must not show ↓:\n{}", t.screen());
+
+        t.vt.resize(42, 12);
+        t.until("narrow_ultra_short 42x12 with waiting rows omits unreachable ↓", |s| {
+            s.contains("● 3 agents") && !s.contains("↓")
+        })
+        .await;
+    })
+    .await;
+}

@@ -389,6 +389,9 @@ return function(ctx, cfg, store, peers, svc)
 	function M.back()
 		local tsvc = tasks_svc()
 		local cur_v = tsvc and tsvc.current_view and tsvc:current_view()
+		if cur_v and cur_v.from_agents ~= true then
+			return false
+		end
 		local cur_id = ui.transcript_id and ui.transcript_id() or nil
 		local vid = (cur_id and task_views[cur_id] and cur_id)
 			or (cur_v and cur_v.from_agents and cur_v.view_id and task_views[cur_v.view_id] and cur_v.view_id)
@@ -413,7 +416,7 @@ return function(ctx, cfg, store, peers, svc)
 	end
 
 	--- Alt+←/→ in a member's view: the previous / next member with a conversation (wrapping);
-	--- elsewhere declines
+	--- elsewhere declines. Outside /agents, scopes siblings to the active parent/context in active dock order.
 	function M.step(delta)
 		local tsvc = tasks_svc()
 		local cur_v = tsvc and tsvc.current_view and tsvc:current_view()
@@ -422,13 +425,13 @@ return function(ctx, cfg, store, peers, svc)
 		local from_agents = false
 		local cur_key = nil
 		local cur_subagent_id = nil
-		if cur_id and task_views[cur_id] then
+		if cur_v then
+			from_agents = cur_v.from_agents == true
+			cur_key = from_agents and cur_id and task_views[cur_id] or nil
+			cur_subagent_id = cur_v.subagent_id
+		elseif cur_id and task_views[cur_id] then
 			from_agents = true
 			cur_key = task_views[cur_id]
-			cur_subagent_id = cur_v and cur_v.subagent_id
-		elseif cur_v and cur_v.subagent_id then
-			from_agents = cur_v.from_agents == true
-			cur_subagent_id = cur_v.subagent_id
 		elseif cur_t then
 			from_agents = true
 			cur_key = views[cur_t]
@@ -437,14 +440,69 @@ return function(ctx, cfg, store, peers, svc)
 		end
 
 		if not from_agents and tsvc and tsvc.all then
-			local tasks_list = {}
-			local at = nil
-			for _, task in ipairs(tsvc:all()) do
-				if task.kind == "subagent" and task.subagent_id then
-					tasks_list[#tasks_list + 1] = task
-					if cur_v and task.task_id == cur_v.task_id then
-						at = #tasks_list
+			local all = tsvc:all()
+			local cur_task = nil
+			for _, task in ipairs(all) do
+				if cur_v and task.task_id == cur_v.task_id then
+					cur_task = task
+					break
+				end
+			end
+			if not cur_task then
+				return true
+			end
+			local function is_terminal_status(st)
+				return st == "completed" or st == "failed" or st == "cancelled" or st == "interrupted"
+			end
+			local function is_openable_task(t)
+				return t.subagent_id ~= nil or t.kind == "workflow"
+			end
+			local target_parent = cur_task.parent_id
+			local pinned, workflows, others = {}, {}, {}
+			for idx, task in ipairs(all) do
+				if
+					task.parent_id == target_parent
+					and is_openable_task(task)
+					and (not is_terminal_status(task.status) or task.task_id == cur_task.task_id)
+				then
+					local entry = { task = task, idx = idx }
+					if task.waiting then
+						pinned[#pinned + 1] = entry
+					elseif target_parent == nil and task.kind == "workflow" then
+						workflows[#workflows + 1] = entry
+					else
+						others[#others + 1] = entry
 					end
+				end
+			end
+			table.sort(pinned, function(a, b)
+				local pa = (type(a.task.metrics) == "table" and a.task.metrics.waiting_place) or 999999
+				local pb = (type(b.task.metrics) == "table" and b.task.metrics.waiting_place) or 999999
+				if pa ~= pb then
+					return pa < pb
+				end
+				local sa = a.task.started_at_ms or 0
+				local sb = b.task.started_at_ms or 0
+				if sa ~= sb then
+					return sa < sb
+				end
+				return a.idx < b.idx
+			end)
+			local tasks_list = {}
+			for _, e in ipairs(pinned) do
+				tasks_list[#tasks_list + 1] = e.task
+			end
+			for _, e in ipairs(workflows) do
+				tasks_list[#tasks_list + 1] = e.task
+			end
+			for _, e in ipairs(others) do
+				tasks_list[#tasks_list + 1] = e.task
+			end
+			local at = nil
+			for i, task in ipairs(tasks_list) do
+				if task.task_id == cur_task.task_id then
+					at = i
+					break
 				end
 			end
 			if not at or #tasks_list < 2 then

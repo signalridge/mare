@@ -1289,3 +1289,181 @@ async fn subagent_view_composer_cursor_movement_and_modal_cursor_suppression() {
     })
     .await;
 }
+
+/// Issue #779: custom child headers in `tasks/view.lua` render live generated key help below the
+/// header row, hiding composer-captured printable keys (`g`/`G`/`/`) while editable and keeping
+/// child composer text input functional, then revealing read-only shortcuts once finished.
+#[tokio::test]
+async fn subagent_view_dynamic_header_keys_and_editable_typing_repro_779() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 120, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            mare.subagent = mare.subagent or {}
+            mare.subagent.open_transcript = function()
+                return {
+                    snapshot = function() return { live = true, status = "running", messages = {}, active_items = {}, queue = {} } end,
+                    next_event = function() mare.task.sleep(60000); return nil end,
+                    close = function() end,
+                }
+            end
+            ts:register({ task_id = "t-hdr", kind = "subagent", label = "hdr-worker", subagent_id = "sub-hdr", cancellable = true })
+            assert(ts:open_task("t-hdr"))
+            "#,
+        )
+        .await;
+
+        t.until("custom header + dynamic key help render together", |s| {
+            s.contains("hdr-worker")
+                && s.contains("Esc/Alt+↑ parent")
+                && s.contains("Alt+←/Alt+→ sibling")
+                && s.contains("Alt+X cancel")
+                && s.contains("↑/↓ PgUp/PgDn Home/End")
+        })
+        .await;
+        let editable_screen = t.screen();
+        assert!(
+            !editable_screen.contains("g/G") && !editable_screen.contains("/ search"),
+            "editable composer captures printable g/G// so help must not advertise them:\n{editable_screen}"
+        );
+
+        // Printable keys (`g`, `/`, `q`) type into the child composer cleanly rather than running view actions.
+        t.vt.type_str("g/qhello");
+        t.until("printable text enters child composer", |s| s.contains("g/qhello")).await;
+
+        // Rebinding `tasks.cancel` and `tasks.parent` to reachable non-text keys updates child header help.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.keymap.set("transcript", "<M-c>", "tasks.cancel")
+            mare.keymap.set("transcript", "<M-p>", "tasks.parent")
+            "#,
+        )
+        .await;
+        t.until("header updates for custom cancel/parent bindings", |s| {
+            s.contains("Alt+C cancel") && s.contains("Alt+P parent")
+        })
+        .await;
+
+        // Once the child finishes, read-only mode reveals `g/G` and `/ search`.
+        exec(&t.vt.host, r#"C.cordis:get("tasks"):finish("t-hdr", "completed")"#).await;
+        t.until("read-only view reveals g/G and / search", |s| {
+            s.contains("Read-only — subagent completed") && s.contains("g/G") && s.contains("/ search")
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Issue #780: `Alt+Left` / `Alt+Right` outside `/agents` scopes siblings to the active parent
+/// context in active dock order (including workflows, excluding finished tasks and unrelated parents),
+/// and ignores stale `/agents` history when opened from the dock.
+#[tokio::test]
+async fn subagent_view_alt_arrow_scopes_siblings_and_dock_order_repro_780() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 120, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            mare.subagent = mare.subagent or {}
+            mare.subagent.open_transcript = function()
+                return {
+                    snapshot = function() return { live = true, status = "running", messages = {}, active_items = {}, queue = {} } end,
+                    next_event = function() mare.task.sleep(60000); return nil end,
+                    close = function() end,
+                }
+            end
+            ts:register({ task_id = "t-old", kind = "subagent", label = "old-finished", subagent_id = "sub-old" })
+            ts:finish("t-old", "completed")
+
+            ts:register({ task_id = "solo-1", kind = "subagent", label = "solo-one", subagent_id = "s-solo-1" })
+            ts:register({ task_id = "wf-a", kind = "workflow", label = "wf-alpha", phase = "plan" })
+            ts:register({ task_id = "wf-a1", kind = "subagent", label = "a-first", subagent_id = "s-a1", parent_id = "wf-a" })
+            ts:register({ task_id = "wf-a2", kind = "subagent", label = "a-waiting", subagent_id = "s-a2", parent_id = "wf-a", waiting = true, waiting_reason = "Waiting" })
+            ts:register({ task_id = "wf-a-done", kind = "subagent", label = "a-finished", subagent_id = "s-ad", parent_id = "wf-a" })
+            ts:finish("wf-a-done", "completed")
+
+            ts:register({ task_id = "wf-b", kind = "workflow", label = "wf-beta", phase = "run" })
+            ts:register({ task_id = "wf-b1", kind = "subagent", label = "b-only", subagent_id = "s-b1", parent_id = "wf-b" })
+            ts:register({ task_id = "solo-2", kind = "subagent", label = "solo-two", subagent_id = "s-solo-2" })
+            "#,
+        )
+        .await;
+
+        // 1. Children inside `wf-a` cycle ONLY between active `wf-a1` and `wf-a2`.
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("wf-a1", { from_agents = false }))"#).await;
+        t.until("wf-a1 opens", |s| s.contains("Steer a-first")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("Alt+Right moves to sibling a-waiting inside wf-a", |s| s.contains("Steer a-waiting")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("Alt+Right wraps back to a-first without crossing to wf-b, solo, or finished", |s| {
+            s.contains("Steer a-first")
+        })
+        .await;
+
+        // 2. Single active child inside `wf-b` stays scoped to `wf-b`.
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("wf-b1", { from_agents = false }))"#).await;
+        t.until("wf-b1 opens", |s| s.contains("Steer b-only")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.step().await;
+        assert!(t.screen().contains("Steer b-only"), "single workflow child must stay scoped:\n{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("wf-b1 closes", |s| !s.contains("Steer b-only")).await;
+
+        // 3. Root tasks step in dock root order (`wf-alpha` -> `wf-beta` -> `solo-one` -> `solo-two`),
+        // never descending into children or finished `old-finished`.
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("wf-a", { from_agents = false }))"#).await;
+        t.until("wf-alpha workflow opens", |s| s.contains("Workflow overview") && s.contains("wf-alpha")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("steps to wf-beta", |s| s.contains("Workflow overview") && s.contains("wf-beta")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("steps to solo-one", |s| s.contains("Steer solo-one")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("steps to solo-two", |s| s.contains("Steer solo-two")).await;
+        t.key(KeyCode::Right, Modifiers::ALT);
+        t.until("wraps back to wf-alpha", |s| s.contains("Workflow overview") && s.contains("wf-alpha")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("root view closes", |s| !s.contains("Workflow overview")).await;
+
+        // 4. Stale /agents visit on `solo-one` closed with Ctrl+T must not hijack Esc when later
+        // opened from the dock.
+        exec(&t.vt.host, r#"C.cordis:emit("subagent/started", { subagent_id = "s-solo-1", label = "solo-one" })"#).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("/agents opens", |s| s.contains("Agents") && s.contains("solo-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("solo-one opens from /agents", |s| s.contains("Esc list") && s.contains("Steer solo-one")).await;
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("Ctrl+T closes /agents child view", |s| !s.contains("Steer solo-one")).await;
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused", |s| s.contains("Enter to view")).await;
+        // Navigate to `solo-one` in dock and open it.
+        for _ in 0..8 {
+            if t.screen().lines().any(|l| l.contains("▸") && l.contains("solo-one")) {
+                break;
+            }
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        assert!(t.screen().lines().any(|l| l.contains("▸") && l.contains("solo-one")), "{}", t.screen());
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("solo-one opens from dock", |s| s.contains("parent") && s.contains("Steer solo-one")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns focus to dock instead of reopening /agents", |s| {
+            !s.contains("Steer solo-one")
+                && !s.contains("sessions (/resume)")
+                && s.lines().any(|l| l.contains("▸") && l.contains("solo-one"))
+        })
+        .await;
+    })
+    .await;
+}

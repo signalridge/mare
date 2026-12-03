@@ -18,11 +18,33 @@ end
 
 local PRETTY = { left = "←", right = "→", up = "↑", down = "↓" }
 
---- the shortest input key bound to the `agents` action, as a hint shows it ("←"), or nil
-function M.agents_key()
+local function editor_is_empty()
+	if mare and mare.ui and type(mare.ui.get_editor) == "function" then
+		local ok, txt = pcall(mare.ui.get_editor)
+		if ok and type(txt) == "string" then
+			return txt == ""
+		end
+	end
+	return true
+end
+
+--- the shortest currently-reachable input key bound to the `agents` action, as a hint shows it ("←"), or nil
+function M.agents_key(empty)
+	if empty == nil then
+		empty = editor_is_empty()
+	end
+	local resolve = mare and mare.keymap and mare.keymap.resolve
 	local best
 	for _, k in ipairs(mare.keymap.hint("agents", "editor")) do
-		if not best or #k < #best or (#k == #best and k < best) then
+		local active = true
+		if type(resolve) == "function" then
+			local res = resolve("editor", k, { editor_empty = empty })
+			local cand = type(res) == "table" and type(res.candidates) == "table" and res.candidates[1]
+			active = cand ~= nil and cand.action == "agents"
+		elseif empty == false then
+			active = false
+		end
+		if active and (not best or #k < #best or (#k == #best and k < best)) then
 			best = k
 		end
 	end
@@ -45,7 +67,7 @@ function M.render(labels)
 		spans[#spans + 1] = U.Span((" (+%d)"):format(#labels - 1), "MareDim")
 	end
 	spans[#spans + 1] = U.Span("  · answered in order", "MareDim")
-	-- where to see them: the agents screen, only while its action has a key
+	-- where to see them: the agents screen, only while a bound key reaches `agents`
 	local key = M.agents_key()
 	if key then
 		spans[#spans + 1] = U.Span(" · " .. key .. " for agents", "MareDim")
