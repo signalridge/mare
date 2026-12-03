@@ -10,6 +10,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - "crates/**"
+      - "scripts/release_manifests.py"
+      - "scripts/test_nur_derivation.py"
       - ".github/workflows/nix.yaml"
   workflow_dispatch:
   workflow_call:
@@ -70,6 +72,11 @@ jobs:
           env -i HOME="$tmp/home" MARE_HOME="$tmp/home" PATH="/nonexistent" \
             "$PWD/result/bin/mare" plugin sync
           grep -F '"local/smoke"' "$tmp/home/config/mare-lock.json"
+      - name: Test NUR derivation packaging and clean-PATH git fallback
+        run: |
+          set -euo pipefail
+          python3 scripts/test_nur_derivation.py --self-test
+          python3 scripts/test_nur_derivation.py --mare-bin "$PWD/result/bin/mare"
 
   devshell:
     name: Dev Shell

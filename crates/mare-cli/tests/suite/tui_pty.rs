@@ -3153,3 +3153,69 @@ fn issue207_pty_wayland_and_wsl_clipboard_image_paste() {
     p_wslg.send(b"\x04");
     assert!(p_wslg.wait_exit(15));
 }
+
+#[cfg(unix)]
+#[test]
+fn completion_notification_emits_osc_without_focus_reports_and_suppresses_when_focused() {
+    let slow_turn3 = format!("TURN3_BEGIN_{}_TURN3_END", ".".repeat(120));
+    let script = json!([
+        { "text": "TURN1_REPLY" },
+        { "text": "TURN2_REPLY" },
+        { "text": slow_turn3, "delay_ms": 50 },
+    ]);
+    let mut p = MareCmd::new()
+        .faux(script)
+        .setup(
+            "reduce_motion = true, plugins = { notify = { enabled = true, min_turn_ms = 0, dedupe_ms = 0, only_unfocused = true, protocol = \"osc9\" } }",
+        )
+        .no_term_probe()
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("STY")
+        .pty(100, 30);
+
+    p.wait_screen("startup UI", |s| s.contains(INPUT_BOX) && s.contains("Ask mare anything"));
+    let startup_raw = p.text();
+    assert!(startup_raw.contains("\x1b[?1004h"), "mare must enable focus reporting on Unix PTY");
+
+    // Turn 1: terminal never sends CSI I or CSI O (focus unknown); completion must still emit OSC 9.
+    let mark1 = p.bytes().len();
+    p.prompt("first turn", "turn 1 reply", |s| screen(s).contains("TURN1_REPLY"));
+    p.wait_raw("turn 1 OSC 9 completion notification", |bytes| {
+        String::from_utf8_lossy(&bytes[mark1..]).contains("\x1b]9;")
+    });
+    let turn1_raw = String::from_utf8_lossy(&p.bytes()[mark1..]).into_owned();
+    assert!(turn1_raw.contains("\x1b]9;mare: done\x07"), "expected OSC 9 done notification on turn 1: {turn1_raw:?}");
+    p.wait_screen("turn 1 settled", |s| s.contains("TURN1_REPLY") && s.contains("Ask mare anything"));
+
+    // Turn 2: send FocusIn (\x1b[I), confirm event loop processed it, then complete turn 2 -> suppressed.
+    p.send(b"\x1b[I");
+    p.prompt("/lua mare.ui.notify('FOCUS_' .. 'NOW=' .. tostring(mare.ui.focused()))", "focus state printed", |s| {
+        screen(s).contains("FOCUS_NOW=true")
+    });
+    p.wait_screen("idle before turn 2", |s| s.contains("Ask mare anything"));
+    let mark2 = p.bytes().len();
+    p.prompt("second turn", "turn 2 reply", |s| screen(s).contains("TURN2_REPLY"));
+    p.wait_screen("turn 2 settled", |s| s.contains("TURN2_REPLY") && s.contains("Ask mare anything"));
+    // sleep-ok: brief settle window verifying no asynchronous OSC 9 notification arrives while focused
+    std::thread::sleep(Duration::from_millis(200));
+    let turn2_raw = String::from_utf8_lossy(&p.bytes()[mark2..]).into_owned();
+    assert!(!turn2_raw.contains("\x1b]9;"), "OSC 9 must be suppressed while focused: {turn2_raw:?}");
+
+    // Turn 3: submit prompt 3, lose focus mid-turn via FocusOut (\x1b[O), and assert OSC 9 is emitted again.
+    let mark3 = p.bytes().len();
+    p.prompt("third turn", "turn 3 started streaming", |s| screen(s).contains("TURN3_BEGIN_"));
+    p.send(b"\x1b[O");
+    p.wait_screen("turn 3 finished", |s| s.contains("TURN3_END") && s.contains("Ask mare anything"));
+    p.wait_raw("turn 3 OSC 9 completion notification after FocusOut", |bytes| {
+        String::from_utf8_lossy(&bytes[mark3..]).contains("\x1b]9;")
+    });
+    let turn3_raw = String::from_utf8_lossy(&p.bytes()[mark3..]).into_owned();
+    assert!(
+        turn3_raw.contains("\x1b]9;mare: done\x07"),
+        "expected OSC 9 done notification after FocusOut: {turn3_raw:?}"
+    );
+
+    p.send(b"\x04");
+    assert!(p.wait_exit(15));
+}

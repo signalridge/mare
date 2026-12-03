@@ -1355,6 +1355,74 @@ async fn documented_deny_read_config_merges_accept_partial_defaults_and_runs_com
     .await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn os_backend_deny_read_blocks_child_shell_and_allows_workspace_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret_dir = env.cwd.join("private");
+        std::fs::create_dir(&secret_dir).unwrap();
+        let secret = secret_dir.join("secret.txt");
+        std::fs::write(&secret, "SECRET_TOKEN_426").unwrap();
+        let allowed = env.cwd.join("allowed.txt");
+        std::fs::write(&allowed, "ALLOWED_WORKSPACE_READ").unwrap();
+
+        let h = host(
+            &env,
+            true,
+            json!({
+                "preset": "auto",
+                "deny_read": [secret_dir.to_string_lossy()],
+                "accept_partial": ["fs_deny_read"],
+                "network": true
+            }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        if !require_backend(
+            &h,
+            "os_backend_deny_read_blocks_child_shell_and_allows_workspace_read",
+            &["bwrap", "seatbelt"],
+        )
+        .await
+        {
+            return h.shutdown().await;
+        }
+
+        global(&h, "SECRET_PATH", secret.to_string_lossy().to_string());
+        global(&h, "ALLOWED_PATH", allowed.to_string_lossy().to_string());
+        let (secret_err, secret_out, allowed_ok, allowed_out): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local r_secret = T:execute({
+                id = "bash-read-secret",
+                name = "bash",
+                arguments = { command = string.format("cat %q", SECRET_PATH) },
+            }, {})
+            local r_allowed = T:execute({
+                id = "bash-read-allowed",
+                name = "bash",
+                arguments = { command = string.format("cat %q", ALLOWED_PATH) },
+            }, {})
+            return r_secret.is_error == true, tostring(r_secret.content),
+                   r_allowed.is_error ~= true, tostring(r_allowed.content)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        assert!(
+            secret_err && !secret_out.contains("SECRET_TOKEN_426"),
+            "OS sandbox must block child shell reading deny_read path without leaking secret: err={secret_err}, out={secret_out:?}"
+        );
+        assert!(
+            allowed_ok && allowed_out.contains("ALLOWED_WORKSPACE_READ"),
+            "OS sandbox must allow child shell reading normal workspace file: ok={allowed_ok}, out={allowed_out:?}"
+        );
+    })
+    .await
+}
+
 #[tokio::test]
 async fn repro_412_reselecting_current_preset_in_picker_keeps_session_grants() {
     local(async {
