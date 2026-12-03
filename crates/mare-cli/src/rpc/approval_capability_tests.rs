@@ -1182,3 +1182,351 @@ async fn subagent_approval_forwards_origin_metadata_over_rpc() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn reconnect_grace_redelivers_pending_approval_on_reattach_after_transport_drop() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([
+                turn("recovered_one"),
+                {"text": "first ok"},
+                turn("recovered_two"),
+                {"text": "second ok"}
+            ]);
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": script.to_string() }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let before = approval_voters(&host);
+            let rpc = RpcRuntime::from_host(&host).await;
+            rpc.set_approval_reconnect_grace(Duration::from_secs(3));
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            let (c_primary, s_primary) = tokio::io::duplex(1 << 20);
+            let (sr_p, sw_p) = tokio::io::split(s_primary);
+            let task_primary = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr_p,
+                sw_p,
+                Principal::Owner { remote_admin: false },
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_p, mut cw_p) = tokio::io::split(c_primary);
+            let mut cr_p = BufReader::new(cr_p);
+            initialize(&mut cr_p, &mut cw_p, 1, false).await;
+
+            // Connection 1 connects as remote web-style client (`owns_process_lifecycle = false`)
+            // and receives approval 1, then drops mid-prompt (page reload simulation).
+            let (c1, s1) = tokio::io::duplex(1 << 20);
+            let (sr1, sw1) = tokio::io::split(s1);
+            let task1 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr1,
+                sw1,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr1, mut cw1) = tokio::io::split(c1);
+            let mut cr1 = BufReader::new(cr1);
+            initialize(&mut cr1, &mut cw1, 10, true).await;
+
+            rpc_send(
+                &mut cw_p,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go 1"}}),
+            )
+            .await;
+            let _ask1 = loop {
+                let m = next(&mut cr1, "first approval.request on conn1").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            assert!(!dir.path().join("recovered_one").exists(), "pending command must not run unattended");
+
+            // Connection 2 reconnects via `initialize(approvals=false)` then `set_capabilities(approvals=true)`.
+            let (c2, s2) = tokio::io::duplex(1 << 20);
+            let (sr2, sw2) = tokio::io::split(s2);
+            let task2 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr2,
+                sw2,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            initialize(&mut cr2, &mut cw2, 20, false).await;
+            set_capabilities(&mut cr2, &mut cw2, 21, true).await;
+
+            let ask1_redelivered = loop {
+                let m = next(&mut cr2, "redelivered approval.request on conn2").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":ask1_redelivered["id"],"result":{"decision":"allow"}}))
+                .await;
+            let turn1_end = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let m = next(&mut cr_p, "turn 1 end").await;
+                    if is_turn_end(&m) {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("turn 1 should finish after recovered approval");
+            assert!(turn1_end["error"].is_null(), "turn 1 should succeed after recovery: {turn1_end}");
+            assert!(dir.path().join("recovered_one").exists(), "approved tool must execute after reconnect");
+
+            // Turn 2: conn2 drops while second approval is pending; conn3 reattaches directly via initialize(true).
+            rpc_send(
+                &mut cw_p,
+                json!({"jsonrpc":"2.0","id":3,"method":"agent.prompt","params":{"session_id":sid,"input":"go 2"}}),
+            )
+            .await;
+            let _ask2 = loop {
+                let m = next(&mut cr2, "second approval.request on conn2").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+
+            let (c3, s3) = tokio::io::duplex(1 << 20);
+            let (sr3, sw3) = tokio::io::split(s3);
+            let task3 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr3,
+                sw3,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr3, mut cw3) = tokio::io::split(c3);
+            let mut cr3 = BufReader::new(cr3);
+            initialize(&mut cr3, &mut cw3, 30, true).await;
+
+            let ask2_redelivered = loop {
+                let m = next(&mut cr3, "redelivered approval.request on conn3").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":ask2_redelivered["id"],"result":{"decision":"allow"}}))
+                .await;
+            let turn2_end = loop {
+                let m = next(&mut cr_p, "turn 2 end after recovered approval").await;
+                if is_turn_end(&m) {
+                    break m;
+                }
+            };
+            assert!(turn2_end["error"].is_null(), "turn 2 should succeed after recovery: {turn2_end}");
+            assert!(dir.path().join("recovered_two").exists());
+            assert_eq!(
+                approval_voters(&host),
+                [before[0] + 1, before[1] + 1],
+                "reattaching through relay must preserve single approval voter registration"
+            );
+
+            drop((cw3, cr3));
+            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            assert_eq!(approval_voters(&host), before, "final disconnect must release relay approval voters");
+            drop((cw_p, cr_p));
+            task_primary.abort();
+            let _ = task_primary.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reconnect_grace_short_circuits_on_abort_and_expires_fail_closed() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([
+                turn("aborted_tool"),
+                turn("expired_tool"),
+                {"text": "done"}
+            ]);
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": script.to_string() }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let before = approval_voters(&host);
+            let rpc = RpcRuntime::from_host(&host).await;
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            let (c_primary, s_primary) = tokio::io::duplex(1 << 20);
+            let (sr_p, sw_p) = tokio::io::split(s_primary);
+            let task_primary = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr_p,
+                sw_p,
+                Principal::Owner { remote_admin: false },
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_p, mut cw_p) = tokio::io::split(c_primary);
+            let mut cr_p = BufReader::new(cr_p);
+            initialize(&mut cr_p, &mut cw_p, 1, false).await;
+
+            // Case 1: long grace window (10s) must short-circuit promptly on `agent.abort`.
+            rpc.set_approval_reconnect_grace(Duration::from_secs(10));
+            let (c1, s1) = tokio::io::duplex(1 << 20);
+            let (sr1, sw1) = tokio::io::split(s1);
+            let task1 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr1,
+                sw1,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr1, mut cw1) = tokio::io::split(c1);
+            let mut cr1 = BufReader::new(cr1);
+            initialize(&mut cr1, &mut cw1, 10, true).await;
+
+            rpc_send(
+                &mut cw_p,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"abort case"}}),
+            )
+            .await;
+            let _ = loop {
+                let m = next(&mut cr1, "approval before abort").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+
+            let abort_start = std::time::Instant::now();
+            rpc_send(&mut cw_p, json!({"jsonrpc":"2.0","id":3,"method":"agent.cancel","params":{"session_id":sid}}))
+                .await;
+            let (saw_abort_reply, saw_turn_end) = tokio::time::timeout(Duration::from_secs(2), async {
+                let (mut saw_abort_reply, mut saw_turn_end) = (false, false);
+                while !(saw_abort_reply && saw_turn_end) {
+                    let m = next(&mut cr_p, "abort short-circuit").await;
+                    if m["id"] == 3 {
+                        assert!(m["error"].is_null(), "agent.cancel error: {m}");
+                        saw_abort_reply = true;
+                    }
+                    if is_turn_end(&m) {
+                        saw_turn_end = true;
+                    }
+                }
+                (saw_abort_reply, saw_turn_end)
+            })
+            .await
+            .expect("agent.cancel must short-circuit reconnect grace cleanly");
+            assert!(saw_abort_reply && saw_turn_end);
+            assert!(abort_start.elapsed() < Duration::from_secs(2));
+            assert!(!dir.path().join("aborted_tool").exists());
+
+            // Case 2: short grace window expires fail-closed when no responder reattaches.
+            rpc.set_approval_reconnect_grace(Duration::from_millis(80));
+            let (c2, s2) = tokio::io::duplex(1 << 20);
+            let (sr2, sw2) = tokio::io::split(s2);
+            let task2 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr2,
+                sw2,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            initialize(&mut cr2, &mut cw2, 20, true).await;
+
+            rpc_send(
+                &mut cw_p,
+                json!({"jsonrpc":"2.0","id":4,"method":"agent.prompt","params":{"session_id":sid,"input":"expire case"}}),
+            )
+            .await;
+            let _ = loop {
+                let m = next(&mut cr2, "approval before expiry").await;
+                if m["method"] == "approval.request" {
+                    break m;
+                }
+            };
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = next(&mut cr_p, "turn end after grace expiry").await;
+                    if is_turn_end(&m) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("grace expiry must settle fail-closed within timeout");
+            assert!(!dir.path().join("expired_tool").exists());
+            assert!(host.answerer.holder().is_none());
+            assert_eq!(
+                approval_voters(&host),
+                before,
+                "grace expiry must dispose preserved relay approval voters"
+            );
+
+            drop((cw_p, cr_p));
+            task_primary.abort();
+            let _ = task_primary.await;
+            host.shutdown().await;
+        })
+        .await;
+}

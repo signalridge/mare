@@ -2005,7 +2005,7 @@ impl SessionOrchestrator {
             })?;
             let snap = host_call_service_json(&rt.host, SESSION_SERVICE, "get", vec![J::String(rt.session_id.clone())])
                 .await?;
-            ext.opened(caller, &rt, true, subscribe).await;
+            ext.opened(caller, &rt, false, subscribe).await;
             return Ok(snap);
         }
         let resolved_path = ext.resolve_selector(anchor, caller, &selector, false).await?;
@@ -2023,7 +2023,7 @@ impl SessionOrchestrator {
             })?;
             let snap = host_call_service_json(&rt.host, SESSION_SERVICE, "get", vec![J::String(rt.session_id.clone())])
                 .await?;
-            ext.opened(caller, &rt, true, subscribe).await;
+            ext.opened(caller, &rt, false, subscribe).await;
             return Ok(snap);
         }
 
@@ -2092,7 +2092,7 @@ impl SessionOrchestrator {
                 return Err(err);
             }
         };
-        ext.opened(caller, &rt, true, subscribe).await;
+        ext.opened(caller, &rt, false, subscribe).await;
         Ok(snap)
     }
 

@@ -250,6 +250,7 @@ const PROTOCOL_LAYER: &[&str] = &[
     // Connection-scoped UI lease/takeover primitives.
     "ui.attach",
     "ui.detach",
+    "ui.close_overlay",
 ];
 
 #[test]
@@ -269,7 +270,7 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     }
     for (service, contract) in contracts().iter().filter(|(_, c)| c.owner.is_none()) {
         for method in &protocol {
-            if matches!(*method, "ui.attach" | "ui.detach" | "options.get" | "options.set") {
+            if matches!(*method, "ui.attach" | "ui.detach" | "ui.close_overlay" | "options.get" | "options.set") {
                 continue;
             }
             assert!(

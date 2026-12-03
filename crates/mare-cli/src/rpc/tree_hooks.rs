@@ -83,6 +83,17 @@ pub(super) async fn connect_host(conn: &Rc<Conn>, _session_id: &str, host: &Arc<
     None
 }
 
+/// Connect a dedicated host-scoped fiber on `host` (used by `ApprovalRelay` so host-level
+/// approval policy voters outlive a transient client transport drop during the reconnect grace window).
+pub(super) async fn connect_relay_host(host: &Arc<Host>, ctx_id: u64) {
+    if let Some(rpc) = rpc_service(host)
+        && let Ok(invoke) = invoker(host)
+        && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "connect", ctx_id)).await
+    {
+        tracing::warn!("rpc approval relay fiber: {error}");
+    }
+}
+
 /// The connection is gone from `host`: dispose its fiber (and every hook on it) and its probe.
 pub(super) async fn disconnect_host(host: &Arc<Host>, ctx_id: u64) {
     if let Some(rpc) = rpc_service(host)

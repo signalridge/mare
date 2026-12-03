@@ -225,6 +225,9 @@ pub(super) async fn handle_ui_attach(
 
     if wants_responder {
         super::queue_ui_ready_for_conn(conn, &rt.host, activations);
+        if conn.caps.borrow().approvals {
+            activations.push(super::PendingActivation::ResumeApprovals);
+        }
     }
 
     Ok(serde_json::to_value(proto::UiAttachResult {
@@ -245,6 +248,38 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
     }
     detach_from_runtime(conn, &rt).await;
     Ok(serde_json::to_value(proto::UiDetachResult { session_id: rt.session_id.clone() }).unwrap_or(J::Null))
+}
+
+pub(super) async fn handle_ui_close_overlay(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, proto::RpcError> {
+    let cp: proto::UiCloseOverlayParams = params_req(p).map_err(invalid)?;
+    let (rt, _) = resolve_session_target(conn, &cp.session_id, None).await?;
+    let d = access::authorize(conn, &rt.host, access::Op::Protocol(methods::UI_CLOSE_OVERLAY));
+    access::audit_remote_protocol(conn, &rt.host, methods::UI_CLOSE_OVERLAY, d);
+    d.into_protocol_error(methods::UI_CLOSE_OVERLAY)?;
+    access::authorize(conn, &rt.host, access::Op::Answerer).into_error("ui responder")?;
+    if !rt.host.shell.is_responder(conn.id) {
+        return Err(denied("ui.close_overlay requires active UI responder"));
+    }
+    if let Some(closed) =
+        rt.host.shell.close_overlay(Some(&rt.session_id), cp.title.as_deref(), cp.opening_id.as_deref())
+    {
+        let payload = serde_json::to_value(&closed).unwrap_or(J::Null);
+        conn.rpc.broadcast_component(&rt.session_id, &rt.host, Some(methods::UI_OVERLAY), "overlay", payload);
+        return Ok(serde_json::to_value(proto::UiCloseOverlayResult {
+            session_id: rt.session_id.clone(),
+            closed: true,
+            title: Some(closed.title),
+            opening_id: closed.opening_id,
+        })
+        .unwrap_or(J::Null));
+    }
+    Ok(serde_json::to_value(proto::UiCloseOverlayResult {
+        session_id: rt.session_id.clone(),
+        closed: false,
+        title: None,
+        opening_id: None,
+    })
+    .unwrap_or(J::Null))
 }
 
 fn coded_result(code: &str, message: impl Into<String>) -> J {

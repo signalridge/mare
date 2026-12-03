@@ -514,8 +514,9 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
             let node = encode_node_or_string_json(lua, v)?;
             let open = node.is_some();
             let context = opts.and_then(|o| o.get::<Option<String>>("context").ok().flatten());
-            let params = proto::UiOverlayParams { session_id: Some(sid.clone()), title, node, open, context };
-            host.shell.set_overlay(&params);
+            let params =
+                proto::UiOverlayParams { session_id: Some(sid.clone()), title, node, open, context, opening_id: None };
+            let params = host.shell.set_overlay(&params);
             let payload = serde_json::to_value(&params).unwrap_or(J::Null);
             rpc.broadcast_component(&sid, &host, Some(methods::UI_OVERLAY), "overlay", payload);
         }

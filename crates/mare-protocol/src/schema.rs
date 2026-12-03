@@ -9,11 +9,12 @@ use crate::{
     OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
     PeerMessageStatus, SetCapabilitiesParams, SetCapabilitiesResult, StateCompareExchangeRequest,
     StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolResultBlock,
-    ToolResultContent, UiAttachParams, UiAttachResult, UiComponentUpdateParams, UiConfirmParams, UiConfirmResult,
-    UiDetachParams, UiDetachResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorStateParams,
-    UiInputParams, UiNotifyParams, UiOverlayParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
-    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult,
-    UiWidgetParams, WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
+    ToolResultContent, UiAttachParams, UiAttachResult, UiCloseOverlayParams, UiCloseOverlayResult,
+    UiComponentUpdateParams, UiConfirmParams, UiConfirmResult, UiDetachParams, UiDetachResult, UiEditorConfigParams,
+    UiEditorHintParams, UiEditorParams, UiEditorStateParams, UiInputParams, UiNotifyParams, UiOverlayParams,
+    UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
+    UiSetEditorParams, UiStatusParams, UiTextPromptResult, UiWidgetParams, WebserverAssetsChangedParams,
+    WebserverPanelsChangedParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,7 @@ pub fn schema() -> Value {
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
             UI_ATTACH: m(s::<UiAttachParams>(), s::<UiAttachResult>(), MethodAccess::Primary),
             UI_DETACH: m(s::<UiDetachParams>(), s::<UiDetachResult>(), MethodAccess::Primary),
+            UI_CLOSE_OVERLAY: m(s::<UiCloseOverlayParams>(), s::<UiCloseOverlayResult>(), MethodAccess::Primary),
         },
         "client_notifications": {
             CALLBACK_UPDATE: s::<CallbackUpdateParams>(),

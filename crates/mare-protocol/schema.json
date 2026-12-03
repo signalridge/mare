@@ -2160,6 +2160,12 @@
                   "string",
                   "null"
                 ]
+              },
+              "opening_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2197,6 +2203,64 @@
         },
         "required": [
           "session_id"
+        ]
+      },
+      "access": "primary"
+    },
+    "ui.close_overlay": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayParams",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "session_id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayResult",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "closed"
         ]
       },
       "access": "primary"
@@ -4626,6 +4690,12 @@
           "type": "boolean"
         },
         "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opening_id": {
           "type": [
             "string",
             "null"

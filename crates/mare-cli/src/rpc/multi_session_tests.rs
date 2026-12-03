@@ -7822,3 +7822,93 @@ async fn services_list_supports_session_id_with_peer_authorization_and_project_i
         })
         .await;
 }
+
+#[tokio::test]
+async fn session_load_does_not_hijack_initialize_anchor_for_new_tabs() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut ocr, mut ocw, owner_task, s1) = setup_manager_rpc().await;
+
+            // Create and persist s2, then close s2 and recreate anchor back onto s1 so s1 is the active anchor
+            // and s2 sits on disk as a persisted historical session.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"name":"tab2"}}))
+                .await;
+            let c2 = read_reply(&mut ocr, 2).await;
+            assert!(c2["error"].is_null(), "{c2}");
+            let s2 = c2["result"]["session_id"].as_str().unwrap().to_string();
+            let s2_path = c2["result"]["path"].as_str().unwrap().to_string();
+            assert!(prompt_and_wait(&mut ocr, &mut ocw, 3, &s2, json!("persist tab2")).await["error"].is_null());
+
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut ocr, 4).await["error"].is_null());
+            assert!(rpc.anchor_session_id.borrow().is_none());
+
+            // When no anchor is active, loading s1 restores s1 as anchor; subsequent loads of s2
+            // must NOT hijack s1's anchor.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":40,"method":"session.load","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut ocr, 40).await["error"].is_null());
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s1.as_str()));
+
+            let init_session_for_new_conn = || async {
+                let (c, s) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(s);
+                let t = tokio::task::spawn_local(super::serve::serve_manager(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, mut cw) = tokio::io::split(c);
+                let mut cr = BufReader::new(cr);
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+                )
+                .await;
+                let init = read_reply(&mut cr, 1).await;
+                assert!(init["error"].is_null(), "{init}");
+                let sid = init["result"]["session"]["session_id"].as_str().map(str::to_string);
+                drop((cw, cr));
+                tokio::time::timeout(Duration::from_secs(5), t).await.unwrap().unwrap();
+                sid
+            };
+
+            // 1. Loading persisted s2 from disk must NOT hijack s1's anchor.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":5,"method":"session.load","params":{"session_id":s2}}))
+                .await;
+            let load_disk = read_reply(&mut ocr, 5).await;
+            assert!(load_disk["error"].is_null(), "{load_disk}");
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s1.as_str()));
+            assert_eq!(init_session_for_new_conn().await.as_deref(), Some(s1.as_str()));
+
+            // 2. Loading already-active s2 by id or path must NOT hijack s1's anchor.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":6,"method":"session.load","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut ocr, 6).await["error"].is_null());
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":7,"method":"session.load","params":{"path":s2_path}}))
+                .await;
+            assert!(read_reply(&mut ocr, 7).await["error"].is_null());
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s1.as_str()));
+            assert_eq!(init_session_for_new_conn().await.as_deref(), Some(s1.as_str()));
+
+            // 3. When the anchor session closes (anchor == None), loading s2 populates the anchor cleanly.
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":8,"method":"session.close","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut ocr, 8).await["error"].is_null());
+            assert!(rpc.anchor_session_id.borrow().is_none());
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut ocr, 9).await["error"].is_null());
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s2.as_str()));
+            assert_eq!(init_session_for_new_conn().await.as_deref(), Some(s2.as_str()));
+
+            drop((ocw, ocr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

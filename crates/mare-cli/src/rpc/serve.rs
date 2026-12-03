@@ -277,6 +277,9 @@ pub(crate) async fn serve_with_io<R>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
+        owns_process_lifecycle,
+        transport_dropped: Cell::new(false),
+        answerer_revoked: Cell::new(false),
         remote_transport,
         peer_pid,
         #[cfg(test)]
@@ -645,6 +648,14 @@ pub(crate) async fn serve_with_io<R>(
     // No more replies can arrive after input EOF or connection loss.
     if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
+    }
+    if !owns_process_lifecycle
+        && (input_closed || conn.output_lost.get())
+        && !conn.shutdown_requested.get()
+        && !conn.shutdown.get()
+        && !signaled
+    {
+        conn.transport_dropped.set(true);
     }
     conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");

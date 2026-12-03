@@ -298,6 +298,9 @@ async fn handle(
             if effective_caps.ui {
                 super::queue_ui_ready_active(conn, activations);
             }
+            if effective_caps.approvals {
+                activations.push(super::PendingActivation::ResumeApprovals);
+            }
 
             let session = if let Ok(rt) = conn.rpc.anchor_session_for(conn) {
                 rt.host.session_snapshot(&rt.session_id).await.ok().filter(J::is_object)
@@ -354,6 +357,9 @@ async fn handle(
             drop(_permit);
             if capabilities.ui {
                 super::queue_ui_ready_active(conn, activations);
+            }
+            if capabilities.approvals {
+                activations.push(super::PendingActivation::ResumeApprovals);
             }
             Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }
@@ -465,6 +471,7 @@ async fn handle(
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
         methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p, activations).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
+        methods::UI_CLOSE_OVERLAY => ui_bridge::handle_ui_close_overlay(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }
 }

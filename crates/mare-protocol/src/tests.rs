@@ -407,6 +407,22 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
         .session_id,
         None
     );
+    let close: UiCloseOverlayParams = serde_json::from_value(serde_json::json!({
+        "session_id": "s2",
+        "title": "Help",
+        "opening_id": "ov-1"
+    }))
+    .unwrap();
+    assert_eq!(close.session_id, "s2");
+    assert_eq!(close.title.as_deref(), Some("Help"));
+    assert_eq!(close.opening_id.as_deref(), Some("ov-1"));
+    assert!(
+        serde_json::from_value::<UiCloseOverlayParams>(serde_json::json!({
+            "session_id": "s2",
+            "unknown_field": true
+        }))
+        .is_err()
+    );
     assert_eq!(
         serde_json::from_value::<UiEditorStateParams>(
             serde_json::json!({ "sessionId": "s2", "text": "", "cursor": 0, "revision": 1 })

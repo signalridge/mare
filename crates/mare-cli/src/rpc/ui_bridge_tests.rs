@@ -1840,6 +1840,7 @@ async fn in_place_session_switch_clears_stale_ui_shell_snapshot() {
                 title: "Stale".into(),
                 node: Some(json!({"type":"text","text":"old"})),
                 context: None,
+                opening_id: None,
             });
             rt.host.shell.set_flag("stale-flag", true);
             rt.host.shell.set_editor_hint("stale hint");
@@ -4398,6 +4399,234 @@ async fn rpc_ui_attach_race_with_detach_does_not_reinsert_client() {
 
             drop((_cw0, _cr0));
             tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task0).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_reopen() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, sid) = setup_rpc(true).await;
+
+            // Attach conn1 as the active UI responder for `sid`.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach1 = read_reply(&mut cr1, 2).await;
+            assert!(attach1["error"].is_null(), "{attach1}");
+
+            // Attach conn2 as a read-only non-responder viewer on the same live session.
+            let (c2, s2) = tokio::io::duplex(131072);
+            let (sr2, sw2) = tokio::io::split(s2);
+            let task2 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr2,
+                sw2,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":false}}),
+            )
+            .await;
+            let attach2 = read_reply(&mut cr2, 2).await;
+            assert!(attach2["error"].is_null(), "{attach2}");
+
+            // Open `/help` through `commands.run`, capturing its `ui.overlay` broadcast + opening_id.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":3,"method":"commands.run","params":{"session_id":sid,"line":"/help"}}),
+            )
+            .await;
+            let mut help_overlay = None;
+            let mut cmd_ok = false;
+            for _ in 0..30 {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                if m.get("id") == Some(&json!(3)) {
+                    assert!(m["error"].is_null(), "/help failed: {m}");
+                    cmd_ok = true;
+                } else if m["method"] == "ui.overlay" && m["params"]["open"] == true {
+                    help_overlay = Some(m["params"].clone());
+                }
+                if cmd_ok && help_overlay.is_some() {
+                    break;
+                }
+            }
+            let help_ov = help_overlay.expect("expected ui.overlay from /help");
+            let help_title = help_ov["title"].as_str().unwrap().to_string();
+            let help_id = help_ov["opening_id"].as_str().expect("help opening_id").to_string();
+
+            // Non-responder viewer cannot mutate host overlay state via `ui.close_overlay`.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.close_overlay","params":{"session_id":sid,"title":help_title,"opening_id":help_id}}),
+            )
+            .await;
+            let viewer_close = read_reply(&mut cr2, 3).await;
+            assert_eq!(
+                viewer_close["error"]["data"]["code"], "denied",
+                "non-responder must be denied ui.close_overlay: {viewer_close}"
+            );
+
+            // Emit a second overlay via Lua; single-slot retention must replace the first overlay.
+            let rt = rpc.manager.session(&sid).unwrap();
+            rt.host
+                .lua()
+                .load(r#"mare.ui.overlay("Status", mare.ui.Block({ mare.ui.Line("ok") }, { title = "Status" }))"#)
+                .exec()
+                .unwrap();
+            let status_ov = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                if m["method"] == "ui.overlay" && m["params"]["title"] == "Status" {
+                    break m["params"].clone();
+                }
+            };
+            let status_id = status_ov["opening_id"].as_str().expect("status opening_id").to_string();
+            assert_ne!(status_id, help_id);
+
+            // Attach conn3 briefly to verify single-slot snapshot only holds "Status" (not "Help").
+            let (c3, s3) = tokio::io::duplex(131072);
+            let (sr3, sw3) = tokio::io::split(s3);
+            let task3 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr3,
+                sw3,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr3, mut cw3) = tokio::io::split(c3);
+            let mut cr3 = BufReader::new(cr3);
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":false}}),
+            )
+            .await;
+            let snap_before_close = read_reply(&mut cr3, 2).await;
+            let ovs = snap_before_close["result"]["snapshot"]["overlays"].as_array().unwrap();
+            assert_eq!(ovs.len(), 1, "expected single retained overlay: {ovs:?}");
+            assert_eq!(ovs[0]["title"], "Status");
+            assert_eq!(ovs[0]["opening_id"], status_id);
+            drop((cw3, cr3));
+            tokio::time::timeout(Duration::from_secs(5), task3).await.unwrap().unwrap();
+
+            // Delayed close carrying stale `help_id` must NOT close newly opened "Status".
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":4,"method":"ui.close_overlay","params":{"session_id":sid,"title":"Status","opening_id":help_id}}),
+            )
+            .await;
+            let stale_close = read_reply(&mut cr1, 4).await;
+            assert_eq!(stale_close["result"]["closed"], false, "{stale_close}");
+
+            // Responder close with matching `opening_id` clears the slot and broadcasts open=false.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":5,"method":"ui.close_overlay","params":{"session_id":sid,"title":"Status","opening_id":status_id}}),
+            )
+            .await;
+            let close_ok = read_reply(&mut cr1, 5).await;
+            assert_eq!(close_ok["result"]["closed"], true, "{close_ok}");
+            assert_eq!(close_ok["result"]["title"], "Status");
+            assert_eq!(close_ok["result"]["opening_id"], status_id);
+
+            let viewer_saw_close = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                if m["method"] == "ui.overlay" && m["params"]["open"] == false {
+                    break m["params"].clone();
+                }
+            };
+            assert_eq!(viewer_saw_close["title"], "Status");
+            assert_eq!(viewer_saw_close["opening_id"], status_id);
+
+            // Re-open `/help`, close `/help` via `ui.close_overlay` without title, then fresh `ui.attach`
+            // on the SAME live session ID must see an empty `snapshot.overlays`.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":6,"method":"commands.run","params":{"session_id":sid,"line":"/help"}}),
+            )
+            .await;
+            let help2_id = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1))
+                    .await
+                    .expect("timed out waiting for help2 overlay broadcast");
+                eprintln!("[help2 frame] {m}");
+                if m.get("id") == Some(&json!(6)) && m["error"].is_object() {
+                    panic!("/help 2 failed: {m}");
+                }
+                if m["method"] == "ui.overlay" && m["params"]["open"] == true {
+                    break m["params"]["opening_id"].as_str().unwrap().to_string();
+                }
+            };
+            let _ = read_reply(&mut cr1, 6).await;
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":7,"method":"ui.close_overlay","params":{"session_id":sid,"opening_id":help2_id}}),
+            )
+            .await;
+            let closed_help = read_reply(&mut cr1, 7).await;
+            assert_eq!(closed_help["result"]["closed"], true, "{closed_help}");
+
+            // Fresh ui.attach on the SAME live session ID (reload simulation).
+            let (c4, s4) = tokio::io::duplex(131072);
+            let (sr4, sw4) = tokio::io::split(s4);
+            let task4 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr4,
+                sw4,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr4, mut cw4) = tokio::io::split(c4);
+            let mut cr4 = BufReader::new(cr4);
+            rpc_send(
+                &mut cw4,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr4, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw4,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":false}}),
+            )
+            .await;
+            let reattach = read_reply(&mut cr4, 2).await;
+            assert!(reattach["error"].is_null(), "{reattach}");
+            assert!(
+                reattach["result"]["snapshot"]["overlays"].as_array().is_none_or(Vec::is_empty),
+                "reattaching after ui.close_overlay must return empty overlays: {reattach}"
+            );
+
+            drop((cw4, cr4));
+            tokio::time::timeout(Duration::from_secs(5), task4).await.unwrap().unwrap();
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;

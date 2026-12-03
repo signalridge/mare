@@ -153,6 +153,136 @@ pub(super) struct RuntimeDefaults {
 
 /// Process-level multi-session RPC coordinator holding [`HostManager`], active connections, and
 /// `Scope::All` injection notifications across all loaded [`SessionRuntime`]s.
+const DEFAULT_APPROVAL_RECONNECT_GRACE: Duration = Duration::from_secs(5);
+
+fn default_approval_reconnect_grace() -> Duration {
+    std::env::var("MARE_APPROVAL_RECONNECT_GRACE_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_APPROVAL_RECONNECT_GRACE)
+}
+
+struct ParkedApproval {
+    host: SyncWeak<Host>,
+    session_id: String,
+    deadline: tokio::time::Instant,
+    claimed: RefCell<Option<(Rc<Conn>, u64)>>,
+    aborted: Cell<bool>,
+    notify: Rc<tokio::sync::Notify>,
+}
+
+#[derive(Clone)]
+struct RelayConnTarget {
+    id: mare_host::ConnId,
+    conn: Weak<Conn>,
+    cap_revision: u64,
+}
+
+/// Host-scoped owner/fiber holding the registered `tool/approval-host` and `net/approval-host`
+/// policy voters so a dropped client transport does not dispose/re-register voters (bumping the
+/// kernel policy epoch) while an interactive approval waits inside its reconnect grace window.
+struct ApprovalRelay {
+    rpc: Weak<RpcRuntime>,
+    host: SyncWeak<Host>,
+    host_key: usize,
+    ctx_id: u64,
+    target: RefCell<Option<RelayConnTarget>>,
+    active_approvals: Cell<usize>,
+    can_park_on_grace: Cell<bool>,
+    releases: RefCell<Vec<mlua::Function>>,
+    released: Cell<bool>,
+}
+
+impl ApprovalRelay {
+    fn rpc(&self) -> Option<Rc<RpcRuntime>> {
+        self.rpc.upgrade()
+    }
+
+    fn host(&self) -> Option<Arc<Host>> {
+        self.host.upgrade()
+    }
+
+    fn bind_conn(&self, conn: &Rc<Conn>) {
+        *self.target.borrow_mut() =
+            Some(RelayConnTarget { id: conn.id, conn: Rc::downgrade(conn), cap_revision: conn.cap_revision.get() });
+        self.can_park_on_grace.set(false);
+    }
+
+    fn current_target(&self) -> Option<RelayConnTarget> {
+        self.target.borrow().clone()
+    }
+
+    fn has_target(&self) -> bool {
+        self.target.borrow().as_ref().is_some_and(|t| t.conn.strong_count() > 0)
+    }
+
+    fn parkable_on_grace(&self) -> bool {
+        self.can_park_on_grace.get()
+    }
+
+    fn on_conn_released(&self, rpc: Option<&RpcRuntime>, conn_id: mare_host::ConnId, conn: Option<&Conn>) {
+        if self.released.get() {
+            return;
+        }
+        if !self.target.borrow().as_ref().is_some_and(|t| t.id == conn_id) {
+            return;
+        }
+        *self.target.borrow_mut() = None;
+        let preserve_for_grace = rpc.is_some_and(|rpc| {
+            conn.is_some_and(|c| c.transport_dropped.get() && !c.answerer_revoked.get())
+                && self.active_approvals.get() > 0
+                && !rpc.approval_reconnect_grace.get().is_zero()
+        });
+        if preserve_for_grace {
+            self.can_park_on_grace.set(true);
+            return;
+        }
+        self.can_park_on_grace.set(false);
+        if let Some(rpc) = rpc {
+            self.release_now(rpc);
+        } else {
+            self.release_voters_sync();
+        }
+    }
+
+    fn release_voters_sync(&self) {
+        if self.released.replace(true) {
+            return;
+        }
+        *self.target.borrow_mut() = None;
+        self.can_park_on_grace.set(false);
+        for release in self.releases.borrow_mut().drain(..) {
+            if let Err(e) = release.call::<()>(()) {
+                tracing::warn!("approval voter release: {e}");
+            }
+        }
+    }
+
+    fn release_now(&self, rpc: &RpcRuntime) {
+        let already_released = self.released.get();
+        self.release_voters_sync();
+        {
+            let mut relays = rpc.approval_relays.borrow_mut();
+            if let Some(cur) = relays.get(&self.host_key)
+                && std::ptr::eq(Rc::as_ptr(cur), self)
+            {
+                relays.remove(&self.host_key);
+            }
+        }
+        if !already_released
+            && let Some(host) = self.host.upgrade()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let ctx_id = self.ctx_id;
+            tokio::task::spawn_local(async move {
+                tree_hooks::disconnect_host(&host, ctx_id).await;
+                let _ = host.kernel.dispose_ctx(ctx_id).await;
+            });
+        }
+    }
+}
+
 pub struct RpcRuntime {
     pub manager: Rc<HostManager>,
     pub(super) base_opts: RefCell<HostOptions>,
@@ -163,6 +293,9 @@ pub struct RpcRuntime {
     pub(super) fallback_host: RefCell<Option<Arc<Host>>>,
     pub(super) anchor_session_id: RefCell<Option<String>>,
     connections: RefCell<HashMap<mare_host::ConnId, Weak<Conn>>>,
+    approval_relays: RefCell<HashMap<usize, Rc<ApprovalRelay>>>,
+    parked_approvals: RefCell<Vec<Weak<ParkedApproval>>>,
+    pub(super) approval_reconnect_grace: Cell<Duration>,
     pub(super) event_wake: tokio::sync::watch::Sender<u64>,
     pub(super) shutdown_on_drop: bool,
     pub(super) attached_host: Option<Arc<Host>>,
@@ -173,6 +306,15 @@ pub struct RpcRuntime {
 
 impl Drop for RpcRuntime {
     fn drop(&mut self) {
+        for weak in self.parked_approvals.borrow_mut().drain(..) {
+            if let Some(entry) = weak.upgrade() {
+                entry.aborted.set(true);
+                entry.notify.notify_waiters();
+            }
+        }
+        for (_, relay) in self.approval_relays.borrow_mut().drain() {
+            relay.release_voters_sync();
+        }
         if let Some(id) = self.ext_layer_id.take() {
             self.manager.orchestrator().remove_ext(id);
         }
@@ -208,6 +350,9 @@ impl RpcRuntime {
             fallback_host: RefCell::new(Some(anchor_host)),
             anchor_session_id: RefCell::new(anchor_session_id),
             connections: RefCell::new(HashMap::new()),
+            approval_relays: RefCell::new(HashMap::new()),
+            parked_approvals: RefCell::new(Vec::new()),
+            approval_reconnect_grace: Cell::new(default_approval_reconnect_grace()),
             event_wake,
             shutdown_on_drop,
             attached_host: None,
@@ -228,6 +373,7 @@ impl RpcRuntime {
             if rpc.anchor_session_id.borrow().as_deref() == Some(old_sid) {
                 *rpc.anchor_session_id.borrow_mut() = Some(new_sid.to_owned());
             }
+            rpc.cancel_parked_approvals_for_session(old_sid);
             let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
             for conn in conns {
                 conn.rekey_session(old_sid, new_sid, &new_rt.host);
@@ -306,6 +452,9 @@ impl RpcRuntime {
             fallback_host: RefCell::new(Some(host.clone())),
             anchor_session_id: RefCell::new(sid),
             connections: RefCell::new(HashMap::new()),
+            approval_relays: RefCell::new(HashMap::new()),
+            parked_approvals: RefCell::new(Vec::new()),
+            approval_reconnect_grace: Cell::new(default_approval_reconnect_grace()),
             event_wake,
             shutdown_on_drop: false,
             attached_host: Some(host.clone()),
@@ -646,11 +795,11 @@ impl RpcRuntime {
     }
 
     async fn on_session_opened(&self, rt: &Rc<SessionRuntime>, creator: Option<&Rc<Conn>>, make_default: bool) {
-        if make_default || self.anchor_session_id.borrow().is_none() {
+        if make_default || self.anchor_session_id.borrow().is_none() || self.anchor_session().is_err() {
             *self.anchor_session_id.borrow_mut() = Some(rt.session_id.clone());
+            let prev = self.fallback_host.borrow_mut().replace(rt.host.clone());
+            self.shutdown_detached_host(prev).await;
         }
-        let prev = self.fallback_host.borrow_mut().replace(rt.host.clone());
-        self.shutdown_detached_host(prev).await;
         let mut conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
         conns.sort_by_key(|c| c.id.0);
         for conn in &conns {
@@ -705,11 +854,158 @@ impl RpcRuntime {
         if self.anchor_session_id.borrow().as_deref() == Some(session_id) {
             *self.anchor_session_id.borrow_mut() = None;
         }
+        self.cancel_parked_approvals_for_session(session_id);
+        self.release_relays_for_closed_session(session_id);
         let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
         for conn in conns {
             conn.on_session_closed(session_id);
         }
         self.wake_events();
+    }
+
+    async fn ensure_approval_relay(self: &Rc<Self>, host: &Arc<Host>) -> Result<Rc<ApprovalRelay>, proto::RpcError> {
+        let key = Arc::as_ptr(host) as usize;
+        if let Some(existing) = { self.approval_relays.borrow().get(&key).cloned() } {
+            if !existing.released.get() && existing.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)) {
+                return Ok(existing);
+            }
+            existing.release_now(self);
+        }
+        let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
+        tree_hooks::connect_relay_host(host, ctx_id).await;
+        if let Some(existing) = { self.approval_relays.borrow().get(&key).cloned() } {
+            if !existing.released.get() && existing.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)) {
+                tree_hooks::disconnect_host(host, ctx_id).await;
+                let _ = host.kernel.dispose_ctx(ctx_id).await;
+                return Ok(existing);
+            }
+            existing.release_now(self);
+        }
+        let relay = Rc::new(ApprovalRelay {
+            rpc: Rc::downgrade(self),
+            host: Arc::downgrade(host),
+            host_key: key,
+            ctx_id,
+            target: RefCell::new(None),
+            active_approvals: Cell::new(0),
+            can_park_on_grace: Cell::new(false),
+            releases: RefCell::new(Vec::new()),
+            released: Cell::new(false),
+        });
+        self.approval_relays.borrow_mut().insert(key, Rc::clone(&relay));
+        Ok(relay)
+    }
+
+    fn release_relays_for_closed_session(&self, session_id: &str) {
+        let active_hosts: Vec<Arc<Host>> = self.active_sessions().into_iter().map(|rt| rt.host.clone()).collect();
+        let fallback = self.fallback_host.borrow().clone();
+        let matching: Vec<Rc<ApprovalRelay>> = self
+            .approval_relays
+            .borrow()
+            .values()
+            .filter(|relay| match relay.host.upgrade() {
+                None => true,
+                Some(h) => {
+                    h.kernel.event_log().session_identity().0.as_deref() == Some(session_id)
+                        || (!active_hosts.iter().any(|ah| Arc::ptr_eq(ah, &h))
+                            && fallback.as_ref().is_none_or(|fh| !Arc::ptr_eq(fh, &h)))
+                }
+            })
+            .cloned()
+            .collect();
+        for relay in matching {
+            relay.release_now(self);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_approval_reconnect_grace(&self, grace: Duration) {
+        self.approval_reconnect_grace.set(grace);
+    }
+
+    fn park_approval(&self, host: &Arc<Host>, session_id: &str, grace: Duration) -> Rc<ParkedApproval> {
+        let entry = Rc::new(ParkedApproval {
+            host: Arc::downgrade(host),
+            session_id: session_id.to_owned(),
+            deadline: tokio::time::Instant::now() + grace,
+            claimed: RefCell::new(None),
+            aborted: Cell::new(false),
+            notify: Rc::new(tokio::sync::Notify::new()),
+        });
+        let mut list = self.parked_approvals.borrow_mut();
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Rc::downgrade(&entry));
+        entry
+    }
+
+    fn find_ready_approval_answerer(
+        &self,
+        host: &Arc<Host>,
+        exclude_conn: Option<mare_host::ConnId>,
+    ) -> Option<(Rc<Conn>, u64)> {
+        self.connections.borrow().values().filter_map(Weak::upgrade).find_map(|c| {
+            (exclude_conn.is_none_or(|id| c.id != id)
+                && !c.closed.get()
+                && c.is_ready()
+                && c.is_answerer_on(host)
+                && c.caps.borrow().approvals
+                && access::authorize(&c, host, access::Op::Answerer).is_allowed())
+            .then(|| (c.clone(), c.cap_revision.get()))
+        })
+    }
+
+    pub(super) fn resume_parked_approvals(&self, conn_id: mare_host::ConnId) {
+        let Some(conn) = self.connections.borrow().get(&conn_id).and_then(Weak::upgrade) else {
+            return;
+        };
+        if conn.closed.get() || !conn.caps.borrow().approvals {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let mut list = self.parked_approvals.borrow_mut();
+        list.retain(|w| {
+            let Some(entry) = w.upgrade() else { return false };
+            if entry.aborted.get() || now >= entry.deadline {
+                return false;
+            }
+            if entry.claimed.borrow().is_some() {
+                return true;
+            }
+            let Some(host) = entry.host.upgrade() else {
+                return false;
+            };
+            if host.kernel.event_log().session_identity().0.as_deref() != Some(entry.session_id.as_str()) {
+                entry.aborted.set(true);
+                entry.notify.notify_waiters();
+                return false;
+            }
+            if conn.is_answerer_on(&host)
+                && conn.caps.borrow().approvals
+                && access::authorize(&conn, &host, access::Op::Answerer).is_allowed()
+            {
+                *entry.claimed.borrow_mut() = Some((Rc::clone(&conn), conn.cap_revision.get()));
+                entry.notify.notify_waiters();
+                return false;
+            }
+            true
+        });
+    }
+
+    pub(super) fn cancel_parked_approvals_for_session(&self, session_id: &str) {
+        let entries: Vec<Rc<ParkedApproval>> = self
+            .parked_approvals
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|e| e.session_id == session_id)
+            .collect();
+        for entry in entries {
+            entry.aborted.set(true);
+            entry.notify.notify_waiters();
+        }
+        self.parked_approvals
+            .borrow_mut()
+            .retain(|w| w.upgrade().is_some_and(|e| e.session_id != session_id && !e.aborted.get()));
     }
 }
 
@@ -917,6 +1213,12 @@ struct Conn {
     inflight_notify: tokio::sync::Notify,
     /// authorization principal (Owner vs Peer)
     principal: Principal,
+    /// whether this connection owns the server process lifecycle (stdio owner vs web/peer client)
+    owns_process_lifecycle: bool,
+    /// set when an interactive/non-lifecycle connection drops over transport without explicit shutdown
+    transport_dropped: Cell<bool>,
+    /// set when AnswererSlot was revoked/taken over while this connection was still alive
+    answerer_revoked: Cell<bool>,
     /// whether this connection arrived over a network/WebSocket listener
     remote_transport: bool,
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
@@ -988,6 +1290,7 @@ enum PendingActivation {
         narrow_to_session: Option<String>,
     },
     UiReady(Arc<Host>),
+    ResumeApprovals,
     RegistrationNotes(PendingRegistrationDelivery),
 }
 
@@ -1414,6 +1717,7 @@ impl Conn {
     }
 
     pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {
+        self.answerer_revoked.set(false);
         let sid_for_revoke = session_id.to_owned();
         let weak = Rc::downgrade(self);
         let weak_host = Arc::downgrade(host);
@@ -1422,6 +1726,9 @@ impl Conn {
             self.id,
             Box::new(move |reason| {
                 if let Some(c) = weak.upgrade() {
+                    if !c.transport_dropped.get() {
+                        c.answerer_revoked.set(true);
+                    }
                     let sid = weak_host
                         .upgrade()
                         .and_then(|h| h.kernel.event_log().session_identity().0)
@@ -1454,6 +1761,9 @@ impl Conn {
     /// .
     fn fail_stream(&self) {
         if !self.overflowed.replace(true) {
+            if !self.owns_process_lifecycle && !self.shutdown_requested.get() && !self.shutdown.get() {
+                self.transport_dropped.set(true);
+            }
             self.closed.set(true);
             if let Some(code) = &self.ws_close_code {
                 code.store(1013, std::sync::atomic::Ordering::Release);
@@ -1658,6 +1968,9 @@ impl Conn {
                         tokio::task::spawn_local(async move {
                             host.emit_ui_ready_once().await;
                         });
+                    }
+                    PendingActivation::ResumeApprovals => {
+                        self.rpc.resume_parked_approvals(self.id);
                     }
                     PendingActivation::RegistrationNotes(mut delivery) => {
                         let superseded = std::mem::take(&mut delivery.superseded);
@@ -2286,6 +2599,7 @@ fn protocol_method_uses_session_id(method: &str) -> bool {
             | methods::SERVICES_REGISTER
             | methods::UI_ATTACH
             | methods::UI_DETACH
+            | methods::UI_CLOSE_OVERLAY
     )
 }
 
@@ -2547,7 +2861,20 @@ async fn apply_capabilities_on_session(
     } else {
         host.answerer.restore_ui(host.lua(), conn.id);
     }
-    forward_approvals::set_approvals_on(conn, session_id, host, ctx_id, approvals).map_err(|e| failure(e.into()))?;
+    let approval_relay = if approvals {
+        let relay = conn.rpc.ensure_approval_relay(host).await?;
+        if conn.closed.get() {
+            if relay.releases.borrow().is_empty() && !relay.has_target() && relay.active_approvals.get() == 0 {
+                relay.release_now(&conn.rpc);
+            }
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
+        Some(relay)
+    } else {
+        None
+    };
+    forward_approvals::set_approvals_on(conn, session_id, host, approval_relay.as_ref(), approvals)
+        .map_err(|e| failure(e.into()))?;
     mcp::set_elicitation_on(conn, session_id, host, ctx_id, elicitation).map_err(|e| failure(e.into()))?;
     host.kernel.set_callback_channel(ctx_id, caps.callbacks.then(|| services::callback_channel(conn, session_id)));
     if !wants_answerer {
