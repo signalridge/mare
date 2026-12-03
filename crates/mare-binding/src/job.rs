@@ -364,6 +364,8 @@ struct State {
     stop_unconfirmed: bool,
     /// the shell exited while descendants still hold stdout/stderr pipes open
     background_left: bool,
+    /// spill file writes or projection failed
+    spill_incomplete: bool,
 }
 
 enum Input {
@@ -449,6 +451,7 @@ impl JobInner {
         if st.background_left {
             t.set("background_left", true)?;
         }
+        t.set("spill_incomplete", st.spill_incomplete)?;
         match &st.exit {
             None => t.set("state", "running")?,
             Some(e) => {
@@ -494,6 +497,7 @@ impl UserData for Job {
             t.set("dropped", dropped)?;
             t.set("offset", offset)?;
             t.set("done", st.exit.is_some() && st.cursor >= st.ring.total)?;
+            t.set("spill_incomplete", st.spill_incomplete)?;
             Ok(t)
         });
         // read_at(offset, {max_bytes?, stream?}) -> {text, next, dropped}: does not move the cursor
@@ -736,6 +740,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         ended: None,
         stop_unconfirmed: false,
         background_left: false,
+        spill_incomplete: false,
     }));
     let (tx, rx) = watch::channel(false);
     let mut stdin = child.stdin.take();
@@ -802,6 +807,28 @@ async fn wait_tree_empty(tree: super::trees::Tree) {
     drop(tree);
 }
 
+async fn spill_write_and_track(
+    spill: &mut Option<crate::projection::SpillWriter>,
+    st: &Arc<Mutex<State>>,
+    bytes: &[u8],
+) {
+    if let Some(s) = spill.as_mut() {
+        s.write(bytes).await;
+        if s.had_error() {
+            st.lock().unwrap().spill_incomplete = true;
+        }
+    }
+}
+
+async fn spill_finish_and_track(spill: &mut Option<crate::projection::SpillWriter>, st: &Arc<Mutex<State>>) {
+    if let Some(s) = spill.as_mut() {
+        s.finish().await;
+        if s.had_error() {
+            st.lock().unwrap().spill_incomplete = true;
+        }
+    }
+}
+
 fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
     let PipeMonitorArgs { state: st, tx, tree, mut out, mut err, mut od, mut ed, mut spill } = args;
     tokio::spawn(async move {
@@ -831,6 +858,9 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
                                 if let Some(s) = spill.as_mut() {
                                     s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -846,6 +876,9 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
                                 if let Some(s) = spill.as_mut() {
                                     s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -883,6 +916,9 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
                                 if let Some(s) = spill.as_mut() {
                                     s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -898,6 +934,9 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
                                 if let Some(s) = spill.as_mut() {
                                     s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -906,9 +945,7 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                 leader_exit
             }
         };
-        if let Some(s) = spill.as_mut() {
-            s.finish().await;
-        }
+        spill_finish_and_track(&mut spill, &st).await;
         let exit = match exit_status {
             Some(s) => {
                 let signal = <platform::Process as ProcessBackend>::exit_signal(&s);
@@ -947,6 +984,7 @@ pub(crate) fn from_lingering(
         ended: None,
         stop_unconfirmed: false,
         background_left: true,
+        spill_incomplete: spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error),
     }));
     let tree_id = tree.identity().cloned();
     let (tx, rx) = watch::channel(false);
@@ -1011,6 +1049,7 @@ fn start_pty(
         ended: None,
         stop_unconfirmed: false,
         background_left: false,
+        spill_incomplete: false,
     }));
     let (tx, rx) = watch::channel(false);
     let st = state.clone();
@@ -1023,21 +1062,15 @@ fn start_pty(
             let text = od.push(&chunk);
             if !text.is_empty() {
                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                if let Some(s) = spill.as_mut() {
-                    s.write(text.as_bytes()).await;
-                }
+                spill_write_and_track(&mut spill, &st, text.as_bytes()).await;
             }
         }
         let tail = od.finish();
         if !tail.is_empty() {
             st.lock().unwrap().ring.push(Stream::Out, tail.as_bytes());
-            if let Some(s) = spill.as_mut() {
-                s.write(tail.as_bytes()).await;
-            }
+            spill_write_and_track(&mut spill, &st, tail.as_bytes()).await;
         }
-        if let Some(s) = spill.as_mut() {
-            s.finish().await;
-        }
+        spill_finish_and_track(&mut spill, &st).await;
         let exit_code = pty_task.wait_exit_after_eof(|| false).await;
         // Release PTY input channel, writer thread, and master handles after output drain and
         // exit observation while keeping the retained Job's output, status, and sandbox metadata.
@@ -1154,6 +1187,7 @@ mod tests {
             ended: None,
             stop_unconfirmed: false,
             background_left: false,
+            spill_incomplete: false,
         }));
         state.lock().unwrap().ring.push(Stream::Out, b"\xe4");
         let job = Job::new(JobInner {
@@ -1280,6 +1314,7 @@ mod tests {
                     ended: None,
                     stop_unconfirmed: false,
                     background_left: false,
+                    spill_incomplete: false,
                 }));
                 let job = Job::new(JobInner {
                     pid: None,
@@ -1737,6 +1772,7 @@ mod tests {
             ended: None,
             stop_unconfirmed: false,
             background_left: false,
+            spill_incomplete: false,
         }));
         let job = Job::new(JobInner {
             pid: Some(999999),
@@ -1807,5 +1843,62 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(gone(pid), "drop_unclaimed_retained_jobs(4) must terminate unclaimed process");
+    }
+
+    #[tokio::test]
+    async fn spill_io_error_sets_spill_incomplete_on_status_wait_and_read() {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        let ro_path = dir.path().join("ro.log");
+        std::fs::write(&ro_path, b"").unwrap();
+        let ro_file = std::fs::File::open(&ro_path).unwrap();
+        let writer = crate::projection::SpillWriter::new(&lua, ro_file);
+
+        let (tx, rx) = watch::channel(false);
+        let state = Arc::new(Mutex::new(State {
+            ring: Ring::new(1024),
+            cursor: 0,
+            exit: None,
+            ended: None,
+            stop_unconfirmed: false,
+            background_left: false,
+            spill_incomplete: false,
+        }));
+        let mut spill = Some(writer);
+        spill_write_and_track(&mut spill, &state, b"hello spill failure").await;
+        spill_finish_and_track(&mut spill, &state).await;
+        {
+            let mut g = state.lock().unwrap();
+            g.exit = Some(Exit { code: Some(0), signal: None });
+            g.ended = Some(Instant::now());
+        }
+        let _ = tx.send(true);
+
+        let job = Job::new(JobInner {
+            pid: None,
+            tree_id: None,
+            started: Instant::now(),
+            state,
+            exited: rx,
+            input: Input::Pipe(AsyncMutex::new(None)),
+            sandbox: None,
+            lease: None,
+        });
+        lua.globals().set("job", lua.create_userdata(job).unwrap()).unwrap();
+        let (st_inc, wait_inc, read_inc): (bool, bool, bool) = lua
+            .load(
+                r#"
+                local st = job:status()
+                local w = job:wait({ timeout_ms = 500 })
+                local r = job:read({ max_bytes = 1024 })
+                return st.spill_incomplete, w.spill_incomplete, r.spill_incomplete
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(st_inc, "status() must report spill_incomplete=true");
+        assert!(wait_inc, "wait() must report spill_incomplete=true");
+        assert!(read_inc, "read() must report spill_incomplete=true");
     }
 }

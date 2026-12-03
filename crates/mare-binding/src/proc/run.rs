@@ -387,6 +387,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     {
         s.finish().await;
     }
+    let spill_incomplete = streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
     // Prefer completing ordinary cleanup before returning, but never tie a finished
     // command to procfs availability. On timeout the independent monitor still owns
     // the lease and will remove the target only after it can verify the group is gone.
@@ -402,6 +403,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
         background_left: outcome.background_left,
     };
     let result = build_run_result(&lua, st, streams.ob, streams.eb, meta)?;
+    result.set("spill_incomplete", spill_incomplete)?;
     if outcome.background_left {
         let bg_job = super::super::job::from_lingering(
             pid,
@@ -630,5 +632,47 @@ mod tests {
             b"keep-existing-spill",
             "pre-cancelled proc.run must not truncate spill file"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn execute_run_propagates_spill_incomplete_on_io_error() {
+        if !std::path::Path::new("/dev/full").exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ok_spill = dir.path().join("ok.log");
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("OK_SPILL", ok_spill.to_string_lossy().into_owned()).unwrap();
+
+        let (ok_incomplete, full_incomplete): (bool, bool) = lua
+            .load(
+                r#"
+                local r_ok = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "echo fine" },
+                    spill = OK_SPILL,
+                    timeout_ms = 2000,
+                })
+                local r_full = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "echo fail-enospc" },
+                    spill = "/dev/full",
+                    timeout_ms = 2000,
+                })
+                return r_ok.spill_incomplete, r_full.spill_incomplete
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(!ok_incomplete, "successful spill must report spill_incomplete=false");
+        assert!(full_incomplete, "ENOSPC spill write must report spill_incomplete=true");
     }
 }

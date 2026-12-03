@@ -2175,7 +2175,7 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128, "max_lines": 20 } } }))
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 512, "max_lines": 20 } } }))
             .build()
             .await;
         expose(&h);
@@ -2219,11 +2219,14 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
         let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
         assert!(!combined.contains(secret), "partial spill leaked secret: {combined}");
 
-        // Post-run `spill_write` failure in `bash_run.lua` (short output above max_lines with larger cap).
+        // Post-run `spill_write` failure in `bash_run.lua` (output strictly above max_lines and
+        // strictly below shell_buffer_bytes so the accumulator never opens a streaming spill).
         eval::<()>(
             &h,
             r#"
+            _G.POST_RUN_SPILL_ATTEMPTS = 0
             mare.proc.spill_write = function()
+                _G.POST_RUN_SPILL_ATTEMPTS = _G.POST_RUN_SPILL_ATTEMPTS + 1
                 error("simulated disk full on single write")
             end
             "#,
@@ -2238,8 +2241,14 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
         )
         .await;
         assert!(r_single["is_error"] != true, "{r_single}");
+        let post_run_attempts: usize = eval(&h, "return _G.POST_RUN_SPILL_ATTEMPTS").await;
+        assert_eq!(post_run_attempts, 1, "post-run spill_write must be attempted exactly once");
         let t_single = text(&r_single);
         assert!(!t_single.contains("full output"), "failed post-run spill_write advertised full output:\n{t_single}");
+        assert!(
+            t_single.contains("writing the spill file failed"),
+            "expected post-run spill failure notice:\n{t_single}"
+        );
         h.shutdown().await;
     })
     .await;

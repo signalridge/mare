@@ -459,6 +459,11 @@ pub fn install(host: &Host, transcript: Transcript) -> mlua::Result<()> {
             };
             let mut message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
             if let Some(p) = mare_shared::wire_projection::active_projector(&lua) {
+                if let Some(ref id) = external_id
+                    && p.project_str(id) != *id
+                {
+                    anyhow::bail!("child transcript entry id cannot contain sensitive values");
+                }
                 p.project_message_json(&mut message);
             }
             Ok((message, external_id))
@@ -908,5 +913,108 @@ mod tests {
         assert_eq!(msg0["message"]["content"][1]["name"], "[REDACT_ROLE]");
         assert_eq!(msg0["message"]["content"][1]["input"]["[REDACT_ROLE]"], "inner-[REDACT_ROLE]");
         assert!(msg0["message"]["content"][1]["input"].get("role").is_none());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_sensitive_external_entry_id_before_append() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = TempDir::new("mare-child-transcript-ext-id-test");
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: crate::Mode::Print,
+                    config: json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let transcript =
+                    Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &json!({}), None, None)
+                        .unwrap();
+                let transcript_path = transcript.path().to_path_buf();
+                let transcript_id = transcript.id.clone();
+                install(&host, transcript.clone()).unwrap();
+
+                let session_tbl =
+                    host.service_table(mare_shared::SESSION_SERVICE_NAME).expect("session service table must exist");
+                host.lua().globals().set("test_session", session_tbl).unwrap();
+                host.lua()
+                    .load(r#"_G.KEEP_ENTRY_SECRET = assert(mare.projection.register("ENTRY_SECRET_1"))"#)
+                    .exec()
+                    .unwrap();
+
+                let persist_fn: mlua::Function = host.lua().load("return test_session.persist_message").eval().unwrap();
+                let bad_err = persist_fn
+                    .call_async::<mlua::Value>(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "ext-ENTRY_SECRET_1-bad",
+                                    message = { role = "user", content = "should not persist" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    bad_err.contains("child transcript entry id cannot contain sensitive values"),
+                    "unexpected error: {bad_err}"
+                );
+
+                let ok_id_1: String = persist_fn
+                    .call_async(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "safe-ext-1",
+                                    message = { role = "user", content = "first accepted" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(ok_id_1, "safe-ext-1");
+
+                let ok_id_2: String = persist_fn
+                    .call_async(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "safe-ext-2",
+                                    message = { role = "assistant", content = "second accepted" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(ok_id_2, "safe-ext-2");
+
+                transcript.close_async(true).await.unwrap();
+                let disk = std::fs::read_to_string(&transcript_path).unwrap();
+                assert!(!disk.contains("ENTRY_SECRET_1"), "rejected external entry_id leaked to disk:\n{disk}");
+
+                let entries = mare_store::read_fork_snapshot(&transcript_path, Some(&transcript_id)).unwrap();
+                let messages: Vec<_> = entries.iter().filter(|e| e["type"] == "message").collect();
+                assert_eq!(messages.len(), 2, "only the 2 accepted messages should persist: {messages:?}");
+                assert_eq!(messages[0]["entry_id"], "safe-ext-1");
+                assert!(messages[0]["parent_entry_id"].is_null());
+                assert_eq!(messages[1]["entry_id"], "safe-ext-2");
+                assert_eq!(messages[1]["parent_entry_id"], "safe-ext-1");
+
+                host.shutdown().await;
+            })
+            .await;
     }
 }

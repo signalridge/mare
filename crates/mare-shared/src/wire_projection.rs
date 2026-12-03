@@ -212,6 +212,21 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "status",
     "kind",
     "provenance",
+    "path",
+    "detail",
+    "mime",
+    "provider_id",
+    "model_id",
+    "native",
+    "remote",
+    "items",
+    "compaction",
+    "turn_id",
+    "label",
+    "task",
+    "phase",
+    "input_context",
+    "image_markers",
 ];
 
 fn is_message_schema_key(key: &str) -> bool {
@@ -225,7 +240,23 @@ fn is_protocol_role(role: &str) -> bool {
 fn is_protocol_block_type(kind: &str) -> bool {
     matches!(
         kind,
-        "text" | "thinking" | "tool_call" | "tool_use" | "tool_result" | "image" | "document" | "redacted_thinking"
+        "text"
+            | "thinking"
+            | "tool_call"
+            | "tool_use"
+            | "tool_result"
+            | "image"
+            | "document"
+            | "redacted_thinking"
+            | "custom"
+            | "reasoning"
+            | "mention"
+            | "compaction"
+            | "input_text"
+            | "input_image"
+            | "output_text"
+            | "file"
+            | "refusal"
     )
 }
 
@@ -495,5 +526,97 @@ mod tests {
         assert_eq!(msgs[1]["meta"]["[R_ROLE]"], "inner");
         assert_eq!(msgs[1]["meta"]["[R_TEXT]"], "inner [R_TEXT]");
         assert_eq!(msgs[1]["content"], "string content [R_ROLE] [R_SEC]");
+    }
+
+    #[test]
+    fn project_message_json_preserves_extended_block_types_and_schema_keys() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("mention", "[R_MENTION]")
+                .replace("reasoning", "[R_REASONING]")
+                .replace("custom", "[R_CUSTOM]")
+                .replace("compaction", "[R_COMPACTION]")
+                .replace("input_text", "[R_IN_TEXT]")
+                .replace("input_image", "[R_IN_IMG]")
+                .replace("output_text", "[R_OUT_TEXT]")
+                .replace("file", "[R_FILE]")
+                .replace("refusal", "[R_REFUSAL]")
+                .replace("SECRET", "[R_SEC]")
+        };
+        let proj = WireProjector::new(
+            flag,
+            Arc::new(|_| {}),
+            Arc::new(redact),
+            Arc::new(|b| b.to_vec()),
+            Arc::new(|| Box::new(TestStream(Vec::new()))),
+        );
+
+        let mut msgs = serde_json::json!([
+            {
+                "role": "user",
+                "turn_id": "turn-SECRET",
+                "label": "lbl-SECRET",
+                "task": "task-SECRET",
+                "phase": "phase-SECRET",
+                "input_context": { "SECRET": "v" },
+                "image_markers": [{ "start": 0, "stop": 5 }],
+                "content": [
+                    { "type": "mention", "path": "src/mention-SECRET.rs", "name": "mention" },
+                    { "type": "reasoning", "text": "reasoning SECRET" },
+                    { "type": "custom", "kind": "custom", "data": { "custom": "val" } },
+                    { "type": "compaction", "text": "compaction SECRET" },
+                    { "type": "input_text", "text": "input_text SECRET" },
+                    { "type": "input_image", "url": "https://example.com/SECRET.png", "detail": "high" },
+                    { "type": "output_text", "text": "output_text SECRET" },
+                    { "type": "file", "path": "file-SECRET.txt", "mime": "text/plain" },
+                    { "type": "refusal", "text": "refusal SECRET" }
+                ]
+            },
+            {
+                "role": "assistant",
+                "provider_id": "prov-SECRET",
+                "model_id": "model-SECRET",
+                "compaction": true,
+                "native": { "k": "SECRET" },
+                "remote": { "items": [{ "type": "compaction", "text": "remote SECRET" }] },
+                "content": []
+            }
+        ]);
+        proj.project_message_json(&mut msgs);
+
+        assert_eq!(msgs[0]["turn_id"], "turn-[R_SEC]");
+        assert_eq!(msgs[0]["label"], "lbl-[R_SEC]");
+        assert_eq!(msgs[0]["task"], "task-[R_SEC]");
+        assert_eq!(msgs[0]["phase"], "phase-[R_SEC]");
+        assert_eq!(msgs[0]["input_context"]["[R_SEC]"], "v");
+        assert!(msgs[0]["image_markers"].is_array());
+
+        let blocks = msgs[0]["content"].as_array().unwrap();
+        let expected_types = [
+            "mention",
+            "reasoning",
+            "custom",
+            "compaction",
+            "input_text",
+            "input_image",
+            "output_text",
+            "file",
+            "refusal",
+        ];
+        for (idx, expected) in expected_types.iter().enumerate() {
+            assert_eq!(blocks[idx]["type"], *expected, "block {idx} type overwritten: {}", blocks[idx]);
+        }
+        assert_eq!(blocks[0]["path"], "src/[R_MENTION]-[R_SEC].rs");
+        assert_eq!(blocks[0]["name"], "[R_MENTION]");
+        assert_eq!(blocks[1]["text"], "[R_REASONING] [R_SEC]");
+        assert_eq!(blocks[2]["data"]["[R_CUSTOM]"], "val");
+        assert_eq!(blocks[7]["path"], "[R_FILE]-[R_SEC].txt");
+        assert_eq!(blocks[7]["mime"], "text/plain");
+
+        assert_eq!(msgs[1]["provider_id"], "prov-[R_SEC]");
+        assert_eq!(msgs[1]["model_id"], "model-[R_SEC]");
+        assert_eq!(msgs[1]["compaction"], true);
+        assert_eq!(msgs[1]["native"]["k"], "[R_SEC]");
+        assert_eq!(msgs[1]["remote"]["items"][0]["text"], "remote [R_SEC]");
     }
 }

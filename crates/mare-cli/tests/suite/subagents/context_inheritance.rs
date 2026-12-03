@@ -1097,6 +1097,7 @@ async fn child_transcript_preserves_schema_with_literal_session_secret_and_proje
             vec![
                 Step::Reply(vec![Part::Text("child-ok-w8".into())]),
                 Step::Reply(vec![Part::Text("child-sess-w8".into())]),
+                Step::Reply(vec![Part::Text("child-key-w8".into())]),
             ],
         )
         .await;
@@ -1326,7 +1327,10 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
         let mut env = TestEnv::new().await;
         let model = ScriptedModel::start(
             Wire::Responses,
-            vec![Step::Reply(vec![Part::Text("live-schema-ok".into())])],
+            vec![
+                Step::Reply(vec![Part::Text("live-schema-ok".into())]),
+                Step::Reply(vec![Part::Text("role-schema-ok".into())]),
+            ],
         )
         .await;
         env.set_var("OPENAI_API_KEY", "test-openai");
@@ -1370,6 +1374,7 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
 
             _G.KEEP_W9_ROLE = assert(mare.projection.register("role"))
             _G.KEEP_W9_SESS = assert(mare.projection.register("session"))
+            _G.KEEP_W9_MENTION = assert(mare.projection.register("mention"))
             local role_child = mare.subagent.start({
                 prompt = "proceed role",
                 cwd = mare.cwd,
@@ -1378,19 +1383,27 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
                     {
                         role = "user",
                         content = {
-                            { type = "text", text = "check my role in session" },
+                            { type = "text", text = "check my role in session with mention" },
+                            { type = "mention", path = "src/mention-doc.md", name = "mention" },
                             { type = "tool_use", id = "call-1", name = "role", input = { role = "admin", session = "s1" } },
                         },
                     },
                     {
                         role = "assistant",
                         content = {
+                            { type = "reasoning", text = "reasoning over role" },
+                            { type = "custom", kind = "custom_note", data = { role = "meta-role" } },
                             { type = "text", text = "acknowledged role" },
                         },
                     },
                 },
             })
-            pcall(role_child.wait, role_child)
+            local role_res = role_child:wait()
+            assert(
+                role_res.text == (_G.KEEP_W9_ROLE.reference .. "-schema-ok"),
+                mare.json.encode(role_res)
+            )
+            local role_tr = svc:get_transcript(role_child:subagent_id())
 
             local files = S:children()
             assert(#files == 2, "expected 2 child transcript files, got " .. tostring(#files))
@@ -1403,9 +1416,11 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
                 live_path = live_path,
                 role_path = role_path,
                 transcript = tr,
+                role_transcript = role_tr,
                 ref_live = _G.KEEP_W9_LIVE.reference,
                 ref_role = _G.KEEP_W9_ROLE.reference,
                 ref_sess = _G.KEEP_W9_SESS.reference,
+                ref_mention = _G.KEEP_W9_MENTION.reference,
             })
             "#,
         )
@@ -1415,6 +1430,7 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
         let ref_live = out["ref_live"].as_str().unwrap();
         let ref_role = out["ref_role"].as_str().unwrap();
         let ref_sess = out["ref_sess"].as_str().unwrap();
+        let ref_mention = out["ref_mention"].as_str().unwrap();
         let live_path = out["live_path"].as_str().unwrap();
         let role_path = out["role_path"].as_str().unwrap();
 
@@ -1437,7 +1453,7 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
         assert_eq!(live0["content"][1]["input"]["target"], ref_live, "{live0}");
 
         let reqs = model.requests();
-        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs.len(), 2);
         let req_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
         let req_input = req_body["input"].as_array().unwrap();
         assert!(
@@ -1447,28 +1463,119 @@ async fn child_transcript_preserves_message_schema_with_role_and_session_secrets
                     .is_some_and(|c| c.iter().any(|p| p["text"] == format!("check {ref_live} account")))),
             "seeded user message with preserved role/type must reach provider request: {req_body}"
         );
+        let role_req_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        let role_req_input = role_req_body["input"].as_array().unwrap();
+        assert!(
+            role_req_input.iter().any(|item| item["role"] == "user"
+                && item["content"].as_array().is_some_and(|c| {
+                    c.iter().any(|p| p["text"] == format!("check my {ref_role} in {ref_sess} with {ref_mention}"))
+                        && c.iter().any(|p| {
+                            p["text"].as_str().is_some_and(|t| t.contains(&format!("@src/{ref_mention}-doc.md")))
+                        })
+                })),
+            "role/session/mention seeded user message and mention block must reach provider request: {role_req_body}"
+        );
 
-        // Check on-disk `.jsonl` with BOTH `"role"` and `"session"` secrets registered:
-        // schema keys/enums preserved, user text & nested freeform map projected.
+        // Check on-disk `.jsonl` and live transcript with `"role"`, `"session"`, and `"mention"` secrets registered:
+        // schema keys/enums (`mention`, `reasoning`, `custom`) preserved, user text & nested freeform map projected.
+        let role_tr_msgs = out["role_transcript"]["messages"].as_array().expect("role child live transcript");
+        assert_eq!(role_tr_msgs[0]["role"], "user");
+        assert_eq!(
+            role_tr_msgs[0]["content"][1]["type"], "mention",
+            "live mention type must stay 'mention': {role_tr_msgs:?}"
+        );
+        assert_eq!(
+            role_tr_msgs[1]["content"][0]["type"], "reasoning",
+            "live reasoning type must stay 'reasoning': {role_tr_msgs:?}"
+        );
+        assert_eq!(
+            role_tr_msgs[1]["content"][1]["type"], "custom",
+            "live custom type must stay 'custom': {role_tr_msgs:?}"
+        );
+
         let disk_body = std::fs::read_to_string(role_path).unwrap();
         let lines: Vec<Value> = disk_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines[0]["type"], "session", "header type must remain 'session': {}", lines[0]);
-        let msg0 = lines.iter().find(|e| e["type"] == "message").expect("seeded user message on disk");
+        let msg_entries: Vec<&Value> = lines.iter().filter(|e| e["type"] == "message").collect();
+        let msg0 = msg_entries.first().expect("seeded user message on disk");
         assert_eq!(msg0["message"]["role"], "user", "message role must stay 'user': {msg0}");
         assert_eq!(msg0["message"]["content"][0]["type"], "text", "block type must stay 'text': {msg0}");
         assert_eq!(
             msg0["message"]["content"][0]["text"],
-            format!("check my {ref_role} in {ref_sess}"),
-            "message text must project 'role' and 'session': {msg0}"
+            format!("check my {ref_role} in {ref_sess} with {ref_mention}"),
+            "message text must project 'role', 'session', and 'mention': {msg0}"
         );
-        assert_eq!(msg0["message"]["content"][1]["type"], "tool_use", "tool_use type must stay intact: {msg0}");
-        assert_eq!(msg0["message"]["content"][1]["name"], ref_role, "tool name must be projected: {msg0}");
+        assert_eq!(msg0["message"]["content"][1]["type"], "mention", "mention block type must stay intact: {msg0}");
+        assert_eq!(
+            msg0["message"]["content"][1]["path"],
+            format!("src/{ref_mention}-doc.md"),
+            "mention path must project 'mention': {msg0}"
+        );
+        assert_eq!(msg0["message"]["content"][2]["type"], "tool_use", "tool_use type must stay intact: {msg0}");
+        assert_eq!(msg0["message"]["content"][2]["name"], ref_role, "tool name must be projected: {msg0}");
         assert!(
-            msg0["message"]["content"][1]["input"].get("role").is_none(),
+            msg0["message"]["content"][2]["input"].get("role").is_none(),
             "freeform map key 'role' must be projected: {msg0}"
         );
-        assert_eq!(msg0["message"]["content"][1]["input"][ref_role], "admin", "{msg0}");
-        assert_eq!(msg0["message"]["content"][1]["input"][ref_sess], "s1", "{msg0}");
+        assert_eq!(msg0["message"]["content"][2]["input"][ref_role], "admin", "{msg0}");
+        assert_eq!(msg0["message"]["content"][2]["input"][ref_sess], "s1", "{msg0}");
+        let msg1 = msg_entries.get(1).expect("seeded assistant message on disk");
+        assert_eq!(msg1["message"]["content"][0]["type"], "reasoning", "reasoning block type must stay intact: {msg1}");
+        assert_eq!(msg1["message"]["content"][1]["type"], "custom", "custom block type must stay intact: {msg1}");
+        assert_eq!(msg1["message"]["content"][1]["data"][ref_role], format!("meta-{ref_role}"), "{msg1}");
+
+        // Live persistence on the parent host must preserve `mention`/`reasoning`/`custom` blocks
+        // when `"role"`, `"session"`, and `"mention"` are registered, while still failing closed on
+        // sensitive keys inside freeform user maps (`meta`, `input`, `arguments`, `data`).
+        let live_persist_raw: String = eval(
+            &h,
+            r#"
+            local agent_svc = C.cordis:get("agent")
+            local ok_live = assert(agent_svc:append({
+                role = "user",
+                content = {
+                    { type = "text", text = "live role in session mention" },
+                    { type = "mention", path = "docs/mention.md", name = "mention" },
+                    { type = "reasoning", text = "live reasoning role" },
+                    { type = "custom", kind = "custom_live", data = { ok_key = "role" } },
+                },
+            }))
+            local ok_bad, err_bad = pcall(function()
+                return agent_svc:append({
+                    role = "user",
+                    content = {
+                        { type = "custom", kind = "custom_bad", data = { role = "admin" } },
+                    },
+                })
+            end)
+            local msgs = agent_svc:messages()
+            return mare.json.encode({
+                ok_live = ok_live,
+                ok_bad = ok_bad,
+                err_bad = tostring(err_bad),
+                last = msgs[#msgs],
+            })
+            "#,
+        )
+        .await;
+        let live_persist: Value = serde_json::from_str(&live_persist_raw).unwrap();
+        assert_eq!(live_persist["ok_live"], true, "{live_persist}");
+        assert_eq!(live_persist["ok_bad"], false, "sensitive key in freeform map must fail closed: {live_persist}");
+        assert!(
+            live_persist["err_bad"]
+                .as_str()
+                .is_some_and(|s| s.contains("PROJECTION_INVALID: sensitive or reserved table key")),
+            "expected PROJECTION_INVALID on sensitive freeform key: {live_persist}"
+        );
+        let last_msg = &live_persist["last"];
+        assert_eq!(last_msg["role"], "user");
+        assert_eq!(last_msg["content"][0]["type"], "text");
+        assert_eq!(last_msg["content"][0]["text"], format!("live {ref_role} in {ref_sess} {ref_mention}"));
+        assert_eq!(last_msg["content"][1]["type"], "mention");
+        assert_eq!(last_msg["content"][1]["path"], format!("docs/{ref_mention}.md"));
+        assert_eq!(last_msg["content"][2]["type"], "reasoning");
+        assert_eq!(last_msg["content"][3]["type"], "custom");
+        assert_eq!(last_msg["content"][3]["data"]["ok_key"], ref_role);
 
         model.finish();
         h.shutdown().await;
@@ -1587,6 +1694,99 @@ async fn child_transcript_projects_cwd_and_fork_metadata_and_shares_sibling_run_
         assert!(lines[0]["cwd"].as_str().is_some_and(|s| s.contains(ref_cwd)), "projected cwd missing: {}", lines[0]);
         let model_rec = lines.iter().find(|e| e["type"] == "model").expect("fork model record");
         assert_eq!(model_rec["effort"], ref_effort, "source_effort not projected: {model_rec}");
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: `session:children(run_id)` matches strictly against the header's `run_id`
+/// (falling back to directory name only when the header lacks one), so a literal `run-<hex>`
+/// run never collides with a projected secret run stored under `agents/run-<hex>/`.
+#[tokio::test]
+async fn children_filter_matches_header_run_id_without_directory_collision() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let sec_run = "RUN_DIR_COLLIDE_SECRET_W10";
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                Step::Reply(vec![Part::Text("secret-run-done".into())]),
+                Step::Reply(vec![Part::Text("literal-run-done".into())]),
+            ],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                assert(S:prepare_children(), "parent session must save before starting children")
+                _G.KEEP_W10_RUN = assert(mare.projection.register({sec_run:?}))
+
+                local c_secret = mare.subagent.start({{
+                    prompt = "secret run child",
+                    cwd = mare.cwd,
+                    run_id = {sec_run:?},
+                    seq = 1,
+                }})
+                local r_secret = c_secret:wait()
+                assert(r_secret.text == "secret-run-done", mare.json.encode(r_secret))
+
+                local by_proj_before = S:children(_G.KEEP_W10_RUN.reference)
+                assert(#by_proj_before == 1, "expected 1 projected child before literal spawn")
+                local hex_dir = by_proj_before[1].path:match("/agents/(run%-[^/]+)/")
+                assert(hex_dir and hex_dir:match("^run%-"), "expected run-<hex> directory: " .. tostring(by_proj_before[1].path))
+
+                local c_literal = mare.subagent.start({{
+                    prompt = "literal run child",
+                    cwd = mare.cwd,
+                    run_id = hex_dir,
+                    seq = 2,
+                }})
+                local r_literal = c_literal:wait()
+                assert(r_literal.text == "literal-run-done", mare.json.encode(r_literal))
+
+                local by_literal = S:children(hex_dir)
+                local by_projected = S:children(_G.KEEP_W10_RUN.reference)
+                return mare.json.encode({{
+                    hex_dir = hex_dir,
+                    ref_run = _G.KEEP_W10_RUN.reference,
+                    secret_path = by_proj_before[1].path,
+                    by_literal = by_literal,
+                    by_projected = by_projected,
+                }})
+                "#
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let hex_dir = out["hex_dir"].as_str().unwrap();
+        let ref_run = out["ref_run"].as_str().unwrap();
+        let secret_path = out["secret_path"].as_str().unwrap();
+        let by_literal = out["by_literal"].as_array().unwrap();
+        let by_projected = out["by_projected"].as_array().unwrap();
+
+        assert_eq!(by_literal.len(), 1, "S:children({hex_dir}) must return ONLY the literal child: {by_literal:?}");
+        assert_eq!(by_literal[0]["run_id"], hex_dir);
+        assert_ne!(by_literal[0]["path"], secret_path);
+
+        assert_eq!(
+            by_projected.len(),
+            1,
+            "S:children({ref_run}) must return ONLY the projected child: {by_projected:?}"
+        );
+        assert_eq!(by_projected[0]["run_id"], ref_run);
+        assert_eq!(by_projected[0]["path"], secret_path);
 
         model.finish();
         h.shutdown().await;
