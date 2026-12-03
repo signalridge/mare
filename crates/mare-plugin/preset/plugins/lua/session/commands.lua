@@ -120,7 +120,7 @@ return function(D)
 				end)
 				return
 			end
-			session_svc():create()
+			return session_svc():create()
 		end,
 	})
 	reg("resume", {
@@ -131,6 +131,26 @@ return function(D)
 		availability = { "idle", "session" },
 		run = function(args)
 			if refuse_busy("/resume") then
+				return
+			end
+			if
+				args ~= ""
+				and args ~= "all"
+				and not string.match(args, "^search%s+(.+)$")
+				and coroutine.isyieldable()
+			then
+				local p, known = resolve_resume(args, true)
+				if p then
+					local svc = session_svc()
+					local ok, res = pcall(svc.load, svc, { path = p })
+					if ok then
+						return res
+					end
+					local err_msg = type(res) == "table" and (res --[[@as table]]).message
+					ui.notify(err_msg or tostring(res), "warning")
+				else
+					ui.notify(known or ("No session matches " .. args), "warning")
+				end
 				return
 			end
 			ctx:spawn(function()
@@ -348,9 +368,10 @@ return function(D)
 	local function fork_at(e)
 		---@type string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 		local text, opts = D.rewind.build_editor_prompt(e)
-		session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
+		local created = session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
 		ui.set_editor(text, opts)
 		ui.notify("Forked to new session")
+		return created
 	end
 	local function refuse_readonly_fork()
 		if S.readonly and S.lenient and S.path then
@@ -435,8 +456,16 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			session_svc():fork({ session_id = S.id })
+			local svc = session_svc()
+			local cloned
+			if not S.path and not S.leaf then
+				local ok, res = pcall(svc.fork, svc, { session_id = S.id })
+				cloned = ok and res or svc:create()
+			else
+				cloned = svc:fork({ session_id = S.id })
+			end
 			ui.notify("Cloned session")
+			return cloned
 		end,
 	})
 	reg("label", {

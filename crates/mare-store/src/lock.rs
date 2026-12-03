@@ -450,14 +450,14 @@ fn lock_file(lp: &Path) -> Result<File> {
         }
         match f.try_lock() {
             Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("{LOCKED}: {}", lp.display()),
+            Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("{LOCKED}"),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
         if path_id(lp).ok() == Some(file_id(&f)?) {
             return Ok(f);
         }
     }
-    anyhow::bail!("{LOCKED}: lock file {} keeps changing", lp.display())
+    anyhow::bail!("{LOCKED}: lock file keeps changing")
 }
 
 /// Session directories are private: created 0700 on Unix, with the private DACL
@@ -484,7 +484,7 @@ pub fn lock_session(path: &Path) -> Result<LockGuard> {
     let mut g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let set = g.get_or_insert_with(Default::default);
     if set.contains(&key) {
-        anyhow::bail!("{OPEN_HERE}: {}", path.display());
+        anyhow::bail!("{OPEN_HERE}");
     }
     let f = lock_file(&lp)?;
     set.insert(key.clone());

@@ -2380,7 +2380,14 @@ impl SessionOrchestrator {
             // detach the session now and shut down the host asynchronously after returning.
             self.begin_close(&sid, false, |_| {})
         } else {
-            self.close_session(&sid).await.map(|_| ())
+            match self.close_session(&sid).await {
+                Ok(_) => Ok(()),
+                Err(SessionError::Closing(_)) => {
+                    self.wait_closing(&sid).await;
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
         };
         if let Err(err) = close_result {
             if matches!(err, SessionError::NotLoaded(_)) {

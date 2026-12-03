@@ -4631,3 +4631,469 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
         })
         .await;
 }
+
+/// `#781` follow-up: `ui.questions` (`ask_user_question`) and `ui.select` (plan review) must survive
+/// both transient transport drops/reloads (within reconnect grace) and live multi-tab responder
+/// handovers (`ui.attach` / `initialize`), while failing closed on explicit withdrawal, `ui.detach`,
+/// abort/cancel, and reconnect grace expiry.
+#[tokio::test]
+async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": { "remote_admin": true }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+            rpc.set_approval_reconnect_grace(Duration::from_secs(3));
+
+            let cmds = rt.host.service_table("commands").unwrap();
+            rt.host.lua().globals().set("TEST_CMDS", cmds).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_CMDS:register("ask-q", {
+                        run = function()
+                            local ans, err = mare.ui.questions({
+                                title = "Need clarification",
+                                questions = {{
+                                    question_id = "q1",
+                                    header = "Approach",
+                                    question = "Which path?",
+                                    options = {{ label = "Alpha" }, { label = "Beta" }},
+                                }},
+                            })
+                            return { ans = ans, err = err }
+                        end,
+                    })
+                    TEST_CMDS:register("ask-plan", {
+                        run = function()
+                            local idx, _, key, _, item_id = mare.ui.select({
+                                title = "Review plan",
+                                body = "Step 1\nStep 2",
+                                items = {
+                                    { item_id = "approve", label = "Approve plan" },
+                                    { item_id = "revise", label = "Revise plan" },
+                                },
+                            })
+                            return { idx = idx, key = key, item_id = item_id }
+                        end,
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let spawn_web_conn = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            // Primary controller sends commands & remains connected.
+            let (c_ctrl, s_ctrl) = tokio::io::duplex(131072);
+            let (sr_ctrl, sw_ctrl) = tokio::io::split(s_ctrl);
+            let task_ctrl = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr_ctrl,
+                sw_ctrl,
+                Principal::Owner { remote_admin: false },
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_ctrl, mut cw_ctrl) = tokio::io::split(c_ctrl);
+            let mut cr_ctrl = BufReader::new(cr_ctrl);
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr_ctrl, 1).await["error"].is_null());
+
+            // 1. Tab 1 attaches as responder; ask-q delivers ui.questions -> Tab 1 disconnects transiently -> Tab 2 reconnects.
+            let (task1, mut cr1, mut cw1) = spawn_web_conn(&rpc);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 2).await["error"].is_null());
+
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"session_id":sid,"line":"/ask-q"}}),
+            )
+            .await;
+            let q_req1 = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                if m["method"] == "ui.questions" {
+                    break m;
+                }
+            };
+            assert!(q_req1["id"].is_number() || q_req1["id"].is_string());
+
+            // Simulate transient WebSocket disconnect / page reload on Tab 1.
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+
+            // Tab 2 reconnects via initialize + ui.attach(responder=true): ui.attach reply MUST precede re-offered ui.questions.
+            let (task2, mut cr2, mut cw2) = spawn_web_conn(&rpc);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach2 = read_reply(&mut cr2, 2).await;
+            assert!(attach2["error"].is_null(), "{attach2}");
+
+            let q_req2 = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let m = rpc_read(&mut cr2).await;
+                    if m["method"] == "ui.questions" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("ui.questions must be re-offered to reattached tab2");
+            rpc_send(
+                &mut cw2,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":q_req2["id"],
+                    "result":{"answers":{"q1":{"selected":["Alpha"]}},"dismissed":false}
+                }),
+            )
+            .await;
+            let cmd_q_res = read_reply(&mut cr_ctrl, 10).await;
+            assert!(cmd_q_res["error"].is_null(), "/ask-q failed: {cmd_q_res}");
+            assert_eq!(cmd_q_res["result"]["result"]["ans"]["answers"]["q1"]["selected"], json!(["Alpha"]), "{cmd_q_res}");
+
+            // 2. Live multi-tab handover mid-ui.select (plan review): Tab 2 holds prompt -> Tab 3 takes responder ->
+            //    Tab 2 receives $/cancel_request AND Tab 3 receives re-offered ui.select AFTER its ui.attach reply.
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":11,"method":"commands.run","params":{"session_id":sid,"line":"/ask-plan"}}),
+            )
+            .await;
+            let sel_req2 = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                if m["method"] == "ui.select" {
+                    break m;
+                }
+            };
+
+            let (task3, mut cr3, mut cw3) = spawn_web_conn(&rpc);
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach3 = read_reply(&mut cr3, 2).await;
+            assert!(attach3["error"].is_null(), "{attach3}");
+
+            let cancelled_sel_on_2 = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr2).await;
+                    if m["method"] == "$/cancel_request" && m["params"]["id"] == sel_req2["id"] {
+                        break true;
+                    }
+                }
+            })
+            .await
+            .expect("tab2 must receive $/cancel_request on handover");
+            assert!(cancelled_sel_on_2);
+
+            let sel_req3 = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let m = rpc_read(&mut cr3).await;
+                    if m["method"] == "ui.select" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab3 must receive transferred ui.select");
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":sel_req3["id"],"result":{"index":0,"item_id":"approve"}}),
+            )
+            .await;
+            let cmd_sel_res = read_reply(&mut cr_ctrl, 11).await;
+            assert!(cmd_sel_res["error"].is_null(), "/ask-plan failed: {cmd_sel_res}");
+            assert_eq!(cmd_sel_res["result"]["result"]["idx"], 1, "{cmd_sel_res}");
+            assert_eq!(cmd_sel_res["result"]["result"]["item_id"], "approve", "{cmd_sel_res}");
+
+            // 3. Explicit ui.detach fails closed immediately without parking.
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":12,"method":"commands.run","params":{"session_id":sid,"line":"/ask-q"}}),
+            )
+            .await;
+            let _q_req3 = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr3)).await.unwrap();
+                if m["method"] == "ui.questions" {
+                    break m;
+                }
+            };
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.detach","params":{"session_id":sid}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 3).await["error"].is_null());
+            let detached_res = tokio::time::timeout(Duration::from_millis(500), read_reply(&mut cr_ctrl, 12))
+                .await
+                .expect("explicit ui.detach must fail closed immediately without waiting for reconnect grace");
+            assert_eq!(detached_res["result"]["result"]["err"], "unavailable", "{detached_res}");
+
+            // 4. Grace expiry after disconnect fails closed without hanging.
+            rpc.set_approval_reconnect_grace(Duration::from_millis(80));
+            let (task4, mut cr4, mut cw4) = spawn_web_conn(&rpc);
+            rpc_send(
+                &mut cw4,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr4, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw4,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr4, 2).await["error"].is_null());
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":13,"method":"commands.run","params":{"session_id":sid,"line":"/ask-q"}}),
+            )
+            .await;
+            let _ = loop {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr4)).await.unwrap();
+                if m["method"] == "ui.questions" {
+                    break m;
+                }
+            };
+            drop((cw4, cr4));
+            tokio::time::timeout(Duration::from_secs(2), task4).await.unwrap().unwrap();
+            let expired_res = tokio::time::timeout(Duration::from_secs(1), read_reply(&mut cr_ctrl, 13))
+                .await
+                .expect("ui.questions must fail closed when grace expires");
+            assert_eq!(expired_res["result"]["result"]["err"], "unavailable", "{expired_res}");
+
+            drop((cw3, cr3));
+            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            drop((cw_ctrl, cr_ctrl));
+            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// `#798`: `/profile` over Web/RPC must keep the overlay node within strict JSON resource limits
+/// even when the process-global profile buffer accumulates >700 entries, and must never leak a
+/// raw Lua `stack traceback:` in any error message.
+#[tokio::test]
+async fn profile_command_over_rpc_bounds_large_timeline_and_sanitizes_errors() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _hg, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+
+            for i in 0..750 {
+                mare_shared::profile::mark(&format!("plugin fake-plugin-{i} (user)"));
+            }
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"commands.run","params":{"session_id":sid,"line":"/profile"}}),
+            )
+            .await;
+            let mut saw_overlay = false;
+            let reply = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "ui.overlay" && m["params"]["title"] == "Profile" {
+                        saw_overlay = true;
+                    }
+                    if m.get("method").is_none() && m["id"] == 3 {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("/profile must complete cleanly");
+            assert!(reply["error"].is_null(), "/profile must not exceed JSON resource limit: {reply}");
+            assert!(saw_overlay, "expected Profile ui.overlay broadcast over RPC");
+
+            // Also confirm any injected ui.overlay Lua failure surfaces cleanly without a stack traceback.
+            let rt = rpc.manager.session(&sid).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.overlay = function()
+                        error("synthetic overlay failure", 2)
+                    end
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"commands.run","params":{"session_id":sid,"line":"/profile"}}),
+            )
+            .await;
+            let err_reply = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "ui.notify" && m["params"]["level"] == "error" {
+                        let msg = m["params"]["message"].as_str().unwrap_or("");
+                        assert!(!msg.contains("stack traceback:"), "ui.notify leaked Lua traceback: {msg}");
+                        assert!(!msg.contains("runtime error:"), "ui.notify leaked raw runtime error: {msg}");
+                    }
+                    if m.get("method").is_none() && m["id"] == 4 {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("/profile injected failure reply");
+            let err_msg = err_reply["error"]["message"].as_str().unwrap_or("");
+            assert!(err_msg.contains("synthetic overlay failure"), "unexpected error reply: {err_reply}");
+            assert!(!err_msg.contains("stack traceback:"), "RPC error leaked Lua traceback: {err_msg}");
+            assert!(!err_msg.contains("runtime error:"), "RPC error leaked raw runtime error: {err_msg}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// `#797`: `status.get` and `status/changed` over RPC must report `working` (`compacting`) from
+/// `compact/started` through `compact/completed` (and `compact/idle` on failure/cancel).
+#[tokio::test]
+async fn status_reports_working_compacting_during_manual_compact_and_returns_to_idle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _hg, rpc, mut cr, mut cw, task, sid) = setup_rpc(false).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid,"include":["status/changed"]}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+
+            let rt = rpc.manager.session(&sid).unwrap();
+            rt.host
+                .lua()
+                .load(r#"mare.bus.emit("compact/started", { manual = true })"#)
+                .exec()
+                .ok();
+            // Emit directly via kernel event log / status service bus so `status.lua` receives it cleanly.
+            rt.host.kernel.emit_json("compact/started", json!({ "reason": "manual" })).await;
+
+            let started_ev = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "event"
+                        && m["params"]["type"] == "status/changed"
+                        && m["params"]["data"]["state"] == "working"
+                    {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("status/changed must emit state=working when compaction starts");
+            assert_eq!(started_ev["params"]["data"]["message"], "compacting", "{started_ev}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"status.get","params":{}})).await;
+            let during = read_reply(&mut cr, 3).await;
+            assert_eq!(during["result"]["state"], "working", "{during}");
+            assert_eq!(during["result"]["message"], "compacting", "{during}");
+
+            rt.host.kernel.emit_json("compact/completed", json!({ "status": "compacted" })).await;
+            let done_ev = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "event"
+                        && m["params"]["type"] == "status/changed"
+                        && m["params"]["data"]["state"] == "idle"
+                    {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("status/changed must return to idle on compact/completed");
+            assert_eq!(done_ev["params"]["data"]["message"], "", "{done_ev}");
+
+            // Cancellation/failure releasing via compact/idle must also restore idle cleanly.
+            rt.host.kernel.emit_json("compact/started", json!({ "reason": "manual" })).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"status.get","params":{}})).await;
+            assert_eq!(read_reply(&mut cr, 4).await["result"]["state"], "working");
+
+            rt.host.kernel.emit_json("compact/idle", json!({})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"status.get","params":{}})).await;
+            let after_idle = read_reply(&mut cr, 5).await;
+            assert_eq!(after_idle["result"]["state"], "idle", "{after_idle}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

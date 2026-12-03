@@ -180,14 +180,6 @@ return function(D)
 		return failures
 	end
 
-	local function format_child_failures(failures, verb)
-		local parts = {}
-		for _, f in ipairs(failures) do
-			parts[#parts + 1] = ("%s (%s)"):format(tostring(f.session_id or f.path or "?"), tostring(f.error))
-		end
-		return ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
-	end
-
 	local function lock_or_persist_code(err)
 		local msg = tostring(err)
 		if
@@ -198,6 +190,43 @@ return function(D)
 			return "busy"
 		end
 		return "persist_failed"
+	end
+
+	local function escape_lua_pattern(s)
+		return (s:gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%1"))
+	end
+
+	local function sanitize_persist_error(err, code, known_path)
+		if code == "busy" then
+			local raw = tostring(err)
+			if raw:find("already open in this process", 1, true) then
+				return "session is already open in this process"
+			end
+			if raw:find("open in another window", 1, true) or raw:find("session locked", 1, true) then
+				return "session is locked by another process"
+			end
+		end
+		local msg = lib.clean_error(err)
+		if type(known_path) == "string" and known_path ~= "" then
+			local dir = known_path:match("^(.*)[/\\][^/\\]+$")
+			msg = msg:gsub(escape_lua_pattern(known_path), "<session>")
+			if dir and dir ~= "" then
+				msg = msg:gsub(escape_lua_pattern(dir), "<sessions>")
+			end
+		end
+		return msg ~= "" and msg or "session operation failed"
+	end
+
+	local function format_child_failures(failures, verb)
+		local parts = {}
+		for _, f in ipairs(failures) do
+			local code = lock_or_persist_code(f.error)
+			parts[#parts + 1] = ("%s (%s)"):format(
+				tostring(f.session_id or "?"),
+				sanitize_persist_error(f.error, code, f.path)
+			)
+		end
+		return ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
 	end
 
 	local function delete_files(path, id)
@@ -286,7 +315,8 @@ return function(D)
 		local ts = lib.to_epoch_ms(mare.task.now())
 		local ok, err = annotate(target.path, { type = "archive", archived = true, created_at_ms = ts })
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		local failures = archive_children(target.id, true, ts)
 		if #failures > 0 then
@@ -302,7 +332,8 @@ return function(D)
 		local ts = lib.to_epoch_ms(mare.task.now())
 		local ok, err = annotate(target.path, { type = "archive", archived = false, created_at_ms = ts })
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		local failures = archive_children(target.id, false, ts)
 		if #failures > 0 then
@@ -331,7 +362,8 @@ return function(D)
 		end
 		local ok, err = delete_and_emit(target.path, target.id)
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		return {}
 	end

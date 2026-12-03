@@ -95,6 +95,8 @@ async fn release_ui_detach_registrations_for(conn: &Conn, session_id: &str, host
 }
 
 fn release_ui_responder_for_session(conn: &Conn, session_id: &str, host: &Host, reason: &str) {
+    conn.mark_ui_revoked(host);
+    host.shell.clear_responder(conn.id);
     if !conn.is_answerer_on(host) {
         return;
     }
@@ -162,6 +164,7 @@ pub(super) async fn handle_ui_attach(
         answerer.into_error("ui responder")?;
     }
 
+    let mut responder_reply_hold = None;
     if wants_responder {
         let _permit = conn
             .cap_gate
@@ -175,8 +178,35 @@ pub(super) async fn handle_ui_attach(
         if conn.closed.get() {
             return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
         }
-        conn.acquire_answerer(&rt.host, &rt.session_id);
-        forward_ui::forward_ui_on(conn, &rt.session_id, &rt.host, ctx_id).map_err(|e| failure(e.into()))?;
+        let cur_answerer = access::authorize(conn, &rt.host, access::Op::Answerer);
+        if !cur_answerer.is_allowed() {
+            return cur_answerer.into_error("ui responder").map(|_| J::Null);
+        }
+        let caps_snapshot = conn.caps.borrow().clone();
+        let approval_relay = if caps_snapshot.approvals {
+            let relay = conn.rpc.ensure_approval_relay(&rt.host).await?;
+            if conn.closed.get() {
+                if relay.releases.borrow().is_empty() && !relay.has_target() && relay.active_approvals.get() == 0 {
+                    relay.release_now(&conn.rpc);
+                }
+                return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+            }
+            Some(relay)
+        } else {
+            None
+        };
+        let hold = conn.begin_answerer_activation();
+        super::install_answerer_leases_on(
+            conn,
+            &rt.session_id,
+            &rt.host,
+            ctx_id,
+            approval_relay.as_ref(),
+            true,
+            caps_snapshot.approvals,
+            caps_snapshot.elicitation,
+        )?;
+        responder_reply_hold = Some(hold);
     } else if ap.responder == Some(false) || was_responder {
         let _permit = conn
             .cap_gate
@@ -187,6 +217,9 @@ pub(super) async fn handle_ui_attach(
             return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
         }
         if !can_answer {
+            conn.mark_ui_revoked(&rt.host);
+            conn.mark_approvals_revoked(&rt.host);
+            rt.host.shell.clear_responder(conn.id);
             conn.cancel_ui_pending_for_session(&rt.session_id, "answerer authority revoked");
             rt.host.answerer.release(rt.host.lua(), conn.id, "answerer authority revoked");
         } else {
@@ -225,9 +258,7 @@ pub(super) async fn handle_ui_attach(
 
     if wants_responder {
         super::queue_ui_ready_for_conn(conn, &rt.host, activations);
-        if conn.caps.borrow().approvals {
-            activations.push(super::PendingActivation::ResumeApprovals);
-        }
+        activations.push(super::PendingActivation::ResumeAnswerer(responder_reply_hold));
     }
 
     Ok(serde_json::to_value(proto::UiAttachResult {

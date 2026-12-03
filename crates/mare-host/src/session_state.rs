@@ -39,10 +39,20 @@ struct AnswererState {
 /// Single-answerer lease for one host/session.
 /// At most one connection may hold `approval_voters`, `saved_ui`, and `elicitation` forwarding at
 /// a time. Replacing or releasing the holder immediately restores Lua UI, releases voters, and
-/// invokes `on_revoke` so pending interactive callbacks finish without silent transfer.
+/// invokes `on_revoke` (recording `is_replacing()` during handover so RPC relays can distinguish
+/// lease replacement from explicit capability withdrawal or teardown).
 pub struct AnswererSlot {
     inner: RefCell<Option<AnswererState>>,
     next_lease_id: Cell<u64>,
+    replacing: Cell<bool>,
+}
+
+struct ReplacingGuard<'a>(&'a Cell<bool>);
+
+impl Drop for ReplacingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl Default for AnswererSlot {
@@ -53,7 +63,7 @@ impl Default for AnswererSlot {
 
 impl AnswererSlot {
     pub fn new() -> Self {
-        Self { inner: RefCell::new(None), next_lease_id: Cell::new(1) }
+        Self { inner: RefCell::new(None), next_lease_id: Cell::new(1), replacing: Cell::new(false) }
     }
 
     pub fn holder(&self) -> Option<ConnId> {
@@ -62,6 +72,10 @@ impl AnswererSlot {
 
     pub fn is_holder(&self, conn_id: ConnId) -> bool {
         self.inner.borrow().as_ref().is_some_and(|s| s.conn_id == conn_id)
+    }
+
+    pub fn is_replacing(&self) -> bool {
+        self.replacing.get()
     }
 
     /// Acquire the answerer lease for `conn_id`. If another connection holds the lease, it is
@@ -76,7 +90,10 @@ impl AnswererSlot {
                 return state.lease_id;
             }
         }
+        self.replacing.set(true);
+        let _guard = ReplacingGuard(&self.replacing);
         self.revoke_current(lua, "answerer replaced");
+        drop(_guard);
         let lease_id = self.next_lease_id.get();
         self.next_lease_id.set(lease_id.wrapping_add(1));
         *self.inner.borrow_mut() = Some(AnswererState {

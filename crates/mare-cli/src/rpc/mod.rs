@@ -163,13 +163,42 @@ fn default_approval_reconnect_grace() -> Duration {
         .unwrap_or(DEFAULT_APPROVAL_RECONNECT_GRACE)
 }
 
-struct ParkedApproval {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnswererWaitKind {
+    Approval,
+    Ui,
+}
+
+struct ParkedAnswererWait {
+    kind: AnswererWaitKind,
     host: SyncWeak<Host>,
     session_id: String,
     deadline: tokio::time::Instant,
     claimed: RefCell<Option<(Rc<Conn>, u64)>>,
     aborted: Cell<bool>,
     notify: Rc<tokio::sync::Notify>,
+}
+
+struct AnswererActivationHold {
+    conn: Weak<Conn>,
+    armed: Cell<bool>,
+}
+
+impl AnswererActivationHold {
+    fn disarm(&self) {
+        if self.armed.replace(false)
+            && let Some(c) = self.conn.upgrade()
+        {
+            let cur = c.answerer_activation_inflight.get();
+            c.answerer_activation_inflight.set(cur.saturating_sub(1));
+        }
+    }
+}
+
+impl Drop for AnswererActivationHold {
+    fn drop(&mut self) {
+        self.disarm();
+    }
 }
 
 #[derive(Clone)]
@@ -180,8 +209,8 @@ struct RelayConnTarget {
 }
 
 /// Host-scoped owner/fiber holding the registered `tool/approval-host` and `net/approval-host`
-/// policy voters so a dropped client transport does not dispose/re-register voters (bumping the
-/// kernel policy epoch) while an interactive approval waits inside its reconnect grace window.
+/// policy voters so a dropped client transport or live answerer handover does not dispose/re-register
+/// voters (bumping the kernel policy epoch) while an interactive approval waits inside grace/handover.
 struct ApprovalRelay {
     rpc: Weak<RpcRuntime>,
     host: SyncWeak<Host>,
@@ -229,13 +258,16 @@ impl ApprovalRelay {
             return;
         }
         *self.target.borrow_mut() = None;
-        let preserve_for_grace = rpc.is_some_and(|rpc| {
-            conn.is_some_and(|c| c.transport_dropped.get() && !c.answerer_revoked.get())
+        let host_replacing = self.host.upgrade().is_some_and(|h| h.answerer.is_replacing());
+        let replacing_approvals = host_replacing
+            && rpc.is_some_and(|r| r.rpc_replacing_hosts.borrow().get(&self.host_key).is_some_and(|(a, _)| *a));
+        let preserve_for_disconnect = rpc.is_some_and(|rpc| {
+            conn.is_some_and(|c| c.transport_dropped.get() && !c.approvals_revoked_on(self.host_key))
                 && self.active_approvals.get() > 0
                 && !rpc.approval_reconnect_grace.get().is_zero()
         });
-        if preserve_for_grace {
-            self.can_park_on_grace.set(true);
+        if preserve_for_disconnect || replacing_approvals {
+            self.can_park_on_grace.set(preserve_for_disconnect || self.active_approvals.get() > 0);
             return;
         }
         self.can_park_on_grace.set(false);
@@ -294,7 +326,8 @@ pub struct RpcRuntime {
     pub(super) anchor_session_id: RefCell<Option<String>>,
     connections: RefCell<HashMap<mare_host::ConnId, Weak<Conn>>>,
     approval_relays: RefCell<HashMap<usize, Rc<ApprovalRelay>>>,
-    parked_approvals: RefCell<Vec<Weak<ParkedApproval>>>,
+    rpc_replacing_hosts: RefCell<HashMap<usize, (bool, bool)>>,
+    parked_waits: RefCell<Vec<Weak<ParkedAnswererWait>>>,
     pub(super) approval_reconnect_grace: Cell<Duration>,
     pub(super) event_wake: tokio::sync::watch::Sender<u64>,
     pub(super) shutdown_on_drop: bool,
@@ -306,7 +339,7 @@ pub struct RpcRuntime {
 
 impl Drop for RpcRuntime {
     fn drop(&mut self) {
-        for weak in self.parked_approvals.borrow_mut().drain(..) {
+        for weak in self.parked_waits.borrow_mut().drain(..) {
             if let Some(entry) = weak.upgrade() {
                 entry.aborted.set(true);
                 entry.notify.notify_waiters();
@@ -351,7 +384,8 @@ impl RpcRuntime {
             anchor_session_id: RefCell::new(anchor_session_id),
             connections: RefCell::new(HashMap::new()),
             approval_relays: RefCell::new(HashMap::new()),
-            parked_approvals: RefCell::new(Vec::new()),
+            rpc_replacing_hosts: RefCell::new(HashMap::new()),
+            parked_waits: RefCell::new(Vec::new()),
             approval_reconnect_grace: Cell::new(default_approval_reconnect_grace()),
             event_wake,
             shutdown_on_drop,
@@ -373,7 +407,7 @@ impl RpcRuntime {
             if rpc.anchor_session_id.borrow().as_deref() == Some(old_sid) {
                 *rpc.anchor_session_id.borrow_mut() = Some(new_sid.to_owned());
             }
-            rpc.cancel_parked_approvals_for_session(old_sid);
+            rpc.cancel_parked_waits_for_session(old_sid);
             let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
             for conn in conns {
                 conn.rekey_session(old_sid, new_sid, &new_rt.host);
@@ -453,7 +487,8 @@ impl RpcRuntime {
             anchor_session_id: RefCell::new(sid),
             connections: RefCell::new(HashMap::new()),
             approval_relays: RefCell::new(HashMap::new()),
-            parked_approvals: RefCell::new(Vec::new()),
+            rpc_replacing_hosts: RefCell::new(HashMap::new()),
+            parked_waits: RefCell::new(Vec::new()),
             approval_reconnect_grace: Cell::new(default_approval_reconnect_grace()),
             event_wake,
             shutdown_on_drop: false,
@@ -854,13 +889,26 @@ impl RpcRuntime {
         if self.anchor_session_id.borrow().as_deref() == Some(session_id) {
             *self.anchor_session_id.borrow_mut() = None;
         }
-        self.cancel_parked_approvals_for_session(session_id);
+        self.cancel_parked_waits_for_session(session_id);
         self.release_relays_for_closed_session(session_id);
         let conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
         for conn in conns {
             conn.on_session_closed(session_id);
         }
         self.wake_events();
+    }
+
+    fn release_unclaimed_relay_if_needed(&self, host: &Arc<Host>) {
+        let key = Arc::as_ptr(host) as usize;
+        let maybe_relay = self.approval_relays.borrow().get(&key).cloned();
+        if let Some(relay) = maybe_relay
+            && !relay.released.get()
+            && !relay.has_target()
+            && relay.active_approvals.get() == 0
+            && !relay.parkable_on_grace()
+        {
+            relay.release_now(self);
+        }
     }
 
     async fn ensure_approval_relay(self: &Rc<Self>, host: &Arc<Host>) -> Result<Rc<ApprovalRelay>, proto::RpcError> {
@@ -923,8 +971,15 @@ impl RpcRuntime {
         self.approval_reconnect_grace.set(grace);
     }
 
-    fn park_approval(&self, host: &Arc<Host>, session_id: &str, grace: Duration) -> Rc<ParkedApproval> {
-        let entry = Rc::new(ParkedApproval {
+    fn park_wait(
+        &self,
+        kind: AnswererWaitKind,
+        host: &Arc<Host>,
+        session_id: &str,
+        grace: Duration,
+    ) -> Rc<ParkedAnswererWait> {
+        let entry = Rc::new(ParkedAnswererWait {
+            kind,
             host: Arc::downgrade(host),
             session_id: session_id.to_owned(),
             deadline: tokio::time::Instant::now() + grace,
@@ -932,37 +987,50 @@ impl RpcRuntime {
             aborted: Cell::new(false),
             notify: Rc::new(tokio::sync::Notify::new()),
         });
-        let mut list = self.parked_approvals.borrow_mut();
+        let mut list = self.parked_waits.borrow_mut();
         list.retain(|w| w.strong_count() > 0);
         list.push(Rc::downgrade(&entry));
         entry
     }
 
-    fn find_ready_approval_answerer(
+    fn conn_ready_for_kind(c: &Conn, host: &Arc<Host>, kind: AnswererWaitKind) -> bool {
+        if c.closed.get()
+            || !c.is_ready()
+            || c.answerer_activation_inflight.get() > 0
+            || !c.is_answerer_on(host)
+            || !access::authorize(c, host, access::Op::Answerer).is_allowed()
+        {
+            return false;
+        }
+        match kind {
+            AnswererWaitKind::Approval => c.caps.borrow().approvals,
+            AnswererWaitKind::Ui => {
+                (c.caps.borrow().ui || host.shell.is_responder(c.id)) && host.answerer.has_saved_ui(c.id)
+            }
+        }
+    }
+
+    fn find_ready_answerer(
         &self,
+        kind: AnswererWaitKind,
         host: &Arc<Host>,
         exclude_conn: Option<mare_host::ConnId>,
     ) -> Option<(Rc<Conn>, u64)> {
         self.connections.borrow().values().filter_map(Weak::upgrade).find_map(|c| {
-            (exclude_conn.is_none_or(|id| c.id != id)
-                && !c.closed.get()
-                && c.is_ready()
-                && c.is_answerer_on(host)
-                && c.caps.borrow().approvals
-                && access::authorize(&c, host, access::Op::Answerer).is_allowed())
-            .then(|| (c.clone(), c.cap_revision.get()))
+            (exclude_conn.is_none_or(|id| c.id != id) && Self::conn_ready_for_kind(&c, host, kind))
+                .then(|| (c.clone(), c.cap_revision.get()))
         })
     }
 
-    pub(super) fn resume_parked_approvals(&self, conn_id: mare_host::ConnId) {
+    pub(super) fn resume_parked_answerers(&self, conn_id: mare_host::ConnId) {
         let Some(conn) = self.connections.borrow().get(&conn_id).and_then(Weak::upgrade) else {
             return;
         };
-        if conn.closed.get() || !conn.caps.borrow().approvals {
+        if conn.closed.get() || conn.answerer_activation_inflight.get() > 0 {
             return;
         }
         let now = tokio::time::Instant::now();
-        let mut list = self.parked_approvals.borrow_mut();
+        let mut list = self.parked_waits.borrow_mut();
         list.retain(|w| {
             let Some(entry) = w.upgrade() else { return false };
             if entry.aborted.get() || now >= entry.deadline {
@@ -979,10 +1047,7 @@ impl RpcRuntime {
                 entry.notify.notify_waiters();
                 return false;
             }
-            if conn.is_answerer_on(&host)
-                && conn.caps.borrow().approvals
-                && access::authorize(&conn, &host, access::Op::Answerer).is_allowed()
-            {
+            if Self::conn_ready_for_kind(&conn, &host, entry.kind) {
                 *entry.claimed.borrow_mut() = Some((Rc::clone(&conn), conn.cap_revision.get()));
                 entry.notify.notify_waiters();
                 return false;
@@ -991,9 +1056,9 @@ impl RpcRuntime {
         });
     }
 
-    pub(super) fn cancel_parked_approvals_for_session(&self, session_id: &str) {
-        let entries: Vec<Rc<ParkedApproval>> = self
-            .parked_approvals
+    pub(super) fn cancel_parked_waits_for_session(&self, session_id: &str) {
+        let entries: Vec<Rc<ParkedAnswererWait>> = self
+            .parked_waits
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
@@ -1003,9 +1068,68 @@ impl RpcRuntime {
             entry.aborted.set(true);
             entry.notify.notify_waiters();
         }
-        self.parked_approvals
+        self.parked_waits
             .borrow_mut()
             .retain(|w| w.upgrade().is_some_and(|e| e.session_id != session_id && !e.aborted.get()));
+    }
+
+    async fn wait_for_reattached_answerer(
+        self: &Rc<Self>,
+        kind: AnswererWaitKind,
+        host: &Arc<Host>,
+        sid: &str,
+        identity: &(Option<String>, String),
+        exclude_conn: Option<mare_host::ConnId>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Option<(Rc<Conn>, u64)> {
+        let grace = self.approval_reconnect_grace.get();
+        if grace.is_zero() {
+            return None;
+        }
+        struct WaitDropGuard {
+            rpc: Weak<RpcRuntime>,
+            entry: Weak<ParkedAnswererWait>,
+        }
+        impl Drop for WaitDropGuard {
+            fn drop(&mut self) {
+                if let (Some(rpc), Some(entry)) = (self.rpc.upgrade(), self.entry.upgrade()) {
+                    entry.aborted.set(true);
+                    rpc.parked_waits.borrow_mut().retain(|w| w.upgrade().is_some_and(|cur| !Rc::ptr_eq(&cur, &entry)));
+                }
+            }
+        }
+        let entry = self.park_wait(kind, host, sid, grace);
+        let _park_guard = WaitDropGuard { rpc: Rc::downgrade(self), entry: Rc::downgrade(&entry) };
+        if let Some((next_conn, next_rev)) = self.find_ready_answerer(kind, host, exclude_conn) {
+            return Some((next_conn, next_rev));
+        }
+        loop {
+            if let Some((next_conn, next_rev)) = entry.claimed.borrow_mut().take() {
+                return Some((next_conn, next_rev));
+            }
+            if entry.aborted.get()
+                || cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                || host.kernel.event_log().session_identity() != *identity
+            {
+                return None;
+            }
+            let sleep = tokio::time::sleep_until(entry.deadline);
+            tokio::pin!(sleep);
+            if let Some(c) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = c.cancelled() => return None,
+                    _ = &mut sleep => return None,
+                    _ = entry.notify.notified() => {}
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = &mut sleep => return None,
+                    _ = entry.notify.notified() => {}
+                }
+            }
+        }
     }
 }
 
@@ -1217,8 +1341,14 @@ struct Conn {
     owns_process_lifecycle: bool,
     /// set when an interactive/non-lifecycle connection drops over transport without explicit shutdown
     transport_dropped: Cell<bool>,
-    /// set when AnswererSlot was revoked/taken over while this connection was still alive
-    answerer_revoked: Cell<bool>,
+    /// hosts where `capabilities.approvals` was explicitly withdrawn or closed without handover
+    approvals_revoked_hosts: RefCell<std::collections::HashSet<usize>>,
+    /// hosts where `capabilities.ui` / UI responder was explicitly withdrawn or closed without handover
+    ui_revoked_hosts: RefCell<std::collections::HashSet<usize>>,
+    /// hosts where this connection's AnswererSlot was replaced by another connection (handover)
+    replaced_hosts: RefCell<std::collections::HashSet<usize>>,
+    /// count of in-flight initialize / set_capabilities / ui.attach responses holding answerer activation
+    answerer_activation_inflight: Cell<u32>,
     /// whether this connection arrived over a network/WebSocket listener
     remote_transport: bool,
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /
@@ -1290,7 +1420,7 @@ enum PendingActivation {
         narrow_to_session: Option<String>,
     },
     UiReady(Arc<Host>),
-    ResumeApprovals,
+    ResumeAnswerer(Option<AnswererActivationHold>),
     RegistrationNotes(PendingRegistrationDelivery),
 }
 
@@ -1466,9 +1596,11 @@ fn release_answerer_leases(
     release_slot: bool,
 ) {
     if release_ui {
+        conn.mark_ui_revoked(host);
         host.answerer.restore_ui(host.lua(), conn.id);
     }
     if release_approvals {
+        conn.mark_approvals_revoked(host);
         for release in host.answerer.take_approval_voters(conn.id) {
             if let Err(e) = release.call::<()>(()) {
                 tracing::warn!("approval voter release: {e}");
@@ -1716,8 +1848,46 @@ impl Conn {
         }
     }
 
+    pub(super) fn begin_answerer_activation(self: &Rc<Self>) -> AnswererActivationHold {
+        self.answerer_activation_inflight.set(self.answerer_activation_inflight.get().saturating_add(1));
+        AnswererActivationHold { conn: Rc::downgrade(self), armed: Cell::new(true) }
+    }
+
+    pub(super) fn approvals_revoked_on(&self, host_key: usize) -> bool {
+        self.approvals_revoked_hosts.borrow().contains(&host_key)
+    }
+
+    pub(super) fn ui_revoked_on(&self, host_key: usize) -> bool {
+        self.ui_revoked_hosts.borrow().contains(&host_key)
+    }
+
+    pub(super) fn replaced_on(&self, host_key: usize) -> bool {
+        self.replaced_hosts.borrow().contains(&host_key)
+    }
+
+    pub(super) fn mark_approvals_revoked(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.approvals_revoked_hosts.borrow_mut().insert(key);
+    }
+
+    pub(super) fn clear_approvals_revoked(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.approvals_revoked_hosts.borrow_mut().remove(&key);
+    }
+
+    pub(super) fn mark_ui_revoked(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.ui_revoked_hosts.borrow_mut().insert(key);
+    }
+
+    pub(super) fn clear_ui_revoked(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.ui_revoked_hosts.borrow_mut().remove(&key);
+    }
+
     pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {
-        self.answerer_revoked.set(false);
+        let host_key = Arc::as_ptr(host) as usize;
+        self.replaced_hosts.borrow_mut().remove(&host_key);
         let sid_for_revoke = session_id.to_owned();
         let weak = Rc::downgrade(self);
         let weak_host = Arc::downgrade(host);
@@ -1726,8 +1896,23 @@ impl Conn {
             self.id,
             Box::new(move |reason| {
                 if let Some(c) = weak.upgrade() {
-                    if !c.transport_dropped.get() {
-                        c.answerer_revoked.set(true);
+                    let host_replacing = weak_host.upgrade().is_some_and(|h| {
+                        h.shell.clear_responder(c.id);
+                        h.answerer.is_replacing()
+                    });
+                    let rpc_replacing =
+                        host_replacing.then(|| c.rpc.rpc_replacing_hosts.borrow().get(&host_key).copied()).flatten();
+                    if let Some((next_approvals, next_ui)) = rpc_replacing {
+                        c.replaced_hosts.borrow_mut().insert(host_key);
+                        if !next_approvals {
+                            c.approvals_revoked_hosts.borrow_mut().insert(host_key);
+                        }
+                        if !next_ui {
+                            c.ui_revoked_hosts.borrow_mut().insert(host_key);
+                        }
+                    } else if !c.transport_dropped.get() {
+                        c.approvals_revoked_hosts.borrow_mut().insert(host_key);
+                        c.ui_revoked_hosts.borrow_mut().insert(host_key);
                     }
                     let sid = weak_host
                         .upgrade()
@@ -1969,8 +2154,11 @@ impl Conn {
                             host.emit_ui_ready_once().await;
                         });
                     }
-                    PendingActivation::ResumeApprovals => {
-                        self.rpc.resume_parked_approvals(self.id);
+                    PendingActivation::ResumeAnswerer(hold) => {
+                        if let Some(hold) = hold {
+                            hold.disarm();
+                        }
+                        self.rpc.resume_parked_answerers(self.id);
                     }
                     PendingActivation::RegistrationNotes(mut delivery) => {
                         let superseded = std::mem::take(&mut delivery.superseded);
@@ -2118,10 +2306,13 @@ impl Conn {
 
     async fn abort_activations(&self, activations: Vec<PendingActivation>) {
         for act in activations {
-            if let PendingActivation::RegistrationNotes(mut delivery) = act {
-                delivery.abort_now().await;
+            match act {
+                PendingActivation::RegistrationNotes(mut delivery) => delivery.abort_now().await,
+                PendingActivation::ResumeAnswerer(hold) => drop(hold),
+                _ => {}
             }
         }
+        self.rpc.resume_parked_answerers(self.id);
     }
 
     fn send_snapshot_on(&self, host: &Host, ctx_id: u64, mut snap: proto::BaselineSnapshotParams) {
@@ -2840,6 +3031,67 @@ fn resolve_registration_targets(
     }
 }
 
+/// Atomically (zero `.await` points) acquire the single-answerer lease on `host` when any answerer
+/// capability (`ui`, `approvals`, `elicitation`) is enabled and synchronously bind UI forwarding,
+/// approval voters (`ApprovalRelay`), and MCP elicitation together so concurrent attaches never
+/// leave an answerer without voters or UI hooks.
+#[allow(clippy::too_many_arguments)]
+fn install_answerer_leases_on(
+    conn: &Rc<Conn>,
+    session_id: &str,
+    host: &Arc<Host>,
+    ctx_id: u64,
+    approval_relay: Option<&Rc<ApprovalRelay>>,
+    ui: bool,
+    approvals: bool,
+    elicitation: bool,
+) -> Result<(), proto::RpcError> {
+    let wants_answerer = ui || approvals || elicitation;
+    if wants_answerer {
+        struct RpcReplacingGuard<'a> {
+            rpc: &'a RpcRuntime,
+            host_key: usize,
+        }
+        impl Drop for RpcReplacingGuard<'_> {
+            fn drop(&mut self) {
+                self.rpc.rpc_replacing_hosts.borrow_mut().remove(&self.host_key);
+            }
+        }
+        let host_key = Arc::as_ptr(host) as usize;
+        conn.rpc.rpc_replacing_hosts.borrow_mut().insert(host_key, (approvals, ui));
+        let _replacing_guard = RpcReplacingGuard { rpc: &conn.rpc, host_key };
+        conn.acquire_answerer(host, session_id);
+        drop(_replacing_guard);
+        if ui {
+            conn.clear_ui_revoked(host);
+            forward_ui::forward_ui_on(conn, session_id, host, ctx_id).map_err(|e| failure(e.into()))?;
+        } else {
+            conn.mark_ui_revoked(host);
+            host.answerer.restore_ui(host.lua(), conn.id);
+        }
+        if approvals {
+            conn.clear_approvals_revoked(host);
+        } else {
+            conn.mark_approvals_revoked(host);
+        }
+        forward_approvals::set_approvals_on(conn, session_id, host, approval_relay, approvals)
+            .map_err(|e| failure(e.into()))?;
+        if !approvals {
+            conn.rpc.release_unclaimed_relay_if_needed(host);
+        }
+        mcp::set_elicitation_on(conn, session_id, host, ctx_id, elicitation).map_err(|e| failure(e.into()))?;
+    } else {
+        conn.mark_ui_revoked(host);
+        conn.mark_approvals_revoked(host);
+        host.answerer.restore_ui(host.lua(), conn.id);
+        forward_approvals::set_approvals_on(conn, session_id, host, None, false).map_err(|e| failure(e.into()))?;
+        mcp::set_elicitation_on(conn, session_id, host, ctx_id, false).map_err(|e| failure(e.into()))?;
+        host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
+        conn.rpc.release_unclaimed_relay_if_needed(host);
+    }
+    Ok(())
+}
+
 async fn apply_capabilities_on_session(
     conn: &Rc<Conn>,
     session_id: &str,
@@ -2852,15 +3104,6 @@ async fn apply_capabilities_on_session(
     let ui = (caps.ui || host.shell.is_responder(conn.id)) && can_answer;
     let approvals = caps.approvals && can_answer;
     let elicitation = caps.elicitation && can_answer;
-    let wants_answerer = ui || approvals || elicitation;
-    if wants_answerer {
-        conn.acquire_answerer(host, session_id);
-    }
-    if ui {
-        forward_ui::forward_ui_on(conn, session_id, host, ctx_id).map_err(|e| failure(e.into()))?;
-    } else {
-        host.answerer.restore_ui(host.lua(), conn.id);
-    }
     let approval_relay = if approvals {
         let relay = conn.rpc.ensure_approval_relay(host).await?;
         if conn.closed.get() {
@@ -2873,13 +3116,11 @@ async fn apply_capabilities_on_session(
     } else {
         None
     };
-    forward_approvals::set_approvals_on(conn, session_id, host, approval_relay.as_ref(), approvals)
-        .map_err(|e| failure(e.into()))?;
-    mcp::set_elicitation_on(conn, session_id, host, ctx_id, elicitation).map_err(|e| failure(e.into()))?;
-    host.kernel.set_callback_channel(ctx_id, caps.callbacks.then(|| services::callback_channel(conn, session_id)));
-    if !wants_answerer {
-        host.answerer.release(host.lua(), conn.id, "answerer capabilities withdrawn");
+    if conn.closed.get() {
+        return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
     }
+    install_answerer_leases_on(conn, session_id, host, ctx_id, approval_relay.as_ref(), ui, approvals, elicitation)?;
+    host.kernel.set_callback_channel(ctx_id, caps.callbacks.then(|| services::callback_channel(conn, session_id)));
     Ok(())
 }
 
@@ -2917,11 +3158,25 @@ async fn apply_connection_capabilities(
     let withdraw_callbacks = old_caps.callbacks && !desired.callbacks;
 
     if withdraw_ui {
+        conn.mark_ui_revoked(&anchor);
+        for rt in conn.rpc.active_sessions() {
+            conn.mark_ui_revoked(&rt.host);
+        }
+        for (h, _) in conn.all_host_ctxs() {
+            conn.mark_ui_revoked(&h);
+        }
         for m in UI_PROMPT_METHODS {
             conn.cancel_pending(Some(m), "ui capability withdrawn");
         }
     }
     if withdraw_approvals {
+        conn.mark_approvals_revoked(&anchor);
+        for rt in conn.rpc.active_sessions() {
+            conn.mark_approvals_revoked(&rt.host);
+        }
+        for (h, _) in conn.all_host_ctxs() {
+            conn.mark_approvals_revoked(&h);
+        }
         conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "approvals capability withdrawn");
     }
     if withdraw_elicitation {

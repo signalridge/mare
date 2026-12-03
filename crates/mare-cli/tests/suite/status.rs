@@ -486,3 +486,58 @@ mare.status.hook({{
     })
     .await
 }
+
+/// `#797`: compaction transitions (`compact/started` -> `compact/completed` / `compact/idle`) must
+/// report `state = "working"`, `message = "compacting"` across `status.get`, `status/changed`, and
+/// configured shell hooks (e.g. herdr) rather than staying `idle`.
+#[tokio::test]
+async fn status_tracks_compact_started_and_completed_across_hooks_and_get() {
+    local(async {
+        let env = TestEnv::new().await;
+        let hook_out = env.cwd.join("compact-status-hook.log");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.status.hook({{ on = {{ \"status\" }}, throttle_ms = 50, cmd = {{ {:?}, \"record\", {:?} }} }})\n",
+                fake_mcp_bin(),
+                hook_out.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let h = env.host().user_config(true).builtins(&["status"]).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            COMPACT_SEEN = {}
+            C.cordis:on("status/changed", function(s)
+                COMPACT_SEEN[#COMPACT_SEEN + 1] = s.state .. "|" .. s.message
+            end)
+            C.cordis:get("bus"):emit("compact/started", { reason = "manual" })
+            DURING_STATE = C.cordis:get("status"):get().state
+            DURING_MSG = C.cordis:get("status"):get().message
+            "#,
+        )
+        .await;
+        let (during_state, during_msg): (String, String) = eval(&h, "return DURING_STATE, DURING_MSG").await;
+        assert_eq!(during_state, "working");
+        assert_eq!(during_msg, "compacting");
+        wait_until(WAIT_SECS, "status hook records working:compacting", || {
+            let p = hook_out.clone();
+            async move { runs(&p).iter().any(|(_, v)| v["state"] == "working" && v["message"] == "compacting") }
+        })
+        .await;
+
+        exec(&h, r#"C.cordis:get("bus"):emit("compact/completed", { status = "failed" })"#).await;
+        let (after_state, after_msg): (String, String) =
+            eval(&h, "local s = C.cordis:get('status'):get(); return s.state, s.message").await;
+        assert_eq!(after_state, "idle");
+        assert_eq!(after_msg, "");
+        let seen: Vec<String> = eval(&h, "return COMPACT_SEEN").await;
+        assert!(seen.iter().any(|s| s == "working|compacting"), "{seen:?}");
+        assert_eq!(seen.last().map(String::as_str), Some("idle|"), "{seen:?}");
+        h.shutdown().await;
+    })
+    .await
+}

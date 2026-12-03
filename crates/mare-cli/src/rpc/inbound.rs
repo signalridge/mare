@@ -11,6 +11,39 @@ fn display_str(s: Option<&str>, max: usize) -> Option<String> {
     (!s.trim().is_empty()).then_some(s)
 }
 
+/// Sanitize multiline peer message text into bounded display lines without control chars.
+fn display_body_lines(s: &str, max_chars: usize) -> Vec<String> {
+    let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = Vec::new();
+    let mut used = 0usize;
+    let mut truncated = false;
+    for raw_line in normalized.split('\n') {
+        let mut line = String::new();
+        for ch in raw_line.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if used >= max_chars {
+                truncated = true;
+                break;
+            }
+            line.push(ch);
+            used += 1;
+        }
+        lines.push(line);
+        if truncated {
+            break;
+        }
+        if used < max_chars {
+            used += 1;
+        }
+    }
+    if truncated && let Some(last) = lines.last_mut() {
+        last.push_str("...");
+    }
+    if lines.iter().all(|l| l.trim().is_empty()) { Vec::new() } else { lines }
+}
+
 /// `peer.message`. The socket admits only the same OS user (0600 / uid check /
 /// pipe DACL), which doesn't prove the sender is a trusted mare session: the source is the
 /// sender's self-reported name, shown together with whether the registry knows it — a hint, never
@@ -101,20 +134,31 @@ pub(super) async fn inbound_message(
     // ask the receiving user without blocking this request; the sender learns the outcome from a
     // `peer.message_status` notification
     let weak = Rc::downgrade(conn);
-    let (mid, preview) = (id.clone(), display_str(Some(&mp.text), 400).unwrap_or_default());
-    let policy = mp.policy.as_ref().map(|p| {
-        format!("  claimed policy (unverified): {}", display_str(Some(&p.to_string()), 200).unwrap_or_default())
-    });
+    let mid = id.clone();
+    let body_lines = display_body_lines(&mp.text, 4000);
+    let policy_line = mp
+        .policy
+        .as_ref()
+        .and_then(|p| display_str(Some(&p.to_string()), 200))
+        .map(|p| format!("claimed policy (unverified): {p}"));
     let queue_only = mp.queue_only;
     tokio::task::spawn_local(async move {
         let _held = held;
-        let title = format!("Message from @{name}{}\n{preview}", policy.unwrap_or_default());
+        let title = format!("Message from @{name}");
+        let mut body_seq = Vec::with_capacity(body_lines.len() + usize::from(policy_line.is_some()));
+        if let Some(policy) = policy_line {
+            body_seq.push(policy);
+        }
+        body_seq.extend(body_lines);
         let ask = async {
             let lua = host.lua();
             let f: mlua::Function =
                 lua.load("return function(t) return mare.ui.select(t) end").set_name("=peer").eval()?;
             let t = lua.create_table()?;
             t.set("title", title)?;
+            if !body_seq.is_empty() {
+                t.set("body", lua.create_sequence_from(body_seq)?)?;
+            }
             t.set("items", lua.create_sequence_from(["Deliver to the agent", "Reject"])?)?;
             t.set("wait_kind", "peer")?;
             t.set("cancel", lua.create_userdata(mare_binding::task::Token(session_cancel.clone()))?)?;
@@ -323,6 +367,128 @@ mod tests {
                 let _ = t2.await;
                 h1.shutdown().await;
                 h2.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn held_peer_message_dialog_at_68_columns_shows_policy_and_body_separately() {
+        use super::super::serve::tests::{HOST_LOCK, read_reply, rpc_send};
+        use serde_json::json;
+        use std::num::NonZeroU16;
+        use std::time::Duration;
+        use tokio::io::BufReader;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let home = tempfile::tempdir().unwrap();
+                let _hg = crate::rpc::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
+                let dir = tempfile::tempdir().unwrap();
+                mare_shared::ui::install_hooks(mare_tui::hooks());
+                let mut vt = crate::app::testkit::Vt::new(
+                    mare_host::HostOptions {
+                        cwd: dir.path().to_owned(),
+                        mode: mare_plugin::Mode::Tui,
+                        config: json!({
+                            "logo": false,
+                            "model": "faux/echo",
+                            "plugins": { "permissions": { "enabled": false }, "onboarding": { "plugins": false } }
+                        }),
+                        load_init: false,
+                        project_trusted: true,
+                        args: json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    },
+                    68,
+                    24,
+                )
+                .await
+                .unwrap();
+                let mut parser = vt100::Parser::new(NonZeroU16::new(24).unwrap(), NonZeroU16::new(68).unwrap(), 200);
+                vt.frame().await;
+                parser.process(&vt.output());
+
+                let (c, s) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(s);
+                let peer_task = tokio::task::spawn_local(super::super::serve_peer(vt.host.clone(), sr, sw, None));
+                let (cr, mut cw) = tokio::io::split(c);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "initialize",
+                        "params": { "protocol_version": "3.0" }
+                    }),
+                )
+                .await;
+                let init_rep = read_reply(&mut cr, 0).await;
+                assert!(init_rep["error"].is_null(), "peer initialize failed: {init_rep}");
+
+                rpc_send(
+                    &mut cw,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "peer.message",
+                        "params": {
+                            "from": { "name": "alice" },
+                            "policy": { "sandbox": "full-access" },
+                            "text": "Please inspect this deployment request carefully before approving."
+                        }
+                    }),
+                )
+                .await;
+                let rep = read_reply(&mut cr, 1).await;
+                assert_eq!(rep["result"]["status"], "held", "{rep}");
+
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let screen = loop {
+                    vt.frame().await;
+                    let bytes = vt.output();
+                    parser.process(&bytes);
+                    let cur = parser.screen().contents();
+                    if cur.contains("Deliver to the agent") {
+                        break cur;
+                    }
+                    assert!(tokio::time::Instant::now() < deadline, "held peer dialog did not appear:\n{cur}");
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                };
+
+                assert!(
+                    screen.contains("Message from @alice"),
+                    "expected single-line sender header at 68 cols:\n{screen}"
+                );
+                assert!(
+                    screen.contains("claimed policy (unverified)"),
+                    "expected policy line in modal body at 68 cols:\n{screen}"
+                );
+                assert!(
+                    screen.contains("approving."),
+                    "expected full wrapped message body visible at 68 cols:\n{screen}"
+                );
+                let modal_lines: Vec<String> = screen
+                    .lines()
+                    .skip_while(|l| !l.contains("╭"))
+                    .take_while(|l| !l.contains("╰"))
+                    .chain(screen.lines().find(|l| l.contains("╰")))
+                    .map(|l| l.trim_end().to_string())
+                    .collect();
+                let dialog_box = modal_lines.join("\n");
+                assert!(
+                    !dialog_box.lines().next().unwrap_or("").contains("Please inspect"),
+                    "title border must stay short without inline preview:\n{dialog_box}"
+                );
+                insta::assert_snapshot!("held_peer_message_68col", dialog_box);
+
+                vt.key(mare_tui::tty::KeyEvent::new(mare_tui::tty::KeyCode::Escape, mare_tui::tty::Modifiers::NONE));
+                vt.frame().await;
+                drop((cw, cr));
+                peer_task.abort();
+                let _ = peer_task.await;
+                vt.shutdown().await;
             })
             .await;
     }

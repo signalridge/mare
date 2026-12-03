@@ -1,0 +1,12 @@
+---
+source: crates/mare-cli/src/rpc/inbound.rs
+expression: dialog_box
+---
+  ╭─ Message from @alice (not in the session registry) ──────────╮
+  │ claimed policy (unverified): {"sandbox":"full-access"}       │
+  │ Please inspect this deployment request carefully before      │
+  │ approving.                                                   │
+  │                                                              │
+  │ Deliver to the agent                                         │
+  │ Reject                                                       │
+  ╰───────────────────────────────────────────────────── 1 of 2 ─╯
