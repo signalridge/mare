@@ -348,3 +348,39 @@ async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
     stdout.read_line(&mut ack).unwrap();
     assert_eq!(ack.trim_end(), "ACK:PING", "Pty::kill must not signal recycled PID");
 }
+
+#[tokio::test]
+async fn pty_accept_chunk_preserves_bytes_when_emulate_reply_write_or_lease_fails() {
+    let lua = setup();
+    lua.load("p = mare.pty.spawn { cmd = 'tail', args = { '-f', '/dev/null' }, emulate = true }")
+        .exec_async()
+        .await
+        .unwrap();
+    let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+    {
+        let pty = p_ud.borrow::<Pty>().unwrap();
+        // 1) Simulate closed input channel / stopped PTY so self.write(&reply) fails on DSR query.
+        pty.closed.store(true, Ordering::Release);
+        let out = pty.accept_chunk(&lua, Some(b"before\x1b[6nafter".to_vec())).unwrap();
+        assert_eq!(out.as_deref(), Some(b"before\x1b[6nafter".as_slice()));
+        pty.closed.store(false, Ordering::Release);
+    }
+    // 2) Entering an exec_ctx with a different policy triggers lease.check failure during reply;
+    //    read bytes must still be returned.
+    {
+        let p_ud_ref = p_ud.clone();
+        let exec_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+            let pty = p_ud_ref.borrow::<Pty>().unwrap();
+            let out = pty.accept_chunk(lua, Some(b"still-here\x1b[6n".to_vec()))?;
+            assert_eq!(out.as_deref(), Some(b"still-here\x1b[6n".as_slice()));
+            Ok(())
+        })
+        .unwrap();
+        lua.globals().set("test_exec", exec_fn).unwrap();
+    }
+    lua.load("mare.exec.run({ tool = 'test', sandbox = { level = 'read-only' } }, test_exec)")
+        .exec_async()
+        .await
+        .unwrap();
+    lua.load("p:stop { grace_ms = 0 }").exec_async().await.unwrap();
+}

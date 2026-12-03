@@ -82,11 +82,127 @@ pub fn readonly_capability_sid() -> String {
 
 /// Whether `sid` is an ephemeral per-session temp capability SID (`S-1-4-x-y-1`) that should be
 /// revoked from shared kernel objects like `\\.\NUL` on teardown.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn is_ephemeral_temp_sid(sid: &str) -> bool {
     let Some(rest) = sid.strip_prefix("S-1-4-") else { return false };
     let parts: Vec<&str> = rest.split('-').collect();
     parts.len() == 3 && parts[2] == "1" && parts[0].parse::<u32>().is_ok() && parts[1].parse::<u32>().is_ok()
+}
+
+/// Canonical filesystem lock/ledger stem for `path` under `<state>/acl-locks`.
+#[cfg(any(windows, test))]
+pub(crate) fn acl_lock_stem(path: &Path) -> String {
+    let key = crate::realpath::canonical_path_key(path)
+        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/").to_lowercase());
+    let digest = Sha256::digest(key.as_bytes());
+    hex::encode(&digest[..16])
+}
+
+/// Process identity tuple (`pid`, Windows creation FILETIME) used to prune dead or recycled owners
+/// from cross-process ACL grant ledgers.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProcessOwner {
+    pub pid: u32,
+    pub start_time: Option<u64>,
+}
+
+/// Check if `owner` refers to the same still-running process (rejecting dead or recycled PIDs).
+#[cfg(windows)]
+pub(crate) fn owner_is_live(owner: &ProcessOwner) -> bool {
+    if !super::pid_alive(owner.pid) {
+        return false;
+    }
+    if let (Some(expected), Some(actual)) = (owner.start_time, super::pid_start_time(owner.pid)) {
+        return expected == actual;
+    }
+    true
+}
+
+#[cfg(windows)]
+pub(crate) fn current_process_owner() -> ProcessOwner {
+    let pid = std::process::id();
+    ProcessOwner { pid, start_time: super::pid_start_time(pid) }
+}
+
+/// Active ephemeral `\\.\NUL` ACE lease held by one runner/sandbox guard.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NullDeviceLease {
+    pub lease_id: String,
+    pub owner: ProcessOwner,
+    pub sids: Vec<String>,
+}
+
+/// Cross-process reference-counted lease ledger for ephemeral `S-1-4-x-y-1` SIDs granted on
+/// `\\.\NUL` so dropping an earlier concurrent sandbox never revokes `NUL` out from under another
+/// live sandbox sharing the same capability SID (such as concurrent `write = {}` runs).
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NullDeviceLeaseLedger {
+    pub leases: Vec<NullDeviceLease>,
+}
+
+#[cfg(any(windows, test))]
+impl NullDeviceLeaseLedger {
+    fn sid_still_held(&self, sid: &str) -> bool {
+        self.leases.iter().any(|l| l.sids.iter().any(|s| s == sid))
+    }
+
+    /// Prune leases whose owning process has exited or been recycled and return ephemeral SIDs
+    /// that have zero remaining live holders.
+    pub(crate) fn prune_dead(&mut self, mut is_live: impl FnMut(&ProcessOwner) -> bool) -> Vec<String> {
+        let mut candidate_sids = Vec::new();
+        let mut kept = Vec::with_capacity(self.leases.len());
+        for lease in std::mem::take(&mut self.leases) {
+            if is_live(&lease.owner) {
+                kept.push(lease);
+            } else {
+                for sid in lease.sids {
+                    if !candidate_sids.contains(&sid) {
+                        candidate_sids.push(sid);
+                    }
+                }
+            }
+        }
+        self.leases = kept;
+        candidate_sids.into_iter().filter(|sid| !self.sid_still_held(sid)).collect()
+    }
+
+    /// Register `lease_id` holding `ephemeral_sids` for `owner`. Returns stale ephemeral SIDs from
+    /// dead processes that are safe to revoke immediately.
+    pub(crate) fn acquire(
+        &mut self,
+        lease_id: String,
+        owner: ProcessOwner,
+        ephemeral_sids: Vec<String>,
+        is_live: impl FnMut(&ProcessOwner) -> bool,
+    ) -> Vec<String> {
+        let mut stale = self.prune_dead(is_live);
+        stale.retain(|sid| !ephemeral_sids.contains(sid));
+        if !ephemeral_sids.is_empty() {
+            self.leases.push(NullDeviceLease { lease_id, owner, sids: ephemeral_sids });
+        }
+        stale
+    }
+
+    /// Release `lease_id` (plus any dead leases) and return ephemeral SIDs among `tracked_sids` or
+    /// pruned leases that now have zero remaining live holders and should be revoked from `\\.\NUL`.
+    pub(crate) fn release(
+        &mut self,
+        lease_id: &str,
+        tracked_sids: &[String],
+        is_live: impl FnMut(&ProcessOwner) -> bool,
+    ) -> Vec<String> {
+        self.leases.retain(|l| l.lease_id != lease_id);
+        let mut revoke = self.prune_dead(is_live);
+        for sid in tracked_sids {
+            if !self.sid_still_held(sid) && !revoke.contains(sid) {
+                revoke.push(sid.clone());
+            }
+        }
+        revoke
+    }
 }
 
 /// Materialize only the explicitly writable roots; do not add a private temporary grant.
@@ -530,5 +646,51 @@ mod tests {
         let temp = tempfile::tempdir_in(&root).unwrap();
         let sids = prepare_grants(&[root], temp.path()).unwrap();
         assert_eq!(sids.len(), 1);
+    }
+
+    #[test]
+    fn null_device_lease_ledger_keeps_shared_ephemeral_sid_across_concurrent_processes_and_prunes_dead() {
+        assert!(is_ephemeral_temp_sid("S-1-4-11-22-1"));
+        assert!(!is_ephemeral_temp_sid("S-1-4-11-22-2"));
+        assert!(!is_ephemeral_temp_sid("S-1-4-11-22"));
+
+        let shared_sid = "S-1-4-100-200-1".to_string();
+        let dead_sid = "S-1-4-300-400-1".to_string();
+        let owner_a = ProcessOwner { pid: 1001, start_time: Some(10) };
+        let owner_b = ProcessOwner { pid: 1002, start_time: Some(20) };
+        let owner_dead = ProcessOwner { pid: 1003, start_time: Some(30) };
+
+        let mut ledger = NullDeviceLeaseLedger::default();
+        let live_set = std::cell::RefCell::new(std::collections::HashSet::from([
+            owner_a.clone(),
+            owner_b.clone(),
+            owner_dead.clone(),
+        ]));
+        let is_live = |o: &ProcessOwner| live_set.borrow().contains(o);
+
+        // Concurrent empty-write sandboxes A and B both acquire the shared temp SID.
+        assert!(ledger.acquire("lease-a".into(), owner_a.clone(), vec![shared_sid.clone()], is_live).is_empty());
+        assert!(ledger.acquire("lease-b".into(), owner_b.clone(), vec![shared_sid.clone()], is_live).is_empty());
+        assert!(ledger.acquire("lease-dead".into(), owner_dead.clone(), vec![dead_sid.clone()], is_live).is_empty());
+
+        // Process A exits while B is still alive -> shared_sid MUST NOT be revoked yet.
+        let revoke_on_a = ledger.release("lease-a", std::slice::from_ref(&shared_sid), is_live);
+        assert!(revoke_on_a.is_empty(), "must keep shared temp SID while B is live: {revoke_on_a:?}");
+
+        // Crash simulation: owner_dead exited/was recycled without dropping its guard.
+        // Note owner with same pid=1003 but different start_time is treated as recycled (not live).
+        live_set.borrow_mut().remove(&owner_dead);
+
+        // Next acquire (or release) prunes dead owner and reclaims dead_sid while retaining shared_sid for B.
+        let owner_c = ProcessOwner { pid: 1004, start_time: Some(40) };
+        live_set.borrow_mut().insert(owner_c.clone());
+        let stale = ledger.acquire("lease-c".into(), owner_c.clone(), vec![shared_sid.clone()], is_live);
+        assert_eq!(stale, vec![dead_sid]);
+
+        // B exits while C still holds shared_sid -> still kept.
+        assert!(ledger.release("lease-b", std::slice::from_ref(&shared_sid), is_live).is_empty());
+        // C exits as final live holder -> shared_sid is now revoked cleanly.
+        assert_eq!(ledger.release("lease-c", std::slice::from_ref(&shared_sid), is_live), vec![shared_sid]);
+        assert!(ledger.leases.is_empty());
     }
 }

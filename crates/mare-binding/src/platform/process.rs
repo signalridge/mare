@@ -276,12 +276,14 @@ pub(crate) fn spawn_std(cmd: &mut std::process::Command) -> io::Result<std::proc
 
 #[cfg(not(unix))]
 fn spawn_adopted(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     if let Err(e) = <Process as ProcessBackend>::adopt(&child) {
         // a child we can't contain must not keep running unattended
         if let Some(pid) = child.id() {
             let _ = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
         }
+        let _ = child.start_kill();
+        let _ = child.try_wait();
         return Err(e);
     }
     Ok(child)
@@ -316,5 +318,29 @@ mod exit_tests {
         run_callbacks(&registry);
         run_callbacks(&registry);
         assert_eq!(*CALLED.lock().unwrap(), [2, 1]);
+    }
+
+    #[test]
+    fn resume_failure_rolls_back_jobs_and_terminates_suspended_child() {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "exit 0"]);
+        isolate_std(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+
+        struct ResetFailResume;
+        impl Drop for ResetFailResume {
+            fn drop(&mut self) {
+                super::super::win::FAIL_RESUME.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        super::super::win::FAIL_RESUME.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _reset = ResetFailResume;
+
+        let err = adopt_std(&child).unwrap_err();
+        assert!(err.to_string().contains("resume"), "{err}");
+        assert!(super::super::win::job_handle(pid).is_none(), "JOBS entry must be rolled back on resume failure");
+        let status = child.wait().expect("terminated suspended child must be waitable");
+        assert!(!status.success(), "terminated suspended child must not exit 0");
     }
 }

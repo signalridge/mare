@@ -628,3 +628,79 @@ async fn mcp_prompt_validates_image_mime_types_and_rejects_corrupt_images() {
     })
     .await
 }
+
+/// #752 A-P1-30: MCP resource image blobs must go through `D.results.validate_image` (`mare.image.validate`),
+/// sniffing mislabelled MIME types and converting corrupt / unsupported payloads into text placeholders.
+#[tokio::test]
+async fn mcp_resource_validates_image_blobs_and_rejects_corrupt_or_svg_blobs() {
+    local(async {
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([12, 34, 56])))
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpg_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg_bytes);
+
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "imgr-validate");
+        let entry = with(
+            fake.entry(json!({ "rich": true, "tools": ["echo"], "jpg_b64": jpg_b64 })),
+            json!({ "tier": "direct" }),
+        );
+        let cfg = servers(json!({ "fake": entry }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "read_mcp_resource tool ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('read_mcp_resource') ~= nil").await }
+        })
+        .await;
+
+        let res_json: String = eval(
+            &h,
+            r#"
+            local validate_calls = 0
+            local orig_validate = mare.image.validate
+            mare.image.validate = function(...)
+                validate_calls = validate_calls + 1
+                return orig_validate(...)
+            end
+            local res = T:execute({
+                id = "res_img_1",
+                name = "read_mcp_resource",
+                arguments = { server = "fake", uri = "mem://img_blob_mixed" },
+            }, {})
+            mare.image.validate = orig_validate
+            return mare.json.encode({ validate_calls = validate_calls, res = res })
+            "#,
+        )
+        .await;
+        let parsed: Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(parsed["validate_calls"], 4, "all 4 image resource blobs must go through validate_image: {parsed}");
+        let parts = parsed["res"]["content"].as_array().expect("resource content array");
+        assert_eq!(parts.len(), 4, "{parsed}");
+
+        assert_eq!(parts[0]["type"], "image", "{parsed}");
+        assert_eq!(
+            parts[0]["mime"], "image/jpeg",
+            "JPEG blob labelled image/png must be sniffed as image/jpeg: {parsed}"
+        );
+
+        assert_eq!(parts[1]["type"], "text", "corrupt image blob must omit to text placeholder: {parsed}");
+        assert!(
+            parts[1]["text"].as_str().unwrap_or("").contains("[image (image/png) omitted:"),
+            "expected omission message for corrupt blob: {parsed}"
+        );
+
+        assert_eq!(parts[2]["type"], "text", "SVG image blob must omit to text placeholder: {parsed}");
+        assert!(
+            parts[2]["text"].as_str().unwrap_or("").contains("[image (image/svg+xml) omitted:"),
+            "expected omission message for SVG blob: {parsed}"
+        );
+
+        assert_eq!(parts[3]["type"], "image", "{parsed}");
+        assert_eq!(parts[3]["mime"], "image/png", "valid PNG blob must retain image/png: {parsed}");
+
+        h.shutdown().await;
+    })
+    .await
+}

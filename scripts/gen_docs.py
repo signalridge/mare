@@ -528,6 +528,10 @@ METHOD = re.compile(r"^function (\w+):(\w+)\((.*?)\) end")
 CLASS = re.compile(r"^---@class (?:\(exact\) )?([\w.]+)")
 LOCAL = re.compile(r"^local (\w+) = \{\}")
 SERVICE_FIELD = re.compile(r"^---@field ([\w-]+) ([\w.]+)", re.M)
+SERVICE_OVERLOAD = re.compile(
+    r'^---@overload fun\(self: mare\.Ctx, name: "([\w-]+)"\): ([\w.]+)\|nil',
+    re.M,
+)
 
 
 def _parse_method_field(line: str) -> tuple[str, str, str, str] | None:
@@ -577,11 +581,18 @@ def _parse_method_field(line: str) -> tuple[str, str, str, str] | None:
     return name, cls, raw_params, desc
 
 
+def _ctx_service_expr(name: str) -> str:
+    return f"ctx.{name}" if re.fullmatch(r"[A-Za-z_]\w*", name) else f'ctx:get("{name}")'
+
+
 def service_fields(types: Path) -> dict[str, str]:
-    """Class -> how a plugin reaches it: `mare.UsageService` -> `ctx.usage`, `mare.Ctx` -> `ctx`
+    """Class -> how a plugin reaches it: `mare.UsageService` -> `ctx.usage`,
+    `UpdateCheckService` -> `ctx:get("update-check")`, `mare.Ctx` -> `ctx`
     (from ctx.lua)."""
     ctx = (types / "mare/services/ctx.lua").read_text(encoding="utf-8")
-    fields = {cls: f"ctx.{field}" for field, cls in SERVICE_FIELD.findall(ctx)}
+    fields = {cls: _ctx_service_expr(field) for field, cls in SERVICE_FIELD.findall(ctx)}
+    for name, cls in SERVICE_OVERLOAD.findall(ctx):
+        fields.setdefault(cls, _ctx_service_expr(name))
     # ctx itself: its methods (`ctx:after`, `ctx:get`, ...) are in-process plugin API too
     fields["mare.Ctx"] = "ctx"
     return fields

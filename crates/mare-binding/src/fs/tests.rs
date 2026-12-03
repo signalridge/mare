@@ -1479,3 +1479,215 @@ async fn dangling_symlink_host_protected_targets_are_filtered_silently() {
     );
     println!("DANGLING_HOST_PROTECT_VERIFIED");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handle_authorized_fs_reads_reject_post_check_target_swaps_and_honor_active_and_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+    let probe = ws.join("probe.txt");
+    let exec_secret = ws.join("exec_secret.txt");
+    let explicit_secret = ws.join("explicit_secret.txt");
+    std::fs::write(&exec_secret, "EXEC-TOP-SECRET").unwrap();
+    std::fs::write(&explicit_secret, "EXPLICIT-TOP-SECRET").unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::proc::install(&lua, &mare, ws.to_string_lossy().into_owned()).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let install_swap_hook = |swap_target: std::path::PathBuf| {
+        let p = probe.clone();
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, "benign").unwrap();
+        super::read::testing::set_before_open_hook_for_lua(&lua, move || {
+            let _ = std::fs::remove_file(&p);
+            std::os::unix::fs::symlink(&swap_target, &p).unwrap();
+        });
+    };
+
+    // 1. `mare.fs.read`, `read_window`, `sniff` all catch pre-open symlink swap to an `exec_ctx`-denied target.
+    for call_expr in
+        [r#"mare.fs.read("probe.txt")"#, r#"mare.fs.read_window("probe.txt")"#, r#"mare.fs.sniff("probe.txt")"#]
+    {
+        install_swap_hook(exec_secret.clone());
+        let ok: bool = lua
+            .load(format!(
+                r#"
+                mare.proc.sandbox.set_current({{
+                    level = "workspace-write",
+                    deny_read = {{ "exec_secret.txt" }},
+                    accept_partial = {{ "fs_deny_read" }},
+                }})
+                local ok, err = false, nil
+                mare.exec.run({{ tool = "read" }}, function()
+                    ok, err = pcall(function() return {call_expr} end)
+                end)
+                assert(not ok, "expected exec_ctx denial, got ok=" .. tostring(ok) .. " err=" .. tostring(err))
+                assert(tostring(err):find("denied", 1, true), "expected denied error: " .. tostring(err))
+                return true
+                "#
+            ))
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(ok);
+    }
+
+    // 2. `mare.fs.read` and `read_window` catch pre-open swap to an `opts.policies`-denied target -> `(nil, msg, "denied")`.
+    for call_expr in [
+        r#"mare.fs.read("probe.txt", { policies = { { level = "workspace-write", deny_read = { "explicit_secret.txt" } } } })"#,
+        r#"mare.fs.read_window("probe.txt", { policies = { { level = "workspace-write", deny_read = { "explicit_secret.txt" } } } })"#,
+    ] {
+        install_swap_hook(explicit_secret.clone());
+        let kind: String = lua
+            .load(format!(
+                r#"
+                mare.proc.sandbox.set_current(false)
+                local v, err, k = {call_expr}
+                assert(v == nil, "must not return secret content: " .. tostring(v))
+                assert(type(err) == "string")
+                return k
+                "#
+            ))
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(kind, "denied", "{call_expr}");
+    }
+
+    // 3. `mare.fs.read(p, { no_follow = true })` with permissive `opts.policies` still enforces `active` (`exec_ctx`) on `opened_path`.
+    std::fs::write(&probe, "ok").unwrap();
+    let p_nf = probe.clone();
+    std::fs::remove_file(&p_nf).unwrap();
+    std::fs::write(&p_nf, "ok").unwrap();
+    let denied_nf: String = lua
+        .load(
+            r#"
+            mare.proc.sandbox.set_current({
+                level = "workspace-write",
+                deny_read = { "exec_secret.txt" },
+                accept_partial = { "fs_deny_read" },
+            })
+            local ok, err
+            mare.exec.run({ tool = "read" }, function()
+                ok, err = pcall(function()
+                    return mare.fs.read("exec_secret.txt", {
+                        no_follow = true,
+                        policies = { { level = "workspace-write" } },
+                    })
+                end)
+            end)
+            assert(not ok)
+            return tostring(err)
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert!(denied_nf.contains("denied"), "{denied_nf}");
+}
+
+#[tokio::test]
+async fn read_window_streams_full_hash_and_count_with_bounded_line_and_output_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+
+    // 10 lines of 20 ASCII chars (`"lineNN_abcdefghijklm\n"` -> 21 bytes/line = 210 bytes total).
+    use std::fmt::Write as _;
+    let mut content = String::new();
+    for i in 1..=10 {
+        let _ = writeln!(content, "line{i:02}_abcdefghijklm");
+    }
+    let path = ws.join("many.txt");
+    std::fs::write(&path, &content).unwrap();
+    let expected_hash = crate::hash::sha256_hex(content.as_bytes());
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Budget: 64 output bytes, 8 bytes max per line.
+    // Each retained prefix = 8 bytes; 7 lines + 6 newlines = 62 <= 64, 8th line would be 71 > 64.
+    let res: mlua::Table = lua
+        .load(r#"return assert(mare.fs.read_window("many.txt", { offset = 1, limit = 100, max_output_bytes = 64, max_line_bytes = 8 }))"#)
+        .eval_async()
+        .await
+        .unwrap();
+    let lines: Vec<String> = res.get("lines").unwrap();
+    assert_eq!(lines.len(), 7);
+    assert_eq!(lines[0], "line01_a");
+    assert_eq!(lines[6], "line07_a");
+    assert_eq!(res.get::<usize>("total").unwrap(), 10);
+    assert_eq!(res.get::<u64>("size").unwrap(), content.len() as u64);
+    assert_eq!(res.get::<String>("hash").unwrap(), expected_hash);
+    assert!(res.get::<bool>("truncated").unwrap());
+    let tlines: Vec<usize> = res.get("truncated_lines").unwrap();
+    assert_eq!(tlines, vec![1, 2, 3, 4, 5, 6, 7]);
+
+    // Huge single line (> 16 MiB MAX_WINDOW_LINE_BYTES) streams cleanly with `max_line_bytes = 8`.
+    let huge = format!("a\u{754C}{}\nsecond\n", "x".repeat(17 * 1024 * 1024));
+    let huge_path = ws.join("huge_line.txt");
+    std::fs::write(&huge_path, huge.as_bytes()).unwrap();
+    let huge_hash = crate::hash::sha256_hex(huge.as_bytes());
+    let huge_res: mlua::Table = lua
+        .load(r#"return assert(mare.fs.read_window("huge_line.txt", { offset = 1, limit = 10, max_output_bytes = 64, max_line_bytes = 3 }))"#)
+        .eval_async()
+        .await
+        .unwrap();
+    let huge_lines: Vec<String> = huge_res.get("lines").unwrap();
+    // "a界..." truncated to <= 3 bytes on UTF-8 boundary leaves "a" (1 byte, since '界' is 3 bytes);
+    // "second" truncated to 3 bytes becomes "sec".
+    assert_eq!(huge_lines, vec!["a".to_string(), "sec".to_string()]);
+    assert_eq!(huge_res.get::<usize>("total").unwrap(), 2);
+    assert_eq!(huge_res.get::<u64>("size").unwrap(), huge.len() as u64);
+    assert_eq!(huge_res.get::<String>("hash").unwrap(), huge_hash);
+    assert!(!huge_res.get::<bool>("truncated").unwrap());
+    assert_eq!(huge_res.get::<Vec<usize>>("truncated_lines").unwrap(), vec![1, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fs_rename_works_in_async_and_sync_c_call_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let src_async = root.join("async-src.txt");
+    let dst_async = root.join("async-dst.txt");
+    let src_sync = root.join("sync-src.txt");
+    let dst_sync = root.join("sync-dst.txt");
+    std::fs::write(&src_async, "hello-async").unwrap();
+    std::fs::write(&src_sync, "hello-sync").unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    crate::fs::install(&lua, &mare, root.clone()).unwrap();
+    // Simulate a non-yieldable C-call boundary (such as `mare.task.publish`).
+    let sync_call = mare_shared::lua::reg::test_sync_fn(&lua, |_, f: mlua::Function| f.call::<()>(())).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.globals().set("SYNC_CALL", sync_call).unwrap();
+    lua.globals().set("SRC_ASYNC", src_async.to_string_lossy().into_owned()).unwrap();
+    lua.globals().set("DST_ASYNC", dst_async.to_string_lossy().into_owned()).unwrap();
+    lua.globals().set("SRC_SYNC", src_sync.to_string_lossy().into_owned()).unwrap();
+    lua.globals().set("DST_SYNC", dst_sync.to_string_lossy().into_owned()).unwrap();
+
+    lua.load(
+        r#"
+        mare.fs.rename(SRC_ASYNC, DST_ASYNC)
+        SYNC_CALL(function()
+            mare.fs.rename(SRC_SYNC, DST_SYNC)
+        end)
+    "#,
+    )
+    .eval_async::<()>()
+    .await
+    .unwrap();
+
+    assert!(!src_async.exists() && dst_async.exists());
+    assert_eq!(std::fs::read_to_string(&dst_async).unwrap(), "hello-async");
+    assert!(!src_sync.exists() && dst_sync.exists());
+    assert_eq!(std::fs::read_to_string(&dst_sync).unwrap(), "hello-sync");
+}

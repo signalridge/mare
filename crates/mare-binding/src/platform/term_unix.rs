@@ -84,11 +84,111 @@ fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
     Ok((master, slave))
 }
 
+unsafe fn set_fd_cloexec(fd: RawFd) {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags != -1 && (flags & libc::FD_CLOEXEC) == 0 {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    }
+}
+
+fn parse_fd_bytes(name: &[u8]) -> Option<RawFd> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut val: u32 = 0;
+    for &b in name {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    let fd = RawFd::try_from(val).ok()?;
+    (fd > 2).then_some(fd)
+}
+
+/// Async-signal-safe Linux `/proc/self/fd` (or `/dev/fd`) walk using raw `open` + `getdents64`
+/// into a stack buffer (no heap allocation after `fork()`).
+#[cfg(target_os = "linux")]
+unsafe fn cloexec_from_fd_dir() -> bool {
+    const FD_DIR_CANDIDATES: [&core::ffi::CStr; 2] = [c"/proc/self/fd", c"/dev/fd"];
+    let mut dir_fd = -1;
+    for path in FD_DIR_CANDIDATES {
+        dir_fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if dir_fd >= 0 {
+            break;
+        }
+    }
+    if dir_fd < 0 {
+        return false;
+    }
+
+    // `struct linux_dirent64`: u64 d_ino (0..8), i64 d_off (8..16), u16 d_reclen (16..18),
+    // u8 d_type (18..19), char d_name[] (19..).
+    const HEADER_LEN: usize = 19;
+    let mut buf = [0u8; 4096];
+    let mut ok = true;
+    loop {
+        let n = unsafe { libc::syscall(libc::SYS_getdents64, dir_fd, buf.as_mut_ptr(), buf.len()) };
+        if n == 0 {
+            break;
+        }
+        if n < 0 {
+            let err = io::Error::last_os_error().raw_os_error();
+            if err == Some(libc::EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        let n = n as usize;
+        let mut pos = 0usize;
+        while pos < n {
+            if pos + HEADER_LEN >= n {
+                ok = false;
+                break;
+            }
+            let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
+            if reclen <= HEADER_LEN || pos + reclen > n {
+                ok = false;
+                break;
+            }
+            let slice = &buf[pos + HEADER_LEN..pos + reclen];
+            let name_len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            if let Some(fd) = parse_fd_bytes(&slice[..name_len])
+                && fd != dir_fd
+            {
+                unsafe { set_fd_cloexec(fd) };
+            }
+            pos += reclen;
+        }
+        if !ok {
+            break;
+        }
+    }
+    unsafe { libc::close(dir_fd) };
+    ok
+}
+
+/// Async-signal-safe fallback sweep when neither `close_range` nor `/proc/self/fd` is available.
+unsafe fn cloexec_rlimit_fallback() {
+    const MAX_SWEEP_FDS: libc::rlim_t = 65_536;
+    let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let limit =
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0 && rlim.rlim_cur != libc::RLIM_INFINITY {
+            rlim.rlim_cur.min(MAX_SWEEP_FDS) as RawFd
+        } else {
+            1024
+        };
+    for fd in 3..limit {
+        unsafe { set_fd_cloexec(fd) };
+    }
+}
+
 /// In the child before exec: descriptors above stderr that someone opened without
 /// close-on-exec get it now, so the program inherits only its terminal. Marking (rather than
-/// closing, as portable-pty did) keeps std's exec-error pipe working. Linux: one
-/// async-signal-safe `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+); else (and as the fallback)
-/// the `/dev/fd` walk.
+/// closing, as portable-pty did) keeps std's exec-error pipe working. Must be async-signal-safe
+/// (no heap allocations): Linux uses `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+), then raw
+/// `getdents64` on `/proc/self/fd` or `/dev/fd`, then bounded `RLIMIT_NOFILE` sweep.
 fn cloexec_inherited() {
     #[cfg(target_os = "linux")]
     {
@@ -98,19 +198,11 @@ fn cloexec_inherited() {
         {
             return;
         }
-    }
-    if let Ok(dir) = std::fs::read_dir("/dev/fd") {
-        let fds: Vec<RawFd> =
-            dir.filter_map(|e| e.ok()?.file_name().into_string().ok()?.parse().ok()).filter(|fd| *fd > 2).collect();
-        for fd in fds {
-            unsafe {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
-                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                }
-            }
+        if unsafe { cloexec_from_fd_dir() } {
+            return;
         }
     }
+    unsafe { cloexec_rlimit_fallback() };
 }
 
 #[cfg(test)]
@@ -518,5 +610,40 @@ mod failure_tests {
             !crate::trees::live_snapshot().contains(&pid),
             "dropping standalone Terminal without outer Tree must unregister LIVE pid {pid} and stop child"
         );
+    }
+
+    fn make_non_cloexec_pipe() -> (File, File) {
+        let mut fds = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let r = unsafe { File::from_raw_fd(fds[0]) };
+        let w = unsafe { File::from_raw_fd(fds[1]) };
+        assert_eq!(unsafe { libc::fcntl(r.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_eq!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        (r, w)
+    }
+
+    #[test]
+    fn cloexec_fallbacks_parse_and_mark_open_fds_without_heap_alloc() {
+        assert_eq!(parse_fd_bytes(b"0"), None);
+        assert_eq!(parse_fd_bytes(b"2"), None);
+        assert_eq!(parse_fd_bytes(b"3"), Some(3));
+        assert_eq!(parse_fd_bytes(b"123"), Some(123));
+        assert_eq!(parse_fd_bytes(b"."), None);
+        assert_eq!(parse_fd_bytes(b".."), None);
+        assert_eq!(parse_fd_bytes(b"12a"), None);
+        assert_eq!(parse_fd_bytes(b""), None);
+
+        #[cfg(target_os = "linux")]
+        {
+            let (r, w) = make_non_cloexec_pipe();
+            assert!(unsafe { cloexec_from_fd_dir() });
+            assert_ne!(unsafe { libc::fcntl(r.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+            assert_ne!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        }
+
+        let (r2, w2) = make_non_cloexec_pipe();
+        unsafe { cloexec_rlimit_fallback() };
+        assert_ne!(unsafe { libc::fcntl(r2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_ne!(unsafe { libc::fcntl(w2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
     }
 }

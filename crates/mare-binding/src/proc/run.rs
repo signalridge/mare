@@ -298,7 +298,7 @@ fn attach_sandbox_diagnostics(
         // the sandbox itself failed to start: not a denial of the command
         t.set("sandbox_failed", detail.clone())?;
         t.set("sandbox_marker", format!("[sandbox: failed to start ({}): {detail}]", sb.backend.name()))?;
-    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| !p.denied().is_empty()) {
+    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| p.has_denied()) {
         let text = format!("{stderr_text}\n{}", String::from_utf8_lossy(ob));
         if let Some(d) = sb.classify(&text) {
             let dt = d.to_lua(lua)?;
@@ -311,9 +311,26 @@ fn attach_sandbox_diagnostics(
     Ok(())
 }
 
+fn pre_cancelled_run_result(lua: &Lua) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("code", mlua::Value::Nil)?;
+    t.set("stdout", lua.create_string("")?)?;
+    t.set("stderr", lua.create_string("")?)?;
+    t.set("timed_out", false)?;
+    t.set("cancelled", true)?;
+    t.set("dropped", 0usize)?;
+    Ok(t)
+}
+
 async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> {
     let ectx = mare_shared::exec_ctx::current(&lua);
     let ro = parse_run_opts(&opts)?;
+    if ro.token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        if let Some(path) = ro.spill.as_deref() {
+            super::checked_spill_path(&lua, path, ro.spill_prefix.as_deref(), None)?;
+        }
+        return pre_cancelled_run_result(&lua);
+    }
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
     let sandbox = ro.spawn.prepared.take();
     let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref())?
@@ -544,5 +561,65 @@ mod tests {
         );
         assert!(!st2.ob.finish().is_empty(), "stdout should have been read");
         assert!(!st2.eb.finish().is_empty(), "stderr was starved by sustained stdout");
+    }
+
+    #[tokio::test]
+    async fn execute_run_precancelled_skips_spawn_and_preserves_existing_spill_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill_path = dir.path().join("existing.log");
+        let marker_path = dir.path().join("spawned.marker");
+        std::fs::write(&spill_path, b"keep-existing-spill").unwrap();
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("SPILL_PATH", spill_path.to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("MARKER_PATH", marker_path.to_string_lossy().into_owned()).unwrap();
+
+        let (cancelled, timed_out, code_nil, stdout, stderr, dropped, unconfirmed_nil): (
+            bool,
+            bool,
+            bool,
+            String,
+            String,
+            i64,
+            bool,
+        ) = lua
+            .load(
+                r#"
+                local tok = mare.task.token()
+                tok:cancel()
+                local r = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "touch '" .. MARKER_PATH .. "'" },
+                    spill = SPILL_PATH,
+                    cancel = tok,
+                    timeout_ms = 50,
+                })
+                return r.cancelled, r.timed_out, r.code == nil, r.stdout, r.stderr, r.dropped, r.stop_unconfirmed == nil
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+
+        assert!(
+            cancelled
+                && !timed_out
+                && code_nil
+                && stdout.is_empty()
+                && stderr.is_empty()
+                && dropped == 0
+                && unconfirmed_nil
+        );
+        assert!(!marker_path.exists(), "pre-cancelled proc.run must not spawn child process");
+        assert_eq!(
+            std::fs::read(&spill_path).unwrap(),
+            b"keep-existing-spill",
+            "pre-cancelled proc.run must not truncate spill file"
+        );
     }
 }

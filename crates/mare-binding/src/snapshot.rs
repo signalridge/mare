@@ -12,12 +12,13 @@
 //! reported as missing, never guessed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table, Value};
 use serde_json::{Value as J, json};
+use sha2::{Digest, Sha256};
 
 use mare_shared::lua::rt_err;
 
@@ -32,12 +33,15 @@ const MAX_RECORDS: usize = 20_000;
 struct Journal {
     dir: PathBuf,
     cap: u64,
+    max_records: usize,
     turn: Option<String>,
     /// per logical turn: first-touch set and shell marker, shared by the parent and every
     /// subagent that writes under that turn (a subagent's writes may land in an older turn)
     state: HashMap<String, TurnState>,
     /// total size of `blobs/`, counted once and then kept up to date (not rescanned per capture)
     blob_bytes: Option<u64>,
+    /// total lines in `index.jsonl`, counted once and kept up to date (for zero-blob retention)
+    record_count: Option<usize>,
 }
 
 #[derive(Default)]
@@ -57,7 +61,15 @@ impl Journal {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        Self { dir, cap, turn: None, state: HashMap::new(), blob_bytes: None }
+        Self {
+            dir,
+            cap,
+            max_records: MAX_RECORDS,
+            turn: None,
+            state: HashMap::new(),
+            blob_bytes: None,
+            record_count: None,
+        }
     }
 }
 
@@ -115,7 +127,8 @@ impl SnapshotJournal {
         let Some(j) = g.as_mut() else { return Ok(false) };
         j.turn = Some(id.clone());
         j.state.entry(id.clone()).or_default();
-        append(&j.dir, &json!({ "turn": id }))?;
+        append_journal_record(j, &json!({ "turn": id }))?;
+        maybe_cap_records(j);
         Ok(true)
     }
 
@@ -129,9 +142,10 @@ impl SnapshotJournal {
             return;
         }
         state.shell = true;
-        if let Err(e) = append(&j.dir, &json!({ "turn": turn, "shell": true })) {
+        if let Err(e) = append_journal_record(j, &json!({ "turn": turn, "shell": true })) {
             tracing::warn!("snapshot journal: shell record not written: {e}");
         }
+        maybe_cap_records(j);
     }
 
     fn dir(&self) -> Option<PathBuf> {
@@ -153,35 +167,36 @@ impl SnapshotJournal {
         if path.starts_with(mare_shared::paths::state_dir()) || path.starts_with(mare_shared::paths::data_dir()) {
             return None;
         }
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let j = g.as_mut()?;
-        // a subagent's handle pins its originating turn; never read the parent's current turn.
-        // The first-touch set is per turn, so the parent and every subagent in that turn share it.
-        let turn = self.turn(j)?;
-        let first = j.state.entry(turn.clone()).or_default().seen.insert(path.to_path_buf());
-        let dir = j.dir.clone();
-        if !first {
-            return Some((dir, turn));
-        }
-        let before = match std::fs::symlink_metadata(path) {
-            Err(_) => Some(J::Null),
-            Ok(m) if m.is_file() && m.len() <= MAX_FILE && !linked(path) => std::fs::read(path)
-                .ok()
-                .and_then(|b| put_blob(&j.dir, &b).ok().map(|r| (r, b.len() as u64)))
-                .map(|((h, new), n)| {
-                    if new && let Some(t) = j.blob_bytes.as_mut() {
-                        *t += n;
-                    }
-                    J::String(h)
-                }),
-            Ok(_) => None, // too large, a link or not a regular file: no backup
+        let (dir, turn) = {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let j = g.as_mut()?;
+            // a subagent's handle pins its originating turn; never read the parent's current turn.
+            // The first-touch set is per turn, so the parent and every subagent in that turn share it.
+            let turn = self.turn(j)?;
+            let first = j.state.entry(turn.clone()).or_default().seen.insert(path.to_path_buf());
+            let dir = j.dir.clone();
+            if !first {
+                return Some((dir, turn));
+            }
+            (dir, turn)
         };
-        let mode = file_mode(path);
+        // Inspect, open safely, stream-hash, and persist the backup blob OFF the journal mutex.
+        let (before, mode, added_bytes) = capture_before_bounded(&dir, path);
         let rec = match before {
             Some(b) => json!({ "turn": turn, "call": call, "path": path, "before": b, "mode": mode }),
             None => json!({ "turn": turn, "call": call, "path": path, "missing": true }),
         };
-        if let Err(e) = append(&j.dir, &rec) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = g.as_mut() else { return Some((dir, turn)) };
+        if j.dir != dir {
+            return Some((dir, turn));
+        }
+        if added_bytes > 0
+            && let Some(t) = j.blob_bytes.as_mut()
+        {
+            *t += added_bytes;
+        }
+        if let Err(e) = append_journal_record(j, &rec) {
             // the write goes ahead; /rewind will report the file as having no snapshot
             tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
         }
@@ -191,51 +206,46 @@ impl SnapshotJournal {
 
     /// After a successful write: what it left behind (to tell later outside edits apart).
     pub fn after(&self, path: &Path) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(j) = g.as_mut() else { return };
-        let Some(turn) = self.turn(j) else { return };
-        Self::write_after(j, &turn, path);
+        let (dir, turn) = {
+            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(j) = g.as_ref() else { return };
+            let Some(turn) = self.turn(j) else { return };
+            (j.dir.clone(), turn)
+        };
+        self.write_after_unlocked(&dir, &turn, path);
     }
 
     fn after_in_turn(&self, path: &Path, captured_dir: &Path, turn: &str) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(j) = g.as_mut() else { return };
-        if j.dir != captured_dir {
-            return;
+        {
+            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(j) = g.as_ref() else { return };
+            if j.dir != captured_dir {
+                return;
+            }
         }
-        Self::write_after(j, turn, path);
+        self.write_after_unlocked(captured_dir, turn, path);
     }
 
-    /// What a successful write left behind, also stored as a blob: a subagent can write under
-    /// an older turn after a later turn already touched the file, so `/diff` must be able to
-    /// show that turn's own result even when no later `before` backs it up.
-    fn write_after(j: &mut Journal, turn: &str, path: &Path) {
-        let mut unreadable = false;
-        let after = match std::fs::read(path) {
-            Ok(b) => {
-                let h = crate::hash::sha256_hex(&b);
-                if b.len() as u64 <= MAX_FILE
-                    && !linked(path)
-                    && let Ok((_, new)) = put_blob(&j.dir, &b)
-                    && new
-                    && let Some(total) = j.blob_bytes.as_mut()
-                {
-                    *total += b.len() as u64;
-                }
-                J::String(h)
-            }
-            // the write deleted the path: `after: null` with no marker means absent afterwards
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => J::Null,
-            Err(_) => {
-                unreadable = true;
-                J::Null
-            }
-        };
+    /// What a successful write left behind, also stored as a blob when `<= MAX_FILE` and
+    /// unlinked: inspects/hashes via a checked regular handle and bounded streaming outside the
+    /// journal mutex, then records the index entry under the lock.
+    fn write_after_unlocked(&self, dir: &Path, turn: &str, path: &Path) {
+        let (after, unreadable, added_bytes) = capture_after_bounded(dir, path);
         let mut rec = json!({ "turn": turn, "path": path, "after": after });
         if unreadable {
             rec["unavailable"] = J::Bool(true);
         }
-        if let Err(e) = append(&j.dir, &rec) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = g.as_mut() else { return };
+        if j.dir != dir {
+            return;
+        }
+        if added_bytes > 0
+            && let Some(total) = j.blob_bytes.as_mut()
+        {
+            *total += added_bytes;
+        }
+        if let Err(e) = append_journal_record(j, &rec) {
             tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
         }
         trim(j);
@@ -266,17 +276,211 @@ fn append(dir: &Path, rec: &J) -> std::io::Result<()> {
     f.sync_data()
 }
 
-/// Store `bytes` as a blob (atomic: temp → fsync → rename). Returns its hash and whether it
-/// was new (counted into the journal's size).
-fn put_blob(dir: &Path, bytes: &[u8]) -> std::io::Result<(String, bool)> {
-    let h = crate::hash::sha256_hex(bytes);
-    let blobs = dir.join("blobs");
-    mare_shared::private::create_dir_all(&blobs)?;
-    let target = blobs.join(&h);
-    if target.exists() {
-        return Ok((h, false));
+fn append_journal_record(j: &mut Journal, rec: &J) -> std::io::Result<()> {
+    let base = *j.record_count.get_or_insert_with(|| read_index(&j.dir).len());
+    append(&j.dir, rec)?;
+    j.record_count = Some(base + 1);
+    Ok(())
+}
+
+struct TempBlobGuard(Option<PathBuf>);
+impl TempBlobGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
     }
-    mare_shared::paths::write_atomic(&target, bytes, mare_shared::paths::WriteMode::Private).map(|_| (h, true))
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for TempBlobGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn open_checked_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() || !link_meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)?;
+        let fmeta = f.metadata()?;
+        if fmeta.file_type().is_symlink()
+            || !fmeta.is_file()
+            || (fmeta.dev(), fmeta.ino()) != (link_meta.dev(), link_meta.ino())
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "file identity changed on open"));
+        }
+        Ok((f, fmeta))
+    }
+    #[cfg(not(unix))]
+    {
+        let f = mare_shared::paths::open_regular_nonblocking(path, &path.to_string_lossy())?;
+        let fmeta = f.metadata()?;
+        if fmeta.file_type().is_symlink() || !fmeta.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        Ok((f, fmeta))
+    }
+}
+
+fn meta_is_hardlinked(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.is_file() && m.nlink() > 1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        false
+    }
+}
+
+fn meta_mode(m: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file().then(|| m.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+enum BoundedStream {
+    Ok { hash: String, new_blob_bytes: u64 },
+    OverLimit,
+    Io,
+}
+
+fn stream_hash_and_maybe_put_blob(mut file: std::fs::File, blobs_dir: Option<&Path>) -> BoundedStream {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut stage = if let Some(blobs) = blobs_dir {
+        if mare_shared::private::create_dir_all(blobs).is_err() {
+            return BoundedStream::Io;
+        }
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = blobs.join(format!(".blob.{}.{seq}.tmp", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        let tmp_file = match mare_shared::private::open(&mut opts, &tmp_path) {
+            Ok(f) => f,
+            Err(_) => return BoundedStream::Io,
+        };
+        Some((tmp_file, tmp_path.clone(), TempBlobGuard::new(tmp_path)))
+    } else {
+        None
+    };
+
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let Some(next_total) = total.checked_add(n as u64) else {
+                    return BoundedStream::OverLimit;
+                };
+                if next_total > MAX_FILE {
+                    return BoundedStream::OverLimit;
+                }
+                total = next_total;
+                hasher.update(&buf[..n]);
+                if let Some((ref mut tf, _, _)) = stage
+                    && tf.write_all(&buf[..n]).is_err()
+                {
+                    return BoundedStream::Io;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return BoundedStream::Io,
+        }
+    }
+
+    let hash = hex::encode(hasher.finalize());
+    let mut new_blob_bytes = 0u64;
+    if let (Some(blobs), Some((mut tf, tmp_path, mut guard))) = (blobs_dir, stage) {
+        let target = blobs.join(&hash);
+        if !target.exists() {
+            if tf.flush().and_then(|()| tf.sync_all()).is_err() {
+                return BoundedStream::Io;
+            }
+            drop(tf);
+            if mare_shared::paths::rename_retry(&tmp_path, &target).is_err() {
+                return BoundedStream::Io;
+            }
+            guard.disarm();
+            new_blob_bytes = total;
+        }
+    }
+    BoundedStream::Ok { hash, new_blob_bytes }
+}
+
+fn capture_before_bounded(dir: &Path, path: &Path) -> (Option<J>, Option<u32>, u64) {
+    let (file, meta) = match open_checked_regular(path) {
+        Ok(ok) => ok,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Some(J::Null), None, 0),
+        Err(_) => return (None, None, 0),
+    };
+    let mode = meta_mode(&meta);
+    if meta.len() > MAX_FILE || meta_is_hardlinked(&meta) {
+        return (None, mode, 0);
+    }
+    let blobs = dir.join("blobs");
+    match stream_hash_and_maybe_put_blob(file, Some(&blobs)) {
+        BoundedStream::Ok { hash, new_blob_bytes } => (Some(J::String(hash)), mode, new_blob_bytes),
+        BoundedStream::OverLimit | BoundedStream::Io => (None, mode, 0),
+    }
+}
+
+fn capture_after_bounded(dir: &Path, path: &Path) -> (J, bool, u64) {
+    let (file, meta) = match open_checked_regular(path) {
+        Ok(ok) => ok,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (J::Null, false, 0),
+        Err(_) => return (J::Null, true, 0),
+    };
+    if meta.len() > MAX_FILE {
+        return (J::Null, true, 0);
+    }
+    let blobs = dir.join("blobs");
+    let store = (!meta_is_hardlinked(&meta)).then_some(blobs.as_path());
+    match stream_hash_and_maybe_put_blob(file, store) {
+        BoundedStream::Ok { hash, new_blob_bytes } => (J::String(hash), false, new_blob_bytes),
+        BoundedStream::OverLimit | BoundedStream::Io => (J::Null, true, 0),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum CurrentState {
+    Value(J),
+    Unavailable,
+}
+
+fn hash_regular_bounded_for_restore(path: &Path) -> CurrentState {
+    let (file, meta) = match open_checked_regular(path) {
+        Ok(ok) => ok,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CurrentState::Value(J::Null),
+        Err(_) => return CurrentState::Unavailable,
+    };
+    if meta.len() > MAX_FILE {
+        return CurrentState::Unavailable;
+    }
+    match stream_hash_and_maybe_put_blob(file, None) {
+        BoundedStream::Ok { hash, .. } => CurrentState::Value(J::String(hash)),
+        BoundedStream::OverLimit | BoundedStream::Io => CurrentState::Unavailable,
+    }
 }
 
 fn read_index(dir: &Path) -> Vec<J> {
@@ -329,6 +533,7 @@ fn trim(j: &mut Journal) {
         std::fs::read_dir(&blobs).into_iter().flatten().flatten().map(|e| size(&e.path())).sum()
     });
     if total <= j.cap {
+        maybe_cap_records(j);
         return;
     }
     let idx = read_index(&j.dir);
@@ -360,7 +565,8 @@ fn trim(j: &mut Journal) {
     }
     j.blob_bytes = Some(total);
     if total <= j.cap {
-        cap_records(&j.dir, &idx, &order, &mut j.state);
+        let kept = cap_records_with_limit(&j.dir, &idx, &order, &mut j.state, j.max_records);
+        j.record_count = Some(kept);
         return;
     }
     let mut by_turn: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -398,13 +604,36 @@ fn trim(j: &mut Journal) {
         }
     }
     j.blob_bytes = Some(total);
-    cap_records(&j.dir, &idx, &order, &mut j.state);
+    let kept = cap_records_with_limit(&j.dir, &idx, &order, &mut j.state, j.max_records);
+    j.record_count = Some(kept);
+}
+
+fn maybe_cap_records(j: &mut Journal) {
+    let count = *j.record_count.get_or_insert_with(|| read_index(&j.dir).len());
+    if count <= j.max_records {
+        return;
+    }
+    let idx = read_index(&j.dir);
+    let order = turn_order(&idx);
+    let kept = cap_records_with_limit(&j.dir, &idx, &order, &mut j.state, j.max_records);
+    j.record_count = Some(kept);
 }
 
 /// Over [`MAX_RECORDS`]: rewrite the index without the oldest turns (atomically), down to half.
-fn cap_records(dir: &Path, idx: &[J], order: &[String], state: &mut HashMap<String, TurnState>) {
-    if idx.len() <= MAX_RECORDS {
-        return;
+#[cfg(test)]
+fn cap_records(dir: &Path, idx: &[J], order: &[String], state: &mut HashMap<String, TurnState>) -> usize {
+    cap_records_with_limit(dir, idx, order, state, MAX_RECORDS)
+}
+
+fn cap_records_with_limit(
+    dir: &Path,
+    idx: &[J],
+    order: &[String],
+    state: &mut HashMap<String, TurnState>,
+    max_records: usize,
+) -> usize {
+    if idx.len() <= max_records {
+        return idx.len();
     }
     let mut per_turn: std::collections::HashMap<&str, usize> = Default::default();
     for r in idx {
@@ -414,16 +643,18 @@ fn cap_records(dir: &Path, idx: &[J], order: &[String], state: &mut HashMap<Stri
     }
     let (mut n, mut drop) = (idx.len(), HashSet::new());
     for t in order {
-        if n <= MAX_RECORDS / 2 || drop.len() + 1 >= order.len() {
+        if n <= max_records / 2 || drop.len() + 1 >= order.len() {
             break;
         }
         n -= per_turn.get(t.as_str()).copied().unwrap_or(0);
         drop.insert(t.as_str());
     }
     let mut buf = String::new();
+    let mut kept = 0usize;
     for r in idx.iter().filter(|r| !r["turn"].as_str().is_some_and(|t| drop.contains(t))) {
         buf.push_str(&r.to_string());
         buf.push('\n');
+        kept += 1;
     }
     // the dropped turns' first-touch/shell state goes with their records
     state.retain(|t, _| !drop.contains(t.as_str()));
@@ -434,6 +665,7 @@ fn cap_records(dir: &Path, idx: &[J], order: &[String], state: &mut HashMap<Stri
     ) {
         tracing::warn!("snapshot journal: index not trimmed: {e}");
     }
+    kept
 }
 
 fn turn_order(idx: &[J]) -> Vec<String> {
@@ -538,6 +770,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
         mode: Option<u32>,
         first: bool,
         last_after: Option<J>,
+        last_unavailable: bool,
         interleaved: bool,
         seen_selected: bool,
     }
@@ -562,6 +795,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             mode: None,
             first: false,
             last_after: None,
+            last_unavailable: false,
             interleaved: false,
             seen_selected: false,
         });
@@ -574,13 +808,25 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
         }
         if let Some(a) = r.get("after") {
             slot.last_after = Some(a.clone());
+            slot.last_unavailable = r.get("unavailable").and_then(J::as_bool) == Some(true);
         }
     }
     let mut out = Outcome::default();
-    let mut to_apply: Vec<(String, PathBuf, J, Option<u32>)> = Vec::with_capacity(plan.len());
+    struct RestoreEntry {
+        raw_path: String,
+        path: PathBuf,
+        before: J,
+        mode: Option<u32>,
+        #[cfg(unix)]
+        pinned_parent: Option<VerifiedParent>,
+        #[cfg(not(unix))]
+        _marker: (),
+    }
+    let mut to_apply: Vec<RestoreEntry> = Vec::with_capacity(plan.len());
+    const MAX_PINNED_FDS: usize = 256;
     // Phase 1: preflight every path without mutating disk. If `!force` and any file was
     // modified outside mare, return all detected conflicts without touching other files.
-    for (p, Plan { before, missing, mode, last_after, interleaved, .. }) in plan {
+    for (p, Plan { before, missing, mode, last_after, last_unavailable, interleaved, .. }) in plan {
         let path = PathBuf::from(&p);
         if missing {
             out.missing.push(p);
@@ -597,55 +843,410 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             out.refused.push(p);
             continue;
         }
-        let current = std::fs::read(&path).ok().map(|b| J::String(crate::hash::sha256_hex(&b))).unwrap_or(J::Null);
-        if !force && last_after.as_ref().is_some_and(|a| *a != current) {
-            out.conflicts.push(p);
-            continue;
+        if !force {
+            let current = hash_regular_bounded_for_restore(&path);
+            let conflict = match (last_after.as_ref(), &current) {
+                (Some(_), _) if last_unavailable => true,
+                (Some(a), CurrentState::Value(v)) => a != v,
+                (Some(_), CurrentState::Unavailable) => true,
+                (None, _) => false,
+            };
+            if conflict {
+                out.conflicts.push(p);
+                continue;
+            }
         }
-        to_apply.push((p, path, before, mode));
+        #[cfg(unix)]
+        let pinned_parent = if to_apply.len() < MAX_PINNED_FDS {
+            let parent = parent_dir_of(&path);
+            match open_verified_parent_dir(parent, false) {
+                Ok(Some(vp)) => Some(vp),
+                Ok(None) => None,
+                Err(RestoreError::Refused) => {
+                    out.refused.push(p);
+                    continue;
+                }
+                Err(RestoreError::Io(e)) => {
+                    out.failed.push((p, e.to_string()));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        to_apply.push(RestoreEntry {
+            raw_path: p,
+            path,
+            before,
+            mode,
+            #[cfg(unix)]
+            pinned_parent,
+            #[cfg(not(unix))]
+            _marker: (),
+        });
     }
     if !force && !out.conflicts.is_empty() {
         return Ok(out);
     }
-    // Phase 2: apply file restores / removals.
-    for (p, path, before, mode) in to_apply {
-        let r = match &before {
-            J::Null => match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-                _ => Ok(()),
-            },
-            J::String(h) => match std::fs::read(dir.join("blobs").join(h)) {
-                // a damaged backup is reported, never written back
-                Ok(bytes) if crate::hash::sha256_hex(&bytes) == *h => {
-                    restore_file_atomic(&path, &bytes, mode).map_err(|e| e.to_string())
-                }
-                _ => {
+    #[cfg(test)]
+    tests::run_before_restore_phase2_hook();
+    // Phase 2: apply file restores / removals pinned to verified parent handles.
+    for entry in to_apply {
+        let RestoreEntry {
+            raw_path: p,
+            path,
+            before,
+            mode,
+            #[cfg(unix)]
+            pinned_parent,
+            ..
+        } = entry;
+        let r: Result<(), RestoreOutcomeErr> = match &before {
+            J::Null => remove_file_anchored(
+                &path,
+                #[cfg(unix)]
+                pinned_parent,
+            ),
+            J::String(h) => match read_verified_backup_blob(&dir.join("blobs").join(h), h) {
+                Ok(bytes) => restore_file_anchored(
+                    &path,
+                    &bytes,
+                    mode,
+                    #[cfg(unix)]
+                    pinned_parent,
+                ),
+                Err(()) => {
                     out.missing.push(p);
                     continue;
                 }
             },
-            _ => Err("bad record".into()),
+            _ => Err(RestoreOutcomeErr::Failed("bad record".into())),
         };
         match r {
             Ok(()) => out.restored.push(p),
-            Err(e) => out.failed.push((p, e)),
+            Err(RestoreOutcomeErr::Missing) => out.missing.push(p),
+            Err(RestoreOutcomeErr::Refused) => out.refused.push(p),
+            Err(RestoreOutcomeErr::Failed(e)) => out.failed.push((p, e)),
         }
     }
     Ok(out)
 }
 
-/// Permission bits of a file (Unix), recorded with its backup so a deleted file comes back
-/// with them.
-fn file_mode(path: &Path) -> Option<u32> {
+enum RestoreOutcomeErr {
+    Missing,
+    Refused,
+    Failed(String),
+}
+
+fn read_verified_backup_blob(blob_path: &Path, expected_hash: &str) -> Result<Vec<u8>, ()> {
+    let (f, meta) = open_checked_regular(blob_path).map_err(|_| ())?;
+    if meta.len() > MAX_FILE {
+        return Err(());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    f.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() as u64 > MAX_FILE || crate::hash::sha256_hex(&bytes) != expected_hash {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+struct VerifiedParent {
+    fd: std::os::fd::OwnedFd,
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+enum RestoreError {
+    Refused,
+    Io(std::io::Error),
+}
+
+#[cfg(unix)]
+impl From<std::io::Error> for RestoreError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+fn parent_dir_of(path: &Path) -> &Path {
+    path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+#[cfg(unix)]
+fn verify_parent_identity(vp: &VerifiedParent, expected: &Path) -> Result<(), RestoreError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(vp.fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let meta = std::fs::symlink_metadata(expected)?;
+    if meta.file_type().is_symlink() {
+        return Err(RestoreError::Refused);
+    }
+    if !meta.is_dir()
+        || (st.st_dev as u64, st.st_ino as u64) != (meta.dev(), meta.ino())
+        || (vp.dev, vp.ino) != (meta.dev(), meta.ino())
+    {
+        return Err(RestoreError::Refused);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_verified_parent_dir(dir: &Path, create_missing: bool) -> Result<Option<VerifiedParent>, RestoreError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let cs = |p: &std::ffi::OsStr| CString::new(p.as_bytes()).map_err(std::io::Error::other);
+    let openat_flags = |dir_fd: i32, name: &std::ffi::OsStr, flags: i32| -> std::io::Result<OwnedFd> {
+        let c = cs(name)?;
+        let fd = unsafe { libc::openat(dir_fd, c.as_ptr(), flags | libc::O_CLOEXEC, 0) };
+        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
+    };
+
+    let mut cur: OwnedFd = if dir.has_root() {
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open("/")?.into()
+    } else {
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(".")?.into()
+    };
+    let current_uid = unsafe { libc::getuid() };
+
+    for comp in dir.components() {
+        match comp {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => {
+                return Err(RestoreError::Refused);
+            }
+            std::path::Component::Normal(name) => {
+                let c = cs(name)?;
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                let rc = unsafe { libc::fstatat(cur.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+                if rc == 0 {
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                        // Allow only root-owned system links (e.g., macOS /var, /tmp) when non-root;
+                        // refuse any symlink owned by current user or any non-root user.
+                        if st.st_uid == current_uid || st.st_uid != 0 {
+                            return Err(RestoreError::Refused);
+                        }
+                        cur = openat_flags(cur.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+                    } else {
+                        cur =
+                            openat_flags(cur.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
+                    }
+                } else {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        if !create_missing {
+                            return Ok(None);
+                        }
+                        let mk = unsafe { libc::mkdirat(cur.as_raw_fd(), c.as_ptr(), 0o755) };
+                        if mk != 0 {
+                            let mk_err = std::io::Error::last_os_error();
+                            if mk_err.kind() != std::io::ErrorKind::AlreadyExists {
+                                return Err(mk_err.into());
+                            }
+                        }
+                        cur =
+                            openat_flags(cur.as_raw_fd(), name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                                .map_err(|e| {
+                                    if e.raw_os_error() == Some(libc::ELOOP) {
+                                        RestoreError::Refused
+                                    } else {
+                                        RestoreError::Io(e)
+                                    }
+                                })?;
+                    } else {
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(cur.as_raw_fd(), &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(Some(VerifiedParent { fd: cur, dev: st.st_dev as u64, ino: st.st_ino as u64 }))
+}
+
+fn remove_file_anchored(
+    path: &Path,
+    #[cfg(unix)] pinned_parent: Option<VerifiedParent>,
+) -> Result<(), RestoreOutcomeErr> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o7777)
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let parent_path = parent_dir_of(path);
+        let vp = match pinned_parent {
+            Some(vp) => {
+                verify_parent_identity(&vp, parent_path).map_err(|e| match e {
+                    RestoreError::Refused => RestoreOutcomeErr::Refused,
+                    RestoreError::Io(io) => RestoreOutcomeErr::Failed(io.to_string()),
+                })?;
+                vp
+            }
+            None => match open_verified_parent_dir(parent_path, false) {
+                Ok(Some(vp)) => vp,
+                Ok(None) => return Ok(()),
+                Err(RestoreError::Refused) => return Err(RestoreOutcomeErr::Refused),
+                Err(RestoreError::Io(io)) => return Err(RestoreOutcomeErr::Failed(io.to_string())),
+            },
+        };
+        let Some(name) = path.file_name() else {
+            return Err(RestoreOutcomeErr::Failed("missing file name".into()));
+        };
+        let c_name = CString::new(name.as_bytes()).map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::fstatat(vp.fd.as_raw_fd(), c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return if err.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(RestoreOutcomeErr::Failed(err.to_string()))
+            };
+        }
+        let fmt = st.st_mode & libc::S_IFMT;
+        if fmt == libc::S_IFLNK || (fmt == libc::S_IFREG && st.st_nlink > 1) {
+            return Err(RestoreOutcomeErr::Refused);
+        }
+        if unsafe { libc::unlinkat(vp.fd.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(RestoreOutcomeErr::Failed(err.to_string()));
+            }
+        }
+        let _ = unsafe { libc::fsync(vp.fd.as_raw_fd()) };
+        Ok(())
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
-        None
+        if linked(path) || user_linked_ancestor(path) {
+            return Err(RestoreOutcomeErr::Refused);
+        }
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(RestoreOutcomeErr::Failed(e.to_string())),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn restore_file_anchored(
+    path: &Path,
+    bytes: &[u8],
+    recorded_mode: Option<u32>,
+    #[cfg(unix)] pinned_parent: Option<VerifiedParent>,
+) -> Result<(), RestoreOutcomeErr> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        let parent_path = parent_dir_of(path);
+        let vp = match pinned_parent {
+            Some(vp) => {
+                verify_parent_identity(&vp, parent_path).map_err(|e| match e {
+                    RestoreError::Refused => RestoreOutcomeErr::Refused,
+                    RestoreError::Io(io) => RestoreOutcomeErr::Failed(io.to_string()),
+                })?;
+                vp
+            }
+            None => match open_verified_parent_dir(parent_path, true) {
+                Ok(Some(vp)) => vp,
+                Ok(None) => return Err(RestoreOutcomeErr::Missing),
+                Err(RestoreError::Refused) => return Err(RestoreOutcomeErr::Refused),
+                Err(RestoreError::Io(io)) => return Err(RestoreOutcomeErr::Failed(io.to_string())),
+            },
+        };
+        let Some(name) = path.file_name() else {
+            return Err(RestoreOutcomeErr::Failed("missing file name".into()));
+        };
+        let c_name = CString::new(name.as_bytes()).map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))?;
+        let dir_fd = vp.fd.as_raw_fd();
+
+        let inspect_leaf = || -> Result<Option<u32>, RestoreOutcomeErr> {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let rc = unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+            if rc == 0 {
+                let fmt = st.st_mode & libc::S_IFMT;
+                if fmt == libc::S_IFLNK || (fmt == libc::S_IFREG && st.st_nlink > 1) {
+                    return Err(RestoreOutcomeErr::Refused);
+                }
+                Ok(Some(st.st_mode & 0o7777))
+            } else {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    Ok(None)
+                } else {
+                    Err(RestoreOutcomeErr::Failed(err.to_string()))
+                }
+            }
+        };
+
+        let existing_mode = inspect_leaf()?;
+        let name_str = name.to_string_lossy();
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_name = format!(".{name_str}.mare-rewind.{}.{seq}.tmp", std::process::id());
+        let c_tmp = CString::new(tmp_name.as_bytes()).map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))?;
+        let fd = unsafe {
+            libc::openat(
+                dir_fd,
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            return Err(RestoreOutcomeErr::Failed(std::io::Error::last_os_error().to_string()));
+        }
+        struct DirTmpGuard<'a> {
+            dir_fd: i32,
+            c_tmp: &'a CString,
+            active: bool,
+        }
+        impl Drop for DirTmpGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    unsafe { libc::unlinkat(self.dir_fd, self.c_tmp.as_ptr(), 0) };
+                }
+            }
+        }
+        let mut tmp_guard = DirTmpGuard { dir_fd, c_tmp: &c_tmp, active: true };
+        let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        f.write_all(bytes).map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))?;
+        if let Some(m) = existing_mode.or(recorded_mode).map(|m| m & 0o7777) {
+            // Apply mode directly to the staged fd before publishing (`fchmod`, never pathname chmod).
+            if unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) } != 0 {
+                return Err(RestoreOutcomeErr::Failed(std::io::Error::last_os_error().to_string()));
+            }
+        }
+        f.sync_all().map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))?;
+        drop(f);
+        let _ = inspect_leaf()?;
+        if unsafe { libc::renameat(dir_fd, c_tmp.as_ptr(), dir_fd, c_name.as_ptr()) } != 0 {
+            return Err(RestoreOutcomeErr::Failed(std::io::Error::last_os_error().to_string()));
+        }
+        tmp_guard.active = false;
+        let _ = unsafe { libc::fsync(dir_fd) };
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        if linked(path) || user_linked_ancestor(path) {
+            return Err(RestoreOutcomeErr::Refused);
+        }
+        restore_file_atomic(path, bytes, recorded_mode).map_err(|e| RestoreOutcomeErr::Failed(e.to_string()))
     }
 }
 
@@ -675,6 +1276,7 @@ fn user_linked_ancestor(path: &Path) -> bool {
 
 /// Create missing directories one level at a time, refusing to go through a link (never follow
 /// links on the restore path).
+#[cfg(not(unix))]
 fn create_dirs_nofollow(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -699,9 +1301,9 @@ fn create_dirs_nofollow(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Restore `bytes` to `path`: a random-named temp file next to it, created exclusively and
-/// without following links (O_EXCL | O_NOFOLLOW, 0600:633-655), fsynced,
-/// given the original (or recorded) mode, renamed over the target, then the directory fsynced.
+/// Restore `bytes` to `path` on non-Unix: a random-named temp file next to it, created exclusively,
+/// fsynced, given the original (or recorded) mode, renamed over the target.
+#[cfg(not(unix))]
 fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::io::Result<()> {
     let parent = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     create_dirs_nofollow(parent)?;
@@ -711,11 +1313,6 @@ fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) ->
     let staged = mare_shared::paths::stage_sibling_file(parent, &prefix, ".tmp", |tmp| {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
         o.open(tmp)
     })?;
     let (mut f, mut tmp) = staged.into_parts();
@@ -727,22 +1324,11 @@ fn restore_file_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) ->
             let _ = std::fs::set_permissions(&tmp, m);
         }
         None => {
-            #[cfg(unix)]
-            if let Some(m) = recorded_mode {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m));
-            }
-            #[cfg(not(unix))]
             let _ = recorded_mode;
         }
     }
-    // the no-follow open above is the /rewind safety; the rename shares the Windows retry
     mare_shared::paths::rename_retry(&tmp, path)?;
     tmp.disable_cleanup(true);
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(parent) {
-        let _ = d.sync_all();
-    }
     Ok(())
 }
 
@@ -832,6 +1418,18 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_PHASE2_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn run_before_restore_phase2_hook() {
+        let hook = BEFORE_PHASE2_HOOK.with(|c| c.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 
     fn setup(journal: &SnapshotJournal, dir: &Path, cap: u64) {
         journal.configure(Some(dir.to_path_buf()), cap);
@@ -957,7 +1555,16 @@ mod tests {
         // a restore whose rename fails (the target is a directory now) cleans its temp file up
         let target = tmp.path().join("d");
         std::fs::create_dir_all(target.join("inner")).unwrap();
-        assert!(restore_file_atomic(&target, b"x", None).is_err());
+        assert!(
+            restore_file_anchored(
+                &target,
+                b"x",
+                None,
+                #[cfg(unix)]
+                None
+            )
+            .is_err()
+        );
         let left: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
             .flatten()
@@ -1465,5 +2072,123 @@ mod tests {
         let o = restore(&j, "t1", false).unwrap();
         assert!(o.conflicts.is_empty(), "{o:?}");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1");
+    }
+
+    /// Anchored `/rewind`: swapping a parent directory between Phase 1 conflict preflight and
+    /// Phase 2 restore/removal is caught and refused via the pinned parent handle without writing
+    /// or unlinking through a fake parent symlink, and `fchmod` applies mode on the staged fd.
+    #[cfg(unix)]
+    #[test]
+    fn restore_pins_verified_parent_handle_across_phase1_phase2_and_preserves_preflight() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let journal = SnapshotJournal::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        let outside = tmp.path().join("outside");
+        let outside_victim = outside.join("victim.txt");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(&outside_victim, "do-not-touch").unwrap();
+
+        let sub = tmp.path().join("ws/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let target = sub.join("script.sh");
+        let created_in_sub = sub.join("new_file.txt");
+        std::fs::write(&target, "orig").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
+
+        setup(&journal, &j, DEFAULT_CAP);
+        begin(&journal, "t1");
+        journal.capture(&target, None);
+        journal.capture(&created_in_sub, None);
+        std::fs::write(&target, "edited").unwrap();
+        std::fs::write(&created_in_sub, "new").unwrap();
+        journal.after(&target);
+        journal.after(&created_in_sub);
+
+        // Swap `sub` -> symlink to `outside` BETWEEN Phase 1 and Phase 2.
+        let sub_swap = sub.clone();
+        let sub_moved = tmp.path().join("ws/sub_moved");
+        let sub_moved_hook = sub_moved.clone();
+        let outside_link = outside.clone();
+        BEFORE_PHASE2_HOOK.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&sub_swap, &sub_moved_hook).unwrap();
+                std::os::unix::fs::symlink(&outside_link, &sub_swap).unwrap();
+            }));
+        });
+        let o = restore(&j, "t1", true).unwrap();
+        assert_eq!(o.refused.len(), 2, "swapped parent handle must refuse both restore and remove: {o:?}");
+        assert!(o.restored.is_empty(), "{o:?}");
+        assert!(outside_victim.exists(), "anchored removal/restore must never touch outside dir");
+        assert!(!outside.join("script.sh").exists());
+        assert_eq!(std::fs::read_to_string(&outside_victim).unwrap(), "do-not-touch");
+
+        // Restore original dir and delete `target`; Phase 2 must recreate it with 0o750 mode via fchmod.
+        std::fs::remove_file(&sub).unwrap();
+        std::fs::rename(&sub_moved, &sub).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        let o2 = restore(&j, "t1", true).unwrap();
+        assert_eq!(o2.restored.len(), 2, "{o2:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "orig");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o750);
+        assert!(!created_in_sub.exists());
+    }
+
+    /// Zero-blob turns enforce `max_records` independently of `blob_bytes`.
+    #[test]
+    fn cap_records_fires_during_zero_blob_turns() {
+        let journal = SnapshotJournal::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        setup(&journal, &j, DEFAULT_CAP);
+        {
+            let mut g = journal.0.lock().unwrap();
+            g.as_mut().unwrap().max_records = 12;
+        }
+        for i in 0..16 {
+            begin(&journal, &format!("t{i}"));
+        }
+        let idx = read_index(&j);
+        assert!(idx.len() <= 12, "zero-blob turns must trigger cap_records (got {} records)", idx.len());
+        assert_eq!(idx.last().unwrap()["turn"], "t15");
+    }
+
+    /// After-image capture uses checked handles + bounded streaming cap (> MAX_FILE -> unavailable)
+    /// without loading > MAX_FILE into memory.
+    #[test]
+    fn snapshot_capture_and_after_bound_large_files_with_streaming_hash() {
+        let journal = SnapshotJournal::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let j = tmp.path().join("journal");
+        setup(&journal, &j, DEFAULT_CAP);
+
+        let big = tmp.path().join("big.bin");
+        let small = tmp.path().join("small.txt");
+        std::fs::write(&small, "v1").unwrap();
+        begin(&journal, "t1");
+        journal.capture(&small, None);
+        // Tool writes > MAX_FILE (16 MiB + 1 byte) as the after-image.
+        {
+            let f = std::fs::File::create(&small).unwrap();
+            f.set_len(MAX_FILE + 1).unwrap();
+        }
+        journal.after(&small);
+        // Over-cap after-image records unavailable=true without OOM or full hash, and `!force` restore sees conflict.
+        let t = turns(&j);
+        assert_eq!(t[0].files[0].1["unavailable"], J::Bool(true));
+        assert!(t[0].files[0].1["after"].is_null());
+        let o_conflict = restore(&j, "t1", false).unwrap();
+        assert_eq!(o_conflict.conflicts, vec![small.to_string_lossy().to_string()]);
+
+        // Capture of an oversized pre-existing file stays marked missing without backing it up.
+        {
+            let f = std::fs::File::create(&big).unwrap();
+            f.set_len(MAX_FILE + 1).unwrap();
+        }
+        begin(&journal, "t2");
+        journal.capture(&big, None);
+        let t2 = turns(&j);
+        assert_eq!(t2[1].files[0].1["missing"], J::Bool(true));
     }
 }

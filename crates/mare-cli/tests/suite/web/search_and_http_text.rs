@@ -470,7 +470,8 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
             .await;
         expose(&h);
         global(&h, "BASE", server.base.clone());
-        let (sel_id, plain_content, html_content, bin_err, nf_err, long_len, long_trunc): (
+        let (sel_id, no_ctx_blocked, plain_content, html_content, bin_err, nf_err, long_len, long_trunc): (
+            String,
             String,
             String,
             String,
@@ -486,19 +487,27 @@ async fn web_builtin_http_text_is_available_without_extras_and_extracts_content(
             local sel_id = selected_id(C.cordis:get('web'):list_providers("fetch"))
             local tok = mare.task.token()
             local opts = {{ cancel = function() return tok end }}
-            local plain = C.cordis:get('web'):fetch(BASE .. "/plain", opts)
-            local html = C.cordis:get('web'):fetch(BASE .. "/html", opts)
-            local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/binary", opts) end)
-            assert(not ok_bin)
-            local ok_nf, err_nf = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/not-found", opts) end)
-            assert(not ok_nf)
-            local long = C.cordis:get('web'):fetch(BASE .. "/long", opts)
-            return tostring(sel_id), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
+            local ok_no_ctx, err_no_ctx = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/plain", opts) end)
+            assert(not ok_no_ctx)
+            return mare.exec.run(
+                {{ sandbox = {{ level = "workspace-write", network = {{ allow = {{ "127.0.0.1" }}, allow_local = true }} }} }},
+                function()
+                    local plain = C.cordis:get('web'):fetch(BASE .. "/plain", opts)
+                    local html = C.cordis:get('web'):fetch(BASE .. "/html", opts)
+                    local ok_bin, err_bin = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/binary", opts) end)
+                    assert(not ok_bin)
+                    local ok_nf, err_nf = pcall(function() return C.cordis:get('web'):fetch(BASE .. "/not-found", opts) end)
+                    assert(not ok_nf)
+                    local long = C.cordis:get('web'):fetch(BASE .. "/long", opts)
+                    return tostring(sel_id), tostring(err_no_ctx), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
+                end
+            )
         "#
             ),
         )
         .await;
         assert_eq!(sel_id, "http-text");
+        assert!(no_ctx_blocked.contains("WEB_BLOCKED_URL"), "{no_ctx_blocked}");
         assert_eq!(plain_content, "hello 世界");
         assert!(html_content.contains("Title") && html_content.contains("visible"), "{html_content}");
         assert!(html_content.contains("| A | B |") && html_content.contains("| 1 | 2 |"), "{html_content}");
@@ -575,9 +584,45 @@ async fn web_rpc_builtin_http_text_works_by_default() {
     let server = MockServer::start().await;
     server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
 
+    // Default `--yolo` (no ExecCtx) exposes the built-in http-text provider and enforces `block_private`.
+    {
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = mare_cmd();
+        cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+            .env("MARE_HOME", home.path())
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+
+        let _init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| json!(null));
+        let providers =
+            rpc.call_raw("web.list_providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+        assert_eq!(
+            providers,
+            json!({ "data": [{ "provider_id": "http-text", "available": true, "unconfined": false, "selected": true }] })
+        );
+
+        let yolo_local = rpc.call_raw("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
+        assert!(yolo_local["error"]["message"].as_str().unwrap_or("").contains("WEB_BLOCKED_URL"), "{yolo_local}");
+        assert_eq!(rpc.call_raw("shutdown", json!({}), |_| json!(null))["result"], json!({}));
+        rpc.wait_exit();
+    }
+
+    // With explicit `allow_local = true` permission policy, RPC `web.fetch` reaches loopback while still blocking userinfo SSRF.
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        r#"mare.setup({
+            trust_default = "trust",
+            plugins = {
+                permissions = { network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } },
+                approvals = { policy = "never" },
+            },
+        })"#,
+    )
+    .unwrap();
     let mut cmd = mare_cmd();
-    cmd.args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+    cmd.args(["--model", "faux/echo", "--no-session", "--permission", "auto", "--approval-policy", "never", "--rpc"])
         .env("MARE_HOME", home.path())
         .stderr(Stdio::null());
     let mut rpc = RpcClient::spawn_cmd(&mut cmd);

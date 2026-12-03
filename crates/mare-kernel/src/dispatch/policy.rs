@@ -1083,4 +1083,196 @@ mod tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn voter_and_rewriter_run_in_registrant_owner_scope_preserving_host_order() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let lua = kernel.lua();
+                let mare_tbl = lua.create_table().unwrap();
+                let task_tbl = lua.create_table().unwrap();
+                task_tbl
+                    .set(
+                        "token",
+                        mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
+                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                task_tbl.set("clock", mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                mare_tbl.set("task", task_tbl).unwrap();
+                mare_tbl
+                    .set("log", mare_shared::lua::reg::test_sync_fn(lua, |_, _: MultiValue| Ok(())).unwrap())
+                    .unwrap();
+                mare_tbl
+                    .set(
+                        "error",
+                        mare_shared::lua::reg::test_sync_fn(lua, |lua, (code, msg): (String, String)| {
+                            mare_shared::lua_error::error_value(lua, &code, &msg, Value::Nil)
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                lua.globals().set("mare", mare_tbl).unwrap();
+
+                lua.globals()
+                    .set(
+                        "probe_owner",
+                        mare_shared::lua::reg::test_sync_fn(lua, |lua, (): ()| {
+                            Ok(crate::current_owner_info(lua).map(|(name, origin)| format!("{name}:{origin}")))
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                lua.globals()
+                    .set(
+                        "attach_disposer",
+                        mare_shared::lua::reg::test_sync_fn(lua, |lua, cb: Function| {
+                            Ok(crate::attach_owner_disposer(lua, cb)?.is_some())
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+
+                let contracts: Table = lua
+                    .load(
+                        r#"return {
+                            org = {
+                                methods = {},
+                                events = {
+                                    gate = { mode = "policy", doc = "gate" },
+                                    rw = { mode = "rewrite", doc = "rw" },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.install_service_contracts(contracts).unwrap();
+
+                lua.globals().set("REG_LOG", lua.create_table().unwrap()).unwrap();
+                lua.globals().set("ORDER_LOG", lua.create_table().unwrap()).unwrap();
+                let plugin_src: &'static [u8] = br#"
+                    return {
+                        name = "reg_plugin",
+                        inject = { "policy" },
+                        apply = function(ctx)
+                            VOTER_DISPOSED = 0
+                            REWRITER_DISPOSED = 0
+                            ctx.policy:voter("org/gate", function()
+                                ORDER_LOG[#ORDER_LOG + 1] = "plugin"
+                                REG_LOG.voter_owner = probe_owner() or "none"
+                                REG_LOG.voter_disposer_ok = attach_disposer(function()
+                                    REG_LOG.voter_disposed = (REG_LOG.voter_disposed or 0) + 1
+                                end)
+                                return "allow"
+                            end, { prepend = true })
+                            ctx.policy:rewriter("org/rw", function(call)
+                                REG_LOG.rewriter_owner = probe_owner() or "none"
+                                REG_LOG.rewriter_disposer_ok = attach_disposer(function()
+                                    REG_LOG.rewriter_disposed = (REG_LOG.rewriter_disposed or 0) + 1
+                                end)
+                                return { n = (call.arguments.n or 0) + 1 }
+                            end)
+                        end,
+                    }
+                "#;
+                let def = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "reg_plugin".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(plugin_src),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def]);
+                kernel.start().await.unwrap();
+
+                // Also register a host voter with custom host owner and verify host runs before plugin (`prepend = true`).
+                let host_ctx = kernel.host_ctx().unwrap();
+                let custom_host_owner = kernel.open_owner("host_custom", "builtin").unwrap();
+                let host_fn: Function = lua
+                    .load(
+                        r#"return function()
+                            ORDER_LOG[#ORDER_LOG + 1] = "host"
+                            REG_LOG.host_owner = probe_owner() or "none"
+                            return "allow"
+                        end"#,
+                    )
+                    .eval()
+                    .unwrap();
+                let _rel =
+                    kernel.host_voter(&host_ctx, custom_host_owner, "org/gate", host_fn, Default::default()).unwrap();
+
+                // Register an RPC-scoped voter via rpc:connect(rpc_owner) + rpc:context(rpc_owner):get("policy").
+                let rpc_owner = kernel.open_owner("rpc_peer", "user").unwrap();
+                use mlua::ObjectLike;
+                let has_rpc: bool =
+                    if let Ok(rpc_svc @ mlua::Value::Table(_)) = host_ctx.call_method::<mlua::Value>("get", "rpc") {
+                        let reg_rpc: Function = lua
+                            .load(
+                                r#"return function(rpc, rpc_owner)
+                                local cordis = require("cordis")
+                                cordis.await(rpc:connect(rpc_owner))
+                                local c = rpc:context(rpc_owner)
+                                c:get("policy"):voter("org/gate", function()
+                                    ORDER_LOG[#ORDER_LOG + 1] = "rpc"
+                                    REG_LOG.rpc_owner = probe_owner() or "none"
+                                    return "allow"
+                                end)
+                                return true
+                            end"#,
+                            )
+                            .eval()
+                            .unwrap();
+                        reg_rpc.call_async::<bool>((rpc_svc, rpc_owner)).await.unwrap()
+                    } else {
+                        false
+                    };
+
+                let arg: Table = lua.load("return { n = 1 }").eval().unwrap();
+                let vote_res = kernel
+                    .policy_with("org/gate", MultiValue::from_vec(vec![Value::Table(arg)]), PolicyOptions::default())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    vote_res.get::<String>("decision").unwrap(),
+                    "allow",
+                    "unexpected verdict reason={:?}",
+                    vote_res.get::<Option<String>>("reason")
+                );
+
+                let rw_call: Table = lua.load("return { name = 't', arguments = { n = 4 } }").eval().unwrap();
+                let rw_res = match kernel.rewrite("org/rw", rw_call).await.unwrap().unwrap() {
+                    Value::Table(t) => t,
+                    other => panic!("expected rewritten table, got {other:?}"),
+                };
+                assert_eq!(rw_res.get::<i64>("n").unwrap(), 5);
+
+                let reg_log: Table = lua.globals().get("REG_LOG").unwrap();
+                let order_log: Table = lua.globals().get("ORDER_LOG").unwrap();
+                assert_eq!(order_log.get::<String>(1).unwrap(), "host");
+                assert_eq!(order_log.get::<String>(2).unwrap(), "plugin");
+                assert_eq!(reg_log.get::<String>("host_owner").unwrap(), "host_custom:builtin");
+                assert_eq!(reg_log.get::<String>("voter_owner").unwrap(), "reg_plugin:user");
+                assert_eq!(reg_log.get::<String>("rewriter_owner").unwrap(), "reg_plugin:user");
+                assert!(reg_log.get::<bool>("voter_disposer_ok").unwrap());
+                assert!(reg_log.get::<bool>("rewriter_disposer_ok").unwrap());
+                assert!(has_rpc, "boot kernel must provide rpc service");
+                assert_eq!(reg_log.get::<String>("rpc_owner").unwrap(), "rpc_peer:user");
+
+                // Disposing the registrant plugin must close its owner and run owner disposers
+                // registered inside voter/rewriter (proving they attached to reg_plugin, not policy/root).
+                kernel.set_defs(vec![]);
+                kernel.reload(None).await.unwrap();
+                assert_eq!(reg_log.get::<i64>("voter_disposed").unwrap(), 1);
+                assert_eq!(reg_log.get::<i64>("rewriter_disposed").unwrap(), 1);
+                kernel.owner_close(custom_host_owner);
+                kernel.owner_close(rpc_owner);
+            })
+            .await;
+    }
 }

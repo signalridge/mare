@@ -36,8 +36,6 @@
 //! must not be writable. Anything else falls back to the default tier, reported `partial` with
 //! the failing check named.
 
-#[cfg(any(windows, test))]
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -615,48 +613,77 @@ pub(crate) enum GrantTransition {
     Revoke,
 }
 
-/// Reference-counted per-`(path_key, group_sid)` mask tracker. Computes the exact effective bitmask
-/// union so releasing a broader grant while a narrower grant remains downgrades the ACE via
-/// `SET_ACCESS` instead of leaving the broader mask in place.
+/// Active scoped runtime ACL lease held by one Mare process for a `(path, group_sid)` pair.
 #[cfg(any(windows, test))]
-#[derive(Default)]
-pub(crate) struct GroupGrantTracker {
-    active: HashMap<(String, String), HashMap<u32, usize>>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct GroupGrantEntry {
+    pub lease_id: String,
+    pub owner: crate::winsandbox::grants::ProcessOwner,
+    pub group_sid: String,
+    pub mask: u32,
 }
 
 #[cfg(any(windows, test))]
-impl GroupGrantTracker {
-    fn union(counts: &HashMap<u32, usize>) -> u32 {
-        counts.keys().fold(0u32, |acc, &m| acc | m)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupAcquireOutcome {
+    pub was_empty_for_sid: bool,
+    pub set_mask: Option<u32>,
+}
+
+/// Cross-process reference-counted mask ledger for one canonical path. Coordinates active runtime
+/// `(group_sid, mask)` leases across concurrent Mare processes (pruning dead or recycled PIDs)
+/// so processes never overwrite or prematurely revoke each other's shared ACEs, and releasing a
+/// broader grant downgrades the DACL via `SET_ACCESS` to the remaining live union mask.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct GroupGrantLedger {
+    pub entries: Vec<GroupGrantEntry>,
+}
+
+#[cfg(any(windows, test))]
+impl GroupGrantLedger {
+    fn union_for(entries: &[GroupGrantEntry], group_sid: &str) -> u32 {
+        entries.iter().filter(|e| e.group_sid == group_sid).fold(0u32, |acc, e| acc | e.mask)
     }
 
-    /// Record a grant of `mask` on `(path_key, group_sid)`. Returns `(was_empty, new_effective)`
-    /// when the effective union mask increased and the DACL must be rewritten with `SET_ACCESS`.
-    pub(crate) fn acquire(&mut self, path_key: String, group_sid: String, mask: u32) -> (bool, Option<u32>) {
-        let entry = self.active.entry((path_key, group_sid)).or_default();
-        let before = Self::union(entry);
-        *entry.entry(mask).or_insert(0) += 1;
-        let after = Self::union(entry);
-        (before == 0, (after != before).then_some(after))
+    pub(crate) fn prune_dead(&mut self, mut is_live: impl FnMut(&crate::winsandbox::grants::ProcessOwner) -> bool) {
+        self.entries.retain(|e| is_live(&e.owner));
     }
 
-    /// Release one reference to `mask` on `(path_key, group_sid)`. Returns the DACL transition
+    /// Record a grant of `mask` for `group_sid` held by `owner` under `lease_id`.
+    pub(crate) fn acquire(
+        &mut self,
+        lease_id: String,
+        owner: crate::winsandbox::grants::ProcessOwner,
+        group_sid: String,
+        mask: u32,
+        is_live: impl FnMut(&crate::winsandbox::grants::ProcessOwner) -> bool,
+    ) -> GroupAcquireOutcome {
+        let assumed_on_disk = Self::union_for(&self.entries, &group_sid);
+        self.prune_dead(is_live);
+        let was_empty_for_sid = Self::union_for(&self.entries, &group_sid) == 0;
+        self.entries.push(GroupGrantEntry { lease_id, owner, group_sid: group_sid.clone(), mask });
+        let after = Self::union_for(&self.entries, &group_sid);
+        let set_mask = if was_empty_for_sid || after != assumed_on_disk { Some(after) } else { None };
+        GroupAcquireOutcome { was_empty_for_sid, set_mask }
+    }
+
+    /// Release `lease_id` (plus any dead leases) for `group_sid` and return the DACL transition
     /// needed if the effective union mask shrank or dropped to zero.
-    pub(crate) fn release(&mut self, path_key: &str, group_sid: &str, mask: u32) -> Option<GrantTransition> {
-        let key = (path_key.to_string(), group_sid.to_string());
-        let entry = self.active.get_mut(&key)?;
-        let before = Self::union(entry);
-        if let Some(count) = entry.get_mut(&mask) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                entry.remove(&mask);
-            }
+    pub(crate) fn release(
+        &mut self,
+        lease_id: &str,
+        group_sid: &str,
+        is_live: impl FnMut(&crate::winsandbox::grants::ProcessOwner) -> bool,
+    ) -> Option<GrantTransition> {
+        let assumed_on_disk = Self::union_for(&self.entries, group_sid);
+        self.entries.retain(|e| e.lease_id != lease_id);
+        self.prune_dead(is_live);
+        if assumed_on_disk == 0 {
+            return None;
         }
-        let after = Self::union(entry);
-        if entry.is_empty() {
-            self.active.remove(&key);
-        }
-        if after == before {
+        let after = Self::union_for(&self.entries, group_sid);
+        if after == assumed_on_disk {
             None
         } else if after == 0 {
             Some(GrantTransition::Revoke)
@@ -883,24 +910,166 @@ mod tests {
     }
 
     #[test]
-    fn group_grant_tracker_downgrades_effective_mask_when_broader_grant_drops() {
+    fn group_grant_ledger_coordinates_across_processes_downgrades_masks_and_prunes_dead_owners() {
+        use crate::winsandbox::grants::ProcessOwner;
         const READ: u32 = 0x0012_00A9;
         const WRITE_ONLY: u32 = 0x0011_0156;
         const MODIFY: u32 = READ | WRITE_ONLY;
 
-        let mut tracker = GroupGrantTracker::default();
-        assert_eq!(tracker.acquire("p".into(), "sid".into(), MODIFY), (true, Some(MODIFY)));
-        // Overlapping narrower read grant does not change the effective union.
-        assert_eq!(tracker.acquire("p".into(), "sid".into(), READ), (false, None));
-        // Dropping MODIFY while READ remains must downgrade the ACE to READ.
-        assert_eq!(tracker.release("p", "sid", MODIFY), Some(GrantTransition::SetMask(READ)));
-        // Overlapping write-only grant widens union to READ | WRITE_ONLY.
-        assert_eq!(tracker.acquire("p".into(), "sid".into(), WRITE_ONLY), (false, Some(MODIFY)));
-        // Dropping READ while WRITE_ONLY remains must strip read bits back down to WRITE_ONLY.
-        assert_eq!(tracker.release("p", "sid", READ), Some(GrantTransition::SetMask(WRITE_ONLY)));
-        // Dropping the last grant revokes the ACE entirely.
-        assert_eq!(tracker.release("p", "sid", WRITE_ONLY), Some(GrantTransition::Revoke));
-        assert_eq!(tracker.release("p", "sid", WRITE_ONLY), None);
+        let proc_a = ProcessOwner { pid: 101, start_time: Some(1) };
+        let proc_b = ProcessOwner { pid: 202, start_time: Some(2) };
+        let proc_c = ProcessOwner { pid: 303, start_time: Some(3) };
+        let live =
+            std::cell::RefCell::new(std::collections::HashSet::from([proc_a.clone(), proc_b.clone(), proc_c.clone()]));
+        let is_live = |o: &ProcessOwner| live.borrow().contains(o);
+
+        let mut ledger = GroupGrantLedger::default();
+        // Process A acquires MODIFY_MASK.
+        assert_eq!(
+            ledger.acquire("a1".into(), proc_a.clone(), "sid".into(), MODIFY, is_live),
+            GroupAcquireOutcome { was_empty_for_sid: true, set_mask: Some(MODIFY) }
+        );
+        // Concurrent Process B acquires READ_MASK on same path: must NOT overwrite A's broader MODIFY_MASK.
+        assert_eq!(
+            ledger.acquire("b1".into(), proc_b.clone(), "sid".into(), READ, is_live),
+            GroupAcquireOutcome { was_empty_for_sid: false, set_mask: None }
+        );
+        // Process B exits while A is alive: must NOT revoke A's ACE.
+        assert_eq!(ledger.release("b1", "sid", is_live), None);
+
+        // Process B acquires READ again, then Process A exits -> ACE must downgrade to READ (not revoke!).
+        assert_eq!(
+            ledger.acquire("b2".into(), proc_b.clone(), "sid".into(), READ, is_live),
+            GroupAcquireOutcome { was_empty_for_sid: false, set_mask: None }
+        );
+        assert_eq!(ledger.release("a1", "sid", is_live), Some(GrantTransition::SetMask(READ)));
+
+        // Process C acquires WRITE_ONLY -> widens effective union back to MODIFY.
+        assert_eq!(
+            ledger.acquire("c1".into(), proc_c.clone(), "sid".into(), WRITE_ONLY, is_live),
+            GroupAcquireOutcome { was_empty_for_sid: false, set_mask: Some(MODIFY) }
+        );
+        // Process B releases READ while C stays live -> downgrades ACE to WRITE_ONLY.
+        assert_eq!(ledger.release("b2", "sid", is_live), Some(GrantTransition::SetMask(WRITE_ONLY)));
+
+        // Simulate Process C crashing and a fresh Process A re-acquiring READ:
+        // stale C entry must be pruned and ACE tightened to READ.
+        live.borrow_mut().remove(&proc_c);
+        assert_eq!(
+            ledger.acquire("a2".into(), proc_a.clone(), "sid".into(), READ, is_live),
+            GroupAcquireOutcome { was_empty_for_sid: true, set_mask: Some(READ) }
+        );
+
+        // Process A releases final live lease -> revokes ACE completely.
+        assert_eq!(ledger.release("a2", "sid", is_live), Some(GrantTransition::Revoke));
+        assert_eq!(ledger.release("a2", "sid", is_live), None);
+        assert!(ledger.entries.is_empty());
+    }
+
+    #[test]
+    fn group_grant_ledger_coordinates_concurrent_subprocesses_under_file_lock() {
+        use crate::winsandbox::grants::{ProcessOwner, acl_lock_stem};
+        const CHILD_LEDGER_DIR: &str = "MARE_TEST_GROUP_LEDGER_DIR";
+        const CHILD_READY_FILE: &str = "MARE_TEST_GROUP_READY_FILE";
+        const CHILD_GO_FILE: &str = "MARE_TEST_GROUP_GO_FILE";
+        const READ: u32 = 0x0012_00A9;
+        const WRITE_ONLY: u32 = 0x0011_0156;
+        const MODIFY: u32 = READ | WRITE_ONLY;
+
+        let lock_step = |dir: &Path, target: &Path, f: &mut dyn FnMut(&mut GroupGrantLedger)| {
+            let stem = acl_lock_stem(target);
+            let lock_path = dir.join(format!("{stem}.lock"));
+            let ledger_path = dir.join(format!("{stem}.group-grants.json"));
+            let _guard = mare_shared::private::lock_file_blocking(
+                &lock_path,
+                Some(std::time::Duration::from_secs(5)),
+                std::time::Duration::from_millis(5),
+                true,
+                None,
+            )
+            .unwrap();
+            let mut ledger: GroupGrantLedger = std::fs::read_to_string(&ledger_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            f(&mut ledger);
+            if ledger.entries.is_empty() {
+                let _ = std::fs::remove_file(&ledger_path);
+            } else {
+                let bytes = serde_json::to_vec(&ledger).unwrap();
+                mare_shared::paths::write_atomic(&ledger_path, &bytes, mare_shared::paths::WriteMode::Private).unwrap();
+            }
+        };
+
+        if let Some(dir_raw) = std::env::var_os(CHILD_LEDGER_DIR) {
+            let dir = PathBuf::from(dir_raw);
+            let ready = PathBuf::from(std::env::var_os(CHILD_READY_FILE).unwrap());
+            let go = PathBuf::from(std::env::var_os(CHILD_GO_FILE).unwrap());
+            let target = dir.join("shared-root");
+            let owner = ProcessOwner { pid: std::process::id(), start_time: None };
+            let is_live = |o: &ProcessOwner| crate::winsandbox::temp::pid_alive(o.pid);
+
+            lock_step(&dir, &target, &mut |ledger| {
+                let out = ledger.acquire("child-modify".into(), owner.clone(), "S-1-5-99".into(), MODIFY, is_live);
+                assert_eq!(out, GroupAcquireOutcome { was_empty_for_sid: true, set_mask: Some(MODIFY) });
+            });
+            std::fs::write(&ready, b"ready").unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !go.exists() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for parent go signal");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            lock_step(&dir, &target, &mut |ledger| {
+                // Parent holds READ -> child releasing MODIFY must downgrade to READ, never revoke.
+                let tr = ledger.release("child-modify", "S-1-5-99", is_live);
+                assert_eq!(tr, Some(GrantTransition::SetMask(READ)));
+            });
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("shared-root");
+        std::fs::create_dir_all(&target).unwrap();
+        let ready = tmp.path().join("ready");
+        let go = tmp.path().join("go");
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "winsandbox::enhanced::tests::group_grant_ledger_coordinates_concurrent_subprocesses_under_file_lock",
+                "--nocapture",
+            ])
+            .env(CHILD_LEDGER_DIR, tmp.path())
+            .env(CHILD_READY_FILE, &ready)
+            .env(CHILD_GO_FILE, &go)
+            .spawn()
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "child never acquired lease");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let owner = ProcessOwner { pid: std::process::id(), start_time: None };
+        let is_live = |o: &ProcessOwner| crate::winsandbox::temp::pid_alive(o.pid);
+
+        // Parent acquires READ concurrently while child holds MODIFY -> must preserve MODIFY!
+        lock_step(tmp.path(), &target, &mut |ledger| {
+            let out = ledger.acquire("parent-read".into(), owner.clone(), "S-1-5-99".into(), READ, is_live);
+            assert_eq!(out, GroupAcquireOutcome { was_empty_for_sid: false, set_mask: None });
+        });
+
+        std::fs::write(&go, b"go").unwrap();
+        assert!(child.wait().unwrap().success());
+
+        // Parent releases last live lease -> now revokes cleanly.
+        lock_step(tmp.path(), &target, &mut |ledger| {
+            let tr = ledger.release("parent-read", "S-1-5-99", is_live);
+            assert_eq!(tr, Some(GrantTransition::Revoke));
+        });
+        let stem = acl_lock_stem(&target);
+        assert!(!tmp.path().join(format!("{stem}.group-grants.json")).exists());
     }
 }
 

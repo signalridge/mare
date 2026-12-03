@@ -451,3 +451,105 @@ async fn news_is_shown_once_after_an_upgrade_and_not_on_a_fresh_install() {
     })
     .await
 }
+
+/// #756 B-M-22: `/plugins` panel caches catalog, installed packages, diagnostics, and doctor
+/// across repeated Space toggles and invalidates only after mutation/refresh actions.
+#[tokio::test]
+async fn plugins_panel_caches_snapshot_across_space_toggles_and_invalidates_on_mutations() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["plugins"]).no_session().build().await;
+        let counts_json: String = eval(
+            &h,
+            r#"
+            local orig_cat = mare.plugins.catalog
+            local orig_list = mare.plugins.list_installed
+            local orig_diag = mare.plugins.diagnostics
+            local orig_doc = mare.plugins.doctor
+            local calls = { catalog = 0, list_installed = 0, diagnostics = 0, doctor = 0 }
+            mare.plugins.catalog = function(...)
+                calls.catalog = calls.catalog + 1
+                return {
+                    { name = "alpha", source = "pkg", scope = "user", enabled = false, managed = true },
+                    { name = "beta", source = "pkg", scope = "user", enabled = false, managed = true },
+                }
+            end
+            mare.plugins.list_installed = function(...)
+                calls.list_installed = calls.list_installed + 1
+                return {}
+            end
+            mare.plugins.diagnostics = function(...)
+                calls.diagnostics = calls.diagnostics + 1
+                return {}
+            end
+            mare.plugins.doctor = function(...)
+                calls.doctor = calls.doctor + 1
+                return {}
+            end
+
+            local step = 0
+            local orig_select = ui.select
+            local check_marks = {}
+            ui.select = function(opts)
+                step = step + 1
+                if step <= 10 then
+                    -- Locate first toggleable plugin row and hit Space 10 times.
+                    for idx, it in ipairs(opts.tabs[1].items) do
+                        if type(it.item_id) == "string" and it.label:find("alpha", 1, true) then
+                            check_marks[#check_marks + 1] = it.label:sub(1, 3)
+                            return idx, 1, " ", ""
+                        end
+                    end
+                    return nil
+                elseif step == 11 then
+                    -- Trigger Refresh catalogs on Sources tab -> invalidates cached snapshot.
+                    for idx, it in ipairs(opts.tabs[3].items) do
+                        if it.label == "Refresh catalogs" then
+                            return idx, 3, "\r", ""
+                        end
+                    end
+                    return nil
+                elseif step == 12 then
+                    return nil
+                end
+                return nil
+            end
+
+            local run_calls = 0
+            local panel = require("plugins.panel").create({ bus = { emit = function() end } }, function(cmd)
+                run_calls = run_calls + 1
+                return { ok = true, log = {} }
+            end)
+            panel(1)
+
+            local after_refresh = mare.json.encode({
+                calls = calls,
+                check_marks = check_marks,
+                run_calls = run_calls,
+            })
+
+            ui.select = orig_select
+            mare.plugins.catalog = orig_cat
+            mare.plugins.list_installed = orig_list
+            mare.plugins.diagnostics = orig_diag
+            mare.plugins.doctor = orig_doc
+            return after_refresh
+            "#,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&counts_json).unwrap();
+        assert_eq!(v["calls"]["catalog"], 2, "10 Space toggles + 1 fetch refresh = 2 catalog calls: {v}");
+        assert_eq!(v["calls"]["list_installed"], 2, "10 Space toggles + 1 fetch refresh = 2 list_installed calls: {v}");
+        assert_eq!(v["calls"]["diagnostics"], 2, "10 Space toggles + 1 fetch refresh = 2 diagnostics calls: {v}");
+        assert_eq!(v["calls"]["doctor"], 2, "10 Space toggles + 1 fetch refresh = 2 doctor calls: {v}");
+        assert_eq!(v["run_calls"], 1, "{v}");
+        let marks = v["check_marks"].as_array().unwrap();
+        assert_eq!(marks.len(), 10, "{v}");
+        assert_eq!(marks[0], "[ ]");
+        assert_eq!(marks[1], "[x]");
+        assert_eq!(marks[2], "[ ]");
+
+        h.shutdown().await;
+    })
+    .await
+}

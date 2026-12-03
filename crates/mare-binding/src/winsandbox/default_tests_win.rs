@@ -302,6 +302,73 @@ mod pipe_handle_tests {
     }
 
     #[test]
+    fn overlapping_null_device_guards_retain_ephemeral_temp_sid_until_last_drop() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+
+        let has_nul_ace = |sid: &LocalSid| unsafe {
+            let handle = CreateFileW(
+                wide(r"\\.\NUL").as_ptr(),
+                0x0002_0000,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            );
+            assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE, "{}", last("open NUL ACL"));
+            let handle = OwnedHandle::from_raw_handle(handle);
+            let mut dacl = std::ptr::null_mut();
+            let mut sd = std::ptr::null_mut();
+            assert_eq!(
+                GetSecurityInfo(
+                    handle.as_raw_handle(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut dacl,
+                    std::ptr::null_mut(),
+                    &mut sd,
+                ),
+                0
+            );
+            let present = has_exact(
+                dacl,
+                ACCESS_ALLOWED_ACE_TYPE,
+                0,
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
+                sid.0,
+            );
+            LocalFree(sd);
+            present
+        };
+
+        let temp_sid_str = "S-1-4-918271-987654-1".to_string();
+        let cap = [LocalSid::parse(&temp_sid_str).unwrap()];
+        let cap_strs = [temp_sid_str];
+
+        let g1 = allow_null_device(&cap, &cap_strs);
+        let g2 = allow_null_device(&cap, &cap_strs);
+        assert!(has_nul_ace(&cap[0]), "ephemeral SID must be present while both guards hold NUL");
+
+        // Dropping the first guard must NOT revoke NUL out from under the still-active second guard.
+        drop(g1);
+        assert!(
+            has_nul_ace(&cap[0]),
+            "dropping first NullDeviceGuard must preserve ephemeral NUL ACE while second guard stays live"
+        );
+
+        // Once the final holder drops, the ephemeral SID is revoked cleanly.
+        drop(g2);
+        assert!(!has_nul_ace(&cap[0]), "ephemeral NUL ACE must be revoked once final guard drops");
+    }
+
+    #[test]
     fn unicode_environment_is_sorted_and_double_terminated() {
         let entries = [
             ("z_key".encode_utf16().collect(), "日本語 🦀".encode_utf16().collect()),

@@ -1631,55 +1631,75 @@ impl WebRegistry {
             self.same_source_conflicts.borrow_mut().insert(host_id, conflicts.clone());
         }
 
-        for mount in merged {
-            let prefix = mount.prefix.unwrap_or(mount.default_prefix);
-            let mut integrity_error = mount.build_manifest_conflict;
-            let mut verified_index: Option<Arc<VerifiedAssetIndex>> = None;
-            let mut source_commit: Option<String> = None;
-            let mut manifest_release_tag: Option<String> = None;
-            let mut verified_via_build_manifest = false;
+        mare_plugin_manager::ensure_integrity_cache(|| {
+            let mut pkg_prov_cache: std::collections::HashMap<(String, Option<String>), Option<PackageProvenance>> =
+                std::collections::HashMap::new();
+            let mut dir_prov_cache: std::collections::HashMap<PathBuf, (Option<String>, Option<bool>)> =
+                std::collections::HashMap::new();
+            for mount in merged {
+                let prefix = mount.prefix.unwrap_or(mount.default_prefix);
+                let mut integrity_error = mount.build_manifest_conflict;
+                let mut verified_index: Option<Arc<VerifiedAssetIndex>> = None;
+                let mut source_commit: Option<String> = None;
+                let mut manifest_release_tag: Option<String> = None;
+                let mut verified_via_build_manifest = false;
 
-            if integrity_error.is_none() {
-                if let Some(bm_rel) = mount.build_manifest.as_deref() {
-                    match verify_build_manifest_and_index(
-                        &mount.plugin_root,
-                        &mount.canonical_dir,
-                        bm_rel,
-                        &mount.plugin_name,
-                    ) {
-                        Ok((bm, idx)) => {
-                            source_commit = bm.source_commit;
-                            manifest_release_tag = bm.release_tag;
-                            verified_index = Some(Arc::new(idx));
-                            verified_via_build_manifest = true;
+                if integrity_error.is_none() {
+                    if let Some(bm_rel) = mount.build_manifest.as_deref() {
+                        match verify_build_manifest_and_index(
+                            &mount.plugin_root,
+                            &mount.canonical_dir,
+                            bm_rel,
+                            &mount.plugin_name,
+                        ) {
+                            Ok((bm, idx)) => {
+                                source_commit = bm.source_commit;
+                                manifest_release_tag = bm.release_tag;
+                                verified_index = Some(Arc::new(idx));
+                                verified_via_build_manifest = true;
+                            }
+                            Err(err) => {
+                                integrity_error = Some(err);
+                            }
                         }
-                        Err(err) => {
-                            integrity_error = Some(err);
-                        }
-                    }
-                } else if !mount.panels.is_empty() {
-                    match index_dist_dir_unmanifested(&mount.canonical_dir) {
-                        Ok(idx) => {
-                            verified_index = Some(Arc::new(idx));
-                        }
-                        Err(err) => {
-                            integrity_error = Some(err);
+                    } else if !mount.panels.is_empty() {
+                        match index_dist_dir_unmanifested(&mount.canonical_dir) {
+                            Ok(idx) => {
+                                verified_index = Some(Arc::new(idx));
+                            }
+                            Err(err) => {
+                                integrity_error = Some(err);
+                            }
                         }
                     }
                 }
-            }
 
-            if let Some(err) = &integrity_error {
-                tracing::warn!(plugin = %mount.plugin_name, error = %err, "declarative web build verification failed");
-                kernel.add_problem(format!("plugin `{}` web integrity failed: {err}", mount.plugin_name));
-            }
+                if let Some(err) = &integrity_error {
+                    tracing::warn!(plugin = %mount.plugin_name, error = %err, "declarative web build verification failed");
+                    kernel.add_problem(format!("plugin `{}` web integrity failed: {err}", mount.plugin_name));
+                }
 
-            let pkg_prov: Option<PackageProvenance> = mount.package_name.as_deref().and_then(|pname| {
-                mare_plugin_manager::package_provenance(config, pname, manifest_release_tag.as_deref())
-            });
+                let pkg_prov: Option<PackageProvenance> = mount.package_name.as_deref().and_then(|pname| {
+                    let key = (pname.to_string(), manifest_release_tag.clone());
+                    pkg_prov_cache
+                        .entry(key)
+                        .or_insert_with(|| {
+                            mare_plugin_manager::package_provenance(config, pname, manifest_release_tag.as_deref())
+                        })
+                        .clone()
+                });
 
-            let (content_hash, content_hash_status, commit, locked_commit, branch, local, dirty, release_tag, tag_ver) =
-                if let Some(prov) = pkg_prov {
+                let (
+                    content_hash,
+                    content_hash_status,
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    release_tag,
+                    tag_ver,
+                ) = if let Some(prov) = pkg_prov {
                     let rt = if prov.tag_verification == TagVerification::Verified {
                         manifest_release_tag.clone()
                     } else {
@@ -1697,7 +1717,10 @@ impl WebRegistry {
                         prov.tag_verification,
                     )
                 } else {
-                    let (commit, dirty) = mare_plugin_manager::dir_git_provenance(&mount.plugin_root);
+                    let (commit, dirty) = dir_prov_cache
+                        .entry(mount.plugin_root.clone())
+                        .or_insert_with(|| mare_plugin_manager::dir_git_provenance(&mount.plugin_root))
+                        .clone();
                     (
                         None,
                         ContentHashStatus::Absent,
@@ -1711,80 +1734,81 @@ impl WebRegistry {
                     )
                 };
 
-            let provenance_status = compute_provenance_status(
-                integrity_error.is_some(),
-                content_hash_status,
-                commit.as_deref(),
-                locked_commit.as_deref(),
-                local,
-                dirty,
-                verified_via_build_manifest,
-                source_commit.as_deref(),
-                tag_ver,
-            );
+                let provenance_status = compute_provenance_status(
+                    integrity_error.is_some(),
+                    content_hash_status,
+                    commit.as_deref(),
+                    locked_commit.as_deref(),
+                    local,
+                    dirty,
+                    verified_via_build_manifest,
+                    source_commit.as_deref(),
+                    tag_ver,
+                );
 
-            // Check every declared panel entry exists in verified_index when indexed.
-            let mut panels = mount.panels;
-            if integrity_error.is_some() {
-                panels.clear();
-            } else if let Some(idx) = &verified_index {
-                panels.retain(|p| {
-                    if idx.files.contains_key(&p.entry) {
-                        true
-                    } else {
-                        let msg = format!(
-                            "plugin `{}` panel `{}` entry `{}` missing from verified dist",
-                            mount.plugin_name, p.panel_id, p.entry
-                        );
-                        tracing::warn!("{msg}");
-                        kernel.add_problem(msg);
-                        false
-                    }
-                });
-            }
+                // Check every declared panel entry exists in verified_index when indexed.
+                let mut panels = mount.panels;
+                if integrity_error.is_some() {
+                    panels.clear();
+                } else if let Some(idx) = &verified_index {
+                    panels.retain(|p| {
+                        if idx.files.contains_key(&p.entry) {
+                            true
+                        } else {
+                            let msg = format!(
+                                "plugin `{}` panel `{}` entry `{}` missing from verified dist",
+                                mount.plugin_name, p.panel_id, p.entry
+                            );
+                            tracing::warn!("{msg}");
+                            kernel.add_problem(msg);
+                            false
+                        }
+                    });
+                }
 
-            let Ok(norm_prefix) = normalize_asset_prefix(&prefix) else {
-                kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
-                continue;
-            };
-            if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
-                prefix: norm_prefix,
-                canonical_dir: mount.canonical_dir,
-                raw_dir: mount.raw_dir.display().to_string(),
-                index: mount.index.as_deref(),
-                fallback: mount.fallback.as_deref(),
-                host_id,
-                owner_session_id: session_id.clone(),
-                plugin: Some(mount.plugin_name.clone()),
-                declarative: true,
-                source_root: Some(mount.source_root),
-                from_lua: mount.from_lua,
-                lua_source_hash: mount.lua_source_hash,
-                def_revision: mount.def_revision,
-                verified_index,
-                security_panel_entries: mount.security_panel_entries,
-                declared_panels: panels.clone(),
-                panels,
-                content_hash,
-                content_hash_status,
-                commit,
-                locked_commit,
-                branch,
-                local,
-                dirty,
-                source_commit,
-                release_tag,
-                provenance_status,
-                integrity_error,
-            }) {
-                tracing::warn!(plugin = %mount.plugin_name, error = %err.public_message(), "declarative web mount skipped");
-                kernel.add_problem(format!(
-                    "plugin `{}` web mount skipped: {}",
-                    mount.plugin_name,
-                    err.public_message()
-                ));
+                let Ok(norm_prefix) = normalize_asset_prefix(&prefix) else {
+                    kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
+                    continue;
+                };
+                if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
+                    prefix: norm_prefix,
+                    canonical_dir: mount.canonical_dir,
+                    raw_dir: mount.raw_dir.display().to_string(),
+                    index: mount.index.as_deref(),
+                    fallback: mount.fallback.as_deref(),
+                    host_id,
+                    owner_session_id: session_id.clone(),
+                    plugin: Some(mount.plugin_name.clone()),
+                    declarative: true,
+                    source_root: Some(mount.source_root),
+                    from_lua: mount.from_lua,
+                    lua_source_hash: mount.lua_source_hash,
+                    def_revision: mount.def_revision,
+                    verified_index,
+                    security_panel_entries: mount.security_panel_entries,
+                    declared_panels: panels.clone(),
+                    panels,
+                    content_hash,
+                    content_hash_status,
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    source_commit,
+                    release_tag,
+                    provenance_status,
+                    integrity_error,
+                }) {
+                    tracing::warn!(plugin = %mount.plugin_name, error = %err.public_message(), "declarative web mount skipped");
+                    kernel.add_problem(format!(
+                        "plugin `{}` web mount skipped: {}",
+                        mount.plugin_name,
+                        err.public_message()
+                    ));
+                }
             }
-        }
+        });
 
         self.synced_hosts.borrow_mut().insert(host_id);
         let active_conflicts = self.reconcile_global_panels();

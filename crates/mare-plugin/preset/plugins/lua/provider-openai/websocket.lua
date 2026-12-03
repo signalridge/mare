@@ -371,7 +371,7 @@ return function(D)
 				end
 			end
 			-- a connection the server dropped between turns: reconnect once (unless retired)
-			if entry and not pcall(entry.conn.send, entry.conn, text) then
+			if entry and not pcall(entry.conn.send, entry.conn, text, { cancel = cancel }) then
 				local retired_now = disposed
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
@@ -460,7 +460,7 @@ return function(D)
 			if can_pool then
 				ws_conns[key] = entry
 			end
-			local sok, serr = pcall(c.send, c, text)
+			local sok, serr = pcall(c.send, c, text, { cancel = cancel })
 			if not sok then
 				local retired_now = disposed
 					or dial.cancelled

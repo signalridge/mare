@@ -898,8 +898,16 @@ return function(D)
 				present_text(cur.text.id, md, nil, false)
 			else
 				U.append(cur.text.id, ev.delta)
+				local window = (cur.text.fence_tail or "") .. ev.delta
+				if not cur.text.has_fence_marker and (window:find("```", 1, true) or window:find("~~~", 1, true)) then
+					cur.text.has_fence_marker = true
+				end
+				cur.text.fence_tail = window:sub(-3)
 				local view = presentation_views[tostring(cur.text.id)]
-				if (D.has_markdown_presenters and D.has_markdown_presenters()) or (view and view.projected) then
+				if
+					(cur.text.has_fence_marker and D.has_markdown_presenters and D.has_markdown_presenters())
+					or (view and view.projected)
+				then
 					present_text(cur.text.id, cur.text.buffer:snapshot(), nil, false)
 				end
 			end

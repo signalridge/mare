@@ -11,6 +11,9 @@ return function(D)
 	local function images_supported(...)
 		return D.results.images_supported(...)
 	end
+	local function validate_image(...)
+		return D.results.validate_image(...)
+	end
 	local client_of = D.connection.client_of
 	local ctx, has_tier = D.ctx, D.discovery.has_tier
 	local clean_meta = D.clean_meta or function(s)
@@ -161,7 +164,12 @@ return function(D)
 				if c.text then
 					parts[#parts + 1] = { type = "text", text = limit_text(c.text) }
 				elseif c.blob and tostring(c.mimeType or ""):match("^image/") and images_supported() then
-					parts[#parts + 1] = { type = "image", data = c.blob, mime = c.mimeType }
+					local block, omitted = validate_image({ data = c.blob, mimeType = c.mimeType })
+					if block then
+						parts[#parts + 1] = block
+					else
+						parts[#parts + 1] = { type = "text", text = omitted }
+					end
 				elseif c.blob then
 					local bok, bytes = pcall(mare.crypto.base64_decode, c.blob)
 					if not bok then

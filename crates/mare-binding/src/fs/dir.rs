@@ -32,8 +32,8 @@ pub(crate) fn walk_builder(
         .ignore(gitignore)
         .require_git(false)
         .max_depth(max_depth);
-    let pol = policy.cloned();
-    b.filter_entry(move |e| e.file_name() != ".git" && pol.as_ref().is_none_or(|p| p.can_read(e.path())));
+    let matcher = policy.map(crate::ossandbox::Policy::read_matcher);
+    b.filter_entry(move |e| e.file_name() != ".git" && matcher.as_ref().is_none_or(|m| m.can_read(e.path())));
     b
 }
 

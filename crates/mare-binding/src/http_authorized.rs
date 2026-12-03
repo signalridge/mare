@@ -249,11 +249,23 @@ async fn handle_pinned_proxy_conn(
 /// A tool call with a restricted network: every hop — the first request and
 /// each redirect — goes through the shared authorization layer ([`crate::netauth`]): host rules
 /// and approval, DNS, private/loopback check on every resolved address; the connection is then
+fn network_denied(lua: &Lua, a: Option<&crate::exec_ctx::Active>, host: &str, reason: &str) -> mlua::Error {
+    match a {
+        Some(active) => crate::exec_ctx::deny_network(lua, active, host, reason),
+        None => mlua::Error::external(mare_shared::errors::Coded {
+            code: "denied",
+            message: format!("network access to {host} denied: {reason}"),
+        }),
+    }
+}
+
+/// Execute an HTTP request under `np`, authorizing the origin and every redirect hop against the
+/// network policy (plus optional interactive domain approval), with every TCP/TLS socket and proxy
 /// pinned to exactly the addresses that passed (`resolve_to_addrs` for direct connections, or
 /// pinned-IP `CONNECT` through an HTTP proxy when `allow_local = false`).
 pub(super) async fn send_authorized(
     lua: &Lua,
-    a: &crate::exec_ctx::Active,
+    a: Option<&crate::exec_ctx::Active>,
     np: &crate::netauth::NetPolicy,
     p: &Parts,
     url: &str,
@@ -265,7 +277,7 @@ pub(super) async fn send_authorized(
     let mut method = p.method.clone();
     let mut with_body = true;
     let first_origin = url.origin();
-    let approver = crate::netauth::approver(lua);
+    let approver = a.and_then(|_| crate::netauth::approver(lua));
     for hop in 0..=p.max_redirects {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(rt_err(format!(
@@ -303,7 +315,7 @@ pub(super) async fn send_authorized(
         };
         let target = match auth_res {
             Ok(t) => t,
-            Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
+            Err(reason) => return Err(network_denied(lua, a, &host, &reason)),
         };
         if let crate::netauth::AuthTarget::Pinned(addrs) = &target
             && offline_guard_active()
@@ -326,7 +338,7 @@ pub(super) async fn send_authorized(
                 cb = cb.resolve_to_addrs(&host, addrs);
             }
             (None, crate::netauth::AuthTarget::ViaLocalProxyByName) => {
-                return Err(crate::exec_ctx::deny_network(lua, a, &host, "invalid direct proxy route"));
+                return Err(network_denied(lua, a, &host, "invalid direct proxy route"));
             }
             (Some(rp), crate::netauth::AuthTarget::ViaLocalProxyByName) => {
                 check_offline_url(url.as_str()).map_err(rt_err)?;
@@ -337,7 +349,7 @@ pub(super) async fn send_authorized(
                 // the upstream proxy (`https://` upstream proxies cannot be pinned when
                 // `allow_local = false`).
                 if rp.scheme != "http" {
-                    return Err(crate::exec_ctx::deny_network(
+                    return Err(network_denied(
                         lua,
                         a,
                         &host,

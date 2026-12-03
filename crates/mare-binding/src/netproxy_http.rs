@@ -260,26 +260,34 @@ pub(super) async fn http(
     denied: &Denied,
     upstream: Option<&Upstream>,
     approver: Option<&NetApprover>,
+    handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     const MAX_HEAD_BYTES: usize = 64 * 1024;
     let mut r = BufReader::new(sock);
     let mut head = Vec::new();
-    loop {
-        let remaining = MAX_HEAD_BYTES.saturating_sub(head.len());
-        if remaining == 0 {
-            return respond(r.get_mut(), "431 Request Header Fields Too Large", "", "request head too large\n").await;
-        }
-        let n = match read_line_bounded(&mut r, &mut head, remaining).await {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return respond(r.get_mut(), "431 Request Header Fields Too Large", "", "request head too large\n")
-                    .await;
+    let head_read = async {
+        loop {
+            let remaining = MAX_HEAD_BYTES.saturating_sub(head.len());
+            if remaining == 0 {
+                return Ok(Some(("431 Request Header Fields Too Large", "request head too large\n")));
             }
-            Err(e) => return Err(e),
-        };
-        if n == 0 || head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
-            break;
+            let n = match read_line_bounded(&mut r, &mut head, remaining).await {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return Ok(Some(("431 Request Header Fields Too Large", "request head too large\n")));
+                }
+                Err(e) => return Err(e),
+            };
+            if n == 0 || head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
+                return Ok(None);
+            }
         }
+    };
+    match tokio::time::timeout(handshake_timeout, head_read).await {
+        Ok(Ok(Some((status, body)))) => return respond(r.get_mut(), status, "", body).await,
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy header read timed out")),
     }
     let req = match parse_request(&head) {
         Ok(req) => req,

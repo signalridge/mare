@@ -1590,4 +1590,34 @@ mod clipboard_tests {
             })
             .await;
     }
+
+    #[tokio::test]
+    async fn dropped_file_url_attaches_valid_image_via_paste_into_main_editor() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (tmp, host, mut app, _app_rx) = paste_test_app_channel().await;
+                let dir = tmp.path().join("with space");
+                std::fs::create_dir_all(&dir).unwrap();
+                let img_path = dir.join("shot 1.png");
+                let mut png = Vec::new();
+                ::image::DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(
+                    2,
+                    2,
+                    ::image::Rgba([0, 255, 0, 255]),
+                ))
+                .write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png)
+                .unwrap();
+                std::fs::write(&img_path, &png).unwrap();
+
+                let file_url = url::Url::from_file_path(&img_path).unwrap().to_string();
+                app.paste_into_main_editor(&file_url);
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/png");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
 }

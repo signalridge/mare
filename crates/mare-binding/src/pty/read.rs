@@ -2,14 +2,17 @@
 use super::*;
 
 impl Pty {
-    fn accept_chunk(&self, lua: &Lua, chunk: Option<Vec<u8>>) -> mlua::Result<Option<Vec<u8>>> {
+    pub(super) fn accept_chunk(&self, lua: &Lua, chunk: Option<Vec<u8>>) -> mlua::Result<Option<Vec<u8>>> {
         if let Some(bytes) = &chunk
             && self.view_enabled
         {
             let replies = self.view.lock().unwrap().feed(bytes);
-            for reply in replies {
-                self.lease.check(lua)?;
-                self.write(&reply)?;
+            if !replies.is_empty() && self.lease.check(lua).is_ok() {
+                for reply in replies {
+                    if self.write(&reply).is_err() {
+                        break;
+                    }
+                }
             }
         }
         Ok(chunk)

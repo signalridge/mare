@@ -110,7 +110,8 @@ fn last() -> io::Error {
 }
 
 /// Resume every thread of a process started with CREATE_SUSPENDED (tokio's `Child` doesn't
-/// hand out the main-thread handle `CreateProcessW` returned).
+/// hand out the main-thread handle `CreateProcessW` returned). Fails immediately if opening
+/// or resuming any thread of `pid` fails, or if no thread was resumed.
 fn resume(pid: u32) -> io::Result<()> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -120,20 +121,34 @@ fn resume(pid: u32) -> io::Result<()> {
         let mut e: THREADENTRY32 = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
         let mut ok = Thread32First(snap, &mut e) != 0;
-        let mut resumed = 0;
+        let mut resumed = 0usize;
+        let mut resume_err: Option<io::Error> = None;
         while ok {
             if e.th32OwnerProcessID == pid {
                 let t = OpenThread(THREAD_SUSPEND_RESUME, 0, e.th32ThreadID);
-                if !t.is_null() {
-                    ResumeThread(t);
-                    CloseHandle(t);
-                    resumed += 1;
+                if t.is_null() {
+                    resume_err = Some(last());
+                    break;
                 }
+                let prev = ResumeThread(t);
+                let step_err = (prev == u32::MAX).then(last);
+                CloseHandle(t);
+                if let Some(err) = step_err {
+                    resume_err = Some(err);
+                    break;
+                }
+                resumed += 1;
             }
             ok = Thread32Next(snap, &mut e) != 0;
         }
         CloseHandle(snap);
-        if resumed == 0 { Err(io::Error::other("could not resume the new process")) } else { Ok(()) }
+        if let Some(err) = resume_err {
+            return Err(io::Error::new(err.kind(), format!("resuming the new process: {err}")));
+        }
+        if resumed == 0 {
+            return Err(io::Error::other("could not resume the new process"));
+        }
+        Ok(())
     }
 }
 
@@ -157,10 +172,25 @@ pub fn take_job(pid: u32) -> Option<isize> {
 #[cfg(test)]
 pub static FAIL_JOB_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Tests: make post-job `ResumeThread` fail to exercise rollback and termination.
+#[cfg(test)]
+pub static FAIL_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn job_setup_fails_in_test() -> bool {
     #[cfg(test)]
     {
         FAIL_JOB_SETUP.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn resume_fails_in_test() -> bool {
+    #[cfg(test)]
+    {
+        FAIL_RESUME.load(std::sync::atomic::Ordering::Relaxed)
     }
     #[cfg(not(test))]
     {
@@ -183,12 +213,18 @@ fn end_suspended(pid: u32, process: HANDLE) {
     }
 }
 
+fn rollback_failed_adopt(pid: u32, process: HANDLE, job: &Arc<JobHandle>) {
+    prune_if_same(pid, job);
+    end_suspended(pid, process);
+    let _ = job.terminate();
+}
+
 /// Put `process`, started with CREATE_SUSPENDED, into a new KILL_ON_JOB_CLOSE job and only
 /// then resume it: through `main_thread` (the handle `CreateProcessW` returned, ConPTY
 /// children of [`super::Terminal`]) or, without one, every thread of the process. Any
-/// failure ends the process.
+/// failure removes the `JOBS` entry and ends the process.
 pub fn adopt(pid: u32, process: HANDLE, main_thread: Option<HANDLE>) -> io::Result<()> {
-    unsafe {
+    let job_arc = unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
             let e = last();
@@ -218,20 +254,35 @@ pub fn adopt(pid: u32, process: HANDLE, main_thread: Option<HANDLE>) -> io::Resu
             end_suspended(pid, process);
             return Err(io::Error::new(e.kind(), format!("assigning the process to its Job Object: {e}")));
         }
-        JOBS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, Arc::new(JobHandle::new(job)));
-    }
+        let job_arc = Arc::new(JobHandle::new(job));
+        JOBS.lock().unwrap().get_or_insert_with(HashMap::new).insert(pid, Arc::clone(&job_arc));
+        job_arc
+    };
     // only now may the process run: anything it starts is already inside the job
-    match main_thread {
+    let resume_res = match main_thread {
         Some(t) => {
-            if unsafe { ResumeThread(t) } == u32::MAX {
+            if resume_fails_in_test() {
+                Err(io::Error::other("injected resume failure"))
+            } else if unsafe { ResumeThread(t) } == u32::MAX {
                 let e = last();
-                end_suspended(pid, process);
-                return Err(io::Error::new(e.kind(), format!("resuming the new process: {e}")));
+                Err(io::Error::new(e.kind(), format!("resuming the new process: {e}")))
+            } else {
+                Ok(())
             }
-            Ok(())
         }
-        None => resume(pid),
+        None => {
+            if resume_fails_in_test() {
+                Err(io::Error::other("injected resume failure"))
+            } else {
+                resume(pid)
+            }
+        }
+    };
+    if let Err(err) = resume_res {
+        rollback_failed_adopt(pid, process, &job_arc);
+        return Err(err);
     }
+    Ok(())
 }
 
 /// Remove `pid` from the registry only if it still maps to this exact [`JobHandle`].

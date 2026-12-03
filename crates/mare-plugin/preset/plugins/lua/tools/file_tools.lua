@@ -223,9 +223,16 @@ return function(D)
 				error_code = result_codes().NOT_TEXT,
 			}
 			local sel, total
+			local streamed_truncated = false
+			local truncated_line_set = {}
 			if (st.size or 0) >= cfg.read_stream_min_bytes then
-				-- large file: stream it, keep only the window
-				local w, werr, wkind = mare.fs.read_window(path, { offset = offset, limit = limit })
+				-- large file: stream it, keep only the bounded window
+				local w, werr, wkind = mare.fs.read_window(path, {
+					offset = offset,
+					limit = limit,
+					max_line_bytes = cfg.read_max_line_bytes,
+					max_output_bytes = MAX_BYTES,
+				})
 				if not w then
 					if wkind == "not_text" then
 						return not_text
@@ -234,6 +241,12 @@ return function(D)
 				end
 				record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
 				sel, total = w.lines, w.total
+				streamed_truncated = w.truncated == true
+				if type(w.truncated_lines) == "table" then
+					for _, idx in ipairs(w.truncated_lines) do
+						truncated_line_set[idx] = true
+					end
+				end
 			else
 				local data = assert(mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes }))
 				if not mare.text.is_utf8(data) then
@@ -246,7 +259,7 @@ return function(D)
 			local MAX_LINE_BYTES = cfg.read_max_line_bytes
 			for i = 1, #sel do
 				local line = sel[i]
-				if #line > MAX_LINE_BYTES then
+				if truncated_line_set[i] or #line > MAX_LINE_BYTES then
 					sel[i] = mare.text.cut(line, MAX_LINE_BYTES)
 						.. " ... [line truncated at "
 						.. MAX_LINE_BYTES
@@ -261,6 +274,13 @@ return function(D)
 				if info.shown_lines > 0 then
 					body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
 					last = offset + info.shown_lines - 1
+				else
+					body = ("[line %d omitted: exceeds %d-byte budget]"):format(offset, MAX_BYTES)
+					last = math.min(total, offset)
+				end
+			elseif streamed_truncated then
+				if #sel > 0 then
+					last = offset + #sel - 1
 				else
 					body = ("[line %d omitted: exceeds %d-byte budget]"):format(offset, MAX_BYTES)
 					last = math.min(total, offset)

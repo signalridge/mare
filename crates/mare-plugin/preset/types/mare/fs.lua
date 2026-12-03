@@ -8,6 +8,8 @@
 ---@field total integer
 ---@field size integer
 ---@field hash string
+---@field truncated boolean
+---@field truncated_lines integer[]
 
 ---@class mare.FsStat
 ---@field kind "file"|"dir"|"other"
@@ -51,11 +53,11 @@ function mare.fs.relative(p) end
 ---@param opts? mare.FsReadOpts Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read(p, opts) end
---- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`.
+--- Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`.
 --- Active tool execution context policy refusals and malformed arguments raise a Lua error.
 ---@async
 ---@param p string
----@param opts? {offset?: integer, limit?: integer, max_bytes?: integer, policies?: any[], cwd?: string}
+---@param opts? {offset?: integer, limit?: integer, max_bytes?: integer, max_output_bytes?: integer, max_line_bytes?: integer, policies?: any[], cwd?: string}
 ---@return mare.FsReadWindow|nil window, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read_window(p, opts) end
 --- Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure.
@@ -139,6 +141,7 @@ function mare.fs.mkdir(p) end
 ---@param p string
 ---@param recursive? boolean
 function mare.fs.remove(p, recursive) end
+---@async
 ---@param a string
 ---@param b string
 function mare.fs.rename(a, b) end

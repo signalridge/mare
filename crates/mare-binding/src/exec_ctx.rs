@@ -21,6 +21,7 @@ use mare_shared::lua::{reg, rt_err};
 const FROZEN_KEY: &str = "__mare_frozen_policy";
 const SOURCE_KEY: &str = "__mare_denial_sink";
 const PARENT_KEY: &str = "__mare_parent_context";
+const HOST_QUERY_KEY: &str = "__mare_host_query";
 
 #[derive(Clone)]
 struct FrozenPolicy {
@@ -55,6 +56,16 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
         return Ok(frozen.policy.map(|policy| Active { ctx, policy, cwd: frozen.cwd }));
     }
     resolve(lua, ctx)
+}
+
+/// Effective sandbox policy for a tool/`mare.exec.run` registration ceiling, omitting transient
+/// host-query RPC wrappers (`run_host_query`) whose effective policy follows the session sandbox.
+pub(crate) fn registration_ceiling(lua: &Lua) -> mlua::Result<Option<Policy>> {
+    let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
+    if ctx.raw_get::<Option<bool>>(HOST_QUERY_KEY)? == Some(true) {
+        return Ok(None);
+    }
+    Ok(active(lua)?.map(|a| a.policy))
 }
 
 fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
@@ -155,7 +166,9 @@ fn freeze_host_query(lua: &Lua, cwd: &std::path::Path) -> mlua::Result<Table> {
     crate::exec_gate::check_unpoisoned(lua)?;
     let ctx = lua.create_table()?;
     ctx.set("cwd", cwd.to_string_lossy().as_ref())?;
-    freeze(lua, ctx)
+    let frozen = freeze(lua, ctx)?;
+    frozen.raw_set(HOST_QUERY_KEY, true)?;
+    Ok(frozen)
 }
 
 /// Resolve the frozen `(cwd, Option<Active>)` for a host-side query running without a tool
