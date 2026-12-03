@@ -134,6 +134,17 @@ impl Policy {
         bridge: Option<&[&Path]>,
         plan: Option<&ProtectionPlan>,
     ) -> Vec<String> {
+        let tmpdir_env = std::env::var_os("TMPDIR").filter(|v| !v.is_empty());
+        self.bwrap_args_with_plan_for_tmpdir(cwd, bridge, plan, tmpdir_env.as_deref())
+    }
+
+    pub(super) fn bwrap_args_with_plan_for_tmpdir(
+        &self,
+        cwd: &Path,
+        bridge: Option<&[&Path]>,
+        plan: Option<&ProtectionPlan>,
+        tmpdir_env: Option<&std::ffi::OsStr>,
+    ) -> Vec<String> {
         let mut a: Vec<String> = bwrap_base_args().iter().map(|s| (*s).to_string()).collect();
         // restricted reads: an empty root with only the readable roots on it (crate::read_mask)
         let masked = crate::read_mask::visible(self).is_some_and(|v| crate::read_mask::bwrap_mask(&mut a, &v));
@@ -153,7 +164,7 @@ impl Policy {
             ws_ordered.sort_by_key(|w| w.components().count());
             let ws_res: Vec<PathBuf> =
                 ws_ordered.iter().map(|w| crate::realpath::resolve(w).unwrap_or_else(|_| w.clone())).collect();
-            let tmpdir = bwrap_tmpdir_actions(self, &ws_ordered);
+            let tmpdir = bwrap_tmpdir_actions_with_env(self, &ws_ordered, tmpdir_env);
             let dynamic;
             let plan = match plan {
                 Some(plan) => plan,
@@ -180,6 +191,9 @@ impl Policy {
             }
             for d in &tmpdir.dirs {
                 a.extend(["--dir".into(), d.to_string_lossy().into_owned()]);
+            }
+            if let Some(dir) = &tmpdir.setenv_tmpdir {
+                a.extend(["--setenv".into(), "TMPDIR".into(), dir.to_string_lossy().into_owned()]);
             }
             // Lock any ancestor parent directories (e.g. a shared scratch dir under TMPDIR
             // holding both MARE_HOME and workspace) BEFORE mounting descendant workspace binds,
@@ -312,6 +326,7 @@ impl Policy {
 pub(super) struct TmpdirBwrapActions {
     pub binds: Vec<PathBuf>,
     pub dirs: Vec<PathBuf>,
+    pub setenv_tmpdir: Option<PathBuf>,
 }
 
 fn is_slash_tmp(path: &Path, slash_tmp_canon: Option<&Path>) -> bool {
@@ -319,12 +334,21 @@ fn is_slash_tmp(path: &Path, slash_tmp_canon: Option<&Path>) -> bool {
 }
 
 fn bwrap_tmpdir_actions(policy: &Policy, writable_roots: &[PathBuf]) -> TmpdirBwrapActions {
+    let tmpdir_env = std::env::var_os("TMPDIR");
+    bwrap_tmpdir_actions_with_env(policy, writable_roots, tmpdir_env.as_deref())
+}
+
+fn bwrap_tmpdir_actions_with_env(
+    policy: &Policy,
+    writable_roots: &[PathBuf],
+    tmpdir_env: Option<&std::ffi::OsStr>,
+) -> TmpdirBwrapActions {
     if policy.level != Level::WorkspaceWrite || policy.exclude_tmpdir_env_var {
         return TmpdirBwrapActions::default();
     }
-    let tmpdir_env = std::env::var_os("TMPDIR").filter(|v| !v.is_empty());
+    let tmpdir_env = tmpdir_env.filter(|v| !v.is_empty());
     let fallback = tmpdir_env.is_none().then(std::env::temp_dir);
-    bwrap_tmpdir_actions_for(policy, writable_roots, tmpdir_env.as_deref(), fallback.as_deref())
+    bwrap_tmpdir_actions_for(policy, writable_roots, tmpdir_env, fallback.as_deref())
 }
 
 pub(super) fn bwrap_tmpdir_actions_for(
@@ -339,11 +363,11 @@ pub(super) fn bwrap_tmpdir_actions_for(
     }
     let slash_tmp = dunce::canonicalize("/tmp").ok();
     let visible = (policy.restrict_read && policy.reads_pinned).then(|| crate::read_mask::visible(policy)).flatten();
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
     if let Some(value) = tmpdir_env.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(value);
         if path.is_absolute() {
-            candidates.push(path);
+            candidates.push((path, true));
         }
     }
     if let Some(std_tmp) = fallback_temp_dir
@@ -351,24 +375,32 @@ pub(super) fn bwrap_tmpdir_actions_for(
     {
         let std_canon = dunce::canonicalize(std_tmp).ok();
         if std_canon.as_deref() != slash_tmp.as_deref() && !is_slash_tmp(std_tmp, slash_tmp.as_deref()) {
-            candidates.push(std_tmp.to_path_buf());
+            candidates.push((std_tmp.to_path_buf(), false));
         }
     }
 
-    for raw in candidates {
+    for (raw, from_tmpdir_env) in candidates {
         match dunce::canonicalize(&raw) {
             Ok(canon) if canon.is_dir() => {
                 if is_slash_tmp(&canon, slash_tmp.as_deref()) {
                     // Intentional private `--tmpfs /tmp` isolates `/tmp`; never bind host `/tmp` over it.
                     continue;
                 }
+                let lex = mare_shared::paths::lexical(&raw);
+                let hidden_tmp_symlink = from_tmpdir_env
+                    && !policy.exclude_slash_tmp
+                    && lex.starts_with("/tmp")
+                    && !is_slash_tmp(&lex, slash_tmp.as_deref())
+                    && lex != canon;
                 if writable_roots.iter().any(|w| canon.starts_with(w)) {
+                    if hidden_tmp_symlink && actions.setenv_tmpdir.is_none() {
+                        actions.setenv_tmpdir = Some(canon);
+                    }
                     continue;
                 }
                 if let Some(vis) = &visible
                     && !vis.iter().any(|v| canon.starts_with(v))
                 {
-                    let lex = mare_shared::paths::lexical(&raw);
                     if !policy.exclude_slash_tmp
                         && lex.starts_with("/tmp")
                         && !is_slash_tmp(&lex, slash_tmp.as_deref())
@@ -379,7 +411,10 @@ pub(super) fn bwrap_tmpdir_actions_for(
                     continue;
                 }
                 if !actions.binds.contains(&canon) {
-                    actions.binds.push(canon);
+                    actions.binds.push(canon.clone());
+                }
+                if hidden_tmp_symlink && actions.setenv_tmpdir.is_none() {
+                    actions.setenv_tmpdir = Some(canon);
                 }
             }
             Ok(_) => {}
@@ -1262,6 +1297,80 @@ mod bwrap_helper_tests {
                 stdout.lines().any(|l| l == "user stageduser"),
                 "expected ssh -G to read staged bind content (user stageduser): {stdout}"
             );
+        }
+    }
+
+    #[test]
+    fn tmpdir_symlink_under_slash_tmp_emits_setenv_to_mounted_target() {
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_canon = dunce::canonicalize(ws_dir.path()).unwrap();
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_canon = dunce::canonicalize(ext_dir.path()).unwrap();
+        let ws_sub = ws_canon.join("ws-tmp");
+        std::fs::create_dir_all(&ws_sub).unwrap();
+
+        let link_holder = tempfile::Builder::new().prefix("mare-tmpdir-link-").tempdir_in("/tmp").unwrap();
+        let tmp_link_ext = link_holder.path().join("ext-link");
+        std::os::unix::fs::symlink(&ext_canon, &tmp_link_ext).unwrap();
+        let tmp_link_ws = link_holder.path().join("ws-link");
+        std::os::unix::fs::symlink(&ws_sub, &tmp_link_ws).unwrap();
+
+        let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+        let ws_roots = policy.workspace_roots();
+
+        // Symlink under /tmp pointing to external dir: binds target AND sets TMPDIR to mounted target.
+        let act_ext = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(tmp_link_ext.as_os_str()), None);
+        assert_eq!(act_ext.binds, vec![ext_canon.clone()]);
+        assert_eq!(act_ext.setenv_tmpdir.as_deref(), Some(ext_canon.as_path()));
+
+        let args_ext = policy.bwrap_args_with_plan_for_tmpdir(&ws_canon, None, None, Some(tmp_link_ext.as_os_str()));
+        let ext_s = ext_canon.to_string_lossy().into_owned();
+        assert!(args_ext.windows(3).any(|w| w == ["--bind", ext_s.as_str(), ext_s.as_str()]), "{args_ext:?}");
+        assert!(args_ext.windows(3).any(|w| w == ["--setenv", "TMPDIR", ext_s.as_str()]), "{args_ext:?}");
+
+        // Symlink under /tmp pointing inside workspace: workspace is already bind-mounted, still sets TMPDIR.
+        let act_ws = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(tmp_link_ws.as_os_str()), None);
+        assert!(act_ws.binds.is_empty());
+        assert_eq!(act_ws.setenv_tmpdir.as_deref(), Some(ws_sub.as_path()));
+        let args_ws = policy.bwrap_args_with_plan_for_tmpdir(&ws_canon, None, None, Some(tmp_link_ws.as_os_str()));
+        let ws_sub_s = ws_sub.to_string_lossy().into_owned();
+        assert!(args_ws.windows(3).any(|w| w == ["--setenv", "TMPDIR", ws_sub_s.as_str()]), "{args_ws:?}");
+
+        // With exclude_slash_tmp = true, /tmp is not replaced so symlink remains visible (no --setenv).
+        let mut excl_slash_tmp = policy.clone();
+        excl_slash_tmp.exclude_slash_tmp = true;
+        let act_no_tmpfs = bwrap_tmpdir_actions_for(&excl_slash_tmp, &ws_roots, Some(tmp_link_ext.as_os_str()), None);
+        assert_eq!(act_no_tmpfs.setenv_tmpdir, None);
+
+        // With pinned restricted reads that exclude ext_canon, ext_canon is not bind-mounted (no --setenv).
+        let mut pinned = policy.clone();
+        pinned.restrict_read = true;
+        pinned.reads_pinned = true;
+        pinned.readable = vec![ws_canon.clone()];
+        let act_pinned = bwrap_tmpdir_actions_for(&pinned, &ws_roots, Some(tmp_link_ext.as_os_str()), None);
+        assert!(act_pinned.binds.is_empty());
+        assert_eq!(act_pinned.setenv_tmpdir, None);
+
+        // Live bwrap smoke check: child observes mounted canonical TMPDIR instead of hidden /tmp symlink.
+        if bwrap_base_args().contains(&"--unshare-user") {
+            let mut live_args = args_ext;
+            live_args.extend([
+                "--".into(),
+                "sh".into(),
+                "-c".into(),
+                "printf '%s' \"$TMPDIR\" && test -d \"$TMPDIR\"".into(),
+            ]);
+            let out = std::process::Command::new(bwrap_exec())
+                .args(&live_args)
+                .env("TMPDIR", &tmp_link_ext)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "live bwrap TMPDIR symlink check failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout), ext_s);
         }
     }
 }

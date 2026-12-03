@@ -14,6 +14,7 @@ mod tests;
 
 pub use json::{JsonProjector, authorize, restore_json};
 pub use lua_walk::{project, project_lossy_bounded, project_preserving_bounded};
+pub(crate) use stream::SpillWriter;
 
 pub(super) const PREFIX: &str = "[[mare-value:";
 

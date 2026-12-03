@@ -369,6 +369,9 @@ function mare.proc.retain_jobs(generation, jobs) end
 ---@param generation integer
 ---@return table<string, mare.Job>
 function mare.proc.take_retained_jobs(generation) end
+--- Drop and terminate any retained `mare.Job` handles up to `generation` (or all when omitted) left unclaimed after reload.
+---@param generation? integer
+function mare.proc.drop_unclaimed_retained_jobs(generation) end
 ---@param url string
 function mare.proc.open(url) end
 --- The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare

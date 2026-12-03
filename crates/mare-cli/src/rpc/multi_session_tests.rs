@@ -7955,7 +7955,10 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
             let s1_contents = std::fs::read_to_string(&s1_path).unwrap();
             let s2_contents = std::fs::read_to_string(&s2_path).unwrap();
             assert!(s1_contents.contains("OLD") && !s1_contents.contains("AFTERNEW"), "s1 polluted: {s1_contents}");
-            assert!(s2_contents.contains("AFTERNEW") && !s2_contents.contains("OLD"), "s2 missing prompt: {s2_contents}");
+            assert!(
+                s2_contents.contains("AFTERNEW") && !s2_contents.contains("OLD"),
+                "s2 missing prompt: {s2_contents}"
+            );
 
             // 4. `/clone` on persisted session s2 and `/resume <id>` also return target session snapshots.
             rpc_send(
@@ -8001,14 +8004,13 @@ async fn slash_new_and_clear_over_rpc_return_new_session_and_write_new_jsonl() {
                 "unexpected empty /clone error: {empty_clone_reply}"
             );
 
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s1}}),
-            )
-            .await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s1}})).await;
             let load_reply = read_reply(&mut cr, 9).await;
             assert!(load_reply["error"].is_null(), "session.load failed: {load_reply}");
-            assert_eq!(load_reply["result"]["session_id"], s1, "session.load must return loaded session_id: {load_reply}");
+            assert_eq!(
+                load_reply["result"]["session_id"], s1,
+                "session.load must return loaded session_id: {load_reply}"
+            );
 
             drop((cw, cr));
             tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();

@@ -571,6 +571,9 @@ return function(D)
 							jobs = snap,
 							order = carry_order,
 						}
+						for _, j in pairs(jobs) do
+							j.handle = nil
+						end
 					else
 						for _, j in pairs(jobs) do
 							if j.status == "running" then

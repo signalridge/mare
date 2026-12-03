@@ -397,9 +397,9 @@ impl Job {
     }
 }
 
-impl Drop for JobInner {
-    fn drop(&mut self) {
-        // a job nobody holds any more can't be read or stopped: end it
+impl JobInner {
+    fn terminate(&self) {
+        // a job nobody holds any more (or unclaimed after reload) can't be read or stopped: end it
         if self.state.lock().unwrap().exit.is_none() {
             match &self.input {
                 Input::Pipe(_) => super::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill),
@@ -411,6 +411,12 @@ impl Drop for JobInner {
                 }
             }
         }
+    }
+}
+
+impl Drop for JobInner {
+    fn drop(&mut self) {
+        self.terminate();
     }
 }
 
@@ -755,7 +761,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
             err,
             od: super::outdecode::StreamDecoder::new(),
             ed: super::outdecode::StreamDecoder::new(),
-            spill: spill.map(tokio::fs::File::from_std),
+            spill: spill.map(|f| crate::projection::SpillWriter::new(lua, f)),
         },
         PipeMonitorMode::Running(Box::new(child)),
     );
@@ -779,7 +785,7 @@ struct PipeMonitorArgs {
     err: Option<tokio::process::ChildStderr>,
     od: super::outdecode::StreamDecoder,
     ed: super::outdecode::StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
 }
 
 enum PipeMonitorMode {
@@ -823,8 +829,8 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
                                 }
                             }
                         },
@@ -838,8 +844,8 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
                                 }
                             }
                         },
@@ -875,8 +881,8 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
                                 }
                             }
                         },
@@ -890,8 +896,8 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
                                 }
                             }
                         },
@@ -900,8 +906,8 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                 leader_exit
             }
         };
-        if let Some(f) = spill.as_mut() {
-            let _ = f.flush().await;
+        if let Some(s) = spill.as_mut() {
+            s.finish().await;
         }
         let exit = match exit_status {
             Some(s) => {
@@ -931,7 +937,7 @@ pub(crate) fn from_lingering(
     err: Option<tokio::process::ChildStderr>,
     od: super::outdecode::StreamDecoder,
     ed: super::outdecode::StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
     sandbox: Option<super::ossandbox::Prepared>,
 ) -> Job {
     let state = Arc::new(Mutex::new(State {
@@ -975,7 +981,8 @@ fn start_pty(
 ) -> mlua::Result<Job> {
     let cwd_str = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
     let prepared = super::ossandbox::Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd_str))?;
-    let spill = open_spill(lua, spill, spill_prefix, prepared.as_ref())?;
+    let spill =
+        open_spill(lua, spill, spill_prefix, prepared.as_ref())?.map(|f| crate::projection::SpillWriter::new(lua, f));
     let (pty, tree) = super::pty::Pty::spawn_for_job(
         &o.cmd,
         &o.args,
@@ -1010,26 +1017,26 @@ fn start_pty(
     let pty_task = pty;
     let pty_slot_task = pty_slot.clone();
     tokio::spawn(async move {
-        let mut spill = spill.map(tokio::fs::File::from_std);
+        let mut spill = spill;
         let mut od = super::outdecode::StreamDecoder::new();
         while let Some(chunk) = pty_task.read_chunk().await {
             let text = od.push(&chunk);
             if !text.is_empty() {
                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                if let Some(f) = spill.as_mut() {
-                    let _ = f.write_all(text.as_bytes()).await;
+                if let Some(s) = spill.as_mut() {
+                    s.write(text.as_bytes()).await;
                 }
             }
         }
         let tail = od.finish();
         if !tail.is_empty() {
             st.lock().unwrap().ring.push(Stream::Out, tail.as_bytes());
-            if let Some(f) = spill.as_mut() {
-                let _ = f.write_all(tail.as_bytes()).await;
+            if let Some(s) = spill.as_mut() {
+                s.write(tail.as_bytes()).await;
             }
         }
-        if let Some(f) = spill.as_mut() {
-            let _ = f.flush().await;
+        if let Some(s) = spill.as_mut() {
+            s.finish().await;
         }
         let exit_code = pty_task.wait_exit_after_eof(|| false).await;
         // Release PTY input channel, writer thread, and master handles after output drain and
@@ -1099,6 +1106,17 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
             }
         }
         Ok(out)
+    })?;
+    reg::set_sync_fn(lua, &proc, "mare.proc", "drop_unclaimed_retained_jobs", |lua, generation: Option<u64>| {
+        let should_drop = lua
+            .app_data_ref::<ReloadRetainedJobs>()
+            .is_some_and(|retained| generation.is_none_or(|g| retained.generation <= g));
+        if should_drop && let Some(retained) = lua.remove_app_data::<ReloadRetainedJobs>() {
+            for (_, job) in retained.handles {
+                job.0.terminate();
+            }
+        }
+        Ok(())
     })?;
     Ok(())
 }
@@ -1747,5 +1765,47 @@ mod tests {
         lua.load("local m = mare.proc.take_retained_jobs(99); assert(next(m) == nil)").exec().unwrap();
         assert!(weak_inner.upgrade().is_none(), "mismatched generation take must release retained JobInner");
         drop(tx);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drop_unclaimed_retained_jobs_terminates_and_releases_handles() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::proc::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let pid: i32 = lua
+            .load(
+                r#"
+                local j = mare.proc.start({ cmd = "sleep", args = { "60" } })
+                local p = j:pid()
+                mare.proc.retain_jobs(4, { ["bash-1"] = j })
+                j = nil
+                return p
+                "#,
+            )
+            .eval()
+            .unwrap();
+        lua.gc_collect().unwrap();
+        assert!(!gone(pid), "retained job must stay alive before drop_unclaimed_retained_jobs");
+
+        // Dropping an older generation leaves generation 4 intact.
+        lua.load("mare.proc.drop_unclaimed_retained_jobs(3)").exec().unwrap();
+        assert!(!gone(pid), "older generation drop must not kill newer retained job");
+
+        // Dropping generation 4 immediately terminates the unclaimed job.
+        lua.load("mare.proc.drop_unclaimed_retained_jobs(4)").exec().unwrap();
+        for _ in 0..100 {
+            if gone(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone(pid), "drop_unclaimed_retained_jobs(4) must terminate unclaimed process");
     }
 }

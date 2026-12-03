@@ -90,6 +90,14 @@ pub struct PreparedTranscript {
     seen_ids: HashSet<String>,
 }
 
+impl PreparedTranscript {
+    pub(crate) fn project_entries(&mut self, projector: &mare_shared::wire_projection::WireProjector) {
+        for entry in &mut self.entries {
+            projector.project_json(entry);
+        }
+    }
+}
+
 impl Transcript {
     pub(crate) fn prepare(
         children_dir: &str,

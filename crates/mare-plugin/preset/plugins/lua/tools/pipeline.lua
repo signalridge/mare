@@ -15,6 +15,21 @@ return function(D)
 	local call_cwd, definition_current, metadata_current, guarded =
 		guard.call_cwd, guard.definition_current, guard.metadata_current, guard.guarded
 
+	local function log_debug_diagnostic(label, tool_name, detail)
+		local diag = ("%s for %s: %s"):format(label, tostring(tool_name), tostring(detail))
+		if type(mare.projection) == "table" and type(mare.projection.project) == "function" then
+			local ok_p, projected = pcall(mare.projection.project, diag, { preserve_invalid = true })
+			if ok_p and type(projected) == "string" then
+				diag = projected
+			else
+				diag = ("%s (diagnostic suppressed: projection failed)"):format(label)
+			end
+		else
+			diag = ("%s (diagnostic suppressed: projection unavailable)"):format(label)
+		end
+		mare.log("debug", diag)
+	end
+
 	--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry: rewrite,
 	--- policy vote, approval, snapshot re-check, persistence hooks and controlled execution all
 	--- happen here. opts:
@@ -124,7 +139,7 @@ return function(D)
 			if type(refused) == "table" and refused[guard.PROPAGATE] then
 				error(refused.err, 0)
 			end
-			mare.log("debug", ("tool guard failed for %s: %s"):format(tostring(call and call.name), tostring(refused)))
+			log_debug_diagnostic("tool guard failed", call and call.name, refused)
 			return { content = "Invalid arguments: " .. clean_error(refused), is_error = true, refused = true }, call
 		end
 		if refused then
@@ -333,10 +348,7 @@ return function(D)
 				if not success then
 					local coded = coded_failure(result)
 					if not coded then
-						mare.log(
-							"debug",
-							("tool execute failed for %s: %s"):format(tostring(call.name), tostring(result))
-						)
+						log_debug_diagnostic("tool execute failed", call.name, result)
 					end
 					result = coded or { content = clean_error(result), is_error = true }
 				elseif type(result) == "string" then
@@ -348,10 +360,7 @@ return function(D)
 				local projected_ok, projected =
 					pcall(mare.projection.project, result or { content = "" }, { preserve_invalid = true })
 				if not projected_ok then
-					mare.log(
-						"debug",
-						("tool result projection failed for %s: %s"):format(tostring(call.name), tostring(projected))
-					)
+					log_debug_diagnostic("tool result projection failed", call.name, projected)
 				end
 				result = projected_ok and projected
 					or {
@@ -367,13 +376,7 @@ return function(D)
 				if opts.audience == "program" then
 					local pok, value = pcall(D.results.program, result)
 					if not pok then
-						mare.log(
-							"debug",
-							("tool program result formatting failed for %s: %s"):format(
-								tostring(call.name),
-								tostring(value)
-							)
-						)
+						log_debug_diagnostic("tool program result formatting failed", call.name, value)
 					end
 					captured = pok and value
 						or { content = "Invalid tool program value: " .. clean_error(value), is_error = true }
@@ -400,10 +403,7 @@ return function(D)
 					route_snapshot = route_snapshot,
 				})
 				if not finished then
-					mare.log(
-						"debug",
-						("tool postprocessing failed for %s: %s"):format(tostring(call.name), tostring(display))
-					)
+					log_debug_diagnostic("tool postprocessing failed", call.name, display)
 					display = {
 						content = "Tool postprocessing failed; completed effects were not rolled back: "
 							.. clean_error(display),
@@ -470,7 +470,7 @@ return function(D)
 		if not ok then
 			local coded = coded_failure(res)
 			if not coded then
-				mare.log("debug", ("tool run failed for %s: %s"):format(tostring(call.name), tostring(res)))
+				log_debug_diagnostic("tool run failed", call.name, res)
 			end
 			res = coded or { content = clean_error(res), is_error = true }
 		elseif type(res) == "string" then
