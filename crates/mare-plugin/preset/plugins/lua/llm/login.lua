@@ -343,7 +343,9 @@ return function(D)
 		end
 		if D.directory and type(D.directory.status) == "function" then
 			local st = D.directory.status(name)
-			if st and (st.origin ~= "plugin" or (st.plugin and st.plugin ~= "provider-openai-compat")) then
+			local pst = st and st.plugin and mare.plugins and mare.plugins.status and mare.plugins.status(st.plugin)
+				or nil
+			if st and (st.origin ~= "plugin" or (pst ~= nil and pst.origin ~= "builtin")) then
 				return true
 			end
 		end

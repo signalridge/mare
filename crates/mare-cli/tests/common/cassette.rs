@@ -235,6 +235,49 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
     })
 }
 
+fn is_subagent_model_reminder(text: &str) -> bool {
+    text.trim_start().starts_with("<system-reminder>") && text.contains("Available subagent models:")
+}
+
+fn is_responses_subagent_reminder_item(item: &Value) -> bool {
+    let Some(obj) = item.as_object() else { return false };
+    let Some(content) = obj.get("content").and_then(Value::as_array) else { return false };
+    !content.is_empty()
+        && content.iter().all(|block| {
+            block
+                .as_object()
+                .and_then(|b| b.get("text"))
+                .and_then(Value::as_str)
+                .is_some_and(is_subagent_model_reminder)
+        })
+}
+
+fn strip_subagent_effort_enum(tool: &mut Value) {
+    let Some(obj) = tool.as_object_mut() else { return };
+    if obj.get("name").and_then(Value::as_str) != Some("subagent")
+        && obj.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) != Some("subagent")
+    {
+        return;
+    }
+    for schema_key in ["parameters", "input_schema"] {
+        if let Some(effort) =
+            obj.get_mut(schema_key).and_then(|s| s.get_mut("properties")).and_then(|p| p.get_mut("effort"))
+            && let Some(em) = effort.as_object_mut()
+        {
+            em.remove("enum");
+        }
+    }
+    if let Some(effort) = obj
+        .get_mut("function")
+        .and_then(|f| f.get_mut("parameters"))
+        .and_then(|s| s.get_mut("properties"))
+        .and_then(|p| p.get_mut("effort"))
+        && let Some(em) = effort.as_object_mut()
+    {
+        em.remove("enum");
+    }
+}
+
 fn normalize(v: &Value) -> Value {
     normalize_at(v, true)
 }
@@ -246,7 +289,53 @@ fn normalize_at(v: &Value, top: bool) -> Value {
             let mut keys: Vec<_> = m.keys().filter(|k| !(top && VOLATILE_KEYS.contains(&k.as_str()))).collect();
             keys.sort();
             for k in keys {
-                out.insert(k.clone(), normalize_at(&m[k], false));
+                let mut val = match (top, k.as_str(), m[k].as_array()) {
+                    (true, "input", Some(arr)) => {
+                        let filtered: Vec<Value> = arr
+                            .iter()
+                            .filter(|item| !is_responses_subagent_reminder_item(item))
+                            .map(|x| normalize_at(x, false))
+                            .collect();
+                        Value::Array(filtered)
+                    }
+                    (true, "tools", Some(arr)) => {
+                        let tools: Vec<Value> = arr
+                            .iter()
+                            .map(|item| {
+                                let mut n = normalize_at(item, false);
+                                strip_subagent_effort_enum(&mut n);
+                                n
+                            })
+                            .collect();
+                        Value::Array(tools)
+                    }
+                    _ => normalize_at(&m[k], false),
+                };
+                if k == "content"
+                    && let Some(arr) = val.as_array_mut()
+                {
+                    let mut transferred_cc: Option<Value> = None;
+                    let mut kept: Vec<Value> = Vec::with_capacity(arr.len());
+                    for item in arr.drain(..) {
+                        let remove = item
+                            .as_object()
+                            .and_then(|b| b.get("text"))
+                            .and_then(Value::as_str)
+                            .is_some_and(is_subagent_model_reminder);
+                        if remove {
+                            if let Some(cc) = item.as_object().and_then(|b| b.get("cache_control")).cloned() {
+                                transferred_cc = Some(cc);
+                            }
+                        } else {
+                            kept.push(item);
+                        }
+                    }
+                    if let (Some(cc), Some(Value::Object(last_obj))) = (transferred_cc, kept.last_mut()) {
+                        last_obj.entry("cache_control".to_string()).or_insert(cc);
+                    }
+                    *arr = kept;
+                }
+                out.insert(k.clone(), val);
             }
             Value::Object(out)
         }

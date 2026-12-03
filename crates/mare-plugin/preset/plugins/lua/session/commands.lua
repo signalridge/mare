@@ -133,26 +133,6 @@ return function(D)
 			if refuse_busy("/resume") then
 				return
 			end
-			if
-				args ~= ""
-				and args ~= "all"
-				and not string.match(args, "^search%s+(.+)$")
-				and coroutine.isyieldable()
-			then
-				local p, known = resolve_resume(args, true)
-				if p then
-					local svc = session_svc()
-					local ok, res = pcall(svc.load, svc, { path = p })
-					if ok then
-						return res
-					end
-					local err_msg = type(res) == "table" and (res --[[@as table]]).message
-					ui.notify(err_msg or tostring(res), "warning")
-				else
-					ui.notify(known or ("No session matches " .. args), "warning")
-				end
-				return
-			end
 			ctx:spawn(function()
 				local q = string.match(args, "^search%s+(.+)$")
 				if q then
@@ -456,14 +436,7 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			local svc = session_svc()
-			local cloned
-			if not S.path and not S.leaf then
-				local ok, res = pcall(svc.fork, svc, { session_id = S.id })
-				cloned = ok and res or svc:create()
-			else
-				cloned = svc:fork({ session_id = S.id })
-			end
+			local cloned = session_svc():fork({ session_id = S.id })
 			ui.notify("Cloned session")
 			return cloned
 		end,
