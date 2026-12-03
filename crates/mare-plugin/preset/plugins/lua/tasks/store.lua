@@ -126,6 +126,7 @@ return function(ctx, svc)
 			tool_count = tc,
 			tokens = tok,
 			last_action = t.last_action,
+			waiting_place = t._waiting_place,
 		}
 		if type(t.meta) == "table" then
 			out.meta = lib.copy_deep(t.meta)

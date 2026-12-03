@@ -45,7 +45,6 @@ impl App {
         self.modal.is_none()
             && !self.transcript.is_open()
             && !self.completion.is_open()
-            && self.completion.hint.is_none()
             && !self.history.browsing()
             && self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::OFF
             && self.layout.is_region_active(mare_shared::layout::StackRegion::BelowEditor)
@@ -145,7 +144,7 @@ impl App {
 
     /// An action that isn't a core one: a Lua action (`mare.keymap.action`, or a function bound
     /// with `set`) runs now. False when the Lua action declined or no such action is registered.
-    pub(super) fn lua_action(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
+    pub(in crate::app) fn lua_action(&mut self, action: &str, key: Option<(&str, &str)>) -> bool {
         let res = self.invoke_lua(action, key);
         self.finish_lua_action(res)
     }

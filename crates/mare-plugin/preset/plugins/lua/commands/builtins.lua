@@ -149,6 +149,7 @@ local function register_core(ctx, commands, stacks, registry)
 	reg("config", {
 		description = "Show options, their values and where each was set",
 		args = "[filter]",
+		auto_execute = true,
 		run = function(args)
 			return require("commands.config")(ctx, args)
 		end,

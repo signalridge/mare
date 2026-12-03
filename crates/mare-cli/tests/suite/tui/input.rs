@@ -3341,3 +3341,219 @@ async fn repro_256_clear_transcript_ends_live_text_selection() {
     })
     .await
 }
+
+/// Issue #769: when an open argument completion popup highlights an item whose `insert` already
+/// equals the buffer token verbatim, pressing Enter submits the command directly rather than
+/// performing a no-op replacement that forces a second Enter.
+#[tokio::test]
+async fn slash_exact_argument_completion_submits_on_first_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            ARG_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                ARG_SUBMITTED[#ARG_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            C.cordis:on("input/complete", function(ev)
+                if string.find(ev.text, "/effort ", 1, true) == 1 then
+                    return {
+                        { label = "medium", insert = "medium" },
+                        { label = "low", insert = "low" },
+                    }
+                end
+                if string.find(ev.text, "/mode ", 1, true) == 1 then
+                    return {
+                        { label = "fast-extra", insert = "fast-extra" },
+                        { label = "fast", insert = "fast" },
+                    }
+                end
+                if string.find(ev.text, "/spaced ", 1, true) == 1 then
+                    return {
+                        { label = "alpha", insert = "alpha " },
+                    }
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // 1. Highlighted item 0 equals typed argument `medium` verbatim -> single Enter submits.
+        t.vt.type_str("/effort medium");
+        t.until("effort argument completion opens", |s| s.contains("Completions") && s.contains("medium")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("verbatim effort command submits on first Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 1
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[1]").await, "/effort medium");
+        assert_eq!(t.vt.editor_text(), "");
+
+        // 2. When item 0 (`fast-extra`) differs from `fast`, Enter completes `fast-extra` instead of submitting.
+        t.vt.type_str("/mode fast");
+        t.until("mode completion opens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/mode fast-extra");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 1);
+
+        // Moving highlight to item 1 (`fast`) makes it an exact verbatim match -> Enter submits.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+        t.vt.type_str("/mode fast");
+        t.until("mode completion reopens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("selected exact match submits on Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 2
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[2]").await, "/mode fast");
+
+        // 3. Candidate appending a trailing space (`insert = "alpha "`) is not verbatim identical -> accepts.
+        t.vt.type_str("/spaced alpha");
+        t.until("spaced completion opens", |s| s.contains("alpha")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/spaced alpha ");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 2);
+    })
+    .await
+}
+
+/// Issue #769: bare optional-arg commands like `/config` execute cleanly on a single Enter
+/// without appending a redundant trailing space, while required-arg commands still complete
+/// to `"/cmd "` for typing their required argument.
+#[tokio::test]
+async fn slash_optional_arg_commands_execute_on_single_enter_without_trailing_space() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 80, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "COMMANDS", t.vt.host.service_table("commands").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_RUNS = 0
+            REQ_RUNS = 0
+            COMMANDS:register("optcmd", {
+                description = "Optional-arg command without explicit auto_execute",
+                args = "[filter]",
+                run = function()
+                    OPT_RUNS = OPT_RUNS + 1
+                end,
+            })
+            COMMANDS:register("reqcmd", {
+                description = "Required-arg command",
+                args = "<name>",
+                run = function()
+                    REQ_RUNS = REQ_RUNS + 1
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // Builtin `/config [filter]` executes immediately on single Enter.
+        t.vt.type_str("/config");
+        t.until("config completion popup opens", |s| s.contains("/config") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Configuration selector opens on first Enter", |s| s.contains("Configuration")).await;
+        assert_eq!(t.vt.editor_text(), "", "/config must clear editor instead of appending trailing space");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Configuration selector closes", |s| !s.contains("Configuration")).await;
+
+        // Any optional `[...]` command without explicit `auto_execute = false` defaults to auto-execute.
+        t.vt.type_str("/optcmd");
+        t.until("optcmd completion opens", |s| s.contains("/optcmd") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("optcmd executes on single Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return OPT_RUNS")).unwrap_or(0) == 1
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "");
+
+        // Required `<name>` command still waits for argument input rather than auto-executing.
+        t.vt.type_str("/reqcmd");
+        t.until("reqcmd completion opens", |s| s.contains("/reqcmd") && s.contains("<name>")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return REQ_RUNS").await, 0);
+        assert_eq!(t.vt.editor_text(), "/reqcmd ");
+    })
+    .await
+}
+
+/// Issue #769 / #775: replacing an already-visible completion popup with a new non-empty reply
+/// clears `rendered_visible` until the replacement list is actually painted, so Enter before
+/// paint cannot accept the unseen replacement item.
+#[tokio::test]
+async fn completion_replacement_reply_clears_rendered_visible_before_next_render() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            REPL_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                REPL_SUBMITTED[#REPL_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            mare.ui.completion.register({
+                name = "repl-test",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@a" then
+                        return { { label = "@alpha", insert = "@alpha " } }
+                    end
+                    if ev.token == "@ab" then
+                        return { { label = "@beta-unrendered", insert = "@beta " } }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // First render paints `@alpha`.
+        t.vt.type_str("@a");
+        t.until("initial popup rendered", |s| s.contains("@alpha")).await;
+        assert_eq!(t.vt.completion_popup_state(), (true, true));
+
+        // Typing `b` sends a replacement reply `@beta-unrendered`; drain app messages WITHOUT rendering.
+        t.vt.type_str("b");
+        for _ in 0..200 {
+            t.vt.drain_pending();
+            if t.vt.completion_reply_seen("@beta-unrendered") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(t.vt.completion_reply_seen("@beta-unrendered"), "replacement reply should arrive");
+        assert_eq!(
+            t.vt.completion_popup_state(),
+            (true, false),
+            "replacement reply must clear rendered_visible until the next paint"
+        );
+
+        // Pressing Enter before the replacement popup is painted must NOT accept unseen `@beta`.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return #REPL_SUBMITTED").await, 1);
+        assert_eq!(eval::<String>(&t.vt.host, "return REPL_SUBMITTED[1]").await, "@ab");
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}

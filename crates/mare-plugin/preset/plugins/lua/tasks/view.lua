@@ -135,12 +135,7 @@ return function(ctx, store, svc)
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
 			items[#items + 1] = ui.Span(fmt_duration(task.ended_at_ms - task.started_at_ms)):hl("MareDim")
 		end
-		local hint_line = v and v.from_agents and "  Esc list · Alt+←/Alt+→ agent · Ctrl+T close"
-			or "  Esc parent · PgUp/PgDn scroll · Alt+←/Alt+→ sibling"
-		return ui.Lines({
-			ui.Row(items),
-			ui.Line({ ui.Span(hint_line):hl("MareDim") }),
-		})
+		return ui.Row(items)
 	end
 
 	local function build_footer(task)
@@ -315,16 +310,14 @@ return function(ctx, store, svc)
 				and {
 					{ action = "agents.back", label = "list" },
 					{ action = { "agents.prev", "agents.next" }, label = "agent" },
+					{ action = "view.close", label = "close" },
 				}
 			or {
-				{ action = "view.back", label = "parent" },
+				{ action = { "view.back", "tasks.parent" }, label = "parent" },
 				{ action = { "agents.prev", "agents.next" }, label = "sibling" },
 			}
 		if store.can_cancel(task) then
 			keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
-		end
-		if v.from_agents then
-			keys[#keys + 1] = { action = "view.close", label = "close" }
 		end
 		ui.transcript(task.label or task.id, render_child_body(v, task), {
 			id = v.view_id,
@@ -595,16 +588,21 @@ return function(ctx, store, svc)
 
 		focus_seq = focus_seq + 1
 		local seq = focus_seq
+		local prev_on_back = active_view and active_view.on_back or nil
 		if active_view then
 			close_reader(active_view)
 		end
+
+		local from_agents = opts and opts.from_agents == true or false
+		local on_back = (opts and opts.on_back) or (not from_agents and prev_on_back) or nil
 
 		local v = {
 			seq = seq,
 			task_id = task.id,
 			subagent_id = task.subagent_id,
 			view_id = view_id_for(task),
-			from_agents = opts and opts.from_agents == true or false,
+			from_agents = from_agents,
+			on_back = on_back,
 			live = not store.is_terminal(task.status),
 			messages = {},
 			active_items = {},
@@ -836,9 +834,13 @@ return function(ctx, store, svc)
 		if not v then
 			return false
 		end
+		local on_back = v.on_back
 		close_reader(v)
 		active_view = nil
 		mare.ui.transcript_close({ id = v.view_id })
+		if on_back then
+			on_back(v.task_id)
+		end
 		return true
 	end
 

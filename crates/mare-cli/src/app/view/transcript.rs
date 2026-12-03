@@ -467,6 +467,29 @@ impl App {
         self.transcript.top = Some(n.saturating_sub(self.height.saturating_sub(1)));
     }
 
+    fn view_key_reachable(&self, key: &str) -> bool {
+        if !self.transcript.has_editable_composer() {
+            return true;
+        }
+        if key == "enter" || mare_shared::bindings::is_printable_key_name(key) {
+            return false;
+        }
+        if self.key_selects_action(&["editor"], key, "paste-image") {
+            return false;
+        }
+        if !matches!(key, "up" | "down" | "home" | "end" | "alt+left" | "alt+right") {
+            let text_chain = ["text"];
+            let state = self.key_state();
+            let (raw, _) = self.keymap.chain_resolve(&text_chain, key, state, false);
+            for (_, action) in raw {
+                if mare_tui::editor::TextOp::parse(action).is_some() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// A plugin view's header help from its own keys (`ui.transcript(t, node, { keys })`): the
     /// keys bound to each entry's actions in the transcript layer now, then the scrolling and
     /// search keys every view has. None without keys (the default text).
@@ -474,19 +497,26 @@ impl App {
         if self.transcript.keys.is_empty() {
             return None;
         }
+        let chain = self.transcript_chain();
         let mut parts = vec![];
         for k in &self.transcript.keys {
-            let chain = self.transcript_chain();
-            let keys: Vec<String> = k
-                .actions
-                .iter()
-                .filter_map(|a| self.keymap.hint(a, &chain).first().map(|k| mare_shared::bindings::key_label(k)))
-                .collect();
+            let mut keys: Vec<String> = vec![];
+            for a in &k.actions {
+                if let Some(bound) = self.keymap.hint(a, &chain).into_iter().find(|key| self.view_key_reachable(key)) {
+                    let label = mare_shared::bindings::key_label(bound);
+                    if !keys.contains(&label) {
+                        keys.push(label);
+                    }
+                }
+            }
             if !keys.is_empty() {
                 parts.push(format!("{} {}", keys.join("/"), k.label));
             }
         }
-        parts.push(self.view_scroll_help());
+        let scroll = self.view_scroll_help();
+        if !scroll.is_empty() {
+            parts.push(scroll);
+        }
         Some(parts.join(" · "))
     }
 
@@ -495,7 +525,11 @@ impl App {
     fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
         let chain = self.transcript_chain();
         let keys = self.keymap.hint(action, &chain);
-        let key = if keys.contains(&preferred) { preferred } else { keys.first().copied()? };
+        let key = if keys.contains(&preferred) && self.view_key_reachable(preferred) {
+            preferred
+        } else {
+            keys.into_iter().find(|k| self.view_key_reachable(k))?
+        };
         Some(match key {
             "up" => "↑".into(),
             "down" => "↓".into(),
@@ -560,7 +594,14 @@ impl App {
 
         let mut header_lines = if let Some(hdr) = header_node {
             let _measure = mare_tui::image::measure_only();
-            render_node(&hdr, w, theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])).collect::<Vec<_>>()
+            let mut lines = render_node(&hdr, w, theme, frame)
+                .into_iter()
+                .map(|l| l.prefixed(vec![Span::raw(" ")]))
+                .collect::<Vec<_>>();
+            if !help.is_empty() {
+                lines.push(Line::styled(format!("  {help}"), theme.fg("dim")));
+            }
+            lines
         } else {
             vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim"))]
         };
@@ -785,6 +826,9 @@ impl App {
         } else if self.modal.is_none() {
             self.pop_modal_or_promote_delayed();
         }
+        if self.modal.is_some() {
+            self.blur_tasks_dock();
+        }
     }
 
     /// Ctrl+T `y`: the message at the reading position (a third down the page, like search) as
@@ -1008,7 +1052,12 @@ impl App {
             // Esc: an active search is cleared first, then the overlay closes; `q` / Ctrl+T close
             // it at once
             "view.back" if self.transcript.search.is_some() => self.transcript.search = None,
-            "view.back" | "view.close" => self.close_transcript(),
+            "view.back" | "view.close" => {
+                if self.transcript.is_plugin_view() {
+                    let _ = self.lua_action("tasks.parent", None);
+                }
+                self.close_transcript();
+            }
             _ => {
                 let max_top = self.transcript_lines().len().saturating_sub(page);
                 let top = self.transcript.top.as_mut().expect("checked");

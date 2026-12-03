@@ -57,13 +57,13 @@ return {
 		ctx.ui:action("agents.prev", function()
 			return list.step(-1)
 		end, {
-			desc = "the previous sub-agent",
+			desc = "the previous sub-agent or sibling task",
 			keys = { transcript = "<M-Left>" },
 		})
 		ctx.ui:action("agents.next", function()
 			return list.step(1)
 		end, {
-			desc = "the next sub-agent",
+			desc = "the next sub-agent or sibling task",
 			keys = { transcript = "<M-Right>" },
 		})
 
