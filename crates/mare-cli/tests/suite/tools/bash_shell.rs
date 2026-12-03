@@ -2008,3 +2008,103 @@ return {{
     })
     .await;
 }
+
+/// Regression: when `mare.projection.stream` is unavailable, persistent bash must suppress the
+/// spill file rather than falling back to per-chunk `project_text` or advertising `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_spill_suppressed_when_projection_stream_missing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_NO_STREAM_W8";
+        eval::<()>(
+            &h,
+            &format!(
+                "_G.KEEP_W8_NO_STREAM = assert(mare.projection.register({secret:?})); mare.projection.stream = nil"
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_NO_'; printf 'STREAM_W8\\n'; for i in $(seq 1 350); do echo \"pad-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "suppressed spill must never advertise full output:\n{t}");
+        assert!(!t.contains(secret), "result text leaked raw secret:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(spills.is_empty(), "spill file must be suppressed when mare.projection.stream is missing: {spills:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: if streaming projection fails mid-run (e.g. registry revision changes), the
+/// partial spill file must not be advertised as `"full output"` and must not leak raw secrets.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret1 = "RAW_SECRET_MIDRUN_1_W8";
+        let secret2 = "RAW_SECRET_MIDRUN_2_W8";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W8_MID_1 = assert(mare.projection.register({secret1:?}))
+                local orig_spill_write = mare.proc.spill_write
+                local bumped = false
+                mare.proc.spill_write = function(prefix, path, chunk, append)
+                    if not bumped then
+                        bumped = true
+                        _G.KEEP_W8_MID_2 = assert(mare.projection.register({secret2:?}))
+                    end
+                    return orig_spill_write(prefix, path, chunk, append)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_MIDRUN_'; printf '1_W8\\n'; for i in $(seq 1 200); do echo \"chunk1-$i\"; done; sleep 0.2; printf 'RAW_SECRET_MIDRUN_'; printf '2_W8\\n'; for i in $(seq 1 200); do echo \"chunk2-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "incomplete spill must not advertise full output:\n{t}");
+        assert!(t.contains("incomplete") || t.contains("partial output"), "expected partial/incomplete notice:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret1), "partial spill leaked secret1: {combined}");
+        assert!(!combined.contains(secret2), "partial spill leaked secret2: {combined}");
+        h.shutdown().await;
+    })
+    .await;
+}

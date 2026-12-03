@@ -382,11 +382,19 @@ pub(super) fn bwrap_tmpdir_actions_for(
     for (raw, from_tmpdir_env) in candidates {
         match dunce::canonicalize(&raw) {
             Ok(canon) if canon.is_dir() => {
+                let lex = mare_shared::paths::lexical(&raw);
                 if is_slash_tmp(&canon, slash_tmp.as_deref()) {
+                    if from_tmpdir_env
+                        && !policy.exclude_slash_tmp
+                        && lex.starts_with("/tmp")
+                        && !is_slash_tmp(&lex, slash_tmp.as_deref())
+                        && actions.setenv_tmpdir.is_none()
+                    {
+                        actions.setenv_tmpdir = Some(PathBuf::from("/tmp"));
+                    }
                     // Intentional private `--tmpfs /tmp` isolates `/tmp`; never bind host `/tmp` over it.
                     continue;
                 }
-                let lex = mare_shared::paths::lexical(&raw);
                 let hidden_tmp_symlink = from_tmpdir_env
                     && !policy.exclude_slash_tmp
                     && lex.starts_with("/tmp")
@@ -1371,6 +1379,58 @@ mod bwrap_helper_tests {
                 String::from_utf8_lossy(&out.stderr)
             );
             assert_eq!(String::from_utf8_lossy(&out.stdout), ext_s);
+        }
+    }
+
+    #[test]
+    fn tmpdir_symlink_to_slash_tmp_emits_setenv_slash_tmp() {
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_canon = dunce::canonicalize(ws_dir.path()).unwrap();
+
+        let link_holder = tempfile::Builder::new().prefix("mare-tmpdir-slash-").tempdir_in("/tmp").unwrap();
+        let tmp_link_slash_tmp = link_holder.path().join("slash-tmp-link");
+        std::os::unix::fs::symlink("/tmp", &tmp_link_slash_tmp).unwrap();
+
+        let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+        let ws_roots = policy.workspace_roots();
+
+        let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(tmp_link_slash_tmp.as_os_str()), None);
+        assert!(act.binds.is_empty(), "must never bind host /tmp: {:?}", act.binds);
+        assert_eq!(act.setenv_tmpdir.as_deref(), Some(Path::new("/tmp")));
+
+        let args = policy.bwrap_args_with_plan_for_tmpdir(&ws_canon, None, None, Some(tmp_link_slash_tmp.as_os_str()));
+        assert!(args.windows(3).any(|w| w == ["--setenv", "TMPDIR", "/tmp"]), "{args:?}");
+
+        // Plain `/tmp` itself is already visible under `--tmpfs /tmp` and needs no `--setenv`.
+        let act_plain = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(std::ffi::OsStr::new("/tmp")), None);
+        assert!(act_plain.binds.is_empty());
+        assert_eq!(act_plain.setenv_tmpdir, None);
+
+        // With `exclude_slash_tmp = true`, host `/tmp` symlink stays visible (no `--setenv`).
+        let mut excl = policy.clone();
+        excl.exclude_slash_tmp = true;
+        let act_excl = bwrap_tmpdir_actions_for(&excl, &ws_roots, Some(tmp_link_slash_tmp.as_os_str()), None);
+        assert_eq!(act_excl.setenv_tmpdir, None);
+
+        if bwrap_base_args().contains(&"--unshare-user") {
+            let mut live_args = args;
+            live_args.extend([
+                "--".into(),
+                "sh".into(),
+                "-c".into(),
+                "printf '%s' \"$TMPDIR\" && test -d \"$TMPDIR\"".into(),
+            ]);
+            let out = std::process::Command::new(bwrap_exec())
+                .args(&live_args)
+                .env("TMPDIR", &tmp_link_slash_tmp)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "live bwrap TMPDIR=/tmp/symlink_to_slash_tmp failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "/tmp");
         }
     }
 }

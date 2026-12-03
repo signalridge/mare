@@ -172,6 +172,21 @@ impl Kernel {
         }
         self.0.reload_incomplete.lock().unwrap().insert(target.clone());
         let generation = self.0.reload_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        struct RetainedJobsCleanupGuard {
+            lua: mlua::Lua,
+            generation: u64,
+        }
+        impl Drop for RetainedJobsCleanupGuard {
+            fn drop(&mut self) {
+                if let Ok(mare) = self.lua.globals().get::<mlua::Table>("mare")
+                    && let Ok(proc) = mare.get::<mlua::Table>("proc")
+                    && let Ok(drop_fn) = proc.get::<mlua::Function>("drop_unclaimed_retained_jobs")
+                {
+                    let _ = drop_fn.call::<()>(self.generation);
+                }
+            }
+        }
+        let _retained_jobs_guard = RetainedJobsCleanupGuard { lua: self.lua().clone(), generation };
         tracing::debug!(
             target: "mare::plugin_lifecycle",
             phase = "reload_start",

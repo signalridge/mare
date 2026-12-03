@@ -993,3 +993,105 @@ async fn disabling_jobs_across_reload_terminates_running_background_process() {
     })
     .await;
 }
+
+/// Regression: aborting/dropping a reload future mid-way after `jobs` retains handles must still
+/// terminate those unclaimed background processes via `RetainedJobsCleanupGuard`.
+#[cfg(unix)]
+#[tokio::test]
+async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process() {
+    fn pid_gone(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+
+    fn find_marker_pids(marker: &str) -> Vec<i32> {
+        let mut pids = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else { return pids };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(pid) = name.parse::<i32>() else { continue };
+            if pid_gone(pid) {
+                continue;
+            }
+            if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+                && cmdline.windows(marker.len()).any(|w| w == marker.as_bytes())
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = true })"#).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/reload_blocker.lua"),
+            r#"
+            return {
+                name = "reload_blocker",
+                apply = function()
+                    mare._w8_block_gen = (mare._w8_block_gen or 0) + 1
+                    if mare._w8_block_gen == 2 then
+                        mare._w8_entered:cancel()
+                        mare._w8_gate:wait()
+                    end
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+        let h = env.host().user_plugins().user_config(false).no_session().build().await;
+        expose(&h);
+        eval::<()>(&h, "mare._w8_entered = mare.task.token(); mare._w8_gate = mare.task.token()").await;
+
+        let marker = format!("MARE_BG_ABORT_W8_{}", std::process::id());
+        let started = call_tool(
+            &h,
+            "bash",
+            json!({
+                "description": "long job before aborted reload",
+                "command": format!("sh -c 'echo READY_ABORT_W8; sleep 60; true' _ {marker}"),
+                "run_in_background": true
+            }),
+        )
+        .await;
+        let jid = job_id(&content(&started));
+
+        wait_until(WAIT_SECS, "background job emits READY_ABORT_W8", || {
+            let hc = h.clone();
+            let jid = jid.clone();
+            async move {
+                let out = call_tool(&hc, "job_output", json!({ "job_id": jid })).await;
+                content(&out).contains("READY_ABORT_W8")
+            }
+        })
+        .await;
+
+        let pids = find_marker_pids(&marker);
+        assert!(!pids.is_empty(), "expected live host process for marker {marker}");
+
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = false })"#).unwrap();
+        let h_rel = h.clone();
+        let mut reload_task = tokio::task::spawn_local(async move { h_rel.reload_config().await });
+        eval::<()>(&h, "mare._w8_entered:wait()").await;
+
+        // Abort the reload future mid-way after `jobs` relinquished & retained handles.
+        reload_task.abort();
+        let _ = (&mut reload_task).await;
+
+        wait_until(WAIT_SECS, "unclaimed retained background process terminates on aborted reload drop", || {
+            let pids = pids.clone();
+            async move { pids.into_iter().all(pid_gone) }
+        })
+        .await;
+        assert!(pids.iter().copied().all(pid_gone), "background processes {pids:?} survived aborted reload");
+
+        h.shutdown().await;
+    })
+    .await;
+}
