@@ -409,12 +409,30 @@ end
 
 -- each enabled package's merged opts, waiting for state.merge_package_opts
 local pending_opts = {}
+-- package opts targeting not-yet-installed packages, held until post-install revalidation
+local held_pending_opts = {}
+
+local function merge_plugin_table(dst, src, name)
+	if state.merge_plugin_opts then
+		state.merge_plugin_opts(dst, src, name)
+	else
+		merge(dst, src)
+	end
+end
+
+local function plugin_is_declared(name)
+	return name == "preset"
+		or state.plugin_schemas[name] ~= nil
+		or state.plugin_defaults[name] ~= nil
+		or next(state.plugin_defaults) == nil
+end
 
 --- Merge the fragments into C.packages. Called once per evaluation, after the config files ran;
 --- the enabled packages' opts follow through state.merge_package_opts once the plugins those
 --- packages ship have declared their options.
 function state.finalize_packages()
 	pending_opts = {}
+	held_pending_opts = {}
 	if #P.order == 0 then
 		return
 	end
@@ -450,19 +468,80 @@ end
 --- final configuration's `plugins` (every other layer wins). Each package's opts are first checked
 --- against the declarations like every other entry point: an invalid value is reported, naming the
 --- package, and taken out (or fails its plugin, as the declaration says), never merged unchecked.
-function state.merge_package_opts()
+--- When `hold_unknown` is true (pending package installs), options for not-yet-declared plugins are
+--- retained without emitting pre-install `unknown plugin` warnings and revalidated after install.
+function state.merge_package_opts(plugins, hold_unknown)
 	local check = state.check_config
-	check(nil, nil, true)
+	local checked_plugins = check(plugins, nil, true, hold_unknown == true)
 	local layer = {}
+	held_pending_opts = {}
 	for _, p in ipairs(pending_opts) do
-		check({ plugins = p.opts }, "package " .. p.id)
-		for plugin, o in pairs(p.opts) do
-			if type(plugin) == "string" and type(o) == "table" then
-				layer[plugin] = layer[plugin] or {}
-				merge(layer[plugin], deepcopy(o))
+		if hold_unknown then
+			local ready, held = {}, {}
+			for plugin, o in pairs(p.opts) do
+				if type(plugin) == "string" and plugin_is_declared(plugin) then
+					ready[plugin] = o
+				else
+					held[plugin] = deepcopy(o)
+				end
+			end
+			if next(ready) ~= nil then
+				check({ plugins = ready }, "package " .. p.id)
+				for plugin, o in pairs(ready) do
+					if type(plugin) == "string" and type(o) == "table" then
+						layer[plugin] = layer[plugin] or {}
+						merge_plugin_table(layer[plugin], deepcopy(o), plugin)
+					end
+				end
+			end
+			if next(held) ~= nil then
+				held_pending_opts[#held_pending_opts + 1] = { id = p.id, opts = held }
+				for plugin, o in pairs(held) do
+					if type(plugin) == "string" and type(o) == "table" then
+						layer[plugin] = layer[plugin] or {}
+						merge_plugin_table(layer[plugin], deepcopy(o), plugin)
+					end
+				end
+			end
+		else
+			check({ plugins = p.opts }, "package " .. p.id)
+			for plugin, o in pairs(p.opts) do
+				if type(plugin) == "string" and type(o) == "table" then
+					layer[plugin] = layer[plugin] or {}
+					merge_plugin_table(layer[plugin], deepcopy(o), plugin)
+				end
 			end
 		end
 	end
 	pending_opts = {}
-	return layer
+	return layer, checked_plugins
+end
+
+function state.has_held_package_validation()
+	return #held_pending_opts > 0 or (state.has_deferred_plugins and state.has_deferred_plugins() == true)
+end
+
+--- Revalidate pending deferred and package options once `install_packages` has materialized
+--- package definitions. Returns the updated `plugins` table if any held plugin entries changed.
+function state.revalidate_held_opts(plugins)
+	local check = state.check_config
+	local held = held_pending_opts
+	held_pending_opts = {}
+	local has_deferred = state.has_deferred_plugins and state.has_deferred_plugins() == true
+	if #held == 0 and not has_deferred then
+		return nil
+	end
+	local package_layer = {}
+	for _, p in ipairs(held) do
+		check({ plugins = p.opts }, "package " .. p.id)
+		for plugin, o in pairs(p.opts) do
+			if type(plugin) == "string" and plugin_is_declared(plugin) and next(state.plugin_defaults) ~= nil then
+				package_layer[plugin] = package_layer[plugin] or {}
+				if type(o) == "table" then
+					merge_plugin_table(package_layer[plugin], deepcopy(o), plugin)
+				end
+			end
+		end
+	end
+	return check(type(plugins) == "table" and plugins or {}, nil, true, false, package_layer)
 end
