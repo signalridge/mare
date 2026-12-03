@@ -181,7 +181,16 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
         let before: String = eval(&h, "return S:info().session_id").await;
         for arg in ["arch1111-x", "oldwork", "arch1"] {
             exec(&h, "N = {}").await;
-            exec(&h, &format!(r#"CM:run("/resume {arg}")"#)).await;
+            exec(
+                &h,
+                &format!(
+                    r#"
+                    local ok, err = pcall(CM.run, CM, "/resume {arg}")
+                    assert(not ok and tostring(err):find("is archived", 1, true), tostring(err))
+                "#
+                ),
+            )
+            .await;
             wait_until(WAIT_SECS, "the refusal", || {
                 let h = h.clone();
                 async move { notices(&h).await.contains("is archived") }
