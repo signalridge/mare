@@ -429,6 +429,14 @@ fn tokens_for_completion() {
     assert_eq!(e.current_token(), None);
     typ(&mut e, "x\"y z");
     assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
+    // single-quoted reference (e.g. paths containing `"` completed with `@'...'`) also preserves spaces
+    e.clear();
+    typ(&mut e, "see @'dir \"dq\"/fi");
+    assert_eq!(e.current_token(), Some((4, "@'dir \"dq\"/fi".into())));
+    // escaped double quote inside `@"..."` also stays part of the unclosed token
+    e.clear();
+    typ(&mut e, "see @\"both \\\"q\\\" 's'/fi");
+    assert_eq!(e.current_token(), Some((4, "@\"both \\\"q\\\" 's'/fi".into())));
 }
 
 /// The input box draws with `theme.border` (`mare.o.border`); the default is the rounded box.

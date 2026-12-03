@@ -752,16 +752,20 @@ impl Renderer {
             let Some(row) = slot.as_deref() else {
                 continue; // identical to self.prev[i]
             };
+            let filled = lines.get(i).is_some_and(|l| l.fill_bg.is_some());
             if i < have {
                 let old = &self.prev[i];
                 if old == row {
                     continue;
                 }
-                // first differing cell; with equal widths also trim the common suffix
+                // First differing cell. Only skip EOL erase (`\x1b[K`) for a middle-only
+                // ASCII edit at unchanged total width (`ow == nw`), so width desyncs or
+                // non-ASCII glyph width mismatches never leave stale right-edge cells behind.
                 let fc = old.iter().zip(row.iter()).take_while(|(a, b)| a == b).count();
                 let (ow, nw) = (cells_width(old), cells_width(row));
+                let ascii_only = old.iter().chain(row.iter()).all(|c| c.text.as_str().is_ascii());
                 let mut end = row.len();
-                if ow == nw {
+                if ow == nw && ascii_only && !filled {
                     let common = old.iter().rev().zip(row.iter().rev()).take_while(|(a, b)| a == b).count();
                     end = (row.len() - common).max(fc);
                 }
@@ -771,7 +775,7 @@ impl Renderer {
                 if fc < end {
                     s.push_str(&cells_ansi(&row[fc..end], self.color));
                 }
-                if nw < ow {
+                if !filled && (end == row.len() || nw != ow || !ascii_only) {
                     s.push_str("\x1b[0m\x1b[K");
                 }
             } else {
@@ -791,6 +795,9 @@ impl Renderer {
                     }
                 }
                 s.push_str(&cells_ansi(row, self.color));
+                if !filled {
+                    s.push_str("\x1b[0m\x1b[K");
+                }
             }
         }
         if new_rows.len() < have {
@@ -1344,5 +1351,36 @@ mod tests {
     fn render_caps_scroll_region_follows_non_empty_zellij_marker() {
         assert!(!mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(String::new)));
         assert!(mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(|| "0".into())));
+    }
+
+    #[test]
+    fn differential_redraw_and_newly_grown_rows_always_clear_to_eol() {
+        // Simulates a width desync (e.g. `stty cols 150` in a 155-col terminal) or terminal
+        // glyph width disagreement: even when `nw >= ow` (such as a row with ambiguous/emoji/
+        // non-ASCII ellipsis growing over stale wider cells, or a newly grown row `i >= have`),
+        // differential redraw must emit `\x1b[0m\x1b[K` so no stale right-side cells survive.
+        let mut t = r(40, 10);
+        t.frame(&[], &lines(&["hdr", "row one", "row two"]), None);
+        // 1. Overwrite a shorter old row ("row two", 7 cells) with a slightly wider non-filled row
+        //    ("bg3 … 24s", containing non-ASCII ellipsis and nw > ow) -> must still emit \x1b[0m\x1b[K!
+        let grow_same_slot = s(t.frame(&[], &lines(&["hdr", "row one", "bg3 … 24s"]), None));
+        assert!(
+            grow_same_slot.contains("\x1b[0m\x1b[K"),
+            "redrawing a slot with non-ASCII / nw >= ow must clear to EOL: {grow_same_slot:?}"
+        );
+        // 2. Grow live rows (`i >= have`) with a shorter dock line -> new row must clear to EOL
+        //    so stale physical terminal cells on that row cannot survive.
+        let new_row = s(t.frame(&[], &lines(&["hdr", "row one", "bg3 … 24s", "new dock row"]), None));
+        assert!(
+            new_row.contains("new dock row") && new_row.contains("\x1b[0m\x1b[K"),
+            "newly grown live row must clear to EOL: {new_row:?}"
+        );
+        // 3. Redraw equal-width non-ASCII row (`nw == ow`) where terminal glyph width can differ.
+        t.frame(&[], &lines(&["└───1 [general]"]), None);
+        let non_ascii_eq = s(t.frame(&[], &lines(&["abc─1 [general]"]), None));
+        assert!(
+            non_ascii_eq.contains("\x1b[0m\x1b[K"),
+            "equal-width non-ASCII redraw must clear to EOL rather than relying on suffix skip: {non_ascii_eq:?}"
+        );
     }
 }

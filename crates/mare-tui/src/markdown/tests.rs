@@ -877,3 +877,40 @@ fn narrow_header_only_table_falls_back_to_source_instead_of_dropping_rows() {
         "narrow table with body row should still use KV layout: {kv_plain:?}"
     );
 }
+
+#[test]
+fn streaming_markdown_holds_incomplete_table_and_inline_code_fragments() {
+    let theme = Theme::default();
+
+    // 1. Streaming a table must not flash raw `| Col |` or `|---|` syntax before the delimiter
+    //    row completes, then must render cleanly as a formatted table once complete.
+    let mut sm = StreamingMarkdown::new();
+    sm.push("Intro\n\n| Subagent | Output |\n|---");
+    let mid: String = sm.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(mid.contains("Intro"), "{mid:?}");
+    assert!(!mid.contains("|---|") && !mid.contains("| Subagent |"), "raw table flashed mid-stream: {mid:?}");
+
+    sm.push("|---|\n| explore | ok |\n");
+    let done: String = sm.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(done.contains("Subagent") && done.contains("explore") && done.contains("━━"), "{done:?}");
+    assert!(!done.contains("|---|"), "{done:?}");
+
+    // 2. Streaming incomplete inline code must not flash a stray backtick while unclosed, and
+    //    both closed spans and finished streams still render everything.
+    let mut bt = StreamingMarkdown::new();
+    bt.push("Call `my_fn");
+    let partial: String = bt.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(!partial.contains('`'), "raw stray backtick flashed mid-stream: {partial:?}");
+    bt.push("` now");
+    let closed: String = bt.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(closed.contains("my_fn") && closed.contains("now") && !closed.contains('`'), "{closed:?}");
+
+    // 3. When stream finishes with an unmatched backtick, finished render shows full text.
+    let mut fin = StreamingMarkdown::new();
+    fin.push("Literal `backtick");
+    let live_fin: String = fin.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(!live_fin.contains('`'), "{live_fin:?}");
+    fin.set_finished(true);
+    let final_fin: String = fin.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+    assert!(final_fin.contains("`backtick"), "finished block must release unmatched backtick: {final_fin:?}");
+}

@@ -205,7 +205,10 @@ async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_whe
         let dock_lone = screen.lines().position(|l| l.contains("lone-worker")).unwrap();
         let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
         assert!(todo_row < editor_top, "todo strip stays above editor:\n{screen}");
-        assert!(editor_bot < dock_wf && dock_wf < dock_lone && dock_lone < status_row, "task dock renders below editor and above status:\n{screen}");
+        assert!(
+            editor_bot < status_row && status_row < dock_wf && dock_wf < dock_lone,
+            "status renders between editor and task dock:\n{screen}"
+        );
         drop(t);
 
         // With `tasks` disabled, `agent-approvals` renders its fallback line below editor.
@@ -229,7 +232,10 @@ async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_whe
             .unwrap();
         let fb_line = fb_screen.lines().position(|l| l.contains("approval needed: fallback-worker")).unwrap();
         let fb_status = fb_screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
-        assert!(fb_bot < fb_line && fb_line < fb_status, "fallback line sits in below-editor slot:\n{fb_screen}");
+        assert!(
+            fb_bot < fb_status && fb_status < fb_line,
+            "fallback line sits below status row:\n{fb_screen}"
+        );
         drop(fb);
 
         // Live reload toggling `tasks` on -> off -> on preserves active subtasks and queued waiting approvals across handoff.
@@ -1246,6 +1252,54 @@ async fn dock_unfocused_hints_tight_budget_no_eviction_grey_hint_and_focus_resto
             s.contains("● 3 agents") && !s.contains("↓")
         })
         .await;
+    })
+    .await;
+}
+
+/// Issue #799: in default layout order, `status` sits directly under the editor above
+/// `below-editor`, so starting and finishing background agents never shifts the status line row,
+/// and <Down> from the editor still focuses the dock cleanly (even at 24 rows).
+#[tokio::test]
+async fn default_order_keeps_status_row_constant_above_tasks_dock_across_agent_lifecycle() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.until("initial prompt and status ready", |s| s.contains("Faux Echo")).await;
+        t.vt.dismiss_notices();
+        t.step().await;
+        let baseline_screen = t.screen();
+        let baseline_editor_bot =
+            baseline_screen.lines().collect::<Vec<_>>().into_iter().rposition(|l| l.contains("╰─")).unwrap();
+        let baseline_status_row = baseline_screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+        assert_eq!(baseline_status_row, baseline_editor_bot + 1, "{baseline_screen}");
+
+        // Start 3 background tasks sequentially and ensure the status line row stays constant.
+        for (id, label) in [("s1", "bg-worker-1"), ("s2", "bg-worker-2"), ("s3", "bg-worker-3")] {
+            t.vt.host.emit_json("subagent/started", json!({ "subagent_id": id, "label": label })).await;
+            t.until("task visible", |s| s.contains(label)).await;
+            let screen = t.screen();
+            let editor_bot = screen.lines().collect::<Vec<_>>().into_iter().rposition(|l| l.contains("╰─")).unwrap();
+            let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+            let dock_row = screen.lines().position(|l| l.contains(label)).unwrap();
+            assert_eq!(status_row, baseline_status_row, "status row jumped on {id}:\n{screen}");
+            assert_eq!(status_row, editor_bot + 1, "{screen}");
+            assert!(status_row < dock_row, "dock must sit below status row:\n{screen}");
+        }
+
+        // <Down> from editor focuses the dock below the status bar, and Esc blurs it.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down focuses dock below status", |s| s.contains("▸") && s.contains("Enter to view")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc unfocuses dock", |s| !s.contains("Enter to view")).await;
+
+        // Finish all 3 tasks sequentially and confirm the status row stays fixed throughout.
+        for (id, label) in [("s3", "bg-worker-3"), ("s2", "bg-worker-2"), ("s1", "bg-worker-1")] {
+            t.vt.host.emit_json("subagent/completed", json!({ "subagent_id": id, "status": "completed" })).await;
+            t.until("task removed", |s| !s.contains(label)).await;
+            let screen = t.screen();
+            let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+            assert_eq!(status_row, baseline_status_row, "status row jumped when {id} finished:\n{screen}");
+        }
     })
     .await;
 }

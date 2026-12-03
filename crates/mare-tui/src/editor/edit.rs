@@ -353,14 +353,38 @@ impl Editor {
     }
 
     /// Whitespace-delimited token before the cursor on the current line: (byte start, token).
-    /// An unclosed `@"path with spaces` (the quoted file reference) is one token.
+    /// An unclosed `@"path with spaces` or `@'path with spaces` (quoted file reference,
+    /// supporting `\"` / `\'` / `\\` escapes inside quotes) is one token.
     pub fn current_token(&self) -> Option<(usize, String)> {
         let line = &self.lines[self.row];
         let before = &line[..self.col];
-        if let Some(q) = before.rfind("@\"")
-            && (q == 0 || before[..q].ends_with(char::is_whitespace))
-            && !before[q + 2..].contains('"')
-        {
+        let mut best: Option<usize> = None;
+        for (qmark, qchar) in [("@\"", '"'), ("@'", '\'')] {
+            let mut search = before;
+            while let Some(q) = search.rfind(qmark) {
+                if (q == 0 || search[..q].ends_with(char::is_whitespace)) && best.is_none_or(|b| q > b) {
+                    let rest = &before[q + 2..];
+                    let mut closed = false;
+                    let mut chars = rest.chars();
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            let _ = chars.next();
+                            continue;
+                        }
+                        if c == qchar {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if !closed {
+                        best = Some(q);
+                    }
+                    break;
+                }
+                search = &search[..q];
+            }
+        }
+        if let Some(q) = best {
             return Some((q, before[q..].to_string()));
         }
         let start =

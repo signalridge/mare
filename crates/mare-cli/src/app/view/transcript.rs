@@ -15,6 +15,7 @@ fn count_plugin_child_renders(_n: usize) {}
 
 pub(in crate::app) struct TranscriptCache {
     width: usize,
+    viewport_rows: usize,
     theme_gen: u64,
     theme: Theme,
     /// blocks rendered into `prefix`
@@ -35,6 +36,7 @@ pub(in crate::app) struct PluginTranscriptCache {
     help: String,
     structured: bool,
     width: usize,
+    viewport_rows: usize,
     theme_gen: u64,
     theme: Theme,
     children: Vec<CachedPluginChild>,
@@ -294,9 +296,20 @@ impl App {
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
         let help = self.view_default_help();
+        let page = self.height.saturating_sub(1).max(1);
+        let structured = self.transcript.has_structured_chrome();
+        let body_rows = if structured {
+            let (hdr, btm, _) = self.transcript_chrome_lines(w, &theme, frame);
+            let search_rows = usize::from(self.transcript.search.is_some());
+            self.height.saturating_sub(hdr.len() + btm.len() + search_rows).max(1)
+        } else if self.transcript.search.is_some() {
+            page.saturating_sub(1).max(1)
+        } else {
+            page
+        };
+        let _vp = mare_tui::image::viewport_rows(body_rows);
         if let Some(s) = &self.transcript.src {
             let _measure = mare_tui::image::measure_only();
-            let structured = self.transcript.has_structured_chrome();
             let header_help = if structured { String::new() } else { self.view_keys_help().unwrap_or(help) };
             let theme_gen = mare_shared::style::theme_gen();
 
@@ -307,6 +320,7 @@ impl App {
                         && c.help == header_help
                         && c.structured == structured
                         && c.width == w
+                        && c.viewport_rows == body_rows
                         && c.theme_gen == theme_gen
                         && c.theme == *theme
                 });
@@ -364,6 +378,7 @@ impl App {
                     help: header_help,
                     structured,
                     width: w,
+                    viewport_rows: body_rows,
                     theme_gen,
                     theme: (*theme).clone(),
                     children: next_children,
@@ -393,15 +408,18 @@ impl App {
         // committed blocks never change: render them once per open overlay (and width/theme)
         let theme_gen = mare_shared::style::theme_gen();
         let committed = self.committed.min(self.blocks.len());
-        let stale = self
-            .transcript
-            .cache
-            .as_ref()
-            .is_none_or(|c| c.width != w || c.theme_gen != theme_gen || c.theme != *theme || c.blocks > committed);
+        let stale = self.transcript.cache.as_ref().is_none_or(|c| {
+            c.width != w
+                || c.viewport_rows != body_rows
+                || c.theme_gen != theme_gen
+                || c.theme != *theme
+                || c.blocks > committed
+        });
         if stale {
             self.transcript.visible_anim = None;
             self.transcript.cache = Some(TranscriptCache {
                 width: w,
+                viewport_rows: body_rows,
                 theme_gen,
                 theme: (*theme).clone(),
                 blocks: 0,
@@ -1149,6 +1167,7 @@ impl App {
         if let Some(s) = &self.transcript.src {
             let node = &s.node;
             let header_offset = if structured { 0 } else { 2 };
+            let _vp = mare_tui::image::viewport_rows(body_rows.max(1));
             let _window = mare_tui::image::window(
                 top.saturating_sub(header_offset),
                 (top + body_rows).saturating_sub(header_offset),
@@ -1165,6 +1184,7 @@ impl App {
         } else {
             let committed = self.committed.min(self.blocks.len());
             let mut visible_anim = false;
+            let _vp = mare_tui::image::viewport_rows(body_rows.max(1));
             for (block, start, _count) in lines.first_intersecting(top) {
                 if start >= top + body_rows {
                     break;
@@ -1190,6 +1210,8 @@ impl App {
             }
             self.transcript.visible_anim = Some((visible_anim, top, body_rows));
         }
+        let body_end = (body_start + body_rows).min(screen.len());
+        mare_tui::image::strip_clipped_raw_images(&mut screen[body_start..body_end]);
         let mut composer_screen_cursor = None;
         if structured {
             let btm_start = screen.len().saturating_sub(btm_len + search_rows);

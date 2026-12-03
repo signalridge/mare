@@ -329,19 +329,36 @@ impl Term {
 
     /// Everything the terminal holds: scrollback (oldest first) and the visible screen.
     pub(in crate::suite) fn history(&mut self) -> String {
-        let rows = self.parser.screen().size().0.get() as usize;
+        let (rows_u16, cols_u16) = self.parser.screen().size();
+        let rows = rows_u16.get() as usize;
+        let cols = cols_u16.get();
         self.parser.screen_mut().set_scrollback(usize::MAX);
         let max = self.parser.screen().scrollback();
         let mut out = String::new();
         let mut off = max;
         loop {
             self.parser.screen_mut().set_scrollback(off);
-            let c = self.parser.screen().contents();
-            // at offset `off` the top `off.min(rows)` rows come from scrollback
+            let screen = self.parser.screen();
+            // At offset `off`, only the top `off.min(rows)` physical terminal rows come from
+            // scrollback. Count physical rows (not `\n`-joined `contents().lines()`), otherwise a
+            // soft-wrapped line in scrollback steals rows from the next window / visible screen.
             let take = if off == 0 { rows } else { off.min(rows) };
-            for l in c.lines().take(take) {
-                out.push_str(l);
-                out.push('\n');
+            let physical_rows: Vec<(String, bool)> = screen
+                .rows(0, cols)
+                .take(take)
+                .enumerate()
+                .map(|(r, text)| (text, screen.row_wrapped(r as u16)))
+                .collect();
+            let limit = if off == 0 {
+                physical_rows.iter().rposition(|(text, wrapped)| !text.is_empty() || *wrapped).map_or(0, |i| i + 1)
+            } else {
+                physical_rows.len()
+            };
+            for (text, wrapped) in physical_rows.into_iter().take(limit) {
+                out.push_str(&text);
+                if !wrapped {
+                    out.push('\n');
+                }
             }
             if off == 0 {
                 break;

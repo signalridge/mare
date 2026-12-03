@@ -495,6 +495,7 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
         AppMsg::ClipboardPasteReady { sequence, target, report_error, result } => {
             app.handle_clipboard_paste_ready(sequence, target, report_error, result);
         }
+        AppMsg::CommandOutcome(sent_gen, outcome) => app.handle_command_outcome(sent_gen, outcome),
     }
 }
 
@@ -802,6 +803,10 @@ pub(crate) async fn step_loop(
             state.dirty = true;
         }
         Some(msg) = app_rx.recv() => {
+            // Drain any UI commands emitted by a slash command before checking `ui_feedback_gen`.
+            while let Ok(c) = ui_rx.try_recv() {
+                app.handle_cmd(c);
+            }
             handle_app_msg(app, msg);
             state.dirty = true;
         }

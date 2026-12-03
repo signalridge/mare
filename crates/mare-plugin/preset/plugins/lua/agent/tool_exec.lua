@@ -305,6 +305,8 @@ return function(D)
 		if res.refused then
 			-- never started (denied, invalid, blocked): no tool/after, no truncation
 			res.refused = nil
+			res.details = type(res.details) == "table" and res.details or {}
+			res.details.denied = true
 			res._mare_result_status = "denied"
 			return res
 		end
