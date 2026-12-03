@@ -765,6 +765,38 @@ def step_slash_commands(d: Driver, cap: Capture, timeout_s: float) -> str:
     return "captured and closed /help, /status, /usage, and the /model picker"
 
 
+def side_has_reply(screen: str, prompt_text: str = "") -> bool:
+    """Return True once the /side view shows an assistant reply after `You:`."""
+    if "SIDE" not in screen:
+        return False
+    lines = screen.splitlines()
+    side_idx = next((i for i, line in enumerate(lines) if "SIDE" in line), -1)
+    if side_idx < 0:
+        return False
+    after_side = lines[side_idx + 1 :]
+    after_text = "\n".join(after_side)
+    if "Empty session side reply" in after_text or "Post-turn side reply" in after_text:
+        return True
+    you_indices = [i for i, line in enumerate(after_side) if line.lstrip().startswith("You:")]
+    if not you_indices:
+        return False
+    rest = after_side[you_indices[-1] + 1 :]
+    saw_blank = False
+    for line in rest:
+        stripped = line.strip()
+        if line.lstrip().startswith("╭"):
+            break
+        if not stripped:
+            saw_blank = True
+            continue
+        if not saw_blank and prompt_text and stripped in prompt_text:
+            continue
+        if stripped.startswith(("Parent:", "Ready for a side question", "Thinking", "Working", "╭", "│", "╰")):
+            continue
+        return True
+    return False
+
+
 def step_empty_side(d: Driver, cap: Capture, timeout_s: float) -> str:
     before = d.read_visible()
     d.send_line("/side Quick hello from an empty session")
@@ -773,7 +805,7 @@ def step_empty_side(d: Driver, cap: Capture, timeout_s: float) -> str:
         timeout_s,
         "/side reply completion",
         require_change_from=before,
-        extra_pred=lambda s: "SIDE" in s and ("●" in s or "Empty session side reply" in s),
+        extra_pred=lambda s: side_has_reply(s, "Quick hello from an empty session"),
         settle_s=0.8,
     )
     cap("open")
@@ -853,7 +885,7 @@ def step_side_after_turn(d: Driver, cap: Capture, timeout_s: float) -> str:
         timeout_s,
         "/side reply after turn",
         require_change_from=before,
-        extra_pred=lambda s: "SIDE" in s and ("●" in s or "Post-turn side reply" in s),
+        extra_pred=lambda s: side_has_reply(s, "What file did we just read?"),
         settle_s=0.8,
     )
     cap("open")

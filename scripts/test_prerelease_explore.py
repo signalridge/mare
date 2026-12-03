@@ -1016,6 +1016,39 @@ class TestPrereleaseExplore(unittest.TestCase):
             self.assertIn("01_startup.txt", text)
             self.assertIn("FAIL", text)
 
+    def test_side_has_reply_handles_live_markdown_without_bullet_marker(self) -> None:
+        live_capture = (
+            "SIDE · Esc / /side back to return and discard · /side close to discard\n"
+            "Parent: finished\n"
+            "You: Quick hello from an empty session\n\n"
+            "Hello! I am here in this side conversation.\n"
+            "╭──────────────────────────────────────────────────────────────────────╮\n"
+            "│ ❯ Ask mare anything…                                                 │\n"
+            "╰──────────────────────────────────────────────────────────────────────╯\n"
+        )
+        self.assertTrue(pe.side_has_reply(live_capture, "Quick hello from an empty session"))
+
+        pending_only = (
+            "SIDE · Esc / /side back to return and discard · /side close to discard\n"
+            "Parent: finished\n"
+            "You: Quick hello from an empty\n"
+            "session\n"
+            "Thinking…\n"
+            "╭──────────────────────────────────────────────────────────────────────╮\n"
+        )
+        self.assertFalse(pe.side_has_reply(pending_only, "Quick hello from an empty session"))
+        self.assertFalse(pe.side_has_reply("no side banner here\nHello!", "Quick hello"))
+
+        main_history_above_side = (
+            "● Read 1 file\n"
+            "● Summary above side banner.\n"
+            "SIDE · Esc / /side back to return and discard · /side close to discard\n"
+            "Parent: finished\n"
+            "Ready for a side question\n"
+            "╭──────────────────────────────────────────────────────────────────────╮\n"
+        )
+        self.assertFalse(pe.side_has_reply(main_history_above_side, "What file did we just read?"))
+
 
 if __name__ == "__main__":
     unittest.main()
