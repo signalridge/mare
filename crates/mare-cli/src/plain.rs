@@ -95,6 +95,7 @@ struct Plain<'a, W: Write> {
     blocks: HashMap<u64, PlainBlock>,
     pending: Option<Pending>,
     working: Option<String>,
+    pending_prompt: Option<std::time::Instant>,
     quit: bool,
 }
 
@@ -158,6 +159,9 @@ impl<W: Write> Plain<'_, W> {
         if b.kind == "user" {
             return;
         }
+        if let Some(md) = b.md.as_mut() {
+            md.set_finished(true);
+        }
         let lines = self.render_block(&mut b);
         let rows: Vec<Line> = lines.into_iter().skip(b.printed).collect();
         if !rows.is_empty() {
@@ -203,11 +207,15 @@ impl<W: Write> Plain<'_, W> {
             UiCmd::Working { label, .. } => {
                 let was_idle = self.working.is_none();
                 self.working = label;
+                if self.working.is_some() {
+                    self.pending_prompt = None;
+                }
                 if was_idle && self.working.is_some() {
                     self.say(&format!("(working… {} interrupts)", mare_shared::bindings::key_label("ctrl+c")));
                 }
                 if !was_idle && self.working.is_none() {
-                    self.prompt();
+                    // Defer the next `> ` prompt until trailing `turn_end` blocks settle.
+                    self.pending_prompt = Some(std::time::Instant::now() + std::time::Duration::from_millis(35));
                 }
             }
             UiCmd::Select { title, items, selected, multi, kind, body, reply, tabs, tab, modal_id, .. } => {
@@ -261,8 +269,25 @@ impl<W: Write> Plain<'_, W> {
                         };
                         self.say(&format!("{mark}{:>3}. {}{detail}", n + 1, it.label));
                         if let Some(node) = &it.preview {
+                            let label_trim = it.label.trim();
+                            let detail_trim = it.detail.as_deref().unwrap_or("").trim();
                             for line in render_node(node, self.width().saturating_sub(6), &self.theme(), STATIC_FRAME) {
-                                self.say(&format!("      {}", line.plain()));
+                                let raw_plain = line.plain();
+                                let trimmed = raw_plain.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let dup_label = !label_trim.is_empty()
+                                    && (trimmed == label_trim || label_trim.starts_with(trimmed));
+                                let dup_detail = !detail_trim.is_empty()
+                                    && (trimmed == detail_trim
+                                        || detail_trim
+                                            .strip_prefix(trimmed)
+                                            .is_some_and(|rest| rest.starts_with(" · ")));
+                                if dup_label || dup_detail {
+                                    continue;
+                                }
+                                self.say(&format!("      {raw_plain}"));
                             }
                         }
                     }
@@ -493,7 +518,8 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     initial: Option<String>,
     interactive: bool,
 ) -> i32 {
-    let mut p = Plain { out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+    let mut p =
+        Plain { out, ui, blocks: HashMap::new(), pending: None, working: None, pending_prompt: None, quit: false };
     host.restore_startup_gc();
     p.say("mare (plain mode for TERM=dumb) — type a message, Enter sends; /exit quits");
     for (p2, level) in host.startup_notices() {
@@ -539,6 +565,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
             p.prompt();
             prompted = true;
         }
+        let prompt_at = p.pending_prompt;
         tokio::select! {
             biased;
             Some(cmd) = rx.recv() => {
@@ -549,9 +576,21 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
                     p.handle(c);
                     if eof { p.cancel_pending(); }
                 }
+                if p.pending_prompt.is_some() {
+                    p.pending_prompt = Some(std::time::Instant::now() + std::time::Duration::from_millis(35));
+                }
+            }
+            _ = async {
+                if let Some(deadline) = prompt_at {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                }
+            }, if prompt_at.is_some() && !eof => {
+                p.pending_prompt = None;
+                p.prompt();
             }
             line = lines.next_line(), if !eof => match line {
                 Ok(Some(l)) => {
+                    p.pending_prompt = None;
                     quiet_since = std::time::Instant::now();
                     if !p.answer(&l) && !l.trim().is_empty() {
                         let h = host.clone();
@@ -609,7 +648,15 @@ mod tests {
     async fn plain_multi_select_returns_all_chosen_indices() {
         let ui = UiShared::new();
         let mut out = Vec::new();
-        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+        let mut p = Plain {
+            out: &mut out,
+            ui,
+            blocks: HashMap::new(),
+            pending: None,
+            working: None,
+            pending_prompt: None,
+            quit: false,
+        };
         let (tx, rx) = oneshot::channel();
         p.handle(UiCmd::Select {
             title: "Choose".into(),
@@ -649,7 +696,15 @@ mod tests {
     async fn plain_select_preserves_original_item_id_when_select_update_is_ignored() {
         let ui = UiShared::new();
         let mut out = Vec::new();
-        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+        let mut p = Plain {
+            out: &mut out,
+            ui,
+            blocks: HashMap::new(),
+            pending: None,
+            working: None,
+            pending_prompt: None,
+            quit: false,
+        };
         let (tx, rx) = oneshot::channel();
         p.handle(UiCmd::Select {
             title: "Select model".into(),
@@ -737,7 +792,11 @@ mod tests {
                 let opts = HostOptions {
                     cwd: dir.path().to_path_buf(),
                     mode: Mode::Tui,
-                    config: serde_json::json!({}),
+                    config: serde_json::json!({
+                        "plugins": {
+                            "onboarding": { "enabled": false, "plugins": false }
+                        }
+                    }),
                     load_init: false,
                     project_trusted: false,
                     args: serde_json::json!({}),
@@ -834,7 +893,15 @@ mod tests {
     fn plain_cancel_modal_clears_pending_and_input_default_works() {
         let ui = UiShared::new();
         let mut out = Vec::new();
-        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+        let mut p = Plain {
+            out: &mut out,
+            ui,
+            blocks: HashMap::new(),
+            pending: None,
+            working: None,
+            pending_prompt: None,
+            quit: false,
+        };
 
         // 1. Input with modal_id=42 is cancelled by CancelModal { modal_id: 42 }, freeing pending slot
         let (tx1, _rx1) = oneshot::channel();
@@ -882,7 +949,11 @@ mod tests {
                 let opts = HostOptions {
                     cwd: dir.path().to_path_buf(),
                     mode: Mode::Tui,
-                    config: serde_json::json!({}),
+                    config: serde_json::json!({
+                        "plugins": {
+                            "onboarding": { "enabled": false, "plugins": false }
+                        }
+                    }),
                     load_init: false,
                     project_trusted: false,
                     args: serde_json::json!({}),
@@ -905,7 +976,15 @@ mod tests {
     fn plain_sanitizes_ansi_and_hides_secret_input_default() {
         let ui = UiShared::new();
         let mut out = Vec::new();
-        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+        let mut p = Plain {
+            out: &mut out,
+            ui,
+            blocks: HashMap::new(),
+            pending: None,
+            working: None,
+            pending_prompt: None,
+            quit: false,
+        };
         p.handle(UiCmd::Notify {
             text: "alert\x1b]52;c;pwnd\x07\x1b[31m text".into(),
             level: "warn\x1b[2J".into(),
@@ -960,5 +1039,109 @@ mod tests {
         assert!(!rendered.contains('\x1b') && !rendered.contains('\x07'), "plain leaked escape chars: {rendered:?}");
         assert!(rendered.contains("Token> "), "{rendered}");
         assert!(!rendered.contains("sk-secret-default"), "secret default must never be printed: {rendered}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn plain_prompt_waits_for_turn_end_summary_and_dedups_chooser_preview() {
+        use mare_shared::ui::{BlockPatch, Node};
+        let ui = UiShared::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut out = Vec::new();
+        let mut p = Plain {
+            out: &mut out,
+            ui: ui.clone(),
+            blocks: HashMap::new(),
+            pending: None,
+            working: None,
+            pending_prompt: None,
+            quit: false,
+        };
+        let (sel_tx, _sel_rx) = oneshot::channel();
+        p.handle(UiCmd::Select {
+            title: "Plugins".into(),
+            title_right: vec![],
+            split: Default::default(),
+            items: vec![SelectItem {
+                label: "mermaid".into(),
+                detail: Some("Render diagrams · installs mmdc".into()),
+                preview: Some(Node::Lines(vec![
+                    Node::Line(Line::raw("mermaid")),
+                    Node::Line(Line::raw("Render diagrams")),
+                    Node::Line(Line::raw("Source: official")),
+                ])),
+                ..Default::default()
+            }],
+            selected: 0,
+            multi: true,
+            accept_label: None,
+            allow_search: true,
+            filter: String::new(),
+            tabs: vec![],
+            tab: 0,
+            kind: "list".into(),
+            keys: vec![],
+            body: vec![],
+            vim: false,
+            highlight: None,
+            reply: sel_tx,
+            token: 0,
+            modal_id: 0,
+            approval: false,
+            approval_subagent_id: None,
+            background: false,
+            preserve_selection: false,
+        });
+        let select_text = String::from_utf8(out).unwrap();
+        assert_eq!(select_text.matches("Render diagrams").count(), 1, "preview duplicated detail:\n{select_text}");
+        assert!(select_text.contains("Source: official"), "non-duplicate preview metadata kept:\n{select_text}");
+
+        // Verify `drive` prints `worked 3s · 5 tokens` BEFORE `> ` even when `Working(None)`
+        // arrives just ahead of the `turn_end` block.
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let dir = tempfile::tempdir().unwrap();
+                *ui.tx.write().unwrap() = Some(tx.clone());
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: Mode::Tui,
+                    config: serde_json::json!({
+                        "plugins": {
+                            "onboarding": { "enabled": false, "plugins": false }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (in_tx, in_rx) = tokio::io::duplex(64);
+                tokio::task::spawn_local(async move {
+                    let _ = tx.send(UiCmd::Working { label: Some("Thinking".into()), detail: None, background: false });
+                    tokio::task::yield_now().await;
+                    let _ = tx.send(UiCmd::Working { label: None, detail: None, background: false });
+                    tokio::task::yield_now().await;
+                    let _ = tx.send(UiCmd::BlockPush {
+                        id: 99,
+                        kind: "info".into(),
+                        patch: BlockPatch {
+                            node: Some(Node::Line(Line::raw("worked 3s · 5 tokens · 00:42"))),
+                            ..Default::default()
+                        },
+                    });
+                    let _ = tx.send(UiCmd::BlockFinish { id: 99 });
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    drop(in_tx);
+                });
+                let mut out = Vec::new();
+                let _ = drive(host.clone(), ui, rx, tokio::io::BufReader::new(in_rx), &mut out, None, true).await;
+                let text = String::from_utf8_lossy(&out);
+                let summary_pos = text.find("worked 3s · 5 tokens · 00:42").expect("summary printed");
+                let after_summary = &text[summary_pos..];
+                assert!(after_summary.contains("\n> "), "prompt must follow summary:\n{text}");
+                assert!(!text.contains("> worked 3s"), "prompt must never precede summary:\n{text}");
+                host.shutdown().await;
+            })
+            .await;
     }
 }

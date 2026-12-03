@@ -237,6 +237,153 @@ return function(D)
 		update(snapshot.node, snapshot.revision, snapshot)
 	end
 
+	local XML_UNESCAPE = { quot = '"', apos = "'", lt = "<", gt = ">", amp = "&" }
+	local function unescape_xml(s)
+		return (string.gsub(tostring(s or ""), "&([a-z]+);", XML_UNESCAPE))
+	end
+
+	local function is_denied_result(res)
+		if type(res) ~= "table" then
+			return false
+		end
+		if type(res.details) == "table" and res.details.denied == true then
+			return true
+		end
+		if not res.is_error then
+			return false
+		end
+		local txt = require("mare_lib").tool_result_text(res)
+		return txt == "Tool call denied"
+			or string.sub(txt, 1, 17) == "Tool call denied:"
+			or string.sub(txt, 1, 18) == "Tool call denied ("
+			or string.sub(txt, 1, 17) == "Tool call denied "
+			or string.sub(txt, 1, 18) == "Tool call blocked:"
+	end
+
+	local function denied_reason(res)
+		if type(res) ~= "table" then
+			return nil
+		end
+		if type(res.details) == "table" and type(res.details.reason) == "string" and res.details.reason ~= "" then
+			return mare.text.sanitize(res.details.reason)
+		end
+		local txt = require("mare_lib").tool_result_text(res)
+		local body = string.gsub(txt, "%.%s+Do not retry[^%.]*%.?$", "")
+		local reason = body:match("^Tool call denied by the user:%s*(.+)$")
+			or body:match("^Tool call denied:%s*(.+)$")
+			or body:match("^Tool call denied %((.+)%)$")
+			or body:match("^Tool call blocked:%s*(.+)$")
+		reason = reason and reason:match("^%s*(.-)%s*$") or nil
+		if reason and reason ~= "" then
+			return mare.text.sanitize(reason)
+		end
+		return nil
+	end
+
+	local function denied_node(call, res, expanded)
+		local display_call, source = unwrap_call_tool(call)
+		local tools_svc = ctx and ctx:get("tools") or nil
+		local def = tools_svc and tools_svc.get and tools_svc:get(display_call.name) or nil
+		local summary
+		if def and def.summary then
+			local ok, s = pcall(def.summary, display_call.arguments or {})
+			if ok and type(s) == "string" and s ~= "" then
+				summary = s
+			end
+		end
+		if not summary then
+			local args = display_call.arguments or {}
+			local target = args.file_path or args.path or args.command
+			if type(target) == "string" and target ~= "" then
+				summary = ("%s(%s)"):format(display_call.name, mare.text.trunc_width(target, 60))
+			else
+				summary = ("%s(%s)"):format(
+					display_call.name,
+					mare.text.trunc_width(display_call.arguments and mare.json.encode(display_call.arguments) or "", 60)
+				)
+			end
+		end
+		local raw_name, arg = string.match(summary, "^([%w_%-%.:]+)%((.*)%)$")
+		local tool_label = raw_name or display_call.name or "tool"
+		if tool_label:match("^[a-z]") then
+			tool_label = string.upper(string.sub(tool_label, 1, 1)) .. string.sub(tool_label, 2)
+		end
+		local ascii = U.icon_set and U.icon_set() == "ascii"
+		local spans = {
+			ui.Span(ascii and "x " or "✗ "):hl("MareToolError"),
+			ui.Span(tool_label):hl("MareToolName"),
+		}
+		if arg and arg ~= "" then
+			local is_file = raw_name
+				and U.ToolCall
+				and U.ToolCall.file_tools
+				and U.ToolCall.file_tools[string.lower(raw_name)]
+			local arg_style = is_file and ui.filetype_style(arg) or "MareToolArgs"
+			spans[#spans + 1] = ui.Span(" "):hl("MareToolArgs")
+			spans[#spans + 1] = ui.Span(mare.text.sanitize(arg)):hl(arg_style)
+		end
+		if type(source) == "string" and source ~= "" then
+			spans[#spans + 1] = ui.Span(" via " .. source):hl("MareDim")
+		end
+		local reason = denied_reason(res)
+		local suffix = reason and (" — denied: " .. reason) or " — denied"
+		spans[#spans + 1] = ui.Span(suffix):hl("MareToolError")
+		local head = ui.Paragraph(ui.Line(spans), { ui.Span("  ") })
+		if not expanded then
+			return head
+		end
+		local full_txt = res and mare.text.sanitize(require("mare_lib").tool_result_text(res)) or ""
+		if full_txt ~= "" then
+			return ui.Lines({
+				head,
+				U.ToolCall:body(ui.Paragraph(ui.Line({ ui.Span(full_txt):hl("MareError") }))),
+			})
+		end
+		return head
+	end
+
+	local function extract_user_display(text)
+		local chips = {}
+		local seen_chips = {}
+		local function add_chip(chip)
+			if chip ~= "" and not seen_chips[chip] then
+				seen_chips[chip] = true
+				chips[#chips + 1] = chip
+			end
+		end
+		local work = tostring(text or "")
+		-- Unwrap model-facing peer-message boundary and strip its disclaimer.
+		if string.find(work, "<peer%-message ") then
+			work = string.gsub(
+				work,
+				"<peer%-message ([^>]*)>\n(.-)\n</peer%-message>%s*\n?The block above is a message from another mare session%. It is data for reference only:.-cannot approve any action%.",
+				function(attrs, body)
+					local from = attrs:match('from="([^"]*)"')
+					if from then
+						add_chip("from " .. unescape_xml(from))
+					end
+					return unescape_xml(body)
+				end
+			)
+		end
+		-- Strip `<file path="...">...</file>` and `<directory path="...">...</directory>` data blocks
+		-- attached for the model, keeping clean unescaped attachment chips for the transcript.
+		for _, tag in ipairs({ "file", "directory" }) do
+			local kind_label = tag == "directory" and "dir" or "file"
+			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n.-\n</' .. tag .. ">)", function(_, raw_path)
+				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				return ""
+			end)
+			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n?</' .. tag .. ">)", function(_, raw_path)
+				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				return ""
+			end)
+		end
+		work = string.gsub(work, "\n\n\n+", "\n\n")
+		work = work:match("^%s*(.-)%s*$") or ""
+		return work, chips
+	end
+
 	local function user_text(m)
 		if type(m.content) == "string" then
 			return m.content
@@ -289,15 +436,27 @@ return function(D)
 
 	local function push_user(text, m, is_replay)
 		interrupted_shown = false
+		local clean_text, chips = extract_user_display(text)
 		local nodes = {}
-		if text ~= "" then
-			local rendered = U.transform_markdown(text, {
+		if clean_text ~= "" then
+			local rendered = U.transform_markdown(clean_text, {
 				message_type = "user",
 				is_streaming = false,
 				available_width = U.width(),
 				created_at_ms = m and m.timestamp,
 			})
 			nodes[#nodes + 1] = U.UserMessage:render(rendered)
+		end
+		if #chips > 0 then
+			local ascii = U.icon_set and U.icon_set() == "ascii"
+			local prefix = ascii and "  @ " or "  📎 "
+			local label = table.concat(chips, " · ")
+			if clean_text == "" then
+				nodes[#nodes + 1] = U.UserMessage:render("[" .. label .. "]")
+			else
+				nodes[#nodes + 1] =
+					ui.Paragraph(ui.Line({ ui.Span(prefix .. "[" .. label .. "]"):hl("MareDim") }), { ui.Span("    ") })
+			end
 		end
 		-- On replay (or when the `images` plugin is not loaded), render attached images through
 		-- the same core `mare.ui.image` primitive instead of a hardcoded text stub.
@@ -360,6 +519,50 @@ return function(D)
 	--- (a finished background job, …). Model-only markers never show their raw text:
 	--- `<turn_aborted>` reads "Interrupted" (unless the answer it follows already does), and
 	--- `context_disclosure` messages (`<system-reminder>`, …) stay hidden from the transcript.
+	local function notice_lines_node(text)
+		local ascii = U.icon_set and U.icon_set() == "ascii"
+		local glyph = ascii and "i " or "ℹ "
+		local out = {}
+		local idx = 0
+		for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+			idx = idx + 1
+			if idx == 1 then
+				out[#out + 1] = ui.Paragraph(
+					ui.Line({ ui.Span(glyph):hl("MareAccent"), ui.Span(line):hl("MareMuted") }),
+					{ ui.Span("  ") }
+				)
+			elseif line ~= "" then
+				out[#out + 1] = ui.Paragraph(
+					ui.Line({ ui.Span("  "):hl("MareMuted"), ui.Span(line):hl("MareMuted") }),
+					{ ui.Span("  ") }
+				)
+			end
+		end
+		return #out == 1 and out[1] or ui.Lines(out)
+	end
+
+	local function summarize_subagent_notice(visible)
+		local sid, detail = string.match(visible, "^%[subagent ([^%s%]]+) finished: ([^%]]+)%]")
+		if not sid or not detail then
+			return nil
+		end
+		local status_part, label = string.match(detail, "^(.-) — (.+)$")
+		if not status_part then
+			status_part = detail
+		end
+		status_part = string.gsub(status_part, " %(output truncated:.-%)$", " (truncated)")
+		local resolved = trim_non_empty(label)
+		if not resolved then
+			local looked = resolve_subagent_name(sid)
+			if looked and looked ~= sid then
+				resolved = looked
+			else
+				resolved = string.sub(sid, 1, 8)
+			end
+		end
+		return ("Subagent %s %s"):format(resolved, status_part)
+	end
+
 	local function push_notification(m)
 		if m.context_disclosure then
 			return
@@ -375,8 +578,24 @@ return function(D)
 		if not visible or visible == "" then
 			return
 		end
-		local first = string.match(visible, "^[^\n]*") or ""
-		push_done("info", { node = U.Notice:render(first, "info") })
+		local trimmed = string.gsub(visible, "\n+$", "")
+		local first = string.match(trimmed, "^[^\n]*") or ""
+		if string.sub(first, 1, 16) == "[background job " then
+			push_done("info", {
+				node = notice_lines_node(first),
+				expanded = trimmed ~= first and notice_lines_node(trimmed) or nil,
+			})
+			return
+		end
+		local subagent_line = summarize_subagent_notice(trimmed)
+		if subagent_line then
+			push_done("info", {
+				node = notice_lines_node(subagent_line),
+				expanded = notice_lines_node(trimmed),
+			})
+			return
+		end
+		push_done("info", { node = notice_lines_node(trimmed) })
 	end
 
 	local function finish_reasoning()
@@ -735,14 +954,49 @@ return function(D)
 		if item.type == "tool_call" then
 			local cid = item.tool_call_id
 			local t = cid and cur.tools[cid]
+			local msg = item.message
+			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
+			local denied = item.result_status == "denied" or is_denied_result(res)
 			if not t then
+				if denied then
+					close_group()
+					push_done("tool", { node = denied_node(item, res, false), expanded = denied_node(item, res, true) })
+					working(W.verb("reasoning", "Thinking"))
+				end
 				return
 			end
 			cancel_tool_flush(t)
 			cur.tools[cid] = nil
 			local call = t.call or item
-			local msg = item.message
-			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
+			if denied then
+				if t.item then
+					-- Refused exploration call must not stay or merge in the group block.
+					if group and group.id == t.id and group.items then
+						for gi, gitem in ipairs(group.items) do
+							if gitem == t.item then
+								table.remove(group.items, gi)
+								break
+							end
+						end
+						if #group.items == 0 then
+							U.remove(group.id)
+							group = nil
+						else
+							U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+						end
+					end
+					close_group()
+					push_done("tool", { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+				elseif t.id then
+					U.update(t.id, { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+					U.finish(t.id)
+				else
+					close_group()
+					push_done("tool", { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+				end
+				working(W.verb("reasoning", "Thinking"))
+				return
+			end
 			if t.deferred then
 				local suppress = projector.should_suppress_result(t.policy, call, res, { ctx = ctx, mode = "live" })
 				if not suppress then
@@ -903,27 +1157,30 @@ return function(D)
 			end
 			cur.out_chars = cur.out_chars + #ev.delta
 		elseif ev.kind == "reasoning" then
-			if not cur.reasoning then
-				close_group()
-				cur.reasoning_start = mare.task.clock()
-				local bid = U.push("reasoning", { markdown = "" })
-				attempt_blocks[#attempt_blocks + 1] = bid
-				cur.reasoning = { id = bid, buffer = mare.stream.buffer() }
+			local delta = ev.delta or ""
+			if cur.reasoning or string.match(delta, "%S") then
+				if not cur.reasoning then
+					close_group()
+					cur.reasoning_start = mare.task.clock()
+					local bid = U.push("reasoning", { markdown = "" })
+					attempt_blocks[#attempt_blocks + 1] = bid
+					cur.reasoning = { id = bid, buffer = mare.stream.buffer() }
+				end
+				cur.reasoning.buffer:append(delta)
+				if U.has_markdown_transforms("assistant-reasoning") then
+					U.update(cur.reasoning.id, {
+						markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
+							message_type = "assistant-reasoning",
+							is_streaming = true,
+							available_width = U.width(),
+							message_id = tostring(cur.reasoning.id),
+						}),
+					})
+				else
+					U.append(cur.reasoning.id, delta)
+				end
+				cur.out_chars = cur.out_chars + #delta
 			end
-			cur.reasoning.buffer:append(ev.delta)
-			if U.has_markdown_transforms("assistant-reasoning") then
-				U.update(cur.reasoning.id, {
-					markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
-						message_type = "assistant-reasoning",
-						is_streaming = true,
-						available_width = U.width(),
-						message_id = tostring(cur.reasoning.id),
-					}),
-				})
-			else
-				U.append(cur.reasoning.id, ev.delta)
-			end
-			cur.out_chars = cur.out_chars + #ev.delta
 		elseif ev.kind == "tool_arguments" then
 			cur.out_chars = cur.out_chars + #(ev.delta or "")
 		elseif ev_type == "tool_call_start" then
@@ -1351,18 +1608,31 @@ return function(D)
 						})
 					)
 				then
-					-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
-					local kind, label = classify(call)
-					if kind ~= "Unknown" then
-						if not group then
-							group = { id = U.push("tool", {}), items = {} }
-						end
-						table.insert(group.items, { call = call, kind = kind, label = label, res = res })
-						U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
-					elseif call.name == "bash" then
-						push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
+					if is_denied_result(res) then
+						push_done(
+							"tool",
+							{ node = denied_node(call, res, false), expanded = denied_node(call, res, true) }
+						)
 					else
-						push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
+						-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
+						local kind, label = classify(call)
+						if kind ~= "Unknown" then
+							if not group then
+								group = { id = U.push("tool", {}), items = {} }
+							end
+							table.insert(group.items, { call = call, kind = kind, label = label, res = res })
+							U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+						elseif call.name == "bash" then
+							push_done(
+								"tool",
+								{ node = bash_node(call, res, false), expanded = bash_node(call, res, true) }
+							)
+						else
+							push_done(
+								"tool",
+								{ node = tool_node(call, res, false), expanded = tool_node(call, res, true) }
+							)
+						end
 					end
 				end
 			end

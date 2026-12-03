@@ -111,25 +111,95 @@ fn is_diff_node(node: &Node) -> bool {
     matches!(unwrap_shared(node), Node::Diff { .. } | Node::Unified { .. })
 }
 
-fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &Theme) -> Vec<Line> {
+fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &Theme, width: usize) -> Vec<Line> {
     let ellipsis = if theme.icons == "ascii" { "..." } else { "…" };
     let key = expand_key.filter(|k| !k.is_empty());
     let mut hints = Vec::with_capacity(2);
     if clipped > 0 {
         let suffix = key.map(|k| format!(" ({k} to expand)")).unwrap_or_default();
-        hints.push(Line::styled(
+        let line = Line::styled(
             format!("{ellipsis} {clipped} more line{}{suffix}", if clipped == 1 { "" } else { "s" }),
             theme.fg("dim"),
-        ));
+        );
+        hints.push(truncate_line(&line, width));
     }
     if omitted > 0 {
         let suffix = key.map(|k| format!(" ({k} for details)")).unwrap_or_default();
-        hints.push(Line::styled(
+        let line = Line::styled(
             format!("{ellipsis} {omitted} output line{} omitted{suffix}", if omitted == 1 { "" } else { "s" }),
             theme.fg("dim"),
-        ));
+        );
+        hints.push(truncate_line(&line, width));
     }
     hints
+}
+
+fn render_tail_groups(
+    node: &Node,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+    ctx: RenderCtx,
+) -> Vec<Vec<Line>> {
+    let width = width.max(4);
+    match unwrap_shared(node) {
+        Node::Empty => vec![],
+        Node::Line(l) => vec![vec![truncate_line(&l.resolve(theme), width)]],
+        Node::Paragraph { line, indent, hard_wrap } => {
+            let resolved = line.resolve(theme);
+            let indent_spans: Vec<Span> = indent.iter().map(|s| s.resolve(theme)).collect();
+            let parts = split_line(&resolved);
+            if parts.len() <= 1 && resolved.width() <= width {
+                return vec![vec![resolved]];
+            }
+            parts
+                .into_iter()
+                .map(|part| {
+                    if *hard_wrap {
+                        mare_shared::style::wrap_line_indent_hard(&part, width, &indent_spans)
+                    } else {
+                        wrap_line_indent(&part, width, &indent_spans)
+                    }
+                })
+                .collect()
+        }
+        Node::Lines(items) => items
+            .iter()
+            .enumerate()
+            .flat_map(|(i, item)| render_tail_groups(item, width, theme, frame, expand_key, ctx.child(TAG_LINES, i)))
+            .collect(),
+        Node::Indent { first, rest, child } => {
+            let first_sp: Vec<Span> = first.iter().map(|s| s.resolve(theme)).collect();
+            let rest_sp: Vec<Span> = rest.iter().map(|s| s.resolve(theme)).collect();
+            let fw: usize = first_sp.iter().map(Span::width).sum();
+            let rw: usize = rest_sp.iter().map(Span::width).sum();
+            let inner =
+                render_tail_groups(child, width.saturating_sub(fw.max(rw)).max(4), theme, frame, expand_key, ctx);
+            let mut is_first_line = true;
+            inner
+                .into_iter()
+                .map(|group| {
+                    group
+                        .into_iter()
+                        .map(|l| {
+                            let fill = l.fill_bg;
+                            let pfx = if is_first_line {
+                                is_first_line = false;
+                                first_sp.clone()
+                            } else {
+                                rest_sp.clone()
+                            };
+                            let mut nl = l.prefixed(pfx);
+                            nl.fill_bg = fill;
+                            nl
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+        other => render_inner(other, width, theme, frame, expand_key, ctx).into_iter().map(|l| vec![l]).collect(),
+    }
 }
 
 fn render_diff_fold_lines(
@@ -172,19 +242,19 @@ fn render_diff_fold_lines(
                 let clipped = lines.len().saturating_sub(allow);
                 out.extend(lines.iter().take(allow).cloned());
                 if clipped > 0 {
-                    out.extend(clip_hints(clipped, 0, expand_key, theme));
+                    out.extend(clip_hints(clipped, 0, expand_key, theme, width));
                 }
             }
             continue;
         }
         if omitted_diff_lines > 0 {
-            out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme));
+            out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width));
             omitted_diff_lines = 0;
         }
         out.extend(rendered[i].iter().cloned());
     }
     if omitted_diff_lines > 0 {
-        out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme));
+        out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width));
     }
     out
 }
@@ -395,6 +465,35 @@ fn render_inner(
             // content and structural position (an animated spinner inside can't be cached)
             let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id, ctx.path_hash);
             let clip = || {
+                if *tail {
+                    let groups = render_tail_groups(child, width, theme, frame, expand_key, ctx);
+                    let total: usize = groups.iter().map(Vec::len).sum();
+                    if total <= *max && *omitted == 0 {
+                        return groups.into_iter().flatten().collect();
+                    }
+                    let mut kept_groups: Vec<Vec<Line>> = Vec::new();
+                    let mut kept_rows = 0usize;
+                    for g in groups.into_iter().rev() {
+                        if kept_rows + g.len() <= *max {
+                            kept_rows += g.len();
+                            kept_groups.push(g);
+                        } else if kept_groups.is_empty() {
+                            let skip = g.len().saturating_sub(*max);
+                            let partial: Vec<Line> = g.into_iter().skip(skip).collect();
+                            kept_rows = partial.len();
+                            kept_groups.push(partial);
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                    let clipped = total.saturating_sub(kept_rows);
+                    let mut hints = clip_hints(clipped, *omitted, expand_key, theme, width);
+                    for g in kept_groups.into_iter().rev() {
+                        hints.extend(g);
+                    }
+                    return hints;
+                }
                 let lines = render_inner(child, width, theme, frame, expand_key, ctx);
                 let clipped = lines.len().saturating_sub(*max);
                 if clipped == 0 && *omitted == 0 {
@@ -402,16 +501,11 @@ fn render_inner(
                 }
                 // These counts have different units: clipped screen rows are still available
                 // on expansion, whereas omitted original output lines are no longer inline.
-                let mut hints = clip_hints(clipped, *omitted, expand_key, theme);
-                if *tail {
-                    hints.extend(lines.into_iter().skip(clipped));
-                    hints
-                } else {
-                    let mut out = lines;
-                    out.truncate(*max);
-                    out.extend(hints);
-                    out
-                }
+                let hints = clip_hints(clipped, *omitted, expand_key, theme, width);
+                let mut out = lines;
+                out.truncate(*max);
+                out.extend(hints);
+                out
             };
             match key {
                 Some(k) => cache::PREVIEW.get_or_insert(k, clip),
@@ -434,7 +528,7 @@ fn render_inner(
                 }
                 let mut out = lines;
                 out.truncate(*max);
-                out.extend(clip_hints(clipped, 0, expand_key, theme));
+                out.extend(clip_hints(clipped, 0, expand_key, theme, width));
                 out
             };
             match key {
@@ -785,16 +879,16 @@ mod tests {
         let two = text(&render_node(&Node::Clip { max: 2, tail: true, omitted: 0, child: rows(4) }, 40, &theme, 0));
         assert_eq!(two[0], "… 2 more lines (ctrl+o to expand)");
         let bounded =
-            text(&render_node(&Node::Clip { max: 5, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
+            text(&render_node(&Node::Clip { max: 5, tail: false, omitted: 95, child: rows(5) }, 50, &theme, 0));
         assert_eq!(bounded.len(), 6);
         assert_eq!(bounded.last().unwrap(), "… 95 output lines omitted (ctrl+o for details)");
-        let both = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) }, 40, &theme, 0));
+        let both = text(&render_node(&Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) }, 50, &theme, 0));
         assert_eq!(both[2], "… 3 more lines (ctrl+o to expand)");
         assert_eq!(both[3], "… 95 output lines omitted (ctrl+o for details)");
 
         let rebound = text(&render_node_with_expand_key(
             &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
-            40,
+            50,
             &theme,
             0,
             Some("Ctrl+X"),
@@ -804,7 +898,7 @@ mod tests {
 
         let unbound = text(&render_node_with_expand_key(
             &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
-            40,
+            50,
             &theme,
             0,
             None,
@@ -815,7 +909,7 @@ mod tests {
         let ascii_theme = Theme { icons: "ascii".into(), ..Theme::default() };
         let ascii = text(&render_node_with_expand_key(
             &Node::Clip { max: 2, tail: false, omitted: 95, child: rows(5) },
-            40,
+            50,
             &ascii_theme,
             0,
             Some("Ctrl+X"),
@@ -1061,5 +1155,53 @@ mod tests {
             let key = cache::code_diff_key(1, &(old, new, path.as_deref()), 80, &theme);
             let _ = cache::CODE_DIFF.get_or_insert(key, || panic!("diff {i} must stay in CODE_DIFF cache (>128)"));
         }
+    }
+
+    #[test]
+    fn clip_hints_are_truncated_to_pane_width_and_tail_clip_aligns_logical_lines() {
+        let theme = Theme::default();
+        // 1. Inside an indent prefix (2 cells) at width 36, clip hint must fit within 34 cells
+        //    so total line width <= 36 (no terminal soft-wrap onto column 0).
+        let child = Node::Lines((1..=8).map(|i| Node::Line(Line::raw(format!("line {i}")))).collect());
+        let clipped = render_node_with_expand_key(
+            &Node::Indent {
+                first: vec![Span::raw("  ")],
+                rest: vec![Span::raw("  ")],
+                child: Box::new(Node::Clip { max: 2, tail: false, omitted: 0, child: Box::new(child) }),
+            },
+            36,
+            &theme,
+            0,
+            Some("Ctrl+O"),
+        );
+        for l in &clipped {
+            assert!(l.width() <= 36, "clipped hint exceeded pane width 36 (w={}): {:?}", l.width(), l.plain());
+        }
+        let hint_row = clipped.last().unwrap().plain();
+        assert!(hint_row.starts_with("  … 6 more lines"), "{clipped:?}");
+
+        // 2. Tail clip keeps whole wrapped logical lines instead of starting mid-logical line.
+        let tail_child = Node::Lines(vec![
+            Node::Paragraph {
+                line: Line::raw("alpha_word_1 alpha_word_2 alpha_word_3 alpha_word_4"),
+                indent: vec![],
+                hard_wrap: false,
+            },
+            Node::Line(Line::raw("final row")),
+        ]);
+        let tail_clipped = render_node_with_expand_key(
+            &Node::Clip { max: 2, tail: true, omitted: 0, child: Box::new(tail_child) },
+            20,
+            &theme,
+            0,
+            Some("Ctrl+O"),
+        );
+        let tail_plain: Vec<String> = tail_clipped.iter().map(Line::plain).collect();
+        // First paragraph wraps into 3 rows at width 20; skipping whole logical lines leaves only "final row".
+        assert!(
+            tail_plain.iter().any(|l| l.contains("final row"))
+                && !tail_plain.iter().any(|l| l.contains("alpha_word_4")),
+            "tail clip must not start mid-logical line: {tail_plain:?}"
+        );
     }
 }

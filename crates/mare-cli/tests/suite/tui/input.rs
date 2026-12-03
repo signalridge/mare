@@ -841,7 +841,7 @@ async fn shell_mode_evicted_wrapped_output_separates_folded_rows_and_omitted_lin
             nodes.len() == 1 && shell_body_text(&nodes[0].0).contains("wrapped-100")
         }).await;
         let theme = mare_shared::style::Theme::default();
-        let width = 40;
+        let width = 50;
         let render = |node: &Node| mare_tui::render::render_node(node, width, &theme, 0);
         let nodes = t.vt.tool_block_nodes();
         let before = find_clip(&nodes[0].0).unwrap();
@@ -3554,6 +3554,109 @@ async fn completion_replacement_reply_clears_rendered_visible_before_next_render
         assert_eq!(eval::<i64>(&t.vt.host, "return #REPL_SUBMITTED").await, 1);
         assert_eq!(eval::<String>(&t.vt.host, "return REPL_SUBMITTED[1]").await, "@ab");
         assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}
+
+/// Issue #796 + #784 attachment chip: `@` completion quotes paths containing `"` with `'...'`
+/// (and escapes `\"` when both `"` and `'` appear), attaches the file contents cleanly, and renders
+/// unescaped attachment chips without raw `<file path="...">` / `&quot;` model-facing wrappers.
+#[tokio::test]
+async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_clean_chip() {
+    local(async {
+        let script = json!([{ "text": "attached ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let emoji_dir = env.cwd.join("emoji 🚀 dir");
+            std::fs::create_dir_all(&emoji_dir).unwrap();
+            std::fs::write(emoji_dir.join("a \"dq\" (x).ts"), "export const FROM_DQ = 1;\n").unwrap();
+            std::fs::write(env.cwd.join("mix 'sq' \"dq\".ts"), "export const FROM_MIX = 2;\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            CAPTURED_USER_BLOCKS = {}
+            C.cordis:on("llm/request-before", function(ev)
+                for _, m in ipairs((ev.request and ev.request.messages) or {}) do
+                    if m.role == "user" then
+                        local parts = {}
+                        for _, b in ipairs(m.content or {}) do
+                            if b.type == "text" then parts[#parts + 1] = b.text end
+                        end
+                        CAPTURED_USER_BLOCKS[#CAPTURED_USER_BLOCKS + 1] = table.concat(parts, "\n\n")
+                    end
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @emoji");
+        t.until("emoji dir completion popup opens", |s| s.contains("emoji 🚀 dir/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @\"emoji 🚀 dir/\"",
+            "accepting directory quotes path and leaves cursor inside quotes"
+        );
+        t.vt.type_str("a");
+        t.until("dq file inside dir switches completion to single quotes", |s| {
+            s.contains("emoji 🚀 dir/a \"dq\" (x).ts")
+        })
+        .await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' ",
+            "path containing double quote must complete using single quotes without leaving stray quote"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mixed-quote completion popup escapes inner double quote", |s| s.contains("mix 'sq'")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' and @\"mix 'sq' \\\"dq\\\".ts\" ",
+            "path containing both quote chars must complete using escaped double quotes"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("attached ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("export const FROM_DQ = 1;"), "emoji dq file missing in model request:\n{req_text}");
+        assert!(
+            req_text.contains("export const FROM_MIX = 2;"),
+            "mixed quote file missing in model request:\n{req_text}"
+        );
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains("emoji 🚀 dir/a \"dq\" (x).ts"), "unescaped dq chip missing:\n{hist}");
+        assert!(!hist.contains("<file path="), "raw <file path=...> wrapper leaked:\n{hist}");
+        assert!(!hist.contains("&quot;"), "XML entity escape leaked in transcript:\n{hist}");
     })
     .await
 }

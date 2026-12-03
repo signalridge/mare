@@ -1493,3 +1493,83 @@ async fn approval_dialog_sanitizes_external_labels_in_rendered_tui() {
     })
     .await
 }
+
+/// Issue #795: tool calls denied at approval (with or without a reason) must leave a denied row in
+/// the live transcript and rebuild as denied on replay, never as a red past-tense `"Wrote ..."` row.
+#[tokio::test]
+async fn denied_tool_call_renders_denied_row_live_and_rebuilds_cleanly_after_retry() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "write", "arguments": { "path": "notes/ro.txt", "content": "one" } }],
+                "text": ""
+            },
+            { "text": "understood first denial" },
+            {
+                "tool_calls": [{ "name": "write", "arguments": { "path": "notes/ro2.txt", "content": "two" } }],
+                "text": ""
+            },
+            { "text": "understood second denial" }
+        ]);
+        let cfg =
+            json!({ "reduce_motion": true, "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 110, 26).await;
+        expose(&t.vt.host);
+        let cwd = t._env.cwd.clone();
+
+        // 1. Deny without reason (`n` -> Enter on empty reason modal, or skip reason via Esc/Enter).
+        t.submit("write first file").await;
+        t.until("first approval dialog open", |s| s.contains("Allow write?") && s.contains("notes/ro.txt")).await;
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("deny reason prompt opens", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("first reply settled", |s| s.contains("understood first denial")).await;
+        t.idle().await;
+
+        assert!(!cwd.join("notes/ro.txt").exists(), "denied first write must not touch disk");
+        let live1 = t.history();
+        assert!(
+            live1.contains("Write notes/ro.txt") && live1.contains("— denied"),
+            "live transcript missing denied row without reason:\n{live1}"
+        );
+        assert!(!live1.contains("Wrote notes/ro.txt"), "live transcript must never say Wrote:\n{live1}");
+
+        // 2. Deny with explicit reason.
+        t.submit("write second file").await;
+        t.until("second approval dialog open", |s| s.contains("Allow write?") && s.contains("notes/ro2.txt")).await;
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("second deny reason prompt opens", |s| s.contains("Tell the model why")).await;
+        t.vt.type_str("protected folder");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("second reply settled", |s| s.contains("understood second denial")).await;
+        t.idle().await;
+
+        assert!(!cwd.join("notes/ro2.txt").exists(), "denied second write must not touch disk");
+        let live2 = t.history();
+        assert!(
+            live2.contains("Write notes/ro2.txt") && live2.contains("— denied: protected folder"),
+            "live transcript missing denied row with reason:\n{live2}"
+        );
+        assert!(!live2.contains("Wrote notes/ro2.txt"), "live transcript must never say Wrote:\n{live2}");
+
+        // 3. Rebuild transcript from persisted session messages (as `/retry` / `/tree` / resume does).
+        let msgs_json: String = eval(&t.vt.host, "return mare.json.encode(C.cordis:get('agent'):messages())").await;
+        let msgs: Value = serde_json::from_str(&msgs_json).unwrap();
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("rebuilt transcript settled", |s| s.contains("understood second denial")).await;
+        let rebuilt = t.history();
+        assert!(
+            rebuilt.contains("Write notes/ro.txt") && rebuilt.contains("— denied"),
+            "rebuilt transcript missing first denied row:\n{rebuilt}"
+        );
+        assert!(
+            rebuilt.contains("Write notes/ro2.txt") && rebuilt.contains("— denied: protected folder"),
+            "rebuilt transcript missing second denied row:\n{rebuilt}"
+        );
+        assert!(
+            !rebuilt.contains("Wrote notes/ro"),
+            "rebuilt transcript must never emit red Wrote success verb for denied calls:\n{rebuilt}"
+        );
+    })
+    .await
+}

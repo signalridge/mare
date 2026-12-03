@@ -72,8 +72,9 @@ return {
 				end,
 				complete = function(ev)
 					local tok = ev.token or ""
-					-- `@"my dir/fi`: the quote only opens a path with spaces
-					local q = string.gsub(string.sub(tok, 2), '^"', "")
+					local open_q = string.match(tok, "^@([\"'])")
+					local raw = open_q and string.sub(tok, 3) or string.sub(tok, 2)
+					local q = open_q and string.gsub(raw, "\\([\\\"'])", "%1") or raw
 					local list = all_files() or {}
 					local matched
 					if q == "" then
@@ -85,18 +86,52 @@ return {
 					else
 						matched = mare.text.fuzzy(q, list, cfg.limit)
 					end
-					local unclosed_quote = string.sub(tok, 1, 2) == '@"'
-						and not string.find(string.sub(tok, 3), '"', 1, true)
+					local unclosed_quote = false
+					if open_q then
+						unclosed_quote = true
+						local j = 1
+						while j <= #raw do
+							local ch = string.sub(raw, j, j)
+							if ch == "\\" and j < #raw then
+								local nxt = string.sub(raw, j + 1, j + 1)
+								if nxt == open_q or nxt == "\\" then
+									j = j + 2
+								else
+									j = j + 1
+								end
+							elseif ch == open_q then
+								unclosed_quote = false
+								break
+							else
+								j = j + 1
+							end
+						end
+					end
+					local function format_ref(p)
+						local needs_quotes = string.find(p, "%s") ~= nil
+							or string.find(p, '"', 1, true) ~= nil
+							or string.find(p, "'", 1, true) ~= nil
+						if not needs_quotes then
+							return "@" .. p, false
+						end
+						if not string.find(p, '"', 1, true) then
+							return '@"' .. p .. '"', true
+						end
+						if not string.find(p, "'", 1, true) then
+							return "@'" .. p .. "'", true
+						end
+						local escaped = string.gsub(p, "\\", "\\\\"):gsub('"', '\\"')
+						return '@"' .. escaped .. '"', true
+					end
 					local items = {}
 					for _, p in ipairs(matched) do
 						local is_dir = string.sub(p, -1) == "/"
-						local quoted = string.find(p, "%s") ~= nil
-						local ref = quoted and ('@"' .. p .. '"') or ("@" .. p)
+						local ref, quoted = format_ref(p)
 						items[#items + 1] = {
 							label = ref,
 							insert = ref .. (is_dir and "" or " "),
 							cursor_offset = (quoted and is_dir) and (#ref - 1) or nil,
-							consume_trailing = unclosed_quote and '"' or nil,
+							consume_trailing = unclosed_quote and open_q or nil,
 							icon = ui.file_icon(p),
 							style = ui.filetype_style(p),
 						}
@@ -116,10 +151,39 @@ return {
 					break
 				end
 				local q = string.sub(text, e + 1, e + 1)
-				local close = (q == '"' or q == "'") and string.find(text, q, e + 2, true) or nil
-				if close then
-					out[#out + 1] = { path = string.sub(text, e + 2, close - 1), explicit = true }
-					i = close + 1
+				if q == '"' or q == "'" then
+					local buf, j, close = {}, e + 2, nil
+					while j <= #text do
+						local ch = string.sub(text, j, j)
+						if ch == "\\" and j < #text then
+							local nxt = string.sub(text, j + 1, j + 1)
+							if nxt == q or nxt == "\\" then
+								buf[#buf + 1] = nxt
+								j = j + 2
+							else
+								buf[#buf + 1] = ch
+								j = j + 1
+							end
+						elseif ch == q then
+							close = j
+							break
+						else
+							buf[#buf + 1] = ch
+							j = j + 1
+						end
+					end
+					if close then
+						out[#out + 1] = { path = table.concat(buf), explicit = true }
+						i = close + 1
+					else
+						local word = string.match(text, "^[^%s]+", e + 1)
+						if word then
+							local p = string.gsub(word, "[,.;:!?)]+$", "")
+							local explicit = p:find("[/\\]") ~= nil or p:sub(1, 1) == "." or p:find(".", 1, true) ~= nil
+							out[#out + 1] = { path = p, explicit = explicit }
+						end
+						i = e + 1 + #(word or "")
+					end
 				else
 					local word = string.match(text, "^[^%s]+", e + 1)
 					if word then

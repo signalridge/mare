@@ -183,17 +183,24 @@ function M.groups()
 	return out
 end
 
---- the groups as overlay lines (key column `width` cells)
+--- the groups as overlay lines (key column `width` cells minimum, widening per group with ≥2 spaces gap)
 function M.lines(width)
-	local fmt = "%-" .. tostring(width or 18) .. "s"
+	local groups = M.groups()
+	local base_w = tonumber(width) or 18
 	local lines = {}
-	for gi, g in ipairs(M.groups()) do
+	for gi, g in ipairs(groups) do
 		if gi > 1 then
 			lines[#lines + 1] = ui.Gap()
 		end
+		local col_w = base_w
+		for _, e in ipairs(g.entries) do
+			col_w = math.max(col_w, mare.text.width(e[1]) + 2)
+		end
 		lines[#lines + 1] = ui.Line({ ui.Span(g.title):hl("MareHeading") })
 		for _, e in ipairs(g.entries) do
-			lines[#lines + 1] = ui.Line({ ui.Span(fmt:format(e[1])):hl("MareAccent"), ui.Span(e[2]):hl("MareMuted") })
+			local kw = mare.text.width(e[1])
+			local key_col = e[1] .. string.rep(" ", math.max(2, col_w - kw))
+			lines[#lines + 1] = ui.Line({ ui.Span(key_col):hl("MareAccent"), ui.Span(e[2]):hl("MareMuted") })
 		end
 	end
 	return lines

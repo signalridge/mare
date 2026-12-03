@@ -49,6 +49,7 @@ impl App {
         let frame = self.anim_frame();
         let expand_key = self.editor_action_key("toggle-expand");
         let mut out = ext_lines.to_vec();
+        let _vp = mare_tui::image::viewport_rows(self.height.saturating_sub(1).max(1));
         for idx in committed_before..committed_after {
             let partial = self.blocks[idx].partial;
             if partial == 0 && (idx > 0 || !out.is_empty()) {
@@ -63,7 +64,11 @@ impl App {
                 self.height,
                 expand_key.as_deref(),
             );
-            out.extend(lines.into_iter().skip(partial));
+            let mut tail: Vec<Line> = lines.into_iter().skip(partial).collect();
+            if partial > 0 {
+                mare_tui::image::strip_clipped_raw_images(&mut tail);
+            }
+            out.extend(tail);
         }
         if let Some((idx, partial_before, partial_after)) = partial_slice {
             if partial_before == 0 && (idx > 0 || !out.is_empty()) {
@@ -274,6 +279,7 @@ impl App {
         let mut total_rows = tail_partial.as_ref().map_or(0, |(idx, r)| r.len() + usize::from(*idx > 0));
         let mut chunks: Vec<(usize, Vec<Line>)> = Vec::new();
         let mut truncated = false;
+        let _vp = mare_tui::image::viewport_rows(self.height.saturating_sub(1).max(1));
         for idx in (0..replay_committed).rev() {
             if total_rows >= collect_cap {
                 if total_rows >= cap {
@@ -347,6 +353,7 @@ impl App {
                 rows.extend(r);
             }
         }
+        mare_tui::image::strip_clipped_raw_images(&mut rows);
         self.renderer.stage_replay_with_trigger(&rows, preserve_scrollback, trigger);
         self.invalidate_cpr();
         self.sync_position_known();

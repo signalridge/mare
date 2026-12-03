@@ -111,16 +111,27 @@ pub(crate) fn write_protocol_stdout_line(line: &str) -> std::io::Result<()> {
     out.flush()
 }
 
+fn quote_at_mention_path(path: &str) -> String {
+    if !path.contains('"') {
+        format!("@\"{path}\"")
+    } else if !path.contains('\'') {
+        format!("@'{path}'")
+    } else {
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("@\"{escaped}\"")
+    }
+}
+
 fn join_prompt_args(args: &[String], cwd: &std::path::Path) -> String {
     args.iter()
         .map(|a| {
             if let Some(p) = a.strip_prefix('@')
-                && p.chars().any(char::is_whitespace)
+                && (p.chars().any(char::is_whitespace) || p.contains('"'))
                 && !p.starts_with('"')
                 && !p.starts_with('\'')
                 && std::fs::symlink_metadata(cwd.join(p)).is_ok()
             {
-                format!("@\"{p}\"")
+                quote_at_mention_path(p)
             } else {
                 a.clone()
             }
@@ -887,5 +898,16 @@ mod tests {
         let abs_arg = format!("@{}", spaced.display());
         assert_eq!(join_prompt_args(&[abs_arg], dir.path()), format!("@\"{}\"", spaced.display()));
         assert_eq!(join_prompt_args(&["@my file.txt".into()], dir.path()), "@\"my file.txt\"");
+
+        // Paths containing double quotes use single quotes; paths containing both use escaped double quotes.
+        let dq = dir.path().join("a \"dq\" file.txt");
+        std::fs::write(&dq, "ok").unwrap();
+        assert_eq!(join_prompt_args(&["@a \"dq\" file.txt".into()], dir.path()), "@'a \"dq\" file.txt'");
+        let dq_nospace = dir.path().join("plain\"dq.txt");
+        std::fs::write(&dq_nospace, "ok").unwrap();
+        assert_eq!(join_prompt_args(&["@plain\"dq.txt".into()], dir.path()), "@'plain\"dq.txt'");
+        let both = dir.path().join("a 'sq' \"dq\".txt");
+        std::fs::write(&both, "ok").unwrap();
+        assert_eq!(join_prompt_args(&["@a 'sq' \"dq\".txt".into()], dir.path()), "@\"a 'sq' \\\"dq\\\".txt\"");
     }
 }

@@ -845,7 +845,11 @@ impl App {
                         span
                     })
                     .collect();
-                o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
+                let selectable_total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
+                let selectable_pos =
+                    visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
+                o.footer = (selectable_total > 0)
+                    .then(|| format!("{} of {selectable_total}", selectable_pos.min(selectable_total)));
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
                 o.scrollbar_style = theme.style("MareScrollbar");
@@ -853,16 +857,20 @@ impl App {
                 boxed = match preview {
                     Some(pv) if wide || pv_inner_max > 0 => {
                         let pw = if wide { pop_w.saturating_sub(list_w + 1).max(1) } else { pop_w };
-                        let lines = render_node(pv, pw.saturating_sub(4).max(1), theme, frame);
                         let max = if wide {
                             list_box.len().saturating_sub(2).max(3).min(max_h.saturating_sub(2).max(1))
                         } else {
                             pv_inner_max
                         };
+                        let lines = {
+                            let _vp = mare_tui::image::viewport_rows(max.max(1));
+                            render_node(pv, pw.saturating_sub(4).max(1), theme, frame)
+                        };
                         let total = lines.len();
                         preview_scroll_max = total.saturating_sub(max);
                         let pv_sc = (*preview_scroll).min(preview_scroll_max);
                         let mut lines: Vec<Line> = lines.into_iter().skip(pv_sc).take(max).collect();
+                        mare_tui::image::strip_clipped_raw_images(&mut lines);
                         while wide && lines.len() < max {
                             lines.push(Line::empty());
                         }

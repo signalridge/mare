@@ -398,6 +398,7 @@ return {
 
 		--- one file's change within its turn (from diffs())
 		local function file_node(f)
+			local title = ui.Line({ ui.Span(rel(f.path)):hl("MareHeading") })
 			local head = ui.Line({
 				ui.Span(rel(f.path)):hl("MareHeading"),
 				ui.Span(("  +%d"):format(f.adds or 0)):hl("MareDiffAddText"),
@@ -415,7 +416,11 @@ return {
 					ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
 				})
 			end
-			return ui.Lines({ head, ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }), ui.Line({}) })
+			return ui.Lines({
+				title,
+				ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }),
+				ui.Line({}),
+			})
 		end
 
 		local function show_diff()

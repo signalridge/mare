@@ -29,8 +29,8 @@ pub const DEFAULT_STACK_ORDER: [StackRegion; 7] = [
     StackRegion::AboveEditor,
     StackRegion::Completion,
     StackRegion::Editor,
-    StackRegion::BelowEditor,
     StackRegion::Status,
+    StackRegion::BelowEditor,
 ];
 
 /// Valid widget slot names.
@@ -714,5 +714,16 @@ mod tests {
             tiny.iter().find(|r| r.kind == StackRegion::BelowEditor).unwrap().lines.iter().map(|l| l.plain()).collect();
         assert_eq!(below_tiny, vec!["pin-wait"]);
         assert_eq!(tiny.iter().find(|r| r.kind == StackRegion::Editor).unwrap().lines.len(), 1);
+    }
+
+    #[test]
+    fn default_order_places_status_between_editor_and_below_editor() {
+        let ed = DEFAULT_STACK_ORDER.iter().position(|r| *r == StackRegion::Editor).unwrap();
+        let st = DEFAULT_STACK_ORDER.iter().position(|r| *r == StackRegion::Status).unwrap();
+        let be = DEFAULT_STACK_ORDER.iter().position(|r| *r == StackRegion::BelowEditor).unwrap();
+        assert!(
+            ed < st && st < be,
+            "default order must keep status directly below editor and above below-editor: {DEFAULT_STACK_ORDER:?}"
+        );
     }
 }

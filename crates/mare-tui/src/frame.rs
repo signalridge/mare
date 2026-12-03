@@ -227,6 +227,48 @@ pub fn list_rows(
     (rows, Scroll { top: start, visible: height, total: items.len() })
 }
 
+fn rgb_luminance(r: u8, g: u8, b: u8) -> f64 {
+    let ch = |v: u8| {
+        let x = f64::from(v) / 255.0;
+        if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+fn rgb_contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (rgb_luminance(a.0, a.1, a.2), rgb_luminance(b.0, b.1, b.2));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn ensure_contrast_rgb(fg: Color, bg: Color, floor: f64) -> Color {
+    let (Color::Rgb(fr, fg_c, fb), Color::Rgb(br, bg_c, bb)) = (fg, bg) else {
+        return fg;
+    };
+    if rgb_contrast((fr, fg_c, fb), (br, bg_c, bb)) >= floor {
+        return fg;
+    }
+    let target = if rgb_luminance(br, bg_c, bb) < 0.2 { (255u8, 255u8, 255u8) } else { (0u8, 0u8, 0u8) };
+    let mix = |t: f64| {
+        (
+            (f64::from(fr) + (f64::from(target.0) - f64::from(fr)) * t).round().clamp(0.0, 255.0) as u8,
+            (f64::from(fg_c) + (f64::from(target.1) - f64::from(fg_c)) * t).round().clamp(0.0, 255.0) as u8,
+            (f64::from(fb) + (f64::from(target.2) - f64::from(fb)) * t).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..16 {
+        let mid = (lo + hi) * 0.5;
+        if rgb_contrast(mix(mid), (br, bg_c, bb)) >= floor {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let (r, g, b) = mix(hi);
+    Color::Rgb(r, g, b)
+}
+
 /// One list row, truncated to `width`; a selected one gets `MareSelection` when focused,
 /// `MareSelectionInactive` otherwise.
 pub fn list_row(it: &Line, selected: bool, focused: bool, width: usize, theme: &Theme) -> Line {
@@ -237,6 +279,13 @@ pub fn list_row(it: &Line, selected: bool, focused: bool, width: usize, theme: &
             for s in &mut l.spans {
                 if s.style.bg.is_none() {
                     s.style.bg = st.bg;
+                }
+                if s.style.fg.is_none() {
+                    s.style.fg = st.fg;
+                }
+                s.style.dim = false;
+                if let (Some(fg), Some(bg)) = (s.style.fg, s.style.bg) {
+                    s.style.fg = Some(ensure_contrast_rgb(fg, bg, 4.5));
                 }
                 if st.bold {
                     s.style.bold = true;
@@ -628,5 +677,47 @@ mod tests {
         assert_eq!(zwj_hl_text, "👩\u{200d}💻", "{:?}", hl_zwj.spans);
         assert_eq!(hl_zwj.spans.last().unwrap().text, "x");
         assert!(!hl_zwj.spans.last().unwrap().style.bold);
+    }
+
+    #[test]
+    fn selected_focused_row_lifts_low_contrast_dim_and_subtle_foregrounds() {
+        fn luminance(c: Color) -> f64 {
+            let Color::Rgb(r, g, b) = c else { return 0.0 };
+            let ch = |v: u8| {
+                let x = f64::from(v) / 255.0;
+                if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+        }
+        fn contrast(a: Color, b: Color) -> f64 {
+            let (la, lb) = (luminance(a), luminance(b));
+            let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        // Exact palette from theme-default (dark & light) for `/resume` row 2 (`time · id`).
+        for (sel_bg, dim_fg, subtle_fg) in [
+            (Color::Rgb(0x3f, 0x40, 0x62), Color::Rgb(0x8f, 0x91, 0xb1), Color::Rgb(0x70, 0x73, 0x88)),
+            (Color::Rgb(0xbb, 0xbd, 0xea), Color::Rgb(0x65, 0x68, 0x79), Color::Rgb(0x82, 0x84, 0x93)),
+        ] {
+            let mut theme = Theme::default();
+            theme.set_style("MareSelection", Style::new().bg(sel_bg));
+            let row = Line::new(vec![
+                Span::styled("  5m ago", Style::new().fg(dim_fg).dim()),
+                Span::styled(" · ", Style::new().fg(subtle_fg)),
+                Span::styled("abcd1234", Style::new().fg(dim_fg)),
+            ]);
+            let out = list_row(&row, true, true, 40, &theme);
+            for span in &out.spans {
+                assert!(!span.style.dim, "selected focused span must not keep dim attribute: {span:?}");
+                if let Some(fg) = span.style.fg {
+                    let ratio = contrast(fg, sel_bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "selected row fg {fg:?} on {sel_bg:?} has too low contrast ({ratio:.2}): {out:?}"
+                    );
+                }
+            }
+        }
     }
 }

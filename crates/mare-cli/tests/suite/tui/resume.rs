@@ -21,10 +21,10 @@ async fn resume_picker_headings_are_never_selected() {
         let last = std::cell::Cell::new(None::<Instant>);
         t.until_vt("the picker on the first session", |t| {
             let s = t.screen();
-            if s.contains("2 of 3") {
+            if s.contains("1 of 2") {
                 return true;
             }
-            if s.contains("3 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+            if s.contains("2 of 2") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
                 t.key(KeyCode::Down, Modifiers::NONE);
                 last.set(Some(Instant::now()));
             }
@@ -32,15 +32,15 @@ async fn resume_picker_headings_are_never_selected() {
         })
         .await;
         t.key(KeyCode::Up, Modifiers::NONE);
-        t.until("wrapped past the heading", |s| s.contains("3 of 3")).await;
+        t.until("wrapped past the heading", |s| s.contains("2 of 2")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("over the heading again", |s| s.contains("2 of 3")).await;
+        t.until("over the heading again", |s| s.contains("1 of 2")).await;
         t.key(KeyCode::Char('k'), Modifiers::NONE);
-        t.until("k wraps past the heading", |s| s.contains("3 of 3")).await;
+        t.until("k wraps past the heading", |s| s.contains("2 of 2")).await;
         t.key(KeyCode::Char('j'), Modifiers::NONE);
-        t.until("j wraps back over the heading", |s| s.contains("2 of 3")).await;
+        t.until("j wraps back over the heading", |s| s.contains("1 of 2")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("resumed", |s| !s.contains(" of 3") && s.contains("Ask mare")).await;
+        t.until("resumed", |s| !s.contains(" of 2") && s.contains("Ask mare")).await;
     })
     .await
 }
@@ -101,7 +101,7 @@ async fn resume_picker_keeps_unsupported_sessions_visible_but_unselectable() {
         })
         .await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("a supported session resumes", |s| !s.contains(" of 4") && s.contains("fix the flaky test")).await;
+        t.until("a supported session resumes", |s| !s.contains(" of 2") && s.contains("fix the flaky test")).await;
         assert!(bad.exists(), "opening or selecting the diagnostic never modifies its file");
     })
     .await
@@ -132,12 +132,12 @@ async fn resume_picker_paste_filter_clamps_selection_and_enter_switches_session(
         t.until("both sessions listed", |s| s.contains("fix the flaky test") && s.contains("refactor the parser"))
             .await;
         let last = std::cell::Cell::new(None::<Instant>);
-        t.until_vt("picker moved to last row (3 of 3)", |t| {
+        t.until_vt("picker moved to last row (2 of 2)", |t| {
             let s = t.screen();
-            if s.contains("3 of 3") {
+            if s.contains("2 of 2") {
                 return true;
             }
-            if s.contains("2 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+            if s.contains("1 of 2") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
                 t.key(KeyCode::Down, Modifiers::NONE);
                 last.set(Some(Instant::now()));
             }
@@ -418,8 +418,8 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
         })
         .await;
         // the refresh keeps the session the cursor was on (the newest then, "fix the flaky test"):
-        // the new session lands above it, so the cursor is on the third row of four
-        assert!(t.screen().contains("3 of 4"), "{}", t.screen());
+        // the new session lands above it, so the cursor is on the second session of three
+        assert!(t.screen().contains("2 of 3"), "{}", t.screen());
         assert!(eval::<i64>(&t.vt.host, "return INDEX_RECONCILE_CALLS").await >= 2);
     })
     .await
@@ -753,10 +753,10 @@ async fn resume_picker_navigates_with_ctrl_n_ctrl_p_and_filters_named_with_ctrl_
         let last = std::cell::Cell::new(None::<Instant>);
         t.until_vt("picker settled on first session", |t| {
             let s = t.screen();
-            if s.contains("2 of 3") {
+            if s.contains("1 of 2") {
                 return true;
             }
-            if s.contains("3 of 3") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+            if s.contains("2 of 2") && last.get().is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
                 t.key(KeyCode::Down, Modifiers::NONE);
                 last.set(Some(Instant::now()));
             }
@@ -765,9 +765,9 @@ async fn resume_picker_navigates_with_ctrl_n_ctrl_p_and_filters_named_with_ctrl_
         .await;
 
         t.ctrl('n');
-        t.until("Ctrl+N advances to session 3 of 3", |s| s.contains("3 of 3")).await;
+        t.until("Ctrl+N advances to session 2 of 2", |s| s.contains("2 of 2")).await;
         t.ctrl('p');
-        t.until("Ctrl+P moves back to session 2 of 3", |s| s.contains("2 of 3")).await;
+        t.until("Ctrl+P moves back to session 1 of 2", |s| s.contains("1 of 2")).await;
 
         t.ctrl('f');
         t.until("Ctrl+F filters out unnamed session and keeps named session", |s| {
@@ -821,23 +821,23 @@ async fn repro_257_resume_picker_keeps_selection_near_archived_and_deleted_sessi
         .await;
 
         t.submit("/resume").await;
-        t.until("all 4 sessions listed (5 rows with heading)", |s| {
+        t.until("all 4 sessions listed (heading excluded from footer count)", |s| {
             s.contains("session delta four")
                 && s.contains("session gamma three")
                 && s.contains("session beta two")
                 && s.contains("session alpha one")
-                && s.contains("2 of 5")
+                && s.contains("1 of 4")
         })
         .await;
 
-        // Move from row 2 of 5 (s4) to row 4 of 5 (s2).
+        // Move from session 1 of 4 (s4) to session 3 of 4 (s2).
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("row 3 of 5", |s| s.contains("3 of 5")).await;
+        t.until("session 2 of 4", |s| s.contains("2 of 4")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("row 4 of 5", |s| s.contains("4 of 5")).await;
+        t.until("session 3 of 4", |s| s.contains("3 of 4")).await;
 
-        // Archive s2 (`Ctrl+X` + `y`): rebuilt picker has 4 rows and must stay near row 4 (on s1 at 4 of 4),
-        // not reset to the top (2 of 4).
+        // Archive s2 (`Ctrl+X` + `y`): rebuilt picker has 3 sessions and must stay near session 3 (on s1 at 3 of 3),
+        // not reset to the top (1 of 3).
         t.ctrl('x');
         t.until("archive confirmation", |s| s.contains("Archive session")).await;
         t.key(KeyCode::Char('y'), Modifiers::NONE);
@@ -847,12 +847,12 @@ async fn repro_257_resume_picker_keeps_selection_near_archived_and_deleted_sessi
         .await;
         let after_archive = t.screen();
         assert!(
-            after_archive.contains("4 of 4") && after_archive.contains("session alpha one"),
-            "archiving row 4 of 5 must keep selection near removed row (4 of 4 on s1), not reset to top:\n{after_archive}"
+            after_archive.contains("3 of 3") && after_archive.contains("session alpha one"),
+            "archiving 3 of 4 must keep selection near removed session (3 of 3 on s1), not reset to top:\n{after_archive}"
         );
 
-        // Now we are on the last row (4 of 4, s1). Delete s1 (`Ctrl+D` + Down + Enter):
-        // rebuilt picker has 3 rows and must move to the previous valid session (3 of 3 on s3), not top (2 of 3).
+        // Now we are on the last session (3 of 3, s1). Delete s1 (`Ctrl+D` + Down + Enter):
+        // rebuilt picker has 2 sessions and must move to the previous valid session (2 of 2 on s3), not top (1 of 2).
         t.ctrl('d');
         t.until("delete confirmation", |s| s.contains("Delete session")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
@@ -863,8 +863,8 @@ async fn repro_257_resume_picker_keeps_selection_near_archived_and_deleted_sessi
         .await;
         let after_delete = t.screen();
         assert!(
-            after_delete.contains("3 of 3") && after_delete.contains("session gamma three"),
-            "deleting last row 4 of 4 must stay on nearest previous row (3 of 3 on s3), not reset to top:\n{after_delete}"
+            after_delete.contains("2 of 2") && after_delete.contains("session gamma three"),
+            "deleting last session 3 of 3 must stay on nearest previous session (2 of 2 on s3), not reset to top:\n{after_delete}"
         );
     })
     .await
@@ -1041,25 +1041,25 @@ async fn resume_ctrl_f_named_filter_not_overridden_by_last_key_select() {
         })
         .await;
 
-        // Move down twice onto `unnamed oldest item` (row 4 of 4, counting the Today header at index 1),
+        // Move down twice onto `unnamed oldest item` (session 3 of 3, excluding Today header),
         // then press Ctrl+F (`named only`). Without `u1` in the named-only list, `picker_ui.lua` picks
-        // the first named session (`2 of 3`, Named Two). If `last_key_select` leaked into Ctrl+F,
-        // `resolve_selection` would clamp to `3 of 3`.
+        // the first named session (`1 of 2`, Named Two). If `last_key_select` leaked into Ctrl+F,
+        // `resolve_selection` would clamp to `2 of 2`.
         t.key(KeyCode::Down, Modifiers::NONE);
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("selected row 4 of 4", |s| s.contains("4 of 4")).await;
+        t.until("selected session 3 of 3", |s| s.contains("3 of 3")).await;
         t.ctrl('f');
         t.until("named-only picker rebuilt", |s| {
             s.contains("Resume session")
                 && s.contains("Named Two")
-                && s.contains(" of 3")
+                && s.contains(" of 2")
                 && !s.contains("unnamed oldest item")
         })
         .await;
         let after_ctrl_f = t.screen();
         assert!(
-            after_ctrl_f.contains("2 of 3"),
-            "Ctrl+F must start at first named session (2 of 3), not be clamped by last_key_select:\n{after_ctrl_f}"
+            after_ctrl_f.contains("1 of 2"),
+            "Ctrl+F must start at first named session (1 of 2), not be clamped by last_key_select:\n{after_ctrl_f}"
         );
     })
     .await
