@@ -249,7 +249,7 @@ function M.interpolate(ctx, value, getTrace, path, visiting)
   visiting = visiting or {}
   if M.isLuaExpr(value) then
     return M.evaluate(ctx, value.__luaExpr, getTrace and getTrace(path))
-  elseif type(value) ~= "table" or value == cordis.null or cordis.isSymbol(value) then
+  elseif type(value) ~= "table" or rawequal(value, cordis.null) or cordis.isSymbol(value) then
     return value
   elseif proto.is(value) then
     local result = proto.create(nil)
@@ -312,7 +312,7 @@ function M.swap(target, source)
   for _, key in ipairs(proto.ownKeys(target)) do
     proto.delete(target, key)
   end
-  if source == nil or source == cordis.null then
+  if cordis.isNullable(source) then
     return
   end
   for _, key in ipairs(proto.ownKeys(source)) do

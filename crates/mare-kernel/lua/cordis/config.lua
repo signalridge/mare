@@ -50,7 +50,7 @@ local Future = require("cordis.future").Future
 
 -- `resolveConfig(runtime, config)` (fiber.ts:46-58): Standard Schema validation
 local function resolveConfig(runtime, config)
-  if not runtime.Config then
+  if not runtime or not runtime.Config then
     return config
   end
   local standard = runtime.Config["~standard"]

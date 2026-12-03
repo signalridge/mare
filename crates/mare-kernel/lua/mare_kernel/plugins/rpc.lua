@@ -17,6 +17,7 @@ function RpcService:constructor(ctx, config)
 	self.prims = config.prims
 	self.fibers = {}
 	self.contexts = {}
+	self.disposing = {} -- [connection id] = in-flight disposal Future
 	self.ids = setmetatable({}, { __mode = "k" }) -- [connection fiber] = connection id
 end
 
@@ -30,12 +31,15 @@ function RpcService:connect(id)
 	end
 	local this = self
 	local fiber = self.ctx:plugin({ name = "rpc:" .. tostring(id), apply = function() end })
-	fiber.ctx:effect(function()
+	local conn_ctx = fiber.ctx
+	conn_ctx:effect(function()
 		return function()
-			this.contexts[id] = nil
+			if rawequal(this.contexts[id], conn_ctx) then
+				this.contexts[id] = nil
+			end
 		end
 	end, "rpc connection")
-	self.contexts[id] = fiber.ctx
+	self.contexts[id] = conn_ctx
 	self.fibers[id] = fiber
 	self.ids[fiber] = id
 	return fiber
@@ -49,9 +53,21 @@ end
 
 function RpcService:disconnect(id)
 	local fiber = self.fibers[id]
+	if not fiber then
+		return self.disposing[id]
+	end
 	self.fibers[id] = nil
-	if fiber then
-		return fiber:dispose()
+	local done = calls.dispose_settled(self.ctx.host, fiber)
+	if done then
+		local this = self
+		self.disposing[id] = done
+		local function clear()
+			if rawequal(this.disposing[id], done) then
+				this.disposing[id] = nil
+			end
+		end
+		done:next(clear, clear)
+		return done
 	end
 end
 
@@ -82,16 +98,17 @@ function RpcService:provide(id, name, impl, options)
 		local ok, raised = pcall(cordis.await, fiber)
 		if not ok or fiber.state ~= cordis.FiberState.ACTIVE then
 			local err = (not ok and raised) or fiber.error
-			local done = fiber:dispose()
+			local done = calls.dispose_settled(self.ctx.host, fiber)
 			if done then
-				done:await()
+				cordis.await(done)
 			end
 			error(err or ("service `" .. name .. "` did not start"), 0)
 		end
+		local host = self.ctx.host
 		return function()
-			local done = fiber:dispose()
+			local done = calls.dispose_settled(host, fiber)
 			if done then
-				done:await()
+				cordis.await(done)
 			end
 		end
 	end)

@@ -114,7 +114,7 @@ end
 -- `JSON.stringify` (best effort)
 local function stringify(value, seen)
   local t = type(value)
-  if t == "nil" or value == symbols.null then
+  if t == "nil" or rawequal(value, symbols.null) then
     return "null"
   end
   if t == "string" then
@@ -137,7 +137,7 @@ local function stringify(value, seen)
   end
   seen = seen or {}
   if seen[value] then
-    error(errors.TypeError.new("Converting circular structure to JSON"), 0)
+    return '"[Circular]"'
   end
   seen[value] = true
   local parts = {}
@@ -200,7 +200,7 @@ local function jsString(value)
   if value == nil then
     return "undefined"
   end
-  if value == symbols.null then
+  if rawequal(value, symbols.null) then
     return "null"
   end
   if type(value) == "number" then
@@ -294,7 +294,15 @@ function Logger.format(exporter, message)
     if type(formatter) == "function" then
       local value = args[i]
       i = i + 1
-      return tostring(formatter(value, exporter, message))
+      local ok, res = pcall(formatter, value, exporter, message)
+      if ok then
+        local okStr, str = pcall(tostring, res)
+        if okStr then
+          return str
+        end
+      end
+      local okVal, valStr = pcall(jsString, value)
+      return okVal and valStr or "[unformattable]"
     end
     return "%" .. char
   end)
@@ -302,10 +310,14 @@ function Logger.format(exporter, message)
   local oFormatter = (exporter.formatters and exporter.formatters.o) or defaultFormatters.o
   for j = i, n do
     local arg = args[j]
-    if type(arg) == "table" and arg ~= symbols.null then
-      arg = oFormatter(arg, exporter, message)
+    if type(arg) == "table" and not rawequal(arg, symbols.null) then
+      local ok, formatted = pcall(oFormatter, arg, exporter, message)
+      if ok then
+        arg = formatted
+      end
     end
-    format = format .. " " .. jsString(arg)
+    local okStr, str = pcall(jsString, arg)
+    format = format .. " " .. (okStr and str or "[unformattable]")
   end
 
   local maxLength = exporter.maxLength or 10240
@@ -338,17 +350,32 @@ end
 -- logger methods are arrow functions upstream; they drop the receiver
 function Logger:_method(type_, level)
   local this = self
-  return function(_, ...)
+  local function emit(seen, ...)
     local args = table.pack(...)
     if args.n == 1 and isError(args[1]) then
       local e = args[1]
+      if seen[e] then
+        return
+      end
       if e.cause ~= nil then
-        this[type_](this, e.cause)
+        seen[e] = true
+        local ok, err = pcall(emit, seen, e.cause)
+        seen[e] = nil
+        if not ok then
+          error(err, 0)
+        end
       elseif isAggregateError(e) and #e.errors > 0 then
         -- An aggregate with no members has nothing to flatten; it is logged
         -- as itself, like any other error.
-        for _, inner in ipairs(e.errors) do
-          this[type_](this, inner)
+        seen[e] = true
+        local ok, err = pcall(function()
+          for _, inner in ipairs(e.errors) do
+            emit(seen, inner)
+          end
+        end)
+        seen[e] = nil
+        if not ok then
+          error(err, 0)
         end
         return
       end
@@ -359,8 +386,7 @@ function Logger:_method(type_, level)
     local sn = service._snMessage
     local host = service.ctx.host
     local ts = (host and host.now and host.now()) or (os and os.time and os.time() * 1000) or 0
-    for _, entry in ipairs(service.exporters:entries()) do
-      local id, exporter = entry[1], entry[2]
+    for id, exporter in service.exporters:pairs() do
       local levels = exporter.levels
       local targetLevel = (levels and (levels[this.name] or levels.default)) or this.level or LoggerLevel.INFO
       if targetLevel >= level then
@@ -374,6 +400,9 @@ function Logger:_method(type_, level)
         pcall(future.runSync, host, scope, exporter.export, message)
       end
     end
+  end
+  return function(_, ...)
+    return emit({}, ...)
   end
 end
 
@@ -389,6 +418,24 @@ end
 
 local LoggerService = class("LoggerService")
 M.LoggerService = LoggerService
+
+local protoState = proto._state
+local TRACEABLE_HANDLER = trace._TRACEABLE_HANDLER
+
+local function unwrapLogger(self)
+  local s = protoState[self]
+  if s and rawequal(s.handler, TRACEABLE_HANDLER) then
+    local raw = s.target
+    if rawequal(getmetatable(raw), LoggerService) then
+      local tc = s.context
+      local ctx = tc and tc.tracker and tc.tracker.property == "ctx" and tc.useSite or self.ctx
+      return raw, ctx
+    end
+  elseif rawequal(getmetatable(self), LoggerService) then
+    return self, rawget(self, "ctx")
+  end
+  return self, self.ctx
+end
 
 function LoggerService:constructor(ctx)
   local tracker = { property = "ctx", noShadow = true }
@@ -426,28 +473,29 @@ function LoggerService.__call(self, ...)
 end
 
 function LoggerService:exporter(exporter)
-  local this = self
-  local host = self.ctx.host
+  local raw, ctx = unwrapLogger(self)
+  local host = ctx.host
   local scope = future.capture(host)
-  return self.ctx:effect(function()
-    this._snExporter = this._snExporter + 1
-    local id = this._snExporter
-    this.exporters:set(id, exporter)
+  return ctx:effect(function()
+    raw._snExporter = raw._snExporter + 1
+    local id = raw._snExporter
+    raw.exporters:set(id, exporter)
     if scope then
-      this._exporterScopes[id] = scope
+      raw._exporterScopes[id] = scope
     end
     return future.internal(function()
-      this._exporterScopes[id] = nil
-      return this.exporters:delete(id)
+      raw._exporterScopes[id] = nil
+      return raw.exporters:delete(id)
     end)
   end, "ctx.logger.exporter()")
 end
 
 LoggerService[S.invoke] = function(self, name)
   local Service = require("cordis.service")
+  local raw, ctx = unwrapLogger(self)
   local caller = self[S.caller]
   local config = Service[S.resolveIntercept](self)
-  local fiber = (caller or self.ctx).fiber
+  local fiber = (caller or ctx).fiber
   if name == nil then
     name = config.name
   end
@@ -458,7 +506,7 @@ LoggerService[S.invoke] = function(self, name)
     name = name,
     level = config.level,
     meta = { fiber = weakRef(fiber) },
-  }, self)
+  }, rawequal(getmetatable(raw), LoggerService) and raw or self)
 end
 
 for _, type_ in ipairs({ "error", "info", "warn", "debug" }) do

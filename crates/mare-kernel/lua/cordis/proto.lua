@@ -588,6 +588,9 @@ end
 function M.setPrototypeOf(o, p)
   local s = state[o]
   assert(s and not s.handler, "setPrototypeOf: not a plain object")
+  if rawequal(s.proto, p) then
+    return o
+  end
   if p ~= nil then
     local cur = p
     local seen = {}
@@ -1127,15 +1130,55 @@ function M.proxyTarget(o)
   return s and s.target
 end
 
--- is `x` callable (function, or a table with `__call`)?
-local function callable(x)
+local function getRawMetatable(x)
+  if debug and debug.getmetatable then
+    return debug.getmetatable(x)
+  end
+  return getmetatable(x)
+end
+
+local NAN_KEY = {}
+
+-- resolve `x` to a direct Lua-callable value/wrapper (or `true`/`nil` when `wantFn` is false)
+local function resolveCallableImpl(x, outerSelf, depth, seen, wantFn)
   if type(x) == "function" then
-    return true
+    return x
+  end
+  if x == nil then
+    return nil
+  end
+  if depth >= 8 then
+    seen = seen or {}
+    local k = x ~= x and NAN_KEY or x
+    if seen[k] then
+      return nil
+    end
+    seen[k] = true
   end
   local s = state[x]
   if s then
     if s.handler then
-      return s.handler.apply ~= nil or callable(s.target)
+      local trap = s.apply or s.handler.apply
+      if trap then
+        local fn = resolveCallableImpl(trap, nil, depth + 1, seen, wantFn)
+        if fn == nil then
+          return nil
+        end
+        if not wantFn then
+          return true
+        end
+        local ctx = s.context
+        local target = s.target
+        if ctx ~= nil then
+          return function(...)
+            return fn(ctx, target, nil, ...)
+          end
+        end
+        return function(...)
+          return fn(target, nil, ...)
+        end
+      end
+      return resolveCallableImpl(s.target, outerSelf or x, depth + 1, seen, wantFn)
     end
     local p = s.proto
     local ps = s.pstate
@@ -1143,12 +1186,44 @@ local function callable(x)
       p = ps.proto
       ps = ps.pstate
     end
-    return p ~= nil and callable(p)
+    if p == nil then
+      return nil
+    end
+    return resolveCallableImpl(p, outerSelf or x, depth + 1, seen, wantFn)
   end
-  local mt = getmetatable(x)
-  return type(mt) == "table" and rawget(mt, "__call") ~= nil
+  local mt = getRawMetatable(x)
+  if type(mt) ~= "table" then
+    return nil
+  end
+  local call = rawget(mt, "__call")
+  local fn = resolveCallableImpl(call, nil, depth + 1, seen, wantFn)
+  if fn == nil then
+    return nil
+  end
+  if not wantFn then
+    return true
+  end
+  if outerSelf == nil then
+    if type(call) == "function" then
+      return x
+    end
+    return function(...)
+      return fn(x, ...)
+    end
+  end
+  return function(...)
+    return fn(outerSelf, ...)
+  end
+end
+
+local function callable(x)
+  return resolveCallableImpl(x, nil, 0, nil, false) ~= nil
 end
 M.callable = callable
+
+function M._resolveCallable(x)
+  return resolveCallableImpl(x, nil, 0, nil, true)
+end
 
 -- `Reflect.apply(fn, thisArg, args)`; `self` is the object being called
 -- (relevant for objects whose prototype is a callable class instance)
@@ -1157,7 +1232,7 @@ local function apply(fn, self, ...)
   if s then
     local handler = s.handler
     if handler then
-      local trap = handler.apply
+      local trap = s.apply or handler.apply
       if trap then
         local ctx = s.context
         if ctx ~= nil then
@@ -1182,10 +1257,17 @@ local function apply(fn, self, ...)
   if type(fn) == "function" then
     return fn(...)
   end
-  local mt = getmetatable(fn)
-  local call = type(mt) == "table" and rawget(mt, "__call")
-  if call then
-    return call(self, ...)
+  local mt = getRawMetatable(fn)
+  if type(mt) == "table" then
+    local call = rawget(mt, "__call")
+    if call then
+      return call(self, ...)
+    elseif call == false then
+      local resolved = resolveCallableImpl(false, nil, 0, nil, true)
+      if resolved ~= nil then
+        return resolved(self, ...)
+      end
+    end
   end
   error("attempt to call a " .. type(fn) .. " value", 2)
 end
