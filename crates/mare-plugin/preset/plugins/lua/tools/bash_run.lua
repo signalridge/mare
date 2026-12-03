@@ -503,10 +503,32 @@ return function(D)
 			return runner(with_workdir(a, t and t.cwd), t)
 		end
 		-- a flood already streamed to its own spill file (the complete output)
-		local spill = r.spill or new_spill()
-		local _, nlines = string.gsub(r.out or "", "\n", "")
-		if not r.spill and (#(r.out or "") > MAX_BYTES or nlines > MAX_LINES) then
-			pcall(mare.proc.spill_write, SPILL, spill, D.bash_output.project_text(r.out))
+		local spill = nil
+		local spill_suppressed = r.spill_suppressed == true
+		local spill_incomplete = r.spill_incomplete == true
+		if spill_suppressed then
+			spill = nil
+		elseif r.spill then
+			spill = r.spill
+		else
+			local raw_out = r.out or ""
+			local _, nlines = string.gsub(raw_out, "\n", "")
+			local line_count = raw_out == "" and 0 or (raw_out:sub(-1) == "\n" and nlines or (nlines + 1))
+			if #raw_out > MAX_BYTES or line_count > MAX_LINES then
+				local ok_p, projected = D.bash_output.project_text(raw_out)
+				if not ok_p then
+					spill_suppressed = true
+				else
+					local candidate = new_spill()
+					local ok_w, wrote = pcall(mare.proc.spill_write, SPILL, candidate, projected)
+					if ok_w and wrote ~= false then
+						spill = candidate
+					else
+						D.bash_output.remove_spill(candidate)
+						spill_incomplete = true
+					end
+				end
+			end
 		end
 		local notes = r.notes or {}
 		if r.code then
@@ -517,6 +539,8 @@ return function(D)
 			out = out,
 			binary = binary,
 			dropped = r.dropped,
+			spill_suppressed = spill_suppressed,
+			spill_incomplete = spill_incomplete,
 			code = nil, -- the trailer above reports it
 			exit_code = r.code, -- for the MSYS check only
 			program = r.program,

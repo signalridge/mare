@@ -214,17 +214,53 @@ return function(D)
 		return handle
 	end
 
+	local function read_child_header(path)
+		if mare.store and type(mare.store.read_header) == "function" then
+			local ok, hdr = pcall(mare.store.read_header, path)
+			if ok and type(hdr) == "table" then
+				return hdr
+			end
+		end
+		if mare.fs and type(mare.fs.read) == "function" and not path:match("%.gz$") then
+			local ok, raw = pcall(mare.fs.read, path)
+			if ok and type(raw) == "string" then
+				local first = raw:match("^([^\n]+)")
+				if first and mare.json and type(mare.json.decode) == "function" then
+					local ok_j, hdr = pcall(mare.json.decode, first)
+					if ok_j and type(hdr) == "table" then
+						return hdr
+					end
+				end
+			end
+		end
+		return nil
+	end
+
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
 	function session.children(_, _, run_id)
 		local out = {}
 		local root = D.child_dir() .. "/agents"
-		local runs = run_id and { { name = run_id, kind = "dir" } } or mare.fs.list(root)
+		local runs = mare.fs.list(root)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then
 				for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
 					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
-						out[#out + 1] =
-							{ path = root .. "/" .. r.name .. "/" .. f.name, run_id = r.name, name = f.name }
+						local path = root .. "/" .. r.name .. "/" .. f.name
+						local header = read_child_header(path)
+						local header_run_id = (
+							type(header) == "table"
+							and type(header.run_id) == "string"
+							and header.run_id ~= ""
+						)
+								and header.run_id
+							or r.name
+						if not run_id or header_run_id == run_id or r.name == run_id then
+							out[#out + 1] = {
+								path = path,
+								run_id = header_run_id,
+								name = f.name,
+							}
+						end
 					end
 				end
 			end

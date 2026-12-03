@@ -1257,3 +1257,106 @@ async fn real_host_reload_abort_drops_unclaimed_retained_jobs() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn real_host_apply_rows_abort_drops_unclaimed_retained_jobs() {
+    run_local_bounded("real_host_apply_rows_abort_drops_unclaimed_retained_jobs", async {
+        let k = kernel_with_real_host();
+        register_memory_plugin(
+            &k,
+            "jobs_sim",
+            r#"return {
+                name = "jobs_sim",
+                apply = function(ctx)
+                    local retained_handle = { terminated = false }
+                    ctx:effect(function()
+                        return function()
+                            local gen = mare._reload_gen()
+                            mare._retained[gen] = retained_handle
+                            mare._jobs_disposed:cancel()
+                        end
+                    end)
+                end,
+            }"#,
+        );
+        register_memory_plugin(
+            &k,
+            "rows_abort_probe",
+            r#"return {
+                name = "rows_abort_probe",
+                config_schema = {
+                    step = { type = "integer", default = 1 },
+                },
+                apply = function(_ctx, cfg)
+                    if cfg.step == 2 then
+                        mare._jobs_disposed:wait()
+                        mare._ja_entered:cancel()
+                        mare._ja_gate:wait()
+                    end
+                end,
+            }"#,
+        );
+        let k_gen = k.clone();
+        k.lua()
+            .globals()
+            .get::<Table>("mare")
+            .unwrap()
+            .set(
+                "_reload_gen",
+                mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ()| Ok(k_gen.reload_generation())).unwrap(),
+            )
+            .unwrap();
+        k.lua()
+            .load(
+                r#"
+                mare._jobs_disposed = mare.task.token()
+                mare._ja_entered = mare.task.token()
+                mare._ja_gate = mare.task.token()
+                mare._retained = {}
+                mare._dropped_gens = {}
+                mare.proc = {
+                    drop_unclaimed_retained_jobs = function(gen)
+                        mare._dropped_gens[#mare._dropped_gens + 1] = gen
+                        if mare._retained[gen] then
+                            mare._retained[gen].terminated = true
+                        end
+                    end,
+                }
+                "#,
+            )
+            .exec()
+            .unwrap();
+        k.set_config(serde_json::json!({
+            "plugins": {
+                "jobs_sim": { "enabled": true },
+                "rows_abort_probe": { "step": 1 },
+            }
+        }));
+        k.start().await.unwrap();
+
+        k.set_config(serde_json::json!({
+            "plugins": {
+                "jobs_sim": { "enabled": false },
+                "rows_abort_probe": { "step": 2 },
+            }
+        }));
+        let k_rel = k.clone();
+        let mut rows_task = tokio::task::spawn_local(async move { k_rel.apply_rows_report().await });
+        eval_async::<()>(&k, "mare._ja_entered:wait()").await;
+
+        rows_task.abort();
+        let _ = (&mut rows_task).await;
+
+        let (dropped_gens, terminated): (Vec<u64>, bool) = k
+            .lua()
+            .load("return mare._dropped_gens, mare._retained[1] ~= nil and mare._retained[1].terminated == true")
+            .eval()
+            .unwrap();
+        assert_eq!(dropped_gens, vec![1], "aborted apply_rows_report must invoke drop_unclaimed_retained_jobs");
+        assert!(terminated, "unclaimed retained job must be terminated on apply_rows_report drop");
+
+        let unconfirmed = k.shutdown_until(tokio::time::Instant::now() + Duration::from_secs(2)).await;
+        assert!(unconfirmed.is_empty(), "{unconfirmed:?}");
+    })
+    .await;
+}

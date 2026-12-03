@@ -1160,6 +1160,14 @@ async fn child_transcript_preserves_schema_with_literal_session_secret_and_proje
 
                 local files = S:children()
                 assert(#files == 3, "expected 3 child transcript files, got " .. tostring(#files))
+                local filtered = S:children(_G.KEEP_W8_RUN.reference)
+                assert(#filtered == 3, "expected S:children(projected_run_id) to return all 3 siblings, got " .. tostring(#filtered))
+                for _, f in ipairs(files) do
+                    assert(f.run_id == _G.KEEP_W8_RUN.reference, "unfiltered child entry must report projected run_id: " .. tostring(f.run_id))
+                end
+                for _, f in ipairs(filtered) do
+                    assert(f.run_id == _G.KEEP_W8_RUN.reference, "filtered child entry must report projected run_id: " .. tostring(f.run_id))
+                end
                 local path_main, path_sess, path_key
                 for _, f in ipairs(files) do
                     if f.path:find("004%-") then path_main = f.path end
@@ -1189,8 +1197,18 @@ async fn child_transcript_preserves_schema_with_literal_session_secret_and_proje
         let subagent_id = out["subagent_id"].as_str().unwrap();
         assert!(!path.contains(sec_run), "raw secret run_id leaked into disk path: {path}");
         assert!(
-            path.contains(&format!("agents/{subagent_id}/004-{subagent_id}.jsonl")),
-            "expected UUID directory segment for projected run_id: {path}"
+            path.contains("/agents/run-") && path.ends_with(&format!("/004-{subagent_id}.jsonl")),
+            "expected deterministic secret-free run-<hex> directory segment for projected run_id: {path}"
+        );
+        assert_eq!(
+            std::path::Path::new(path).parent(),
+            std::path::Path::new(path_sess).parent(),
+            "sibling children with the same projected run_id must share one directory: {path} vs {path_sess}"
+        );
+        assert_eq!(
+            std::path::Path::new(path).parent(),
+            std::path::Path::new(path_key).parent(),
+            "sibling children with the same projected run_id must share one directory: {path} vs {path_key}"
         );
 
         let disk_body = std::fs::read_to_string(path).unwrap();
@@ -1291,6 +1309,284 @@ async fn subagent_name_uniqueness_and_lookup_survive_secret_projection() {
         let list_json = serde_json::to_string(&out["list"]).unwrap();
         assert!(!list_json.contains(sec_name), "list() leaked raw secret name: {list_json}");
         assert!(list_json.contains(out["ref_name"].as_str().unwrap()), "list() missing projected name: {list_json}");
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: live child runtime history preserves `"role": "user"` and `"type": "text"` while
+/// projecting secrets in text/freeform maps, and registering `"role"` AND `"session"` as secrets
+/// preserves `"type": "session"`, `"role": "user"`, and `"type": "text"` on disk while projecting
+/// `"role"` and `"session"` inside message text and nested freeform maps.
+#[tokio::test]
+async fn child_transcript_preserves_message_schema_with_role_and_session_secrets() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![Step::Reply(vec![Part::Text("live-schema-ok".into())])],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            assert(S:prepare_children(), "parent session must save before starting children")
+            _G.KEEP_W9_LIVE = assert(mare.projection.register("LIVE_SEED_SECRET_W9"))
+
+            local live_child = mare.subagent.start({
+                prompt = "proceed",
+                cwd = mare.cwd,
+                seq = 1,
+                messages = {
+                    {
+                        role = "user",
+                        content = {
+                            { type = "text", text = "check LIVE_SEED_SECRET_W9 account" },
+                            { type = "tool_use", id = "call-u1", name = "user_tool", input = { target = "LIVE_SEED_SECRET_W9" } },
+                        },
+                    },
+                    {
+                        role = "assistant",
+                        content = {
+                            { type = "text", text = "acknowledged" },
+                        },
+                    },
+                },
+            })
+            local res = live_child:wait()
+            assert(res.text == "live-schema-ok", mare.json.encode(res))
+            local svc = C.cordis:get("subagent")
+            local tr = svc:get_transcript(live_child:subagent_id())
+
+            _G.KEEP_W9_ROLE = assert(mare.projection.register("role"))
+            _G.KEEP_W9_SESS = assert(mare.projection.register("session"))
+            local role_child = mare.subagent.start({
+                prompt = "proceed role",
+                cwd = mare.cwd,
+                seq = 2,
+                messages = {
+                    {
+                        role = "user",
+                        content = {
+                            { type = "text", text = "check my role in session" },
+                            { type = "tool_use", id = "call-1", name = "role", input = { role = "admin", session = "s1" } },
+                        },
+                    },
+                    {
+                        role = "assistant",
+                        content = {
+                            { type = "text", text = "acknowledged role" },
+                        },
+                    },
+                },
+            })
+            pcall(role_child.wait, role_child)
+
+            local files = S:children()
+            assert(#files == 2, "expected 2 child transcript files, got " .. tostring(#files))
+            local live_path, role_path
+            for _, f in ipairs(files) do
+                if f.name:match("^001%-") then live_path = f.path end
+                if f.name:match("^002%-") then role_path = f.path end
+            end
+            return mare.json.encode({
+                live_path = live_path,
+                role_path = role_path,
+                transcript = tr,
+                ref_live = _G.KEEP_W9_LIVE.reference,
+                ref_role = _G.KEEP_W9_ROLE.reference,
+                ref_sess = _G.KEEP_W9_SESS.reference,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let ref_live = out["ref_live"].as_str().unwrap();
+        let ref_role = out["ref_role"].as_str().unwrap();
+        let ref_sess = out["ref_sess"].as_str().unwrap();
+        let live_path = out["live_path"].as_str().unwrap();
+        let role_path = out["role_path"].as_str().unwrap();
+
+        // Check live child runtime history: `"role": "user"` and `"type": "text"` preserved in
+        // `.jsonl`, `get_transcript`, and provider request while secret in text and freeform map is projected.
+        let live_body = std::fs::read_to_string(live_path).unwrap();
+        assert!(!live_body.contains("LIVE_SEED_SECRET_W9"));
+        let live_lines: Vec<Value> = live_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(live_lines[0]["type"], "session");
+        let live_disk_msg = live_lines.iter().find(|e| e["type"] == "message").expect("live disk message");
+        assert_eq!(live_disk_msg["message"]["role"], "user");
+        assert_eq!(live_disk_msg["message"]["content"][0]["type"], "text");
+        assert_eq!(live_disk_msg["message"]["content"][0]["text"], format!("check {ref_live} account"));
+
+        let tr_msgs = out["transcript"]["messages"].as_array().expect("live transcript messages");
+        let live0 = &tr_msgs[0];
+        assert_eq!(live0["role"], "user", "live child history role must stay 'user': {live0}");
+        assert_eq!(live0["content"][0]["type"], "text", "live child block type must stay 'text': {live0}");
+        assert_eq!(live0["content"][0]["text"], format!("check {ref_live} account"), "{live0}");
+        assert_eq!(live0["content"][1]["input"]["target"], ref_live, "{live0}");
+
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1);
+        let req_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let req_input = req_body["input"].as_array().unwrap();
+        assert!(
+            req_input.iter().any(|item| item["role"] == "user"
+                && item["content"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|p| p["text"] == format!("check {ref_live} account")))),
+            "seeded user message with preserved role/type must reach provider request: {req_body}"
+        );
+
+        // Check on-disk `.jsonl` with BOTH `"role"` and `"session"` secrets registered:
+        // schema keys/enums preserved, user text & nested freeform map projected.
+        let disk_body = std::fs::read_to_string(role_path).unwrap();
+        let lines: Vec<Value> = disk_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["type"], "session", "header type must remain 'session': {}", lines[0]);
+        let msg0 = lines.iter().find(|e| e["type"] == "message").expect("seeded user message on disk");
+        assert_eq!(msg0["message"]["role"], "user", "message role must stay 'user': {msg0}");
+        assert_eq!(msg0["message"]["content"][0]["type"], "text", "block type must stay 'text': {msg0}");
+        assert_eq!(
+            msg0["message"]["content"][0]["text"],
+            format!("check my {ref_role} in {ref_sess}"),
+            "message text must project 'role' and 'session': {msg0}"
+        );
+        assert_eq!(msg0["message"]["content"][1]["type"], "tool_use", "tool_use type must stay intact: {msg0}");
+        assert_eq!(msg0["message"]["content"][1]["name"], ref_role, "tool name must be projected: {msg0}");
+        assert!(
+            msg0["message"]["content"][1]["input"].get("role").is_none(),
+            "freeform map key 'role' must be projected: {msg0}"
+        );
+        assert_eq!(msg0["message"]["content"][1]["input"][ref_role], "admin", "{msg0}");
+        assert_eq!(msg0["message"]["content"][1]["input"][ref_sess], "s1", "{msg0}");
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: secrets in `cwd` and `source_effort` are projected in child `.jsonl`, and two
+/// sibling children with the same secret-bearing `run_id` share one secret-free directory and are
+/// both returned by `session:children(projected_run_id)` and `session:children()`.
+#[tokio::test]
+async fn child_transcript_projects_cwd_and_fork_metadata_and_shares_sibling_run_dir() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let sec_cwd = "CWD_SECRET_W9";
+        let sec_run = "RUN_SIB_SECRET_W9";
+        let secret_dir = env.work.path().join(sec_cwd);
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                Step::Reply(vec![Part::Text("parent-seed-reply".into())]),
+                Step::Reply(vec![Part::Text("sib1-done".into())]),
+                Step::Reply(vec![Part::Text("sib2-done".into())]),
+            ],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        // Set parent live effort, run one parent turn for fork seed, then register secrets.
+        exec(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            llm:set_effort("high", { target = "session", save = false })
+            "#,
+        )
+        .await;
+        let seed_turn = h.prompt("seed parent turn", json!({})).await.unwrap();
+        assert_eq!(seed_turn["text"], "parent-seed-reply", "{seed_turn}");
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                assert(S:prepare_children(), "parent session must save before starting children")
+                _G.KEEP_W9_CWD = assert(mare.projection.register({sec_cwd:?}))
+                _G.KEEP_W9_EFFORT = assert(mare.projection.register("high"))
+                _G.KEEP_W9_RUN = assert(mare.projection.register({sec_run:?}))
+
+                local c1 = mare.subagent.start({{
+                    prompt = "fork sibling 1",
+                    cwd = {secret_cwd:?},
+                    fork = "all",
+                    run_id = {sec_run:?},
+                    seq = 1,
+                }})
+                local r1 = c1:wait()
+                assert(r1.text == "sib1-done", mare.json.encode(r1))
+
+                local c2 = mare.subagent.start({{
+                    prompt = "fork sibling 2",
+                    cwd = {secret_cwd:?},
+                    fork = "all",
+                    run_id = {sec_run:?},
+                    seq = 2,
+                }})
+                local r2 = c2:wait()
+                assert(r2.text == "sib2-done", mare.json.encode(r2))
+
+                local all_children = S:children()
+                local filtered_children = S:children(_G.KEEP_W9_RUN.reference)
+                assert(#all_children == 2, "expected 2 unfiltered children, got " .. tostring(#all_children))
+                assert(#filtered_children == 2, "expected 2 filtered children, got " .. tostring(#filtered_children))
+                return mare.json.encode({{
+                    all = all_children,
+                    filtered = filtered_children,
+                    ref_cwd = _G.KEEP_W9_CWD.reference,
+                    ref_effort = _G.KEEP_W9_EFFORT.reference,
+                    ref_run = _G.KEEP_W9_RUN.reference,
+                }})
+                "#,
+                secret_cwd = secret_dir.to_string_lossy(),
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let ref_cwd = out["ref_cwd"].as_str().unwrap();
+        let ref_effort = out["ref_effort"].as_str().unwrap();
+        let ref_run = out["ref_run"].as_str().unwrap();
+
+        let all = out["all"].as_array().unwrap();
+        let filtered = out["filtered"].as_array().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(filtered.len(), 2);
+        for item in all.iter().chain(filtered.iter()) {
+            assert_eq!(item["run_id"], ref_run, "child listing must report public projected run_id: {item}");
+        }
+        let p0 = std::path::Path::new(all[0]["path"].as_str().unwrap());
+        let p1 = std::path::Path::new(all[1]["path"].as_str().unwrap());
+        assert_eq!(p0.parent(), p1.parent(), "siblings must share one secret-free directory: {p0:?} vs {p1:?}");
+        assert!(!p0.to_string_lossy().contains(sec_run), "path leaked raw run_id: {p0:?}");
+
+        let disk_body = std::fs::read_to_string(p0).unwrap();
+        assert!(!disk_body.contains(sec_cwd), "child .jsonl leaked raw cwd:\n{disk_body}");
+        assert!(!disk_body.contains("\"high\""), "child .jsonl leaked raw source_effort:\n{disk_body}");
+
+        let lines: Vec<Value> = disk_body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(lines[0]["cwd"].as_str().is_some_and(|s| s.contains(ref_cwd)), "projected cwd missing: {}", lines[0]);
+        let model_rec = lines.iter().find(|e| e["type"] == "model").expect("fork model record");
+        assert_eq!(model_rec["effort"], ref_effort, "source_effort not projected: {model_rec}");
 
         model.finish();
         h.shutdown().await;
