@@ -124,12 +124,20 @@ pub fn setup(
                 }
             };
         }
-        let mut log = |m: &str| println!("  {m}");
+        let mut broken_pipe = false;
+        let mut log = |m: &str| {
+            if !broken_pipe && crate::signals::write_stdout_line(&format!("  {m}")).is_err() {
+                broken_pipe = true;
+            }
+        };
         if remove {
             return match win::remove(&mut log) {
                 Ok(()) => {
-                    println!("enhanced sandbox removed");
-                    0
+                    if broken_pipe || crate::signals::write_stdout_line("enhanced sandbox removed").is_err() {
+                        crate::signals::STDOUT_CLOSED_CODE
+                    } else {
+                        0
+                    }
                 }
                 Err(e) => {
                     eprintln!("mare sandbox: {e}");
@@ -159,10 +167,23 @@ pub fn setup(
         };
         match win::setup(&opts, &mut log) {
             Ok(s) => {
-                println!("enhanced sandbox installed in {}", wsu::sandbox_dir().display());
-                println!("run `mare sandbox status` to self-test it (sandboxed commands also self-test on first use)");
-                if s.wfp_filters == 0 {
-                    println!("warning: no WFP filters — the network stays uncontrolled and the tier won't report full");
+                if broken_pipe
+                    || crate::signals::write_stdout_line(&format!(
+                        "enhanced sandbox installed in {}",
+                        wsu::sandbox_dir().display()
+                    ))
+                    .is_err()
+                    || crate::signals::write_stdout_line(
+                        "run `mare sandbox status` to self-test it (sandboxed commands also self-test on first use)",
+                    )
+                    .is_err()
+                    || (s.wfp_filters == 0
+                        && crate::signals::write_stdout_line(
+                            "warning: no WFP filters — the network stays uncontrolled and the tier won't report full",
+                        )
+                        .is_err())
+                {
+                    return crate::signals::STDOUT_CLOSED_CODE;
                 }
                 0
             }
@@ -230,6 +251,23 @@ fn deny_read_mismatch(configured_user: &[std::path::PathBuf], installed_user: &[
     ))
 }
 
+fn native_status_lines(require_full: bool) -> (Vec<String>, i32) {
+    let mut lines = Vec::new();
+    let (_, summary) = mare_binding::ossandbox::capability_summary();
+    lines.push(format!("sandbox: {summary}"));
+    if let Some((_, net_detail)) = mare_binding::ossandbox::net_proxy_line() {
+        lines.push(format!("network: {net_detail}"));
+    }
+    let backend = mare_binding::ossandbox::backend();
+    let have = backend.caps();
+    let (_, deny_detail) = mare_binding::deny_read::capability_line(backend, &have);
+    lines.push(format!("deny-read: {deny_detail}"));
+    let missing_any = backend == mare_binding::ossandbox::Backend::None
+        || mare_binding::ossandbox::Cap::ALL.iter().any(|c| !have.contains(c));
+    let code = i32::from(backend == mare_binding::ossandbox::Backend::None || (require_full && missing_any));
+    (lines, code)
+}
+
 fn status_lines(
     dir: &std::path::Path,
     cwd: &std::path::Path,
@@ -238,8 +276,12 @@ fn status_lines(
     require_full: bool,
     is_windows: bool,
 ) -> (Vec<String>, i32) {
+    if !is_windows {
+        let _ = (dir, cwd, cfg, gate);
+        return native_status_lines(require_full);
+    }
     let mut lines = Vec::new();
-    let configured_user = if is_windows { deny_list(cwd, cfg, &[], false).1 } else { Vec::new() };
+    let configured_user = deny_list(cwd, cfg, &[], false).1;
     match wsu::SetupState::load(dir) {
         Ok(Some(s)) => {
             lines.push(format!("setup: {} (version {})", wsu::setup_file(dir).display(), s.version));
@@ -251,14 +293,14 @@ fn status_lines(
                 s.deny_read.len(),
                 installed_user.len()
             ));
-            if is_windows && let Some(mismatch) = deny_read_mismatch(&configured_user, &installed_user) {
+            if let Some(mismatch) = deny_read_mismatch(&configured_user, &installed_user) {
                 lines.push(mismatch);
             }
             lines.push(format!("WFP filters: {}; proxy ports {}-{}", s.wfp_filters, s.proxy_range.0, s.proxy_range.1));
         }
         Ok(None) => {
             lines.push("setup: not installed (`mare sandbox setup`)".into());
-            if is_windows && !configured_user.is_empty() {
+            if !configured_user.is_empty() {
                 lines.push(format!(
                     "deny-read mismatch: {} path(s) configured in plugins.permissions.deny_read are not installed yet — run `mare sandbox setup`",
                     configured_user.len()
@@ -276,7 +318,13 @@ pub fn status(cwd: &std::path::Path, cfg: &serde_json::Value, require_full: bool
     let dir = wsu::sandbox_dir();
     let (lines, code) = status_lines(&dir, cwd, cfg, wsu::gate(), require_full, cfg!(windows));
     for line in lines {
-        println!("{line}");
+        if let Err(err) = crate::signals::write_stdout_line(&line) {
+            if crate::signals::is_broken_pipe_err(&err) {
+                return crate::signals::STDOUT_CLOSED_CODE;
+            }
+            eprintln!("mare sandbox: {err}");
+            return 1;
+        }
     }
     code
 }
@@ -376,8 +424,10 @@ mod tests {
         let cfg_a = serde_json::json!({ "plugins": { "permissions": { "deny_read": ["a.txt"] } } });
         let (non_win_lines, _) = status_lines(&dir, &ws, &cfg_a, &Gate::NotConfigured, false, false);
         assert!(
-            !non_win_lines.iter().any(|l| l.contains("deny-read mismatch")),
-            "non-Windows status must not emit Windows setup mismatch warnings: {non_win_lines:?}"
+            !non_win_lines.iter().any(|l| l.contains("deny-read mismatch")
+                || l.contains("mare sandbox setup")
+                || l.contains("enforcement: partial")),
+            "non-Windows status must report native sandbox without Windows setup/partial warnings: {non_win_lines:?}"
         );
 
         let (uninstalled_lines, _) = status_lines(&dir, &ws, &cfg_a, &Gate::NotConfigured, false, true);
@@ -400,8 +450,10 @@ mod tests {
         let cfg_b = serde_json::json!({ "plugins": { "permissions": { "deny_read": ["b.txt"] } } });
         let (non_win_state_lines, _) = status_lines(&dir, &ws, &cfg_b, &Gate::NotConfigured, false, false);
         assert!(
-            !non_win_state_lines.iter().any(|l| l.contains("deny-read mismatch")),
-            "non-Windows status must not report ACL mismatch: {non_win_state_lines:?}"
+            !non_win_state_lines.iter().any(|l| l.contains("deny-read mismatch")
+                || l.contains("mare sandbox setup")
+                || l.contains("enforcement: partial")),
+            "non-Windows status must not report ACL mismatch or Windows messages: {non_win_state_lines:?}"
         );
 
         let (mismatch_lines, _) = status_lines(&dir, &ws, &cfg_b, &Gate::NotConfigured, false, true);

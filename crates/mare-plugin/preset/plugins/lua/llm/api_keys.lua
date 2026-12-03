@@ -151,25 +151,59 @@ return function(D)
 				names[#names + 1] = n
 			end
 		end
+		local claimed_auth = {}
+		for n, p in pairs(providers) do
+			if not p.no_key then
+				add(n)
+				if not known_envs[n] and type(p.is_configured) == "function" then
+					pcall(p.is_configured)
+				end
+			end
+			if type(p.oauth_key) == "string" and p.oauth_key ~= "" then
+				claimed_auth[p.oauth_key] = true
+			end
+			if type(p.auth_keys) == "table" then
+				for _, k in ipairs(p.auth_keys) do
+					claimed_auth[k] = true
+				end
+			end
+		end
 		for n in pairs(known_envs) do
 			add(n)
 		end
+		for n in pairs(mare.config.providers or {}) do
+			add(n)
+		end
+		local auth_tbl, rerr = read_auth()
+		if type(auth_tbl) == "table" then
+			for k, v in pairs(auth_tbl) do
+				if k ~= "version" and type(v) == "table" and not claimed_auth[k] then
+					add(k)
+				end
+			end
+		end
 		table.sort(names)
 		local parts, configured = {}, {}
-		local corrupt
+		local corrupt = rerr
 		for _, n in ipairs(names) do
-			local okc, src = pcall(llm.api_key_source, llm, nil, n, known_envs[n])
+			local okc, src = pcall(function()
+				if type(llm.credential_sources) == "function" then
+					local list = llm.credential_sources(llm, nil, n)
+					return type(list) == "table" and list[1] and list[1].source or nil
+				end
+				return llm.api_key_source(llm, nil, n, known_envs[n])
+			end)
 			if not okc then
 				corrupt = corrupt or tostring(src)
 				src = nil
 			end
 			if src then
 				configured[#configured + 1] = n
+				parts[#parts + 1] = n .. ": " .. src
+			elseif known_envs[n] or (mare.config.providers and mare.config.providers[n]) then
+				parts[#parts + 1] = n .. ": none"
 			end
-			parts[#parts + 1] = n .. ": " .. (src or "none")
 		end
-		local _, rerr = read_auth()
-		corrupt = corrupt or rerr
 		local detail = #configured > 0 and table.concat(parts, "; ")
 			or "none — run /login or set a provider's API key variable"
 		if corrupt then
@@ -218,7 +252,8 @@ return function(D)
 				table.insert(checks, {
 					name = "reach " .. n,
 					ok = ok,
-					detail = ok and ("%s reachable (HTTP %s)"):format(url, tostring(r.status)) or tostring(r),
+					detail = ok and ("%s reachable (HTTP %s)"):format(url, tostring(r.status))
+						or require("mare_lib").clean_error(r),
 				})
 			end
 		end

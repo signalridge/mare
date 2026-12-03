@@ -115,7 +115,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
         }
         if !confirm_prompt(&format!("Run `{cmd_str}` to update mare?"), yes, json)? {
             if !json {
-                println!("Skipped mare self-update.");
+                crate::signals::write_stdout_line("Skipped mare self-update.")?;
             }
             return Ok(SelfOutcome {
                 channel: ch.as_str().to_string(),
@@ -127,7 +127,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
             });
         }
         if !json {
-            println!("Running `{cmd_str}`...");
+            crate::signals::write_stdout_line(&format!("Running `{cmd_str}`..."))?;
         }
         for step in &info.steps {
             let step_str = step.join(" ");
@@ -164,7 +164,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
             "mare at `{exe}` is not managed by install.sh/install.ps1 or a supported auto-update channel; {action}"
         );
         if !json {
-            println!("{msg}");
+            crate::signals::write_stdout_line(&msg)?;
         }
         return Ok(SelfOutcome {
             channel: ch.as_str().to_string(),
@@ -180,7 +180,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
     let latest = check_latest_release(api_url, &current).await?;
     if !latest.newer {
         if !json {
-            println!("mare {current} is already up to date.");
+            crate::signals::write_stdout_line(&format!("mare {current} is already up to date."))?;
         }
         return Ok(SelfOutcome {
             channel: ch.as_str().to_string(),
@@ -194,7 +194,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
 
     if !confirm_prompt(&format!("Download and stage mare {} (current: {current})?", latest.version), yes, json)? {
         if !json {
-            println!("Skipped mare self-update.");
+            crate::signals::write_stdout_line("Skipped mare self-update.")?;
         }
         return Ok(SelfOutcome {
             channel: ch.as_str().to_string(),
@@ -210,7 +210,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
     let staged = stage_release(&latest, api_url, &staging_dir_for(&exe), &exe, ch).await?;
     let msg = format!("Staged mare {} for next start (restart mare to activate).", staged.version);
     if !json {
-        println!("{msg}");
+        crate::signals::write_stdout_line(&msg)?;
     }
     Ok(SelfOutcome {
         channel: ch.as_str().to_string(),
@@ -223,6 +223,7 @@ async fn update_self(info: &InstallInfo, api_url: &str, yes: bool, json: bool) -
 }
 
 async fn update_plugins(cfg_val: serde_json::Value, stash: bool, json: bool) -> Result<PluginsOutcome> {
+    let broken_pipe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let result = if json {
         tokio::task::spawn_blocking(move || {
             let mut log = Vec::new();
@@ -231,24 +232,30 @@ async fn update_plugins(cfg_val: serde_json::Value, stash: bool, json: bool) -> 
         })
         .await?
     } else {
-        let mut captured = Vec::new();
+        let log_broken = std::sync::Arc::clone(&broken_pipe);
         let res = tokio::task::spawn_blocking(move || {
             let mut lines = Vec::new();
             let res = mare_plugin_manager::update(&cfg_val, None, stash, &mut |line| {
-                println!("{line}");
+                if !log_broken.load(std::sync::atomic::Ordering::Relaxed)
+                    && crate::signals::write_stdout_line(&line).is_err()
+                {
+                    log_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 lines.push(line);
             });
             (res, lines)
         })
         .await?;
-        captured.extend(res.1);
-        (res.0, captured)
+        (res.0, res.1)
     };
+    if broken_pipe.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(crate::signals::StdoutBrokenPipe.into());
+    }
 
     match result.0 {
         Ok(()) => {
             if !json {
-                println!("Run /reload in active mare sessions to apply updated plugins.");
+                crate::signals::write_stdout_line("Run /reload in active mare sessions to apply updated plugins.")?;
             }
             Ok(PluginsOutcome { status: "updated", reload_reminder: true, log: result.1, error: None })
         }
@@ -307,7 +314,7 @@ pub(crate) async fn run(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> 
     }
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        crate::signals::write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
     }
 
     Ok(exit_code)

@@ -12,16 +12,46 @@ return function(D)
 	-- reference project cleans these up)
 	-- the shell tool's spill files are `<state>/spill/bash-*.log` (mare.proc.spill_* take the prefix)
 	local SPILL = "bash"
+	local OWN_SPILLS = "tools.bash.own_spills"
+	local own_spills = type(mare.g) == "table" and type(mare.g[OWN_SPILLS]) == "table" and mare.g[OWN_SPILLS] or {}
+	local function save_own_spills()
+		if type(mare.g) == "table" then
+			mare.g[OWN_SPILLS] = next(own_spills) ~= nil and own_spills or nil
+		end
+	end
+	local function track_spill(path)
+		if type(path) == "string" and path ~= "" then
+			own_spills[path] = true
+			save_own_spills()
+		end
+	end
+	local function remove_spill(path)
+		if type(path) ~= "string" or path == "" then
+			return
+		end
+		own_spills[path] = nil
+		save_own_spills()
+		pcall(mare.proc.spill_remove, SPILL, path)
+	end
+	local function project_text(s)
+		if type(s) ~= "string" or s == "" or not (mare.projection and mare.projection.project) then
+			return s
+		end
+		local ok, out = pcall(mare.projection.project, s)
+		return ok and type(out) == "string" and out or s
+	end
 	local own_start = mare.proc.start_time and mare.proc.start_time()
 	local function new_spill()
 		local tag = own_start and ("%d-s%d"):format(mare.pid or 0, own_start) or tostring(mare.pid or 0)
-		return ("%s/spill/%s-%s-%s-%s.log"):format(
+		local path = ("%s/spill/%s-%s-%s-%s.log"):format(
 			mare.paths.state,
 			SPILL,
 			tag,
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
 		)
+		track_spill(path)
+		return path
 	end
 
 	--- result of a bash run. r = {out, dropped, code, notes={...}, failed, sandbox, program}
@@ -53,7 +83,7 @@ return function(D)
 				output = out,
 			})
 		if msys then
-			pcall(mare.proc.spill_remove, SPILL, spill)
+			remove_spill(spill)
 			local res = coded_failure(msys)
 			if partial then
 				res.content = tostring(res.content) .. "\n" .. partial
@@ -65,29 +95,36 @@ return function(D)
 			r.notes = r.notes or {}
 			table.insert(r.notes, 1, "[the output contained binary data; non-text bytes were removed]")
 		end
-		local parts = { out }
+		local trailer = {}
 		-- when the output will be truncated, point the model at the complete output file
 		local _, nlines = string.gsub(out, "\n", "")
-		if (r.dropped or 0) > 0 or #out > MAX_BYTES or nlines > MAX_LINES then
-			parts[#parts + 1] = ("\n[full output (%d lines in memory%s): %s]"):format(
-				nlines + 1,
+		local line_count = out == "" and 0 or (out:sub(-1) == "\n" and nlines or (nlines + 1))
+		if (r.dropped or 0) > 0 or #out > MAX_BYTES or line_count > MAX_LINES then
+			trailer[#trailer + 1] = ("[full output (%d lines in memory%s): %s]"):format(
+				line_count,
 				(r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or "",
 				spill
 			)
 		elseif not r.keep_spill then
 			-- mare's own file: never removed as a (sandbox-checked) tool write that would
 			-- read as a denial
-			pcall(mare.proc.spill_remove, SPILL, spill)
+			remove_spill(spill)
 		end
 		for _, n in ipairs(r.notes or {}) do
-			parts[#parts + 1] = "\n" .. n
+			trailer[#trailer + 1] = n
 		end
 		if r.code and r.code ~= 0 then
-			parts[#parts + 1] = ("\n[exit code %d]"):format(r.code)
+			trailer[#trailer + 1] = ("[exit code %d]"):format(r.code)
 		end
-		local text = table.concat(parts)
-		if text == "" then
-			text = "(no output)"
+		local trailer_text = #trailer > 0 and project_text(table.concat(trailer, "\n")) or nil
+		local content = out
+		local output_trailer
+		if content == "" and not trailer_text then
+			content = "(no output)"
+		elseif content == "" then
+			content = trailer_text
+		elseif trailer_text then
+			output_trailer = "\n" .. trailer_text
 		end
 		-- search output: cap each line
 		local first = string.match(a.command or "", "^%s*(%S+)")
@@ -98,7 +135,8 @@ return function(D)
 			or first == "find"
 			or first == "git"
 		return {
-			content = text,
+			content = content,
+			output_trailer = output_trailer,
 			max_line_chars = search and cfg.max_line_chars or nil,
 			is_error = (r.code ~= nil and r.code ~= 0) or r.failed == true,
 			details = {
@@ -156,7 +194,7 @@ return function(D)
 			end
 			self.total = self.total + #s
 			if self.spill then
-				pcall(mare.proc.spill_write, SPILL, self.spill, s, true)
+				pcall(mare.proc.spill_write, SPILL, self.spill, project_text(s), true)
 			end
 			if #self.head < half then
 				local take = string.sub(s, 1, half - #self.head)
@@ -166,7 +204,7 @@ return function(D)
 			self.tail = self.tail .. s
 			if not self.spill and self.total > cap then
 				self.spill = new_spill()
-				pcall(mare.proc.spill_write, SPILL, self.spill, self.head .. self.tail)
+				pcall(mare.proc.spill_write, SPILL, self.spill, project_text(self.head .. self.tail))
 			end
 			if #self.tail > cap then
 				local start = utf8_align_start(self.tail, #self.tail - half + 1)
@@ -201,6 +239,7 @@ return function(D)
 
 	return {
 		new_spill = new_spill,
+		project_text = project_text,
 		spill_prefix = SPILL,
 		clean_output = clean_output,
 		bash_result = bash_result,

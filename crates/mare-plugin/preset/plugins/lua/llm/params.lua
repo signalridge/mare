@@ -721,26 +721,36 @@ return function(D)
 				if d.type == "enum" and d.aliases[v] then
 					v = d.aliases[v]
 				elseif not offers(d, v) then
-					local policy = d.on_unsupported or "clamp"
-					if policy == "error" then
-						R.error = ("not sent: %s %s is not offered by %s (route %s; options: %s)"):format(
-							name,
-							tostring(v),
-							tostring(model.ref),
-							tostring(route),
-							table.concat(d.list, " ")
+					if
+						name == "effort"
+						and (type(v) ~= "string" or (option_rank(d, v) == nil and not P.known_option("effort", v)))
+					then
+						R.error = ("unknown effort %q; expected one of: off, minimal, low, medium, high, xhigh, max"):format(
+							tostring(v)
 						)
 						v = nil
-					elseif policy == "as_is" and passes_value(d, route) then
-						R.notes[#R.notes + 1] = { param = name, from = best, to = best, kind = "as_is" }
 					else
-						v = P.clamp(d, v)
-						R.notes[#R.notes + 1] = {
-							param = name,
-							from = best,
-							to = v,
-							kind = policy == "as_is" and "as_is_clamped" or "clamp",
-						}
+						local policy = d.on_unsupported or "clamp"
+						if policy == "error" then
+							R.error = ("not sent: %s %s is not offered by %s (route %s; options: %s)"):format(
+								name,
+								tostring(v),
+								tostring(model.ref),
+								tostring(route),
+								table.concat(d.list, " ")
+							)
+							v = nil
+						elseif policy == "as_is" and passes_value(d, route) then
+							R.notes[#R.notes + 1] = { param = name, from = best, to = best, kind = "as_is" }
+						else
+							v = P.clamp(d, v)
+							R.notes[#R.notes + 1] = {
+								param = name,
+								from = best,
+								to = v,
+								kind = policy == "as_is" and "as_is_clamped" or "clamp",
+							}
+						end
 					end
 				end
 				R.params[name] = v

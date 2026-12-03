@@ -73,7 +73,7 @@ return function(D)
 		if
 			(#calls == 0 or terminate)
 			and not D.inputs.has_pending("steer", skip_parked)
-			and #A.notes == 0
+			and not (A.wake and #A.notes > 0)
 			and not D.inputs.has_pending("follow_up", skip_parked)
 		then
 			-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
@@ -98,7 +98,7 @@ return function(D)
 				cont = cont.message
 			end
 			if type(cont) ~= "string" or cont == "" then
-				if D.inputs.has_pending("steer", skip_parked) or #A.notes > 0 then
+				if D.inputs.has_pending("steer", skip_parked) or (A.wake and #A.notes > 0) then
 					return true, { calls = calls, terminate = terminate }
 				end
 				return false
@@ -197,11 +197,11 @@ return function(D)
 					if not steered then
 						return false, S.run_error
 					end
-					local noted = #A.notes > 0
-					if noted then
+					local wake_notes = A.wake and #A.notes > 0
+					if #A.notes > 0 then
 						preflight.deliver_notes(S, D.inputs.take_notes())
 					end
-					if (#pending.calls == 0 or pending.terminate) and #steered == 0 and not noted then
+					if (#pending.calls == 0 or pending.terminate) and #steered == 0 and not wake_notes then
 						local follow = consume_or_fail(S, "follow_up", opts and opts.skip_parked)
 						if not follow then
 							return false, S.run_error

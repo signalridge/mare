@@ -19,9 +19,23 @@ struct Report {
     color: bool,
     /// `--json`: checks are collected and printed as one JSON document at the end
     json: Option<Vec<serde_json::Value>>,
+    broken_pipe: bool,
 }
 
 impl Report {
+    fn write_line(&mut self, line: &str) {
+        if self.broken_pipe {
+            return;
+        }
+        if let Err(e) = crate::signals::write_stdout_line(line) {
+            if crate::signals::is_broken_pipe_err(&e) {
+                self.broken_pipe = true;
+            } else {
+                eprintln!("mare doctor: {e}");
+            }
+        }
+    }
+
     fn line(&mut self, ok: bool, name: &str, detail: &str) {
         self.check(ok, false, name, detail);
     }
@@ -40,7 +54,8 @@ impl Report {
             j.push(v);
             return;
         }
-        println!("{}", Self::format_line(self.color, ok, warn, name, detail));
+        let line = Self::format_line(self.color, ok, warn, name, detail);
+        self.write_line(&line);
     }
 
     fn format_line(color_out: bool, ok: bool, warn: bool, name: &str, detail: &str) -> String {
@@ -77,9 +92,13 @@ pub(crate) fn use_color() -> bool {
 }
 
 pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32> {
-    let mut r = Report { failures: 0, color: !json && use_color(), json: json.then(Vec::new) };
+    let mut r = Report { failures: 0, color: !json && use_color(), json: json.then(Vec::new), broken_pipe: false };
     if !json {
-        println!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
+        let header = format!("mare {} — doctor\n", env!("CARGO_PKG_VERSION"));
+        r.write_line(&header);
+        if r.broken_pipe {
+            return Ok(crate::signals::STDOUT_CLOSED_CODE);
+        }
     }
 
     // directories and permissions: `--fix` only creates what's missing and tightens modes
@@ -474,6 +493,9 @@ async fn emit_plugin_doctor_checks(r: &mut Report, host: &Host) -> Result<()> {
 }
 
 fn finish_report(mut r: Report) -> Result<i32> {
+    if r.broken_pipe {
+        return Ok(crate::signals::STDOUT_CLOSED_CODE);
+    }
     if let Some(checks) = r.json.take() {
         let doc = serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -481,15 +503,15 @@ fn finish_report(mut r: Report) -> Result<i32> {
             "failures": r.failures,
             "checks": checks,
         });
-        println!("{}", serde_json::to_string_pretty(&doc)?);
+        crate::signals::write_stdout_line(&serde_json::to_string_pretty(&doc)?)?;
         return Ok(if r.failures == 0 { 0 } else { 1 });
     }
-    println!();
+    crate::signals::write_stdout_line("")?;
     if r.failures == 0 {
-        println!("all checks passed");
+        crate::signals::write_stdout_line("all checks passed")?;
         Ok(0)
     } else {
-        println!("{} check(s) failed", r.failures);
+        crate::signals::write_stdout_line(&format!("{} check(s) failed", r.failures))?;
         Ok(1)
     }
 }
@@ -711,12 +733,12 @@ mod tests {
     #[test]
     fn check_crash_guard_reports_quarantined_backups() {
         let dir = tempfile::tempdir().unwrap();
-        let mut clean = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        let mut clean = Report { failures: 0, color: false, json: Some(Vec::new()), broken_pipe: false };
         check_crash_guard_in(&mut clean, dir.path());
         assert!(clean.json.as_ref().unwrap().is_empty());
 
         std::fs::write(dir.path().join("crash-guard.json.bad-0000000000001"), b"{bad").unwrap();
-        let mut warned = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        let mut warned = Report { failures: 0, color: false, json: Some(Vec::new()), broken_pipe: false };
         check_crash_guard_in(&mut warned, dir.path());
         let rows = warned.json.as_ref().unwrap();
         assert_eq!(rows.len(), 1);
@@ -727,7 +749,7 @@ mod tests {
 
     #[test]
     fn check_tmux_values_reports_extended_keys_and_clipboard_states() {
-        let mut ok_report = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        let mut ok_report = Report { failures: 0, color: false, json: Some(Vec::new()), broken_pipe: false };
         check_tmux_values(&mut ok_report, Some("on"), Some("always"));
         assert_eq!(ok_report.failures, 0);
         let ok_rows = ok_report.json.as_ref().unwrap();
@@ -737,7 +759,7 @@ mod tests {
         assert_eq!(ok_rows[1]["name"], "tmux keys");
         assert_eq!(ok_rows[1]["ok"], true);
 
-        let mut bad_report = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        let mut bad_report = Report { failures: 0, color: false, json: Some(Vec::new()), broken_pipe: false };
         check_tmux_values(&mut bad_report, Some("off"), Some("off"));
         assert_eq!(bad_report.failures, 2);
         let bad_rows = bad_report.json.as_ref().unwrap();
@@ -768,7 +790,7 @@ mod tests {
         let perm = checks.iter().find(|c| c.0 == "permissions").unwrap();
         assert!(!perm.2, "{perm:?}");
         assert!(perm.1.contains("s1.jsonl") && perm.1.contains("read-only fs"), "{perm:?}");
-        let mut r = Report { failures: 0, color: false, json: Some(Vec::new()) };
+        let mut r = Report { failures: 0, color: false, json: Some(Vec::new()), broken_pipe: false };
         for (name, detail, ok) in checks {
             r.line(ok, name, &detail);
         }
@@ -908,7 +930,7 @@ mod tests {
 
     #[test]
     fn report_human_sanitizes_ansi_and_bidi_while_json_stays_raw() {
-        let mut r = Report { failures: 0, color: false, json: Some(vec![]) };
+        let mut r = Report { failures: 0, color: false, json: Some(vec![]), broken_pipe: false };
         let raw_name = "  plugin";
         let raw_detail = "\x1b[31mbad\x1b[0m \x1b]8;;https://evil.example\x07link\x1b]8;;\x07\u{202E}spoof";
         r.check(true, false, raw_name, raw_detail);

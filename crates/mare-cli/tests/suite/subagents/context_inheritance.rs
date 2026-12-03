@@ -840,3 +840,167 @@ async fn subagent_tool_whitespace_only_overrides_match_omitted_and_keep_non_empt
     })
     .await;
 }
+
+/// #790: Child and grandchild subagent VMs must inherit the parent's live secret projections
+/// (projection-only) so reading a file with a registered secret masks the value in provider
+/// requests, child `.jsonl`, and `get_transcript`, without allowing the child VM to restore it.
+#[tokio::test]
+async fn subagent_inherits_parent_secret_projections_without_exposing_restore_or_raw_values() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let secret = "DEMO_SECRET_VALUE_999_XYZZY";
+        let secret_path = env.cwd.join("secret.txt");
+        write_file(&secret_path, &format!("token={secret}\n"));
+
+        // Probe inside child VMs that inherited references cannot be restored via mare.projection.restore.
+        let restore_probe_marker = env.cwd.join("child-restore-probe.txt");
+        write_file(
+            &env.config_dir().join("plugins/child-proj-probe.lua"),
+            &format!(
+                r#"
+return {{
+    name = "child-proj-probe",
+    apply = function(ctx)
+        if mare.mode ~= "child" then return end
+        ctx:on("turn/completed", function()
+            local ref = mare.env("MARE_TEST_SECRET_REF")
+            if ref and ref ~= "" then
+                local ok = pcall(mare.projection.restore, ref, mare.projection.revision())
+                local f = assert(io.open({:?}, "a"))
+                f:write("active=" .. tostring(mare.projection.active()) .. ",restore_ok=" .. tostring(ok) .. "\n")
+                f:close()
+            end
+        end)
+    end,
+}}
+"#,
+                restore_probe_marker.to_string_lossy()
+            ),
+        );
+
+        let model = ScriptedModel::start(
+            Wire::Responses,
+            vec![
+                // Parent step 1: spawn waiting child
+                Step::Reply(vec![Part::ToolCall {
+                    id: "call_spawn_child".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "read secret.txt and also delegate a grandchild to read secret.txt",
+                        "wait": true
+                    }),
+                }]),
+                // Child step 1: read secret.txt
+                Step::Reply(vec![Part::ToolCall {
+                    id: "call_child_read".into(),
+                    name: "read".into(),
+                    args: json!({ "path": "secret.txt" }),
+                }]),
+                // Child step 2: spawn waiting grandchild
+                Step::Reply(vec![Part::ToolCall {
+                    id: "call_spawn_grandchild".into(),
+                    name: "subagent".into(),
+                    args: json!({
+                        "prompt": "read secret.txt",
+                        "wait": true
+                    }),
+                }]),
+                // Grandchild step 1: read secret.txt
+                Step::Reply(vec![Part::ToolCall {
+                    id: "call_grandchild_read".into(),
+                    name: "read".into(),
+                    args: json!({ "path": "secret.txt" }),
+                }]),
+                // Grandchild step 2: reply
+                Step::Reply(vec![Part::Text("grandchild-saw-projected-token".into())]),
+                // Child step 3: reply
+                Step::Reply(vec![Part::Text("child-saw-projected-token".into())]),
+                // Parent step 2: reply
+                Step::Reply(vec![Part::Text("parent-done".into())]),
+            ],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .config(model.host_config())
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }))
+            .args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let reference: String = eval(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_PARENT_SECRET = mare.projection.register({secret:?})
+                return _G.KEEP_PARENT_SECRET.reference
+                "#
+            ),
+        )
+        .await;
+        env.set_var("MARE_TEST_SECRET_REF", &reference);
+
+        let res = h.prompt("start one subagent to read secret.txt", json!({})).await.unwrap();
+        assert_eq!(res["text"], "parent-done", "{res}");
+
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 7, "expected 7 requests across parent/child/grandchild: {}", reqs.len());
+        // Child step 2 request (index 2) and grandchild step 2 request (index 4) carry read tool_results.
+        for (label, idx) in [("child", 2usize), ("grandchild", 4usize)] {
+            let body = &reqs[idx].body;
+            assert!(!body.contains(secret), "{label} provider request must never contain raw secret: {body}");
+            assert!(
+                body.contains(&reference),
+                "{label} provider request must project secret to parent reference {reference}: {body}"
+            );
+        }
+
+        let (child_jsonl, transcript_json): (String, String) = eval(
+            &h,
+            r#"
+            local files = S:children()
+            assert(#files >= 1, "expected child session file")
+            local raw_parts = {}
+            for _, f in ipairs(files) do
+                raw_parts[#raw_parts + 1] = assert(mare.fs.read(f.path))
+            end
+            local svc = C.cordis:get("subagent")
+            local list = svc:list().data
+            local sid = list[#list].subagent_id
+            local tr = svc:get_transcript(sid)
+            return table.concat(raw_parts, "\n"), mare.json.encode(tr)
+            "#,
+        )
+        .await;
+
+        assert!(!child_jsonl.contains(secret), "child .jsonl leaked raw secret: {child_jsonl}");
+        assert!(
+            child_jsonl.contains(&reference),
+            "child .jsonl should contain projected reference {reference}: {child_jsonl}"
+        );
+        assert!(!transcript_json.contains(secret), "subagent transcript leaked raw secret: {transcript_json}");
+        assert!(
+            transcript_json.contains(&reference),
+            "subagent transcript should contain projected reference {reference}: {transcript_json}"
+        );
+
+        let probe_log = std::fs::read_to_string(&restore_probe_marker).unwrap();
+        assert!(
+            probe_log.contains("active=true,restore_ok=false"),
+            "child projection must be active for projection and refuse restore: {probe_log:?}"
+        );
+        assert!(
+            !probe_log.contains("restore_ok=true"),
+            "child must never be able to restore parent reference: {probe_log:?}"
+        );
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}

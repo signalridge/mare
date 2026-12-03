@@ -3809,3 +3809,120 @@ async fn subagent_fork_lock_refused_snapshot_cleanup_preserves_files_and_skips_t
     })
     .await;
 }
+
+#[tokio::test]
+async fn subagent_tool_schema_and_execution_validate_effort_enum() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .all_builtins()
+            .faux(json!([
+                {
+                    "text": "",
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": { "prompt": "hi", "effort": "turbo" }
+                    }]
+                },
+                { "text": "done" }
+            ]))
+            .build_exposed()
+            .await;
+
+        let schema_efforts: Vec<String> = eval(
+            &h,
+            r#"
+            local tools = C.cordis:get("tools")
+            local llm = C.cordis:get("llm")
+            local m = llm:current()
+            local defs = tools:definitions(m, { "subagent" })
+            for _, d in ipairs(defs) do
+                if d.name == "subagent" then
+                    local prop = d.parameters and d.parameters.properties and d.parameters.properties.effort
+                    return (prop and prop.enum) or {}
+                end
+            end
+            return {}
+        "#,
+        )
+        .await;
+        assert_eq!(
+            schema_efforts,
+            vec!["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+            "subagent effort schema must declare valid enum options"
+        );
+
+        let res = h.prompt("run with bad effort", json!({})).await.unwrap();
+        let tool_results: Vec<_> =
+            res["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "tool_result").collect();
+        assert_eq!(tool_results.len(), 1, "{res}");
+        assert_eq!(tool_results[0]["is_error"], true, "invalid effort must fail subagent tool call: {res}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_models_excludes_embedding_and_faux_models() {
+    local(async {
+        let server = MockServer::start().await;
+        server.route(
+            "/v1/models",
+            vec![Resp::status(
+                200,
+                json!({
+                    "data": [
+                        { "id": "qwen3-coder-chat", "object": "model", "type": "llm" },
+                        { "id": "text-embedding-nomic-embed-text-v1.5", "object": "model", "type": "embeddings" },
+                        { "id": "bge-m3-embed", "object": "model" }
+                    ]
+                })
+                .to_string(),
+            )],
+        );
+
+        let env = TestEnv::new().await;
+        let base_url = format!("{}/v1", server.base);
+        let h = env
+            .host()
+            .all_builtins()
+            .config(json!({
+                "model": "faux/echo",
+                "providers": {
+                    "lmstudio": { "base_url": base_url }
+                }
+            }))
+            .faux(json!([{ "text": "done" }]))
+            .build_exposed()
+            .await;
+
+        let disclosed: Vec<String> = eval(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            llm:refresh_catalog("lmstudio", { force = true })
+            local seen = mare.json.array()
+            C.cordis:on("request/build", function(req, next)
+                for _, m in ipairs(req.messages or {}) do
+                    if m.context_disclosure and m.context_disclosure.namespace == "subagent.models" then
+                        seen[#seen + 1] = m.content[1].text
+                    end
+                end
+                return next()
+            end)
+            A:wait(A:prompt("list subagent models").turn_id)
+            return seen
+        "#,
+        )
+        .await;
+        assert_eq!(disclosed.len(), 1, "expected subagent.models disclosure: {disclosed:?}");
+        let msg = &disclosed[0];
+        assert!(msg.contains("lmstudio/qwen3-coder-chat"), "expected chat model: {msg}");
+        assert!(!msg.contains("nomic-embed"), "must exclude embedding model with type=embeddings: {msg}");
+        assert!(!msg.contains("bge-m3-embed"), "must exclude embedding model by id: {msg}");
+        assert!(!msg.contains("faux/"), "must exclude faux test provider: {msg}");
+        h.shutdown().await;
+    })
+    .await;
+}

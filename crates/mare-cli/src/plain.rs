@@ -25,7 +25,12 @@ pub fn is_dumb(var: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Run the interactive session on stdin / stdout.
-pub async fn run(opts: HostOptions, initial: Option<String>, strict_config: bool) -> Result<i32> {
+pub async fn run(
+    opts: HostOptions,
+    initial: Option<String>,
+    strict_config: bool,
+    startuptime: Option<std::path::PathBuf>,
+) -> Result<i32> {
     let ui = UiShared::new();
     let (tx, rx) = mpsc::unbounded_channel();
     *ui.tx.write().unwrap() = Some(tx);
@@ -44,6 +49,7 @@ pub async fn run(opts: HostOptions, initial: Option<String>, strict_config: bool
     mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
     let host = Host::with_ui(opts, ui.clone()).await?;
     host.restore_startup_gc();
+    crate::write_startuptime(startuptime.as_deref());
     if strict_config && let Some(msg) = crate::report_config_warnings(&host, true).err().or_else(|| host.config_error())
     {
         crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);

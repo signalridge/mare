@@ -497,6 +497,7 @@ return function(D)
 										dynamically_loaded_tools = e.dynamically_loaded_tools,
 										limit = e.limit,
 										input = type(e.modalities) == "table" and e.modalities.input or nil,
+										output = type(e.modalities) == "table" and e.modalities.output or nil,
 										cost = e.cost,
 									}
 									if type(e.tool_call) == "boolean" then
@@ -614,6 +615,21 @@ return function(D)
 				l.input = inp
 				mark("input")
 			end
+		end
+		if l.output == nil and type(e.output) == "table" then
+			local outp = {}
+			for _, x in ipairs(e.output) do
+				if type(x) == "string" and x ~= "" then
+					outp[#outp + 1] = x
+				end
+			end
+			if #outp > 0 then
+				l.output = outp
+				mark("output")
+			end
+		end
+		if l.model_type == nil and type(e.type) == "string" and e.type ~= "" then
+			l.model_type = e.type
 		end
 		if l.cost == nil and type(e.cost) == "table" then
 			l.cost = {
@@ -854,6 +870,10 @@ return function(D)
 					default_effort = type(entry.default_effort) == "string" and entry.default_effort or nil,
 					edit_tool = type(entry.edit_tool) == "string" and entry.edit_tool or nil,
 					input = type(entry.input) == "table" and entry.input or nil,
+					output = type(entry.output) == "table" and entry.output or nil,
+					model_type = (type(entry.model_type) == "string" and entry.model_type ~= "" and entry.model_type)
+						or (type(entry.type) == "string" and entry.type ~= "" and entry.type)
+						or nil,
 					cost = type(entry.cost) == "table" and entry.cost or nil,
 					-- models.dev's wire protocol for the model (llm/routes layer 4)
 					protocol = type(entry.protocol) == "string" and entry.protocol or nil,
@@ -1189,6 +1209,53 @@ return function(D)
 			return added
 		end)
 	end
+	local function is_loopback_url(url)
+		if type(url) ~= "string" then
+			return false
+		end
+		local host = url:match("^https?://%[([^%]]+)%]") or url:match("^https?://([^/:?#]+)")
+		if type(host) ~= "string" then
+			return false
+		end
+		host = host:lower()
+		return host == "localhost" or host == "127.0.0.1" or host == "::1" or host:match("%.localhost$") ~= nil
+	end
+	local function is_offline_local_probe(prov, err_msg)
+		if type(prov) ~= "table" or not prov.no_key then
+			return false
+		end
+		local url
+		if type(prov.warm_url) == "function" then
+			local wok, u = pcall(prov.warm_url)
+			if wok and type(u) == "string" then
+				url = u
+			end
+		end
+		if not url and type(prov.catalog_target) == "function" then
+			local tok, t = pcall(prov.catalog_target)
+			if tok and type(t) == "table" and type(t.url) == "string" then
+				url = t.url
+			end
+		end
+		if not url and type(prov.catalog) == "function" then
+			local cok, desc = pcall(prov.catalog, false)
+			if cok and type(desc) == "table" and type(desc.url) == "string" then
+				url = desc.url
+			end
+		end
+		if not is_loopback_url(url) then
+			return false
+		end
+		local lc = type(err_msg) == "string" and err_msg:lower() or ""
+		return lc:find("connection refused", 1, true) ~= nil
+			or lc:find("tcp connect error", 1, true) ~= nil
+			or lc:find("failed to connect", 1, true) ~= nil
+			or lc:find("error sending request for url", 1, true) ~= nil
+			or lc:find("os error 111", 1, true) ~= nil
+			or lc:find("os error 61", 1, true) ~= nil
+			or lc:find("os error 10061", 1, true) ~= nil
+	end
+
 	--- refresh_catalog{ name?, min_age_ms?, force?, configured?, on_open? } -> { [provider] = added | err }:
 	--- the lists older than min_age_ms (default catalog_refresh_ms); `configured` only the
 	--- providers with credentials (a listing needs them). Refresh points: after
@@ -1211,52 +1278,6 @@ return function(D)
 			if ok_md then
 				forced_mdev, forced_mdev_fresh = md_val, fresh
 			end
-		end
-		local function is_loopback_url(url)
-			if type(url) ~= "string" then
-				return false
-			end
-			local host = url:match("^https?://%[([^%]]+)%]") or url:match("^https?://([^/:?#]+)")
-			if type(host) ~= "string" then
-				return false
-			end
-			host = host:lower()
-			return host == "localhost" or host == "127.0.0.1" or host == "::1" or host:match("%.localhost$") ~= nil
-		end
-		local function is_offline_local_probe(prov, err_msg)
-			if type(prov) ~= "table" or not prov.no_key then
-				return false
-			end
-			local url
-			if type(prov.warm_url) == "function" then
-				local wok, u = pcall(prov.warm_url)
-				if wok and type(u) == "string" then
-					url = u
-				end
-			end
-			if not url and type(prov.catalog_target) == "function" then
-				local tok, t = pcall(prov.catalog_target)
-				if tok and type(t) == "table" and type(t.url) == "string" then
-					url = t.url
-				end
-			end
-			if not url and type(prov.catalog) == "function" then
-				local cok, desc = pcall(prov.catalog, false)
-				if cok and type(desc) == "table" and type(desc.url) == "string" then
-					url = desc.url
-				end
-			end
-			if not is_loopback_url(url) then
-				return false
-			end
-			local lc = type(err_msg) == "string" and err_msg:lower() or ""
-			return lc:find("connection refused", 1, true) ~= nil
-				or lc:find("tcp connect error", 1, true) ~= nil
-				or lc:find("failed to connect", 1, true) ~= nil
-				or lc:find("error sending request for url", 1, true) ~= nil
-				or lc:find("os error 111", 1, true) ~= nil
-				or lc:find("os error 61", 1, true) ~= nil
-				or lc:find("os error 10061", 1, true) ~= nil
 		end
 		for name, p in pairs(providers) do
 			local match = has_catalog(p) and (not opts.name or opts.name == name)
@@ -1637,5 +1658,6 @@ return function(D)
 				end
 			end
 		end,
+		is_offline_local_probe = is_offline_local_probe,
 	}
 end

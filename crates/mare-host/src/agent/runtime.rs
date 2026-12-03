@@ -87,6 +87,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) reservation: crate::agent_tree::Reservation,
     pub(super) parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     pub(super) parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
+    pub(super) inherited_projection: mare_binding::projection::InheritedProjection,
     pub(super) transcript: Option<Transcript>,
     pub(super) origin: serde_json::Value,
     pub(super) shares_rules: bool,
@@ -272,6 +273,7 @@ fn run_child_thread(args: ChildRuntimeArgs) {
             scope: args.scope,
             parent_net_approver: args.parent_net_approver,
             parent_snapshot: args.parent_snapshot,
+            inherited_projection: args.inherited_projection,
             transcript,
             origin: args.origin,
             shares_rules: args.shares_rules,
@@ -358,6 +360,7 @@ struct ChildHostArgs {
     scope: crate::agent_tree::Scope,
     parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
+    inherited_projection: mare_binding::projection::InheritedProjection,
     transcript: Option<Transcript>,
     origin: serde_json::Value,
     shares_rules: bool,
@@ -454,6 +457,9 @@ async fn run_child_host(
             Err(e) => return (Err(super::ChildError::Failed(e.to_string())), None),
         },
     };
+    if let Err(e) = mare_binding::projection::inherit_into(host.lua(), &args.inherited_projection) {
+        return (Err(super::ChildError::Failed(e.to_string())), None);
+    }
     if let Some(t) = &args.transcript
         && let Err(e) = crate::child_transcript::install(&host, t.clone())
     {

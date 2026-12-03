@@ -222,6 +222,52 @@ pub(super) fn snapshot_if_nonempty(reg: &Mutex<Registry>) -> Option<Registry> {
     (!guard.entries.is_empty()).then(|| guard.clone())
 }
 
+/// Read-only projection entries carried from a parent VM into a child VM.
+#[derive(Clone, Default)]
+pub struct InheritedProjection {
+    entries: Vec<(String, String)>,
+}
+
+impl InheritedProjection {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Snapshot all projection registrations from `lua` so a child VM masks the same raw values
+/// using the parent's opaque references (projection-only; restore stays refused).
+pub fn snapshot_for_child(lua: &Lua) -> mlua::Result<InheritedProjection> {
+    let Some(state) = lua.app_data_ref::<State>() else {
+        return Ok(InheritedProjection::default());
+    };
+    let guard = state.0.lock().map_err(|_| error("projection registry unavailable"))?;
+    let entries = guard.entries.iter().map(|e| (e.value.clone(), e.reference.clone())).collect();
+    Ok(InheritedProjection { entries })
+}
+
+/// Install a parent's projection snapshot into a child VM as inactive (projection-only) entries.
+pub fn inherit_into(lua: &Lua, snapshot: &InheritedProjection) -> mlua::Result<()> {
+    if snapshot.entries.is_empty() {
+        return Ok(());
+    }
+    let state = lua.app_data_ref::<State>().ok_or_else(|| error("projection registry unavailable"))?.clone();
+    let mut r = state.0.lock().map_err(|_| error("projection registry unavailable"))?;
+    let mut added = false;
+    for (value, reference) in &snapshot.entries {
+        if r.entries.iter().any(|e| e.value == *value && e.reference == *reference) {
+            continue;
+        }
+        r.entries.push(Entry { value: value.clone(), reference: reference.clone(), active: false });
+        added = true;
+    }
+    if added {
+        r.revision += 1;
+        state.2.store(true, Ordering::Release);
+        state.1.send_replace(r.revision);
+    }
+    Ok(())
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let state_val = State::default();
     lua.set_app_data(state_val.clone());

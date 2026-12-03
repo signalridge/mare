@@ -2598,3 +2598,139 @@ async fn mcp_metadata_strips_invisible_unicode_format_chars_without_corrupting_p
     })
     .await;
 }
+
+/// Regression for #783:
+/// 1. Hung/timeout MCP connect & reconnect errors must strip `runtime error:` and `stack traceback:`
+///    in `e.error`, `mcp/error`, `mare mcp list`, `/mcp` notifications, and the model notice.
+/// 2. `mare mcp login` on unknown or non-OAuth servers must report cleanly to stderr without Lua
+///    `file:line` source positions.
+#[tokio::test]
+async fn mcp_connect_reconnect_and_cli_login_strip_tracebacks_and_use_stderr() {
+    local(async {
+        let env = TestEnv::new().await;
+        let slow = Fake::new(&env, "hung-783");
+        let entry =
+            with(slow.entry(json!({ "list_delay": 3 })), json!({ "tier": "direct", "startup_timeout_ms": 250 }));
+        let h = env
+            .host()
+            .builtins(&["mcp"])
+            .faux(json!([{ "text": "seen" }]))
+            .config(servers(json!({ "hung": entry })))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "MCP", h.service_table("mcp").unwrap());
+
+        wait_until(10, "hung server fails startup", || {
+            let h = h.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"
+                    for _, s in ipairs(MCP:list_servers().data) do
+                        if s.name == "hung" and s.state == "error" and type(s.error) == "string" then
+                            return true
+                        end
+                    end
+                    return false
+                    "#,
+                )
+                .await
+            }
+        })
+        .await;
+
+        let report_raw: String = eval(
+            &h,
+            r#"
+            local srv
+            for _, s in ipairs(MCP:list_servers().data) do
+                if s.name == "hung" then srv = s end
+            end
+
+            local notices = {}
+            local bus_errors = {}
+            local unsub_n = C.cordis:on("ui/notify", function(n)
+                notices[#notices + 1] = tostring(n.message or n.text or mare.json.encode(n))
+            end)
+            local unsub_e = C.cordis:on("mcp/error", function(ev)
+                bus_errors[#bus_errors + 1] = tostring(ev.error or "")
+            end)
+
+            -- Reconnect via the actions path and via `/mcp` command helper.
+            local ok_rec, err_rec = pcall(MCP.reconnect, MCP, "hung")
+            -- Inspect queued model notice by running one faux prompt and observing request/build.
+            local built = {}
+            local unsub_r = C.cordis:on("request/build", function(req)
+                built[#built + 1] = mare.json.encode(req.messages or {})
+            end)
+            local turn = A:prompt("check notices")
+            local _ = A:wait(turn.turn_id)
+
+            unsub_n()
+            unsub_e()
+            unsub_r()
+
+            -- Check CLI listing path too.
+            local req = { action = "list", lines = {}, err_lines = {}, code = 0 }
+            C.cordis:get("bus"):emit("mcp/cli", req)
+
+            return mare.json.encode({
+                listed_error = srv and srv.error or "",
+                ok_rec = ok_rec,
+                err_rec = tostring(err_rec or ""),
+                bus_errors = bus_errors,
+                cli_lines = table.concat(req.lines, "\n"),
+                model_reqs = table.concat(built, "\n"),
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let report: Value = serde_json::from_str(&report_raw).unwrap();
+        let listed_err = report["listed_error"].as_str().unwrap_or("");
+        assert!(listed_err.contains("did not initialize"), "expected reason in listed error: {listed_err}");
+        for (label, txt) in [
+            ("listed_error", listed_err),
+            ("bus_errors", &report["bus_errors"].to_string()),
+            ("cli_lines", report["cli_lines"].as_str().unwrap_or("")),
+            ("model_reqs", report["model_reqs"].as_str().unwrap_or("")),
+        ] {
+            assert!(!txt.contains("stack traceback"), "{label} leaked stack traceback:\n{txt}");
+            assert!(!txt.contains("runtime error:"), "{label} leaked runtime error prefix:\n{txt}");
+        }
+        assert!(!listed_err.contains('\n'), "expected one-line listed_error, got multiline:\n{listed_err}");
+    })
+    .await;
+
+    // CLI `mare mcp login` errors must go to stderr cleanly without Lua file:line locations.
+    let cli_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(cli_home.path().join("config")).unwrap();
+    let stdio_entry = json!({ "command": fake_mcp_bin(), "args": ["scripted", "{}"] });
+    std::fs::write(
+        cli_home.path().join("config/mcp.json"),
+        json!({ "mcpServers": { "non-oauth": stdio_entry } }).to_string(),
+    )
+    .unwrap();
+
+    for server_arg in ["missing-srv", "non-oauth"] {
+        let out = mare_cmd()
+            .args(["mcp", "login", server_arg])
+            .current_dir(cli_home.path())
+            .env("MARE_HOME", cli_home.path())
+            .run_output();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "mcp login {server_arg} must fail");
+        assert!(
+            stdout.trim().is_empty(),
+            "mcp login {server_arg} error must not be printed to stdout:\nstdout={stdout}\nstderr={stderr}"
+        );
+        assert!(!stderr.trim().is_empty(), "mcp login {server_arg} must print error to stderr:\nstderr={stderr}");
+        assert!(
+            !stderr.contains(".lua:") && !stderr.contains("stack traceback") && !stderr.contains("runtime error:"),
+            "mcp login {server_arg} leaked Lua internals to stderr:\n{stderr}"
+        );
+    }
+}

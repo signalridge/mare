@@ -86,7 +86,7 @@ fn stdout_reader_gone() -> bool {
 }
 
 /// Exit code when stdout closed under us (128 + SIGPIPE, what a shell reports for `… | head`).
-pub const STDOUT_CLOSED_CODE: i32 = 141;
+pub use crate::signals::STDOUT_CLOSED_CODE;
 
 /// The `session` record: id and file of the session the run writes (what `mare -r` takes).
 async fn session_record(host: &Host) -> headless::SessionRecord {

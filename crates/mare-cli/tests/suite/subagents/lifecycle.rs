@@ -1705,3 +1705,232 @@ async fn subagent_wait_and_tool_errors_strip_lua_prefixes_and_tracebacks() {
     })
     .await;
 }
+
+/// Regression for #789: `mare.reload()` (`/reload`) must preserve live running background subagents
+/// (instead of draining them on session reopen and falsely claiming `"stopped when mare exited"`),
+/// re-attach their completion watchers, record `completed`, and deliver the result to the parent.
+#[tokio::test]
+async fn reload_preserves_running_background_subagents_and_delivers_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["subagent", "agents"])
+            .faux(json!([
+                { "text": "parent-seeded" },
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": {
+                            "description": "bg reload task",
+                            "prompt": "run across reload",
+                            "name": "bg-reload-789",
+                            "wait": false
+                        }
+                    }]
+                },
+                { "text": "parent-started-bg" },
+                { "text": "noted-completion" },
+                { "text": "parent-after-reload" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let report_raw: String = eval(
+            &h,
+            r#"
+            S:create()
+            local r0 = A:wait(A:prompt("seed session").turn_id)
+            assert(not r0.error and S:info().path ~= nil, "session must exist before reload")
+
+            local orig_start = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"RELOAD_SURVIVED_CHILD_REPLY","delay_ms":900}]' } } }
+                return orig_start(opts)
+            end
+            local r_bg = A:wait(A:prompt("launch bg subagent").turn_id)
+            mare.subagent.start = orig_start
+            assert(not r_bg.error, "launch bg prompt failed: " .. tostring(r_bg.error))
+            local SA0 = C.cordis:get("subagent")
+            local list0 = SA0:list()
+            local id = list0 and list0.data and list0.data[1] and list0.data[1].subagent_id
+            assert(id, "subagent must start")
+            assert(mare.subagent.get(id).status == "running")
+
+            -- Trigger a plugin reload (`/reload`) while the background subagent is still running.
+            mare.reload()
+            C.cordis:get("kernel"):reload_barrier()
+
+            local SA = C.cordis:get("subagent")
+            local A1 = C.cordis:get("agent")
+            local S1 = C.cordis:get("session")
+            local immediate_native = mare.subagent.get(id)
+            local immediate_svc = SA:get(id)
+
+            -- Wait for completion & re-attached watcher delivery after reload.
+            local waited = SA:wait(id, { timeout_ms = 5000 })
+            for _ = 1, 50 do
+                local done_rec = false
+                for _, r in ipairs(require("mare_lib").all_records(S1, "subagent") or {}) do
+                    if r.subagent_id == id and r.event == "end" then
+                        done_rec = true
+                    end
+                end
+                local saw_notice = false
+                for _, m in ipairs(A1:list_messages().data or {}) do
+                    if m.notification and mare.json.encode(m.content or {}):find("RELOAD_SURVIVED_CHILD_REPLY", 1, true) then
+                        saw_notice = true
+                    end
+                end
+                if done_rec and saw_notice and not A1:get().busy then
+                    break
+                end
+                mare.task.sleep(20)
+            end
+
+            local reqs = {}
+            local unsub = C.cordis:on("request/build", function(req)
+                reqs[#reqs + 1] = mare.json.encode(req.messages or {})
+            end)
+            local r1 = A1:wait(A1:prompt("Reply with just OK.").turn_id)
+            unsub()
+            assert(not r1.error, "prompt after reload failed: " .. tostring(r1.error))
+
+            local end_status = ""
+            for _, r in ipairs(require("mare_lib").all_records(S1, "subagent") or {}) do
+                if r.subagent_id == id and r.event == "end" then
+                    end_status = tostring(r.status)
+                end
+            end
+
+            return mare.json.encode({
+                immediate_native_status = immediate_native and immediate_native.status or "nil",
+                immediate_svc_status = immediate_svc and immediate_svc.status or "nil",
+                waited_status = waited and waited.status or "nil",
+                waited_text = waited and waited.text or "",
+                end_status = end_status,
+                next_request = table.concat(reqs, "\n"),
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let report: Value = serde_json::from_str(&report_raw).unwrap();
+        assert_eq!(
+            report["immediate_native_status"], "running",
+            "background subagent must keep running right across mare.reload(): {report}"
+        );
+        assert_eq!(
+            report["immediate_svc_status"], "running",
+            "subagent service must keep seeing live running subagent after reload: {report}"
+        );
+        assert_eq!(report["waited_status"], "completed", "{report}");
+        assert!(
+            report["waited_text"].as_str().unwrap_or("").contains("RELOAD_SURVIVED_CHILD_REPLY"),
+            "{report}"
+        );
+        assert_eq!(report["end_status"], "completed", "session must persist completed end record: {report}");
+        let req = report["next_request"].as_str().unwrap_or("");
+        assert!(
+            req.contains("RELOAD_SURVIVED_CHILD_REPLY"),
+            "completed subagent result must be delivered after reload:\n{req}"
+        );
+        assert!(
+            !req.contains("stopped when mare exited")
+                && !req.contains("stopped when the previous mare process exited")
+                && !req.contains("start them again"),
+            "next model request falsely claimed subagent exited/needed restart:\n{req}"
+        );
+    })
+    .await;
+}
+
+/// Regression for #787: `subagent` tool with a relative `cwd` resolves against parent cwd
+/// instead of failing with `runtime error: spill cwd must be absolute`; an invalid `cwd` fails
+/// with a clear validation error.
+#[tokio::test]
+async fn subagent_tool_resolves_relative_cwd_and_rejects_invalid_cwd() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("sub2")).unwrap();
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .no_session()
+            .faux(json!([
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": {
+                            "description": "relative cwd child",
+                            "prompt": "check pwd",
+                            "cwd": "sub2",
+                            "wait": true
+                        }
+                    }]
+                },
+                { "text": "after-good-cwd" },
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": {
+                            "description": "missing cwd child",
+                            "prompt": "fail cleanly",
+                            "cwd": "no_such_dir_787",
+                            "wait": true
+                        }
+                    }]
+                },
+                { "text": "after-bad-cwd" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let (ok_res_json, bad_res_json, child_cwd): (String, String, String) = eval(
+            &h,
+            r#"
+            local tool_results = {}
+            C.cordis:on("item/completed", function(ev)
+                local item = ev and ev.item
+                if item and item.type == "tool_call" then
+                    tool_results[#tool_results + 1] = item
+                end
+            end)
+            local orig_start = mare.subagent.start
+            local captured_cwd = ""
+            mare.subagent.start = function(opts)
+                captured_cwd = tostring(opts.cwd or "")
+                opts.config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"done-in-sub2"}]' } } }
+                return orig_start(opts)
+            end
+            local r1 = A:wait(A:prompt("run in relative sub2").turn_id)
+            assert(not r1.error, "good prompt failed: " .. tostring(r1.error))
+            local r2 = A:wait(A:prompt("run in nonexistent cwd").turn_id)
+            mare.subagent.start = orig_start
+            assert(not r2.error, "bad prompt failed: " .. tostring(r2.error))
+            return mare.json.encode(tool_results[1] or {}), mare.json.encode(tool_results[2] or {}), captured_cwd
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let ok_res: Value = serde_json::from_str(&ok_res_json).unwrap();
+        assert_ne!(ok_res["result_status"], "error", "relative cwd `sub2` should resolve cleanly: {ok_res}");
+        assert!(
+            child_cwd.ends_with("/sub2") && ok_res.to_string().contains("done-in-sub2"),
+            "expected resolved absolute cwd ending in /sub2 and child output: cwd={child_cwd}, ok={ok_res}"
+        );
+
+        let bad_res: Value = serde_json::from_str(&bad_res_json).unwrap();
+        assert_eq!(bad_res["result_status"], "error", "nonexistent cwd must fail cleanly: {bad_res}");
+        let bad_txt = bad_res.to_string();
+        assert!(
+            !bad_txt.contains("spill cwd must be absolute") && !bad_txt.contains("runtime error:"),
+            "invalid cwd must return clear tool validation error, got: {bad_txt}"
+        );
+    })
+    .await;
+}

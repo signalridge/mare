@@ -1637,3 +1637,79 @@ async fn repro_301_tools_non_login_shell_config_fresh_and_persistent() {
     })
     .await
 }
+
+/// Regression for #787: bash output truncation footer must count only the command's own output
+/// lines, never mare's appended `[full output ...]` / `[Command finished ...]` notes.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_truncation_line_count_excludes_mare_notes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "seq 1 8000" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(
+            t.contains("showing lines 1-1000 and 7001-8000 of 8000"),
+            "truncation footer must count only 8000 command lines, got:\n{t}"
+        );
+        assert!(t.contains("full output (8000 lines in memory"), "full output note should match 8000 lines:\n{t}");
+        assert!(!t.contains("of 8001") && !t.contains("of 8002"), "footer counted note lines:\n{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression for #787 (security): bash spill files containing registered secrets must not
+/// remain on disk with raw secret values after clean shutdown (`/quit`).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_spill_cleans_up_own_secret_files_on_shutdown() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["secrets"]).no_session().build().await;
+        expose(&h);
+        eval::<()>(
+            &h,
+            r#"
+            _G.KEEP_SPILL_787 = assert(mare.projection.register("RAW_SECRET_VALUE_SPILL_787_XYZ", "<<SECRET:SPILL_787>>"))
+            "#,
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "for i in $(seq 1 6000); do printf 'line %d %s%s\\n' \"$i\" 'RAW_SECRET_VALUE_' 'SPILL_787_XYZ'; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(
+            !t.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
+            "model output must redact registered secret:\n{t}"
+        );
+        assert!(t.contains("full output"), "expected flood to spill to disk: {t}");
+
+        h.shutdown().await;
+
+        let spill_dir = env.home.path().join("state/spill");
+        if spill_dir.exists() {
+            for entry in std::fs::read_dir(&spill_dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.extension().and_then(|e| e.to_str()) == Some("log") {
+                    let body = std::fs::read_to_string(&p).unwrap_or_default();
+                    assert!(
+                        !body.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
+                        "raw secret survived shutdown in spill file {}: {} bytes",
+                        p.display(),
+                        body.len()
+                    );
+                }
+            }
+        }
+    })
+    .await
+}

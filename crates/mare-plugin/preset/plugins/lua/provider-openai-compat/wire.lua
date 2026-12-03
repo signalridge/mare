@@ -344,6 +344,10 @@ function M.listed_model(m)
 	local out = {
 		id = m.id,
 		name = (type(m.name) == "string" and m.name) or (type(m.display_name) == "string" and m.display_name) or nil,
+		type = type(m.type) == "string" and m.type ~= "" and m.type or nil,
+		output = arch.output_modalities or m.output_modalities or (type(m.modalities) == "table" and type(
+			m.modalities.output
+		) == "table" and m.modalities.output) or nil,
 		context_window = model_window.valid_window(m.context_length or m.context_window or top.context_length)
 			or lim_win,
 		max_output = tonumber(

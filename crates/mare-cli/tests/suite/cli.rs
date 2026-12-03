@@ -822,6 +822,7 @@ fn invalid_set_values_are_usage_errors() {
 }
 
 /// An absent setup is informational by default, but cannot satisfy the enhanced CI gate.
+#[cfg(windows)]
 #[test]
 fn sandbox_status_requires_a_self_test_only_when_requested() {
     let home = tempfile::tempdir().unwrap();
@@ -2646,11 +2647,11 @@ fn auth_subcommands_honor_no_trust_and_clean() {
 
     // Without --no-trust / --clean, `logout` without argument sees both registered providers and asks to pick one;
     // under `--clean`, neither provider is registered so `logout` reports neither as a registered login.
-    let (code, plain_logout, _) = run(&["logout"]);
-    assert_eq!(code, Some(2), "{plain_logout}");
+    let (code, _plain_logout, plain_logout_err) = run(&["logout"]);
+    assert_eq!(code, Some(2), "{plain_logout_err}");
     assert!(
-        plain_logout.contains("proj-test-prov") && plain_logout.contains("user-test-prov"),
-        "plain logout must see both registered providers:\n{plain_logout}"
+        plain_logout_err.contains("proj-test-prov") && plain_logout_err.contains("user-test-prov"),
+        "plain logout must see both registered providers on stderr:\n{plain_logout_err}"
     );
     let (code, clean_logout, err) = run(&["--clean", "logout"]);
     assert_eq!(code, Some(0), "{err}");
@@ -2843,4 +2844,341 @@ fn repro_406_headless_json_resume_unknown_to_dev_full_reports_stdout_error_and_s
         Some(141),
         "closed Unix socket stdout under --json must exit 141 promptly (elapsed={elapsed:?}); stderr={err2:?}"
     );
+}
+
+#[test]
+fn startuptime_writes_timing_file_across_headless_rpc_acp_and_profile_startup() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `-p --startuptime`
+    let p_file = dir.path().join("print.txt");
+    let out_p = mare_cmd()
+        .args(["-p", "--model", "faux/echo", "--no-session", "--startuptime"])
+        .arg(&p_file)
+        .arg("hi")
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out_p.status.success(), "{}", String::from_utf8_lossy(&out_p.stderr));
+    let p_timing = std::fs::read_to_string(&p_file).expect("-p --startuptime must write file");
+    assert!(!p_timing.trim().is_empty(), "-p timing file empty");
+
+    // 2. `--json --startuptime`
+    let json_file = dir.path().join("json.txt");
+    let out_j = mare_cmd()
+        .args(["--json", "--model", "faux/echo", "--no-session", "--startuptime"])
+        .arg(&json_file)
+        .arg("hi")
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out_j.status.success(), "{}", String::from_utf8_lossy(&out_j.stderr));
+    let j_timing = std::fs::read_to_string(&json_file).expect("--json --startuptime must write file");
+    assert!(!j_timing.trim().is_empty(), "--json timing file empty");
+
+    // 3. `--rpc --startuptime`
+    let rpc_file = dir.path().join("rpc.txt");
+    let mut cmd_r = mare_cmd();
+    cmd_r
+        .args(["--rpc", "--model", "faux/echo", "--no-session", "--startuptime"])
+        .arg(&rpc_file)
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child_r = ChildGroup::spawn(&mut cmd_r).unwrap();
+    drop(child_r.0.stdin.take());
+    let out_r = wait_output_timeout(child_r, DEFAULT_CMD_TIMEOUT);
+    assert!(out_r.status.success(), "{}", String::from_utf8_lossy(&out_r.stderr));
+    let r_timing = std::fs::read_to_string(&rpc_file).expect("--rpc --startuptime must write file");
+    assert!(!r_timing.trim().is_empty(), "--rpc timing file empty");
+
+    // 4. `acp --startuptime`
+    let acp_file = dir.path().join("acp.txt");
+    let out_a = mare_cmd()
+        .args(["--startuptime"])
+        .arg(&acp_file)
+        .arg("acp")
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out_a.status.success(), "{}", String::from_utf8_lossy(&out_a.stderr));
+    let a_timing = std::fs::read_to_string(&acp_file).expect("acp --startuptime must write file");
+    assert!(!a_timing.trim().is_empty(), "acp timing file empty");
+
+    // 5. `TERM=dumb --startuptime` and `--profile-startup --startuptime` on a PTY
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::FromRawFd;
+
+        let open_pty_files = || {
+            let mut master: libc::c_int = -1;
+            let mut slave: libc::c_int = -1;
+            let rc = unsafe {
+                libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+            };
+            assert_eq!(rc, 0, "openpty failed");
+            (unsafe { std::fs::File::from_raw_fd(master) }, unsafe { std::fs::File::from_raw_fd(slave) })
+        };
+
+        let dumb_file = dir.path().join("dumb.txt");
+        let (master_d, slave_d) = open_pty_files();
+        let slave_d_out = slave_d.try_clone().unwrap();
+        let mut cmd_d = mare_cmd();
+        cmd_d
+            .args(["--model", "faux/echo", "--no-session", "--startuptime"])
+            .arg(&dumb_file)
+            .env("MARE_HOME", home.path())
+            .env("TERM", "dumb")
+            .current_dir(home.path())
+            .stdin(Stdio::from(slave_d))
+            .stdout(Stdio::from(slave_d_out))
+            .stderr(Stdio::piped());
+        let child_d = ChildGroup::spawn(&mut cmd_d).unwrap();
+        let _ = {
+            let mut m = master_d;
+            let _ = m.write_all(b"\x04");
+            m
+        };
+        let _ = wait_output_timeout(child_d, DEFAULT_CMD_TIMEOUT);
+        let d_timing = std::fs::read_to_string(&dumb_file).expect("TERM=dumb --startuptime must write file");
+        assert!(!d_timing.trim().is_empty(), "dumb timing file empty");
+
+        let prof_file = dir.path().join("prof.txt");
+        let (master_p, slave_p) = open_pty_files();
+        let slave_p_out = slave_p.try_clone().unwrap();
+        let mut cmd_p = mare_cmd();
+        cmd_p
+            .args(["--profile-startup", "--startuptime"])
+            .arg(&prof_file)
+            .args(["--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("TERM", "xterm-256color")
+            .current_dir(home.path())
+            .stdin(Stdio::from(slave_p))
+            .stdout(Stdio::from(slave_p_out))
+            .stderr(Stdio::piped());
+        let child_p = ChildGroup::spawn(&mut cmd_p).unwrap();
+        let out_prof = wait_output_timeout(child_p, DEFAULT_CMD_TIMEOUT);
+        drop(master_p);
+        assert!(out_prof.status.success(), "{}", String::from_utf8_lossy(&out_prof.stderr));
+        let prof_timing =
+            std::fs::read_to_string(&prof_file).expect("--profile-startup --startuptime must keep explicit file");
+        assert!(!prof_timing.trim().is_empty(), "profile+startuptime file empty");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn sandbox_status_on_non_windows_reports_native_sandbox_without_windows_messages() {
+    let home = tempfile::tempdir().unwrap();
+    let out = mare_cmd()
+        .args(["sandbox", "status"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(
+        !stdout.contains("mare sandbox setup"),
+        "Linux sandbox status must not tell the user to run Windows-only `mare sandbox setup`: {stdout}"
+    );
+    assert!(
+        !stdout.contains("enforcement: partial"),
+        "Linux sandbox status must not print Windows tier enforcement status: {stdout}"
+    );
+}
+
+#[test]
+fn invalid_effort_cli_is_rejected_and_not_persisted() {
+    let home = tempfile::tempdir().unwrap();
+    for strict in [false, true] {
+        let mut args = vec!["-e", "turbo", "-p", "--model", "faux/echo"];
+        if strict {
+            args.push("--strict-config");
+        }
+        args.push("hi");
+        let out = mare_cmd()
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .run_output();
+        assert_eq!(out.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&out.stderr));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("turbo") && err.contains("effort"), "{err}");
+    }
+
+    let out_json = mare_cmd()
+        .args(["--json", "-e", "turbo", "--model", "faux/echo", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert_eq!(out_json.status.code(), Some(2));
+    let last: Value = serde_json::from_str(String::from_utf8_lossy(&out_json.stdout).lines().last().unwrap()).unwrap();
+    assert_eq!(last["type"], "settled", "{last}");
+    assert_eq!(last["data"]["error"]["code"], "invalid_arguments", "{last}");
+
+    let sessions_dir = home.path().join("state/sessions");
+    let count = if sessions_dir.exists() { std::fs::read_dir(&sessions_dir).unwrap().count() } else { 0 };
+    assert_eq!(count, 0, "invalid -e run must not persist a session");
+}
+
+#[test]
+fn unknown_tool_names_in_cli_flags_warn_and_fail_strict_config() {
+    let home = tempfile::tempdir().unwrap();
+    let warn_out = mare_cmd()
+        .args(["-p", "--model", "faux/echo", "--no-session", "--tools", "Read", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let warn_err = String::from_utf8_lossy(&warn_out.stderr);
+    assert!(warn_out.status.success(), "{warn_err}");
+    assert!(
+        warn_err.contains("Read") && warn_err.contains("unknown tool"),
+        "expected unknown tool warning: {warn_err}"
+    );
+
+    let strict_tools = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "--tools", "Read", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert_eq!(strict_tools.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&strict_tools.stderr));
+
+    let strict_excl = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "--exclude-tools", "BogusTool", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert_eq!(strict_excl.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&strict_excl.stderr));
+
+    let star_ok = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "--exclude-tools", "*", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(
+        star_ok.status.success(),
+        "--exclude-tools * must stay valid: {}",
+        String::from_utf8_lossy(&star_ok.stderr)
+    );
+}
+
+#[test]
+fn headless_unapproved_mcp_warning_is_printed_once() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(proj.path().join(".mare")).unwrap();
+    std::fs::write(proj.path().join(".mare/mcp.json"), r#"{"mcpServers":{"demo":{"command":"true"}}}"#).unwrap();
+
+    let out = mare_cmd()
+        .args(["-p", "--trust", "--model", "faux/echo", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(proj.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let hits = stderr.matches("MCP servers not approved yet").count();
+    assert_eq!(hits, 1, "expected exactly 1 unapproved MCP warning on stderr, got {hits}:\n{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn subcommands_exit_141_without_crash_report_on_broken_pipe() {
+    use std::os::fd::FromRawFd;
+
+    let home = tempfile::tempdir().unwrap();
+    for args in [vec!["doctor"], vec!["completion", "zsh"]] {
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        // Close reader immediately so the first stdout write sees BrokenPipe cleanly.
+        drop(reader);
+
+        let mut cmd = mare_cmd();
+        cmd.args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(writer))
+            .stderr(Stdio::piped());
+        let child = ChildGroup::spawn(&mut cmd).unwrap();
+        let out = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(141), "{args:?} must exit 141 on BrokenPipe; stderr={stderr}");
+        assert!(!stderr.contains("panicked"), "{args:?} must not panic: {stderr}");
+    }
+
+    let crash_dir = home.path().join("state/crashes");
+    let crashes = if crash_dir.exists() { std::fs::read_dir(&crash_dir).unwrap().count() } else { 0 };
+    assert_eq!(crashes, 0, "broken pipe on subcommand must not write a crash report");
+}
+
+#[test]
+fn herdr_status_hooks_and_saved_state_keys_do_not_warn_unknown_option_cli() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    let state_dir = home.path().join("state");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/herdr/init.lua")),
+    )
+    .unwrap();
+    std::fs::write(
+        state_dir.join("state.json"),
+        r#"{"version":1,"permissions_intro_shown":true,"full_access_confirmed":true,"workflow_enabled":false}"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "", "tool_calls": [{ "name": "subagent", "arguments": { "prompt": "hi" } }] },
+            { "text": "done" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "run"])
+        .env("MARE_HOME", home.path())
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "1")
+        .env("HERDR_BIN_PATH", "true")
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+
+    let log_dir = state_dir.join("log");
+    let mut logs = String::new();
+    if log_dir.exists() {
+        for ent in std::fs::read_dir(&log_dir).unwrap().flatten() {
+            if let Ok(s) = std::fs::read_to_string(ent.path()) {
+                logs.push_str(&s);
+            }
+        }
+    }
+    for key in ["status_hooks", "permissions_intro_shown", "full_access_confirmed", "workflow_enabled"] {
+        assert!(!logs.contains(&format!("unknown option `{key}`")), "unexpected unknown option log for {key}:\n{logs}");
+    }
 }

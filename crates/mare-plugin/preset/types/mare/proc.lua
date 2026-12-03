@@ -361,6 +361,14 @@ function mare.proc.sandbox.capabilities(cwd) end
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, on_policy_change?: "fence"|"stop", sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string, spill_prefix?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`); `on_policy_change`: `"fence"` (default, blocks sandbox policy changes with `PTY_POLICY_BUSY` while alive) or `"stop"` (stops the job when sandbox policy changes)
 ---@return mare.Job
 function mare.proc.start(opts) end
+--- Retain live `mare.Job` handles in the host Lua VM across a `/reload` of the given generation.
+---@param generation integer
+---@param jobs table<string, mare.Job>
+function mare.proc.retain_jobs(generation, jobs) end
+--- Retrieve and clear `mare.Job` handles retained for `generation`.
+---@param generation integer
+---@return table<string, mare.Job>
+function mare.proc.take_retained_jobs(generation) end
 ---@param url string
 function mare.proc.open(url) end
 --- The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare

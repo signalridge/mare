@@ -74,7 +74,7 @@ async fn session_new(cwd: &Path, name: Option<String>) -> Result<i32> {
     host.shutdown().await;
     match id {
         Some(id) => {
-            println!("{id}");
+            crate::signals::write_stdout_line(&id)?;
             Ok(0)
         }
         None => {
@@ -199,7 +199,7 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
     let list = list?;
 
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        crate::signals::write_stdout_line(&serde_json::to_string_pretty(&list)?)?;
         return Ok(0);
     }
 
@@ -258,9 +258,9 @@ async fn session_list(cwd: &Path, all: bool, archived: bool, limit: Option<usize
         if all {
             let entry_cwd = entry.get("cwd").and_then(J::as_str).or_else(|| row.map(|r| r.cwd.as_str())).unwrap_or("");
             let entry_cwd = mare_shared::ansi::label(entry_cwd, usize::MAX);
-            println!("{}", format_session_list_line(short, &updated, &title, &entry_cwd, true));
+            crate::signals::write_stdout_line(&format_session_list_line(short, &updated, &title, &entry_cwd, true))?;
         } else {
-            println!("{}", format_session_list_line(short, &updated, &title, "", false));
+            crate::signals::write_stdout_line(&format_session_list_line(short, &updated, &title, "", false))?;
         }
     }
     Ok(0)
@@ -295,7 +295,7 @@ async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result
         let forked = call_service(&host, "session", "fork", vec![opts]).await?;
         let id =
             forked.get("session_id").and_then(J::as_str).ok_or_else(|| anyhow::anyhow!("forked session has no id"))?;
-        println!("{id}");
+        crate::signals::write_stdout_line(id)?;
         Ok(0)
     })
     .await
@@ -305,7 +305,7 @@ async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
     let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, false, |host, path| async move {
         let _ = call_service(&host, "session", "archive", vec![J::String(path)]).await?;
-        println!("archived {shown}");
+        crate::signals::write_stdout_line(&format!("archived {shown}"))?;
         Ok(0)
     })
     .await
@@ -315,7 +315,7 @@ async fn session_unarchive(cwd: &Path, session: &str) -> Result<i32> {
     let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, true, |host, path| async move {
         let _ = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
-        println!("unarchived {shown}");
+        crate::signals::write_stdout_line(&format!("unarchived {shown}"))?;
         Ok(0)
     })
     .await
@@ -350,7 +350,7 @@ async fn session_delete(cwd: &Path, session: &str, yes: bool) -> Result<i32> {
             return Ok(code);
         }
         let _ = call_service(&host, "session", "delete", vec![J::String(path)]).await?;
-        println!("deleted {shown}");
+        crate::signals::write_stdout_line(&format!("deleted {shown}"))?;
         Ok(0)
     })
     .await

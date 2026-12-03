@@ -372,6 +372,56 @@ impl Interrupts {
     }
 }
 
+/// Exit code used when writing to a closed stdout pipe (`BrokenPipe`).
+pub const STDOUT_CLOSED_CODE: i32 = 141;
+
+/// Sentinel error returned when a CLI stdout write hits `BrokenPipe`.
+#[derive(Debug)]
+pub(crate) struct StdoutBrokenPipe;
+
+impl std::fmt::Display for StdoutBrokenPipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broken pipe writing to stdout")
+    }
+}
+
+impl std::error::Error for StdoutBrokenPipe {}
+
+pub(crate) fn is_broken_pipe_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<StdoutBrokenPipe>()
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+}
+
+pub(crate) fn write_stdout_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(bytes).and_then(|()| out.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            return Err(StdoutBrokenPipe.into());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn write_stdout_str(s: &str) -> anyhow::Result<()> {
+    write_stdout_bytes(s.as_bytes())
+}
+
+pub(crate) fn write_stdout_line(s: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = writeln!(out, "{s}").and_then(|()| out.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            return Err(StdoutBrokenPipe.into());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

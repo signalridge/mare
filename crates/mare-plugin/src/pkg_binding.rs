@@ -187,12 +187,32 @@ where
             t2.cancel();
         }
     });
+    let broken_pipe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let log_broken = std::sync::Arc::clone(&broken_pipe);
     let r = tokio::task::spawn_blocking(move || {
-        mare_plugin_manager::with_cancel(&token, || f(&mut |l| println!("{}", mare_shared::redact::redact_str(&l))))
+        use std::io::Write;
+        mare_plugin_manager::with_cancel(&token, || {
+            f(&mut |l| {
+                if log_broken.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let redacted = mare_shared::redact::redact_str(&l);
+                let mut out = std::io::stdout().lock();
+                if let Err(e) = writeln!(out, "{redacted}").and_then(|()| out.flush())
+                    && e.kind() == std::io::ErrorKind::BrokenPipe
+                {
+                    log_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+        })
     })
     .await;
     ctrl_c.abort();
-    r?.map_err(|e| anyhow::anyhow!("{}", mare_shared::redact::redact_str(&format!("{e:#}"))))
+    let res = r?.map_err(|e| anyhow::anyhow!("{}", mare_shared::redact::redact_str(&format!("{e:#}"))));
+    if broken_pipe.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+    }
+    res
 }
 
 async fn run_pkg_action(lua: &Lua, action: String, name: Option<String>, opts: Option<Table>) -> mlua::Result<Value> {

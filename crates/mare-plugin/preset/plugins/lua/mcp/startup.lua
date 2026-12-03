@@ -198,8 +198,11 @@ return function(D)
 						table.concat(names, ", ")
 					)
 					mare.log("warn", msg)
-					pcall(io.stderr.write, io.stderr, "mare: warning: " .. msg .. "\n")
-					mare.ui.notify(msg, "warning")
+					if mare.ui.connected() then
+						mare.ui.notify(msg, "warning")
+					else
+						pcall(io.stderr.write, io.stderr, "mare: warning: " .. msg .. "\n")
+					end
 				end
 				local function ask_waiting()
 					if asked then

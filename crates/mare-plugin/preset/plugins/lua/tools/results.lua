@@ -6,11 +6,19 @@ return function(D)
 	local truncate_utf8 = lib.truncate_utf8
 	local result_codes = require("tools.result_codes")
 	local function truncate_result(res)
+		local trailer = type(res.output_trailer) == "string" and res.output_trailer or nil
+		res.output_trailer = nil
 		if type(res.output_notice) == "string" and type(res.content) == "string" then
 			res.content = lib.retain_with_notice(res.content, MAX_BYTES, MAX_LINES, res.output_notice)
+			if trailer and trailer ~= "" then
+				res.content = res.content .. trailer
+			end
 			return res
 		end
 		if res.no_truncate then
+			if trailer and trailer ~= "" and type(res.content) == "string" then
+				res.content = res.content .. trailer
+			end
 			return res
 		end
 		local content = res.content
@@ -20,7 +28,7 @@ return function(D)
 				max_bytes = MAX_BYTES,
 				max_line_chars = res.max_line_chars,
 			})
-			res.content = text
+			res.content = trailer and trailer ~= "" and (text .. trailer) or text
 			res.truncated = cut or nil
 		elseif type(content) == "table" then
 			local lines_left, bytes_left = MAX_LINES, MAX_BYTES
@@ -94,7 +102,7 @@ return function(D)
 		program = validate(detach(program), definition)
 		program.sandbox_denials = evidence()
 		local display = detach(program)
-		for _, key in ipairs({ "display", "no_truncate", "max_line_chars", "output_notice" }) do
+		for _, key in ipairs({ "display", "no_truncate", "max_line_chars", "output_notice", "output_trailer" }) do
 			display[key] = raw[key]
 		end
 		if raw.wait_progress == true then

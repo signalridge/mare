@@ -159,7 +159,7 @@ return function(D)
 			return
 		end
 		---@type {path?: string, cwd?: string, session_id?: string, deleted?: boolean}
-		local e = { session_id = S.id, path = S.path, cwd = S.cwd or mare.cwd }
+		local e = { session_id = S.id, path = S.path, cwd = S.cwd or S.recorded_cwd or mare.cwd }
 		ctx:spawn(function()
 			local ok, err = pcall(mare.store.index_append, e)
 			if not ok then
@@ -255,6 +255,9 @@ return function(D)
 			if e.type == "session" then
 				S.id = e.session_id or S.id
 				S.parent_session_id = e.parent_session_id
+				if type(e.cwd) == "string" and e.cwd ~= "" then
+					S.recorded_cwd = e.cwd
+				end
 				if e.created_at_ms ~= nil then
 					S.created_at_ms = e.created_at_ms
 				end

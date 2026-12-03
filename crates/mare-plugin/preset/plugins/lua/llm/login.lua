@@ -330,10 +330,46 @@ return function(D)
 	-- `mare login [provider] [--with-api-key] [--device-auth]`, `mare login status`,
 	-- `mare logout [provider]`, `mare model refresh`:
 	-- the CLI emits `login/cli` with its own say / ask and reads the exit code back
+	local function is_explicitly_configured(name)
+		if type(mare.config.providers) == "table" and mare.config.providers[name] ~= nil then
+			return true
+		end
+		if
+			D.directory
+			and type(D.directory.user_provider_config) == "function"
+			and D.directory.user_provider_config(name) ~= nil
+		then
+			return true
+		end
+		if D.directory and type(D.directory.status) == "function" then
+			local st = D.directory.status(name)
+			if st and (st.origin ~= "plugin" or (st.plugin and st.plugin ~= "provider-openai-compat")) then
+				return true
+			end
+		end
+		local cfg_model = mare.config and mare.config.model
+		local state_model = D.state and (D.state.model or D.state.default_model)
+		local prefix = name .. "/"
+		if
+			(type(cfg_model) == "string" and cfg_model:sub(1, #prefix) == prefix)
+			or (type(state_model) == "string" and state_model:sub(1, #prefix) == prefix)
+		then
+			return true
+		end
+		if llm.has_auth(llm, nil, name) then
+			return true
+		end
+		if known_envs[name] and llm.api_key_source(llm, nil, name, known_envs[name]) ~= nil then
+			return true
+		end
+		return false
+	end
+
 	local function on_cli(req)
 		local lio = llm.login_io(llm, ctx, { say = req.say, ask = req.ask, key = req.key, method = req.method })
+		local err_say = req.say_err or lio.say
 		local function fail(msg, code)
-			lio.say("mare: " .. msg)
+			err_say("mare: " .. lib.clean_error(msg))
 			req.code = code or 1
 		end
 		if req.action == "status" then
@@ -348,16 +384,26 @@ return function(D)
 				names[#names + 1] = n
 			end
 			table.sort(names)
-			if #names == 0 then
-				lio.say("no provider with credentials lists models — log in first (`mare login <provider>`)")
-			end
+			local active_count = 0
 			for _, n in ipairs(names) do
 				local v = res[n]
 				if type(v) == "number" then
+					active_count = active_count + 1
 					lio.say(("%s: refreshed (%d new)"):format(n, v))
+				elseif
+					D.catalog
+					and type(D.catalog.is_offline_local_probe) == "function"
+					and D.catalog.is_offline_local_probe(providers[n], v)
+					and not is_explicitly_configured(n)
+				then
+					lio.say(("%s: skipped (unreachable optional local provider)"):format(n))
 				else
+					active_count = active_count + 1
 					fail(("%s: %s"):format(n, tostring(v)))
 				end
+			end
+			if active_count == 0 then
+				lio.say("no provider with credentials lists models — log in first (`mare login <provider>`)")
 			end
 			return
 		elseif req.action == "logout" then

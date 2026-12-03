@@ -390,7 +390,7 @@ pub async fn send_cli(to: Option<&str>, text: &[String]) -> Result<i32> {
     }
     let stream = <Ipc as IpcBackend>::connect(&socket).await.with_context(|| format!("connecting to {socket}"))?;
     let status = send_over_stream(stream, &socket, body, std::time::Duration::from_secs(30)).await?;
-    println!("{status}");
+    crate::signals::write_stdout_line(&status)?;
     Ok(0)
 }
 

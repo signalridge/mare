@@ -159,11 +159,13 @@ pub(crate) async fn run(
 
     let failed_count = failures.len();
     if total_filtered > 0 {
-        println!(
+        crate::signals::write_stdout_line(&format!(
             "Tests: {total_passed} passed, {failed_count} failed, {total_cases} total ({total_filtered} filtered)"
-        );
+        ))?;
     } else {
-        println!("Tests: {total_passed} passed, {failed_count} failed, {total_cases} total");
+        crate::signals::write_stdout_line(&format!(
+            "Tests: {total_passed} passed, {failed_count} failed, {total_cases} total"
+        ))?;
     }
 
     if !load_errors.is_empty() {

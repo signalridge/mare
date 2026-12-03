@@ -506,7 +506,7 @@ return function(D)
 		local spill = r.spill or new_spill()
 		local _, nlines = string.gsub(r.out or "", "\n", "")
 		if not r.spill and (#(r.out or "") > MAX_BYTES or nlines > MAX_LINES) then
-			pcall(mare.proc.spill_write, SPILL, spill, r.out)
+			pcall(mare.proc.spill_write, SPILL, spill, D.bash_output.project_text(r.out))
 		end
 		local notes = r.notes or {}
 		if r.code then

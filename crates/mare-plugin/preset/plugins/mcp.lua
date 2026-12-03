@@ -662,8 +662,12 @@ return {
 
 		ctx:on("mcp/cli", function(req)
 			local out = req.lines
+			local err_out = req.err_lines or out
 			local function say(s)
 				out[#out + 1] = s
+			end
+			local function say_err(s)
+				err_out[#err_out + 1] = s
 			end
 			local ok, err = pcall(function()
 				D.startup.ensure_loaded()
@@ -710,11 +714,11 @@ return {
 					end, req.tty and req.ask or nil)
 					say("Logged in to " .. req.server)
 				else
-					error("unknown action " .. tostring(req.action))
+					error("unknown action " .. tostring(req.action), 0)
 				end
 			end)
 			if not ok then
-				say("error: " .. tostring(err))
+				say_err("error: " .. require("mare_lib").clean_error(err))
 				req.code = 1
 			end
 		end)
